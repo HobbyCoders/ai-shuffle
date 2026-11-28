@@ -19,14 +19,17 @@ export class HttpError extends Error {
 
 export async function call(origin, path, { method = "GET", body, token } = {}) {
   let response;
+  // The account service reads a JSON body on every non-GET request, even ones
+  // that need no fields (a ticket), so send {} like the Android app does.
+  const payload = method === "GET" ? undefined : JSON.stringify(body ?? {});
   try {
     response = await fetch(origin + path, {
       method,
       headers: {
-        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(payload ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: payload,
       credentials: "omit",
       redirect: "error",
     });
