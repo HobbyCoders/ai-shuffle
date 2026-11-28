@@ -454,6 +454,10 @@ def _apply(ids, ctx, manifest) -> int:
                         continue
                     if path.exists() and path.read_text(encoding="utf-8") == source:
                         continue
+                    # The fact store no longer writes into the skills root
+                    # (it keeps memory.db and creates it lazily), so a skill
+                    # may be the first file to arrive there.
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     atomic_write_text(path, source)
                 applied += 1
                 continue
