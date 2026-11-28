@@ -25,7 +25,7 @@ Each worker shows this browser under **Settings → Devices**, where you can rem
 
 ## Let an agent use your browser
 
-A chat you start from the side panel uses this browser on its own. For any other chat:
+A chat you start from the side panel uses this browser on its own, and the page you have open joins the chat's tab group, so you can ask about it ("what is this page?") and the agent reads that page. Other web pages you have open stay private. For any other chat:
 
 1. Open the chat's **Browser** panel.
 2. In the browser menu at the top, choose your browser in place of **Built-in browser**.
