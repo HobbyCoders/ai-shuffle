@@ -203,17 +203,31 @@ async function webSession(workerId, { fresh = false } = {}) {
   return session;
 }
 
-/** Let a chat the side panel shows use this browser, unless it already picked one. */
-async function claimSession(workerId, sessionId) {
+/**
+ * Let a chat the side panel shows use this browser, unless it already picked
+ * one, and put the tab the panel is open beside into the chat's group. The tab
+ * goes in first, so a browser the agent starts while the claim is in flight
+ * already finds it; it comes back out if the chat uses another browser.
+ */
+async function claimSession(workerId, sessionId, tabId) {
   const conn = connections.get(workerId);
   if (paused || conn?.state !== "connected" || !conn.browserId) return null;
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) throw new Error("Invalid chat id");
-  const { token, origin } = await webSession(workerId);
-  return account.call(origin, `/api/v1/sessions/${encodeURIComponent(sessionId)}/browser/target`, {
-    method: "PUT",
-    token,
-    body: { browser_id: conn.browserId, only_if_new: true },
-  });
+  const key = groupKey(workerId, sessionId);
+  const shared = Number.isInteger(tabId) ? await tabs.shareTab(key, workerId, tabId).catch(() => false) : false;
+  let result = null;
+  try {
+    const { token, origin } = await webSession(workerId);
+    result = await account.call(origin, `/api/v1/sessions/${encodeURIComponent(sessionId)}/browser/target`, {
+      method: "PUT",
+      token,
+      body: { browser_id: conn.browserId, only_if_new: true },
+    });
+    return result;
+  } finally {
+    if (shared && result?.browser_id !== conn.browserId) await tabs.unshareTab(key, tabId);
+    updateBadge();
+  }
 }
 
 async function saveWorker(worker) {
@@ -308,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       case "web-session":
         return webSession(String(message.workerId || ""));
       case "claim-session":
-        return claimSession(String(message.workerId || ""), String(message.sessionId || ""));
+        return claimSession(String(message.workerId || ""), String(message.sessionId || ""), message.tabId);
       default:
         throw new Error("Unknown message");
     }

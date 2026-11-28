@@ -168,6 +168,46 @@ export async function createTab(key, title, worker, url) {
   return { tabId: tab.id, targetInfo: info };
 }
 
+/**
+ * The tab the person opened a chat on in the side panel joins that chat's
+ * group, so the agent works on the page they are looking at instead of
+ * opening a blank tab. Only web pages, never another chat's tab or one the
+ * person cancelled the debugging bar on. Returns true when this call put the
+ * tab there, so a refused claim can take it back out.
+ */
+export async function shareTab(key, worker, tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return false;
+  }
+  if (!/^https?:/i.test(tab.url || "") || tabOwner.has(tabId) || declined.has(tabId)) return false;
+  const g = ensureGroup(key, "", worker);
+  if (!g.title) g.title = "AI Shuffle";
+  await addToGroup(key, tabId);
+  if (g.active) {
+    // The chat's browser is already running: hand it the tab now.
+    try {
+      eventSink(key, { event: "tab_created", tabId, targetInfo: await attach(tabId) });
+    } catch {
+      /* closed meanwhile */
+    }
+  }
+  return true;
+}
+
+/** Undo shareTab when the chat turned out to use another browser. */
+export async function unshareTab(key, tabId) {
+  if (tabOwner.get(tabId) !== key) return;
+  const g = groups.get(key);
+  forgetTab(key, tabId);
+  await chrome.debugger.detach({ tabId }).catch(() => {});
+  await chrome.tabs.ungroup(tabId).catch(() => {});
+  if (g && !g.active && !g.tabs.size) groups.delete(key);
+  await persist();
+}
+
 /** The tab is this chat's, its runtime is running and the tab is still in the group. */
 async function owned(key, tabId) {
   const g = groups.get(key);

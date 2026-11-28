@@ -182,11 +182,14 @@ $("reload").onclick = () => run("refresh");
 $("sign-out").onclick = () => run("sign-out");
 
 // The framed page reports the chat it shows (mobile/src/shell/extension-panel.ts).
-window.addEventListener("message", (event) => {
+// The tab this panel sits beside joins that chat's tab group.
+window.addEventListener("message", async (event) => {
   if (event.source !== $("app").contentWindow || event.origin !== shown.origin) return;
   const data = event.data;
   if (data?.type !== EXTENSION_SESSION_MESSAGE || typeof data.sessionId !== "string" || !data.sessionId) return;
-  ask("claim-session", { workerId: shown.worker, sessionId: data.sessionId }).catch(() => {});
+  const worker = shown.worker;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  ask("claim-session", { workerId: worker, sessionId: data.sessionId, tabId: tab?.id }).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
