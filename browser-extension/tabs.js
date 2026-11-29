@@ -168,6 +168,36 @@ export async function createTab(key, title, worker, url) {
   return { tabId: tab.id, targetInfo: info };
 }
 
+/**
+ * The tab the person started a chat beside in the side panel joins that chat's
+ * group, so the agent works on the page they are looking at instead of
+ * opening a blank tab. Only an ungrouped web page: never another chat's tab,
+ * a tab in one of the person's own groups, or one they cancelled the
+ * debugging bar on.
+ */
+export async function shareTab(key, worker, tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return false;
+  }
+  if (!/^https?:/i.test(tab.url || "") || tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) return false;
+  if (tabOwner.has(tabId) || declined.has(tabId)) return false;
+  const g = ensureGroup(key, "", worker);
+  if (!g.title) g.title = "AI Shuffle";
+  await addToGroup(key, tabId);
+  if (g.active) {
+    // The chat's browser is already running: hand it the tab now.
+    try {
+      eventSink(key, { event: "tab_created", tabId, targetInfo: await attach(tabId) });
+    } catch {
+      /* closed meanwhile */
+    }
+  }
+  return true;
+}
+
 /** The tab is this chat's, its runtime is running and the tab is still in the group. */
 async function owned(key, tabId) {
   const g = groups.get(key);
