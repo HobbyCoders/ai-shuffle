@@ -58,7 +58,12 @@
 	$effect(() => {
 		if (registered && $openHeaderDropdown !== 'session-row-menu' && !pendingDelete) dismiss();
 	});
-	onDestroy(() => closeDropdown('session-row-menu'));
+	onDestroy(() => {
+		closeDropdown('session-row-menu');
+		// Torn down mid-rename by the sidebar itself (Ctrl+B collapses it, or
+		// another page takes the panel): keep the typed title, as a click away does.
+		if (renaming) saveRename();
+	});
 
 	function rowButton(): HTMLElement | null {
 		const frame = [...document.querySelectorAll<HTMLElement>('[data-session-card]')]
@@ -115,19 +120,28 @@
 		};
 	});
 
+	/** The chat being renamed and its title when the rename began, kept here:
+	 *  the menu can be torn down after the sidebar has dropped `session`. */
+	let renameTarget: { id: string; current: string } | null = null;
+
 	function startRename() {
-		renameValue = session.title ?? '';
+		renameTarget = { id: session.id, current: session.title ?? '' };
+		renameValue = renameTarget.current;
 		renaming = true;
+	}
+
+	/** Save the typed title once, whatever ends the rename. */
+	function saveRename() {
+		const target = renameTarget;
+		renameTarget = null;
+		renaming = false;
+		if (target) void renameSessionTo(target.id, renameValue, target.current);
 	}
 
 	function commitRename(returnFocus = true) {
 		if (!renaming) return;
-		const id = session.id;
-		const next = renameValue;
-		const current = session.title ?? '';
-		renaming = false;
+		saveRename();
 		close(returnFocus);
-		void renameSessionTo(id, next, current);
 	}
 
 	function handleRenameKeydown(event: KeyboardEvent) {
@@ -137,6 +151,7 @@
 			commitRename();
 		} else if (event.key === 'Escape') {
 			event.preventDefault();
+			renameTarget = null;
 			renaming = false;
 			close();
 		}

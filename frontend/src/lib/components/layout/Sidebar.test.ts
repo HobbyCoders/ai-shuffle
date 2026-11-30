@@ -245,6 +245,26 @@ describe('A row’s right-click menu', () => {
 		}
 	});
 
+	it('keeps a title being typed when the list collapses under it', async () => {
+		const { appData } = await import('$lib/stores/app-data.svelte');
+		vi.mocked(appData.renameSession).mockClear();
+		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
+		render(Sidebar, sidebarProps);
+		await fireEvent.contextMenu(cardFrame('Menu chat').querySelector('.scard')!, { clientX: 40, clientY: 60 });
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+		await fireEvent.input(screen.getByLabelText('Rename session'), { target: { value: 'Typed before Ctrl+B' } });
+
+		try {
+			// The shortcut collapses the list without a press outside the field.
+			layout.setSidebarCollapsed(true);
+			await tick();
+			expect(screen.queryByLabelText('Rename session')).toBeNull();
+			expect(appData.renameSession).toHaveBeenCalledExactlyOnceWith('menu-chat', 'Typed before Ctrl+B');
+		} finally {
+			layout.setSidebarCollapsed(false);
+		}
+	});
+
 	// Closing clears the sidebar's menu state, so the menu must find its row
 	// before that, or focus falls to <body>.
 	it.each([
