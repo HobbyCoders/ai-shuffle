@@ -28,7 +28,7 @@ The desktop app runs a worker on your computer without Docker.
 
 - **Windows 10 or 11 (64-bit):** available now.
 - **Linux (64-bit Intel or AMD):** available now, as an AppImage.
-- **macOS:** coming soon.
+- **macOS (Apple Silicon):** available now, as a signed and notarized disk image.
 
 Its built-in browser is your installed Google Chrome, or Microsoft Edge when Chrome is not installed.
 

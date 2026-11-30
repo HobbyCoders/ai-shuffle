@@ -22,7 +22,7 @@ Connectors link AI Shuffle to the apps and services you already use.
 | [WhatsApp](/docs/connectors/whatsapp) | Chat with your agent on WhatsApp Business |
 | [Slack](/docs/connectors/slack) | Chat with your agent through a Slack app |
 | [Signal](/docs/connectors/signal) | Chat with your agent on Signal |
-| [iMessage](/docs/connectors/imessage) | Chat with your agent through iMessage. Needs AI Shuffle on a Mac (macOS app coming soon) |
+| [iMessage](/docs/connectors/imessage) | Chat with your agent through iMessage. Needs the AI Shuffle desktop app on a Mac |
 | [LINE](/docs/connectors/line) | Send LINE messages |
 | [BlueBubbles](/docs/connectors/bluebubbles) | Send iMessages through a BlueBubbles server |
 | [Microsoft Teams](/docs/connectors/msteams) | Not available yet; not offered for installation |
