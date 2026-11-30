@@ -944,6 +944,19 @@ describe('buildDisplayItems — live turn', () => {
 		expect(liveLog(replaced)!.runs!.map((run) => run.folded.map((entry) => entry.message))).toEqual([[firstDone, thought]]);
 	});
 
+	it('does not hand the latest call line to a Note call that draws nothing', () => {
+		const prompt = user('go');
+		const bash = tool();
+		const emptyNote = tool({ toolName: 'Note', toolResult: '# Notes\n(empty)' });
+		// An empty scratchpad renders no row, so the finished command keeps the line.
+		const empty = buildDisplayItems([prompt, bash, emptyNote], LIVE);
+		expect(collapsedVisibleMessages(empty)).toContain(bash);
+		const fullNote = tool({ toolName: 'Note', toolResult: '# Notes\n- check the fold' });
+		// A Note that lists something does draw a row and takes the line as usual.
+		const full = buildDisplayItems([prompt, bash, fullNote], LIVE);
+		expect(collapsedVisibleMessages(full)).toEqual([prompt, fullNote]);
+	});
+
 	it('keeps completed subagent cards visible, folding the work either side of them', () => {
 		const messages = [user('go'), tool(), subagent(), tool()];
 		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[2], messages[3]]);

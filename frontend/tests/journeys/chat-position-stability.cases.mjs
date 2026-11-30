@@ -920,7 +920,7 @@ async function watchFold(page) {
 				const rows = [...log.querySelectorAll('.chat-column > [data-transcript-key]')];
 				const controls = [...log.querySelectorAll('.tail-controls, .tail-error, .turn-activity')];
 				watch.streaming++;
-				// Finished commands fold as each completes, before the new prose starts.
+				// Each finished command folds once the next one starts, before the new prose starts.
 				if (!watch.earlyFold && log.querySelector('.chat-column [data-run-fold]')
 					&& ![...log.querySelectorAll('.chat-column .prose')].some(e => e.textContent.includes('All sixteen checks ran'))) watch.earlyFold = true;
 				// The prose end in scroll coordinates: proves the fold really shrank it.
@@ -979,7 +979,7 @@ async function checkFold(page, log, watch, label) {
 	log(`${label} ${JSON.stringify({ frames: watch.frames, streaming: watch.streaming, proseDrop: Math.round(watch.proseDrop), viewport, blankFrames: watch.blank.length,
 		longest: watch.longest, blank: watch.blank, tracked: watch.tracked, clamp: foldClamp(watch.trace) })}`);
 	expect(watch.streaming > 20, `the stream was sampled while live (${watch.streaming} frames)`);
-	expect(watch.earlyFold, 'the finished commands folded one by one, before the new prose started');
+	expect(watch.earlyFold, 'each finished command folded as the next one started, before the new prose started');
 	// The long opening line folds with the commands once newer prose takes over.
 	expect(watch.proseDrop > viewport, `the folding run shrank the prose by more than the viewport (${Math.round(watch.proseDrop)}px > ${viewport}px)`);
 	expect(watch.longest === 0, `no streaming frame left the follower on a blank viewport (longest blank run ${watch.longest} frames)`);

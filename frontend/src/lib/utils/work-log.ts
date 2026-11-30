@@ -29,6 +29,7 @@ import { displayToolName } from './tool-icons';
 import { isGenerationChoiceRow } from './generation-choice';
 import { isSwarmTool, parseSwarm, resolveSwarm, type SwarmSnapshot } from './swarm';
 import { handoffEpisodes, isHandoffTool, sameHandoffs, type HandoffEpisodes } from './handoff-episodes';
+import { notesFromToolMessage } from './note-tool';
 
 export interface WorkLogEntry {
 	message: ChatMessage;
@@ -52,6 +53,12 @@ export interface WorkLogSequenceEntry extends WorkLogEntry {
 	run?: number;
 	/** Live turn only: the row hides while its run is folded. */
 	foldsInRun?: boolean;
+	/**
+	 * Live turn only: the current run's newest tool call, kept on its own line
+	 * until the next call arrives. Its run's fold label sits above it even when
+	 * everything folded in that run came after it (thinking, a task notice).
+	 */
+	heldCall?: boolean;
 	/**
 	 * Resolved sources of media this tool row generated that the turn's prose
 	 * already shows (the agent often embeds its picture in the reply), so the
@@ -1145,6 +1152,16 @@ function stoppedMidCall(message: ChatMessage): boolean {
 		&& message.toolResult === undefined && message.toolInput !== undefined;
 }
 
+/**
+ * A tool call the transcript draws a row for. A hidden code-mode cell draws
+ * nothing (its inner calls are the rows), and neither does a Note call whose
+ * scratchpad is empty, so neither can hold the latest call's line.
+ */
+function drawsCallRow(message: ChatMessage): boolean {
+	if (message.type !== 'tool_use' || isHiddenCodeModeCell(message)) return false;
+	return message.toolName !== 'Note' || notesFromToolMessage(message) !== null;
+}
+
 function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: string | null, thinkingShown = true): void {
 	// Code-mode wrappers are not transcript rows: their dispatched tools are.
 	// Keep a streaming cell visible only until its first visible inner call arrives.
@@ -1249,8 +1266,7 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 	// reader, and folds once the agent's next prose ends the run. Nothing still
 	// streaming folds: a code-mode cell counts as routine whatever its state,
 	// and a streaming one is the only row that shows its work so far.
-	const lastCall = open.findLast((entry) =>
-		entry.message.type === 'tool_use' && !isHiddenCodeModeCell(entry.message));
+	const lastCall = open.findLast((entry) => drawsCallRow(entry.message));
 	foldRun(open.filter((entry) =>
 		entry !== lastCall && foldsWithRun(entry) && !agentDelivery(entry.message) && !entry.message.streaming), open[0]);
 
@@ -1273,6 +1289,7 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 			hiddenWhenCollapsed: false,
 			run: runOf.get(entry),
 			...(hidden.has(entry) ? { foldsInRun: true } : {}),
+			...(entry === lastCall ? { heldCall: true } : {}),
 			// A live turn has no settled "open" state: WorkLogGroup reads
 			// `collapsed`, plus `runs` for each run the reader opened.
 			...(media.get(entry)?.mediaInProse ? { mediaInProse: media.get(entry)!.mediaInProse } : {})
