@@ -271,6 +271,65 @@ describe('SessionCard snooze', () => {
 	});
 });
 
+describe('SessionCard right-click menu', () => {
+	function rightClick(target: Element, init: MouseEventInit & { pointerType?: string } = {}) {
+		const { pointerType, ...mouse } = init;
+		const event = createEvent.contextMenu(target, { bubbles: true, cancelable: true, clientX: 40, clientY: 60, ...mouse });
+		if (pointerType !== undefined) Object.defineProperty(event, 'pointerType', { value: pointerType });
+		fireEvent(target, event);
+		return event;
+	}
+
+	it('asks the list for the menu at the cursor, instead of the browser menu', () => {
+		const onContextMenu = vi.fn();
+		const { onOpen } = renderCard({}, { onContextMenu });
+		const event = rightClick(document.querySelector('.scard')!, { pointerType: 'mouse' });
+		expect(event.defaultPrevented).toBe(true);
+		expect(onContextMenu).toHaveBeenCalledExactlyOnceWith('session-a', 40, 60);
+		expect(onOpen).not.toHaveBeenCalled();
+	});
+
+	it('opens under the row from the keyboard menu key (no cursor point)', () => {
+		const onContextMenu = vi.fn();
+		renderCard({}, { onContextMenu });
+		const frame = document.querySelector('[data-session-card="session-a"]') as HTMLElement;
+		frame.getBoundingClientRect = () => ({ left: 10, right: 210, top: 100, bottom: 150, width: 200, height: 50, x: 10, y: 100, toJSON() {} });
+		rightClick(document.querySelector('.scard')!, { clientX: 0, clientY: 0 });
+		expect(onContextMenu).toHaveBeenCalledExactlyOnceWith('session-a', 26, 150);
+	});
+
+	it.each([
+		['a touch long press', { pointerType: 'touch' }, {}, 'desktop'],
+		['a pen long press', { pointerType: 'pen' }, {}, 'desktop'],
+		['selection mode', { pointerType: 'mouse' }, { selecting: true }, 'desktop'],
+		['the phone app', { pointerType: 'mouse' }, {}, 'mobile'],
+	] as const)('leaves %s alone', (_name, init, props, shell) => {
+		platform.set(shell);
+		const onContextMenu = vi.fn();
+		renderCard({}, { onContextMenu, ...props });
+		const event = rightClick(document.querySelector('.scard')!, init);
+		expect(event.defaultPrevented).toBe(false);
+		expect(onContextMenu).not.toHaveBeenCalled();
+	});
+
+	it('treats a contextmenu without a pointer type as whatever pressed last', async () => {
+		const onContextMenu = vi.fn();
+		renderCard({}, { onContextMenu });
+		const row = document.querySelector('.scard')!;
+		await fireEvent.pointerDown(row, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 40, clientY: 60 });
+		await fireEvent.pointerCancel(row, { pointerId: 1 });
+		expect(rightClick(row).defaultPrevented).toBe(false);
+		await fireEvent.pointerDown(row, { pointerType: 'mouse', pointerId: 2, isPrimary: true, button: 2, clientX: 40, clientY: 60 });
+		expect(rightClick(row).defaultPrevented).toBe(true);
+		expect(onContextMenu).toHaveBeenCalledOnce();
+	});
+
+	it('keeps the browser menu when the list offers none', () => {
+		renderCard();
+		expect(rightClick(document.querySelector('.scard')!, { pointerType: 'mouse' }).defaultPrevented).toBe(false);
+	});
+});
+
 describe('SessionCard actions', () => {
 	it('keeps settle and omits rename, fork, and delete controls', () => {
 		renderCard();

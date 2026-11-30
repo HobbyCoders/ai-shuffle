@@ -246,6 +246,58 @@ describe('SessionTitleMenu', () => {
 		window.removeEventListener('open-session', onOpen);
 	});
 
+	describe('copy session ID', () => {
+		let writeText: ReturnType<typeof vi.fn>;
+		beforeEach(() => {
+			writeText = vi.fn().mockResolvedValue(undefined);
+			Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+		});
+		afterEach(() => {
+			Reflect.deleteProperty(navigator, 'clipboard');
+		});
+
+		it('copies the id from the menu, says so, and returns focus to the title', async () => {
+			renderMenu();
+			const title = screen.getByRole('button', { name: 'Design review' });
+
+			await openMenu();
+			await tick();
+			const row = screen.getByRole('menuitem', { name: 'Copy session ID' });
+			expect(row.querySelector('svg')).toBeTruthy();
+			row.focus();
+			await fireEvent.click(row);
+
+			expect(writeText).toHaveBeenCalledExactlyOnceWith('session-a');
+			await vi.waitFor(() => expect(mocks.toastPush).toHaveBeenCalledWith('Session ID copied', { severity: 'success' }));
+			expect(screen.queryByRole('menu')).toBeNull();
+			expect(document.activeElement).toBe(title);
+		});
+
+		it('says how to copy by hand when the clipboard refuses', async () => {
+			writeText.mockRejectedValue(new Error('denied'));
+			const exec = vi.fn().mockReturnValue(false);
+			Object.defineProperty(document, 'execCommand', { configurable: true, value: exec });
+			renderMenu();
+
+			await openMenu();
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Copy session ID' }));
+
+			await vi.waitFor(() => expect(mocks.toastPush).toHaveBeenCalledWith(
+				'Could not copy. Select the text and copy it manually.', { severity: 'error' }
+			));
+			Reflect.deleteProperty(document, 'execCommand');
+		});
+
+		it('copies the id from the phone sheet and closes it', async () => {
+			renderMenu({ variant: 'sheet' });
+			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Copy session ID' }));
+
+			expect(writeText).toHaveBeenCalledExactlyOnceWith('session-a');
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+	});
+
 	it("shows the server's reason when a fork fails", async () => {
 		mocks.forkSession.mockRejectedValue({
 			status: 503,
@@ -472,7 +524,7 @@ describe('SessionTitleMenu', () => {
 			await fireEvent.click(screen.getByRole('button', { name: 'Chat actions' }));
 			const rows = Array.from(screen.getByRole('group', { name: 'Session actions' }).querySelectorAll('button'));
 			expect(rows.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim())).toEqual([
-				'Rename session', 'Fork session', 'Download private backup (.jsonl)', 'Export for sharing (.md)', 'Delete',
+				'Rename session', 'Fork session', 'Copy session ID', 'Download private backup (.jsonl)', 'Export for sharing (.md)', 'Delete',
 			]);
 			await fireEvent.click(screen.getByRole('button', { name: 'Export for sharing (.md)' }));
 			expect(mocks.exportSession).toHaveBeenCalledExactlyOnceWith('session-a', 'markdown', { shareSafe: true });
