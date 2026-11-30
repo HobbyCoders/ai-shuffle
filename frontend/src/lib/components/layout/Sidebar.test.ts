@@ -226,6 +226,49 @@ describe('Archived sessions', () => {
 	});
 });
 
+describe('A row’s right-click menu', () => {
+	it('closes with the list and stays closed when the list comes back', async () => {
+		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
+		render(Sidebar, sidebarProps);
+		await fireEvent.contextMenu(cardFrame('Menu chat').querySelector('.scard')!, { clientX: 40, clientY: 60 });
+		expect(screen.getByRole('menu', { name: 'Session actions' })).toBeTruthy();
+
+		try {
+			layout.setSidebarCollapsed(true);
+			await tick();
+			expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+			layout.setSidebarCollapsed(false);
+			await tick();
+			expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+		} finally {
+			layout.setSidebarCollapsed(false);
+		}
+	});
+
+	// Closing clears the sidebar's menu state, so the menu must find its row
+	// before that, or focus falls to <body>.
+	it.each([
+		['Escape', async () => { await fireEvent.keyDown(window, { key: 'Escape' }); }],
+		['a cancelled Delete', async () => {
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+			await fireEvent.click(screen.getByText('Cancel'));
+		}],
+	])('hands focus back to the row after %s', async (_name, leave) => {
+		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
+		render(Sidebar, sidebarProps);
+		const rowButton = cardFrame('Menu chat').querySelector<HTMLElement>('.scard')!;
+		await fireEvent.contextMenu(rowButton, { clientX: 40, clientY: 60 });
+		await tick();
+		await Promise.resolve();
+
+		await leave();
+		await tick();
+		await tick();
+		expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+		expect(document.activeElement).toBe(rowButton);
+	});
+});
+
 describe('A project joining or leaving a lane moves the groups below it', () => {
 	const row = (id: string, title: string, project: string | null, minute: number, extra = {}) =>
 		session(id, title, project, true, false, { created_at: `2026-08-20T12:${minute}:00Z`, ...extra });

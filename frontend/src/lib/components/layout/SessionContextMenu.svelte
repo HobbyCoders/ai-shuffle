@@ -9,7 +9,7 @@
 	 * header dropdown opening. Rename swaps the rows for a title field in the
 	 * same spot; Delete asks first. Focus goes back to the row on close.
 	 */
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import type { Session } from '$lib/api/client';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
@@ -56,7 +56,7 @@
 		void refreshWorkerPresence().catch(() => {});
 	});
 	$effect(() => {
-		if (registered && $openHeaderDropdown !== 'session-row-menu' && !pendingDelete) onClose();
+		if (registered && $openHeaderDropdown !== 'session-row-menu' && !pendingDelete) dismiss();
 	});
 	onDestroy(() => closeDropdown('session-row-menu'));
 
@@ -66,24 +66,35 @@
 		return frame?.querySelector<HTMLElement>('.scard') ?? null;
 	}
 
-	/** Close, handing focus back to the row when it was inside the menu. */
+	/** Close, handing focus back to the row when it was inside the menu. The
+	 *  row is found first: once `onClose` clears the sidebar's menu state,
+	 *  `session` no longer names this chat. */
 	function close(returnFocus = true) {
 		const inside = !!document.activeElement && (!!menuRef?.contains(document.activeElement) || !!renameRef?.contains(document.activeElement));
+		const row = returnFocus && inside ? rowButton() : null;
 		onClose();
-		if (returnFocus && inside) rowButton()?.focus({ preventScroll: true });
+		row?.focus({ preventScroll: true });
 	}
 
 	function inMenu(target: EventTarget | null): boolean {
 		return target instanceof Node && (!!menuRef?.contains(target) || !!renameRef?.contains(target));
 	}
 
+	/** Leave without a choice (a press or scroll elsewhere, a resize, another
+	 *  menu): a title being typed is kept, as the header's rename keeps it on
+	 *  blur. Focus stays where the user went. Only Escape drops the edit. */
+	function dismiss() {
+		if (renaming) commitRename(false);
+		else close(false);
+	}
+
 	$effect(() => {
 		if (pendingDelete) return;
 		const onPointerDown = (e: PointerEvent) => {
-			if (!inMenu(e.target)) close(false);
+			if (!inMenu(e.target)) dismiss();
 		};
 		const onScroll = (e: Event) => {
-			if (!inMenu(e.target)) close(false);
+			if (!inMenu(e.target)) dismiss();
 		};
 		const onKeydown = (e: KeyboardEvent) => {
 			if (e.key !== 'Escape' || renaming) return;
@@ -91,7 +102,7 @@
 			e.stopPropagation();
 			close();
 		};
-		const onResize = () => close(false);
+		const onResize = () => dismiss();
 		window.addEventListener('pointerdown', onPointerDown, true);
 		window.addEventListener('scroll', onScroll, { capture: true, passive: true });
 		window.addEventListener('keydown', onKeydown, true);
@@ -109,13 +120,14 @@
 		renaming = true;
 	}
 
-	function commitRename() {
+	function commitRename(returnFocus = true) {
 		if (!renaming) return;
+		const id = session.id;
 		const next = renameValue;
 		const current = session.title ?? '';
 		renaming = false;
-		close();
-		void renameSessionTo(session.id, next, current);
+		close(returnFocus);
+		void renameSessionTo(id, next, current);
 	}
 
 	function handleRenameKeydown(event: KeyboardEvent) {
@@ -131,8 +143,14 @@
 	}
 
 	function focusSelect(node: HTMLInputElement) {
-		node.focus();
-		node.select();
+		// The form's floatingMenu moves it into <body> after this child action
+		// runs, and a browser blurs a focused field it moves: that blur would
+		// save and close the rename the moment it opened. Focus after the move.
+		queueMicrotask(() => {
+			if (!node.isConnected) return;
+			node.focus();
+			node.select();
+		});
 	}
 
 	function handleFork(target?: ForkTarget) {
@@ -159,8 +177,12 @@
 	}
 
 	function cancelDelete() {
+		// The Delete item that had focus is gone: hand focus to the chat's row,
+		// after the dialog's focus trap has put it back where it opened (<body>).
+		const row = rowButton();
 		pendingDelete = false;
 		onClose();
+		void tick().then(() => row?.focus({ preventScroll: true }));
 	}
 </script>
 
@@ -179,7 +201,7 @@
 			bind:value={renameValue}
 			use:focusSelect
 			onkeydown={handleRenameKeydown}
-			onblur={commitRename}
+			onblur={() => commitRename(false)}
 			aria-label="Rename session"
 		/>
 	</form>

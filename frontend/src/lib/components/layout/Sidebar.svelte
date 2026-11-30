@@ -239,6 +239,11 @@
 	function openRowMenu(id: string, x: number, y: number) {
 		rowMenu = { id, x, y };
 	}
+	// The menu floats in <body>: it goes with the list when the list is hidden
+	// (Ctrl+B collapses it, or another page takes the panel).
+	$effect(() => {
+		if (layout.current.sidebarCollapsed || ownsPanel) rowMenu = null;
+	});
 
 	// User-wide run and task updates own sidebar state, not transcript replay.
 	// A cached turn/task can be out of date when a session is selected. Only a

@@ -155,6 +155,32 @@ describe('SessionContextMenu', () => {
 		await vi.waitFor(() => expect(mocks.setTitle).toHaveBeenCalledWith('session-b', 'Renamed from the list'));
 	});
 
+	it('the title field stays open once it has moved to the body', async () => {
+		// Chrome blurs a focused field that is moved; jsdom does not. Act like
+		// Chrome so a field focused before its move closes here as it does there.
+		const append = document.body.appendChild.bind(document.body);
+		const spy = vi.spyOn(document.body, 'appendChild').mockImplementation(<T extends Node>(node: T): T => {
+			const focused = document.activeElement;
+			const blurs = focused instanceof HTMLElement && node.contains(focused);
+			append(node);
+			if (blurs) focused.dispatchEvent(new FocusEvent('blur'));
+			return node;
+		});
+		try {
+			const { onClose } = renderMenu();
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+			await tick();
+			await Promise.resolve();
+
+			const input = screen.getByLabelText('Rename session');
+			expect(document.activeElement).toBe(input);
+			expect(onClose).not.toHaveBeenCalled();
+			expect(mocks.renameSession).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it('Escape in the title field drops the rename', async () => {
 		const { onClose } = renderMenu();
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
@@ -209,13 +235,29 @@ describe('SessionContextMenu', () => {
 		await vi.waitFor(() => expect(mocks.newChat).toHaveBeenCalledOnce());
 	});
 
-	it('closes without deleting when the confirm is cancelled', async () => {
-		const { onClose } = renderMenu();
+	it('closes without deleting when the confirm is cancelled, focus back on the row', async () => {
+		const rowButton = mountRowButton();
+		const { onClose, unmount } = renderMenu();
+		// As the sidebar does: closing drops the menu.
+		onClose.mockImplementation(() => unmount());
 		await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
 		await fireEvent.click(screen.getByText('Cancel'));
+		await tick();
 
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(mocks.deleteSession).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(rowButton);
+	});
+
+	it('keeps a typed title when the user clicks elsewhere', async () => {
+		const { onClose } = renderMenu();
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+		const input = screen.getByLabelText('Rename session') as HTMLInputElement;
+		await fireEvent.input(input, { target: { value: 'Saved on the way out' } });
+		await fireEvent.pointerDown(document.body);
+
+		expect(onClose).toHaveBeenCalled();
+		expect(mocks.renameSession).toHaveBeenCalledExactlyOnceWith('session-b', 'Saved on the way out');
 	});
 
 	it.each([
@@ -237,18 +279,28 @@ describe('SessionContextMenu', () => {
 	});
 
 	it('hands focus back to its row on Escape', async () => {
-		const host = document.createElement('div');
-		host.dataset.sessionCard = 'session-b';
-		const rowButton = document.createElement('div');
-		rowButton.className = 'scard';
-		rowButton.tabIndex = 0;
-		host.appendChild(rowButton);
-		document.body.appendChild(host);
+		const rowButton = mountRowButton();
 		renderMenu();
 		await tick();
 
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(document.activeElement).toBe(rowButton);
-		host.remove();
 	});
+});
+
+/** The sidebar row the menu belongs to, removed after each test. */
+function mountRowButton(): HTMLElement {
+	const host = document.createElement('div');
+	host.dataset.sessionCard = 'session-b';
+	const rowButton = document.createElement('div');
+	rowButton.className = 'scard';
+	rowButton.tabIndex = 0;
+	host.appendChild(rowButton);
+	document.body.appendChild(host);
+	rowHosts.push(host);
+	return rowButton;
+}
+const rowHosts: HTMLElement[] = [];
+afterEach(() => {
+	for (const host of rowHosts.splice(0)) host.remove();
 });
