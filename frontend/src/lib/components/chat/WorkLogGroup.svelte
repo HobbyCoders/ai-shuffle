@@ -467,6 +467,12 @@
 			if (!first.has(entry.run)) first.set(entry.run, position);
 			last.set(entry.run, position);
 		});
+		// The current run's held call keeps its line under the run's label,
+		// so the label never lands below it when only rows after it folded.
+		sequence.forEach((entry, position) => {
+			if (!entry.heldCall || entry.run === undefined || !first.has(entry.run)) return;
+			if (position < first.get(entry.run)!) first.set(entry.run, position);
+		});
 		return { first, last };
 	});
 	function runLabel(run: WorkLogRun): string {

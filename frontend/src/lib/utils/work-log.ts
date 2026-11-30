@@ -8,8 +8,8 @@
  * - assistant prose is never withheld while a turn is live;
  * - a live turn folds its completed routine work run by run, between the prose
  *   and protected rows that stay on screen; the work after the latest prose
- *   folds as it goes, so each row joins the fold the moment it completes and
- *   only what is still running shows below it, and new prose takes over as the
+ *   folds as it goes, except the newest tool call, which stays on its own line
+ *   below the fold until the next call replaces it, and new prose takes over as the
  *   latest the moment it starts, so the text being read does not jump when it ends;
  * - once a turn settles, non-final commentary, reasoning, and routine tools fold
  *   behind one compact work row while the final answer remains visible;
@@ -29,6 +29,7 @@ import { displayToolName } from './tool-icons';
 import { isGenerationChoiceRow } from './generation-choice';
 import { isSwarmTool, parseSwarm, resolveSwarm, type SwarmSnapshot } from './swarm';
 import { handoffEpisodes, isHandoffTool, sameHandoffs, type HandoffEpisodes } from './handoff-episodes';
+import { notesFromToolMessage } from './note-tool';
 
 export interface WorkLogEntry {
 	message: ChatMessage;
@@ -52,6 +53,12 @@ export interface WorkLogSequenceEntry extends WorkLogEntry {
 	run?: number;
 	/** Live turn only: the row hides while its run is folded. */
 	foldsInRun?: boolean;
+	/**
+	 * Live turn only: the current run's newest tool call, kept on its own line
+	 * until the next call arrives. Its run's fold label sits above it even when
+	 * everything folded in that run came after it (thinking, a task notice).
+	 */
+	heldCall?: boolean;
 	/**
 	 * Resolved sources of media this tool row generated that the turn's prose
 	 * already shows (the agent often embeds its picture in the reply), so the
@@ -1101,8 +1108,8 @@ function askingLeadIns(response: Positioned[]): Set<Positioned> {
  * a new one (spec §6). Inside it the turn is cut into runs at every protected
  * row and at the completed prose that stays on screen: earlier runs fold
  * behind the live label, the row that ended each stays visible below it, and
- * the current run folds each row as it completes, so only what is still
- * running shows under its label.
+ * the current run folds each row as it completes, except its newest tool
+ * call, which stays under the label until the next call arrives.
  */
 /**
  * The last prose before each steer is the answer the steer replied to, the
@@ -1143,6 +1150,21 @@ function runKeyOf(entry: Positioned): string {
 function stoppedMidCall(message: ChatMessage): boolean {
 	return message.type === 'tool_use' && message.toolStatus === 'error'
 		&& message.toolResult === undefined && message.toolInput !== undefined;
+}
+
+/**
+ * A tool call the transcript draws a row for. A hidden code-mode cell draws
+ * nothing (its inner calls are the rows), and neither does a Note call whose
+ * scratchpad is empty, so neither can hold the latest call's line.
+ */
+function drawsCallRow(message: ChatMessage): boolean {
+	if (message.type !== 'tool_use' || isHiddenCodeModeCell(message)) return false;
+	return !isEmptyNote(message);
+}
+
+/** A Note call with an empty scratchpad: the transcript draws no row for it. */
+function isEmptyNote(message: ChatMessage): boolean {
+	return message.type === 'tool_use' && message.toolName === 'Note' && notesFromToolMessage(message) === null;
 }
 
 function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: string | null, thinkingShown = true): void {
@@ -1241,15 +1263,19 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 		runIndex++;
 		open = [];
 	}
-	// The current run folds as it goes: each row joins the fold the moment it
-	// completes, so below the latest word the reader sees one line for the
-	// finished work and only what is still running (spec §2). A message another
+	// The current run folds as it goes, except its newest tool call: that row
+	// stays on its own line under the fold, finished or not, until the next
+	// tool call arrives and takes its place (spec §2). So the reader always
+	// sees what the agent last ran, not just "Working". A message another
 	// agent delivered stays on screen, as a steer does: it was sent in for the
 	// reader, and folds once the agent's next prose ends the run. Nothing still
 	// streaming folds: a code-mode cell counts as routine whatever its state,
-	// and a streaming one is the only row that shows its work so far.
-	foldRun(open.filter((entry) =>
-		foldsWithRun(entry) && !agentDelivery(entry.message) && !entry.message.streaming), open[0]);
+	// and a streaming one is the only row that shows its work so far. An empty
+	// Note draws nothing, so folding it could leave a fold that opens onto
+	// nothing once the call above it holds its line.
+	const lastCall = open.findLast((entry) => drawsCallRow(entry.message));
+	foldRun(open.filter((entry) => entry !== lastCall && foldsWithRun(entry)
+		&& !agentDelivery(entry.message) && !entry.message.streaming && !isEmptyNote(entry.message)), open[0]);
 
 	const folded = response.filter((entry) => hidden.has(entry)).map(({ message, index }) => ({ message, index }));
 	// A generated picture never folds here (it is the result), but the reply
@@ -1270,6 +1296,7 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 			hiddenWhenCollapsed: false,
 			run: runOf.get(entry),
 			...(hidden.has(entry) ? { foldsInRun: true } : {}),
+			...(entry === lastCall ? { heldCall: true } : {}),
 			// A live turn has no settled "open" state: WorkLogGroup reads
 			// `collapsed`, plus `runs` for each run the reader opened.
 			...(media.get(entry)?.mediaInProse ? { mediaInProse: media.get(entry)!.mediaInProse } : {})

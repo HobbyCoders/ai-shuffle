@@ -560,6 +560,20 @@ describe('WorkLogGroup', () => {
 			expect(['finding', 'read-b'].map(shown)).toEqual([true, true]);
 		});
 
+		it('draws the current run label above its latest call when only rows after the call folded', () => {
+			const thinkingAfterCall: ChatMessage[] = [
+				{ id: 'prompt', role: 'user', content: 'Audit it', turnId: 'turn-1' },
+				{ ...message, id: 'read-a', content: 'Read A' },
+				{ id: 'thought', role: 'assistant', type: 'thinking', content: 'next step' }
+			];
+			render(WorkLogGroup, { ...logOf(true, thinkingAfterCall), folds: createFoldState(memoryStorage()) });
+			// The finished call keeps its line; the thought after it is the only folded row.
+			expect(shown('read-a')).toBe(true);
+			expect(rowEl('thought')).toBeNull();
+			const label = screen.getByRole('button', { name: /^Show work details/ });
+			expect(label.compareDocumentPosition(rowEl('read-a')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		});
+
 		it('keeps a row expanded live still expanded after the turn settles', async () => {
 			const view = render(WorkLogGroup, { ...logOf(true), folds: createFoldState(memoryStorage()) });
 			const live = rowEl('read-b')!;
