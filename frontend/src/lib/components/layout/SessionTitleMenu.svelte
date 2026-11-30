@@ -1,9 +1,11 @@
 <script lang="ts">
 	/**
-	 * SessionTitleMenu — the bound chat's actions (Rename / Fork / Export / Delete).
+	 * SessionTitleMenu — the bound chat's actions (Rename / Fork / Copy session
+	 * ID / Export / Delete).
 	 *
 	 * Export (private backup and sharing copy) shows once the chat has messages.
-	 * This menu is its only home, on the desktop bar and in the phone app.
+	 * On a desktop the same rows also open from a right-click on a sidebar row
+	 * (SessionContextMenu); both draw them with SessionActionsMenu.
 	 *
 	 * `crumb` (desktop StudioTopBar): the title itself is the trigger and opens
 	 * a compact text-row menu under it. Unbound "New Chat" and non-chat pages
@@ -18,17 +20,16 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
-	import { ChevronDown, ChevronLeft, GitFork, Pencil, Trash2, X } from 'lucide-svelte';
+	import { ChevronDown, ChevronLeft, Copy, GitFork, Pencil, Trash2, X } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
-	import { floatingMenu } from '$lib/components/ui/floating-menu';
-	import { forkSession, getErrorMessage } from '$lib/api/client';
-	import { appData, sessions } from '$lib/stores/app-data.svelte';
+	import { sessions } from '$lib/stores/app-data.svelte';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { forkTargets, type ForkTarget } from './fork-targets';
 	import { activeSession } from '$lib/stores/active-session';
 	import ChatExportActions from './ChatExportActions.svelte';
-	import { notify } from '$lib/stores/notifications';
+	import SessionActionsMenu from './SessionActionsMenu.svelte';
+	import { copySessionId, deleteSessionById, forkSessionTo, renameSessionTo } from './session-actions';
 	import { openHeaderDropdown, toggleDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 
 	interface Props {
@@ -131,29 +132,12 @@
 		};
 	});
 
-	// The desktop menu floats at the end of <body>, outside the page's tab
-	// order: move focus to its first item on open, and Tabbing off either end
-	// closes it and returns to the title, as if the menu sat right after it.
-	// Swapping to or from the worker list removes the focused row, so focus
-	// moves to the first row of the new list.
-	$effect(() => {
-		if (sheet || !open || !menuRef) return;
-		void pickingWorker;
-		const menu = menuRef;
-		const items = () => [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
-		items()[0]?.focus({ preventScroll: true });
-		const onTab = (e: KeyboardEvent) => {
-			if (e.key !== 'Tab') return;
-			const list = items();
-			const edge = e.shiftKey ? list[0] : list[list.length - 1];
-			if (document.activeElement !== edge) return;
-			e.preventDefault();
-			closeMenu();
-			triggerRef?.focus({ preventScroll: true });
-		};
-		menu.addEventListener('keydown', onTab);
-		return () => menu.removeEventListener('keydown', onTab);
-	});
+	/** Desktop: Tabbing off either end of the menu closes it and returns to
+	 *  the title, as if the menu sat right after it. */
+	function tabOutOfMenu() {
+		closeMenu();
+		triggerRef?.focus({ preventScroll: true });
+	}
 
 	function onDocClick(e: MouseEvent) {
 		// The menu floats in <body>, outside this root.
@@ -208,17 +192,11 @@
 
 	async function commitRename() {
 		if (!renaming || !sessionId || !bound) return;
-		const next = renameValue.trim();
-		const current = storedTitle().trim();
+		const next = renameValue;
+		const current = storedTitle();
 		cancelRename();
 		if (sheet) closeSheet();
-		if (!next || next === current) return;
-		try {
-			await appData.renameSession(sessionId, next);
-			activeSession.setTitle(sessionId, next);
-		} catch {
-			notify('Failed to rename session', { severity: 'error' });
-		}
+		await renameSessionTo(sessionId, next, current);
 	}
 
 	function handleRenameKeydown(event: KeyboardEvent) {
@@ -242,24 +220,15 @@
 		if (!sessionId || !bound) return;
 		if (sheet) closeSheet();
 		else closeMenu();
-		try {
-			// Moving the fork pushes its branch and syncs the other worker: say
-			// it started, it can take a while.
-			if (target) notify(`Forking to ${target.label}…`, { severity: 'info' });
-			const result = target ? await forkSession(sessionId, undefined, target.id) : await forkSession(sessionId);
-			await appData.loadSessions();
-			if (result.move_error) {
-				notify(`Chat forked, but it could not move to ${target?.label ?? 'that worker'}: ${result.move_error}`,
-					{ severity: 'warning' });
-			} else {
-				notify(target ? `Chat forked to ${target.label}` : 'Chat forked', { severity: 'success' });
-			}
-			window.dispatchEvent(new CustomEvent('open-session', { detail: { sessionId: result.session_id } }));
-		} catch (e) {
-			// The server says why (for a chat another worker runs: that worker
-			// is unreachable, or could not fork it), so show that.
-			notify(getErrorMessage(e, 'Failed to fork session'), { severity: 'error' });
-		}
+		await forkSessionTo(sessionId, target);
+	}
+
+	function handleCopyId() {
+		if (!sessionId || !bound) return;
+		// Copy before closing: the write must run inside the click.
+		void copySessionId(sessionId);
+		if (sheet) closeSheet();
+		else closeMenuKeepingFocus();
 	}
 
 	function startDelete() {
@@ -272,12 +241,7 @@
 		if (!sessionId || !bound) return;
 		const id = sessionId;
 		pendingDelete = false;
-		try {
-			await appData.deleteSession(id);
-			if (activeSession.current.sessionId === id) activeSession.newChat();
-		} catch {
-			notify('Failed to delete session', { severity: 'error' });
-		}
+		await deleteSessionById(id);
 	}
 
 	function cancelDelete() {
@@ -346,6 +310,7 @@
 							{#if targets.length}
 								<button type="button" class="sheet-row" disabled={renaming} onclick={() => (pickingWorker = true)}><GitFork size={17} aria-hidden="true" />Fork to another worker…</button>
 							{/if}
+							<button type="button" class="sheet-row" disabled={renaming} onclick={handleCopyId}><Copy size={17} aria-hidden="true" />Copy session ID</button>
 							{#if canExport && sessionId}
 								<ChatExportActions {sessionId} sheet disabled={renaming} onStart={closeSheet} />
 							{/if}
@@ -392,49 +357,21 @@
 			<span class="title-trigger" aria-current="page">{title}</span>
 		{/if}
 
-		{#if open && bound && !renaming}
-			<!-- One floated menu: picking a worker swaps its rows in place. -->
-			<div
-				bind:this={menuRef}
-				class="menu"
-				class:picking={pickingWorker}
-				role="menu"
-				aria-label={pickingWorker ? 'Fork to another worker' : 'Session actions'}
-				use:floatingMenu={{ anchor: triggerRef, align: 'start', gap: 4 }}
-			>
-				{#if pickingWorker}
-					<button type="button" class="dropdown-item menu-back" role="menuitem" onclick={() => (pickingWorker = false)}>
-						<ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />Fork to another worker
-					</button>
-					<div class="dropdown-divider" role="separator"></div>
-					{#each targets as target (target.id)}
-						<button type="button" class="dropdown-item worker-item" role="menuitem" disabled={!target.online} onclick={() => handleFork(target)}>
-							<span class="worker-dot" class:online={target.online} aria-hidden="true"></span><span class="worker-name">{target.label}</span>{#if !target.online}<span class="worker-note">offline</span>{/if}
-						</button>
-					{/each}
-				{:else}
-					<button type="button" class="dropdown-item" role="menuitem" onclick={startRename}>
-						<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename session
-					</button>
-					<button type="button" class="dropdown-item" role="menuitem" onclick={() => handleFork()}>
-						<GitFork size={16} strokeWidth={1.5} aria-hidden="true" />Fork session
-					</button>
-					{#if targets.length}
-						<!-- Keeps the menu open: the click swaps it to the worker list. -->
-						<button type="button" class="dropdown-item" role="menuitem" onclick={(e) => { e.stopPropagation(); pickingWorker = true; }}>
-							<GitFork size={16} strokeWidth={1.5} aria-hidden="true" />Fork to another worker…
-						</button>
-					{/if}
-					{#if canExport && sessionId}
-						<div class="dropdown-divider" role="separator"></div>
-						<ChatExportActions {sessionId} menu onStart={closeMenuKeepingFocus} />
-					{/if}
-					<div class="dropdown-divider" role="separator"></div>
-					<button type="button" class="dropdown-item danger" role="menuitem" onclick={startDelete}>
-						<Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />Delete
-					</button>
-				{/if}
-			</div>
+		{#if open && bound && !renaming && sessionId}
+			<SessionActionsMenu
+				{sessionId}
+				anchor={triggerRef}
+				{targets}
+				{canExport}
+				bind:pickingWorker
+				bind:menuEl={menuRef}
+				onRename={startRename}
+				onFork={handleFork}
+				onCopyId={handleCopyId}
+				onDelete={startDelete}
+				onExportStart={closeMenuKeepingFocus}
+				onTabOut={tabOutOfMenu}
+			/>
 		{/if}
 	</div>
 </div>
@@ -543,77 +480,13 @@
 		outline: none;
 	}
 
-	/* Position, z-index and the viewport clamp come from floatingMenu
-	   (it lifts the menu into <body> so the main panel cannot clip it). */
-	.menu {
-		/* Room for the export rows' notes to wrap once at most. */
-		width: 280px;
-		max-width: calc(100vw - 16px);
-		overflow-y: auto;
-		background: var(--card);
-		border: 1px solid var(--menu-border);
-		border-radius: var(--menu-radius);
-		box-shadow: var(--menu-shadow);
-		padding: 4px;
-		z-index: 100;
-		animation: dropdown-in 120ms cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	@keyframes dropdown-in {
-		from { opacity: 0; transform: translateY(-4px); }
-		to { opacity: 1; transform: translateY(0); }
-	}
-
-	.dropdown-item {
-		display: flex;
-		align-items: center;
-		gap: 9px;
-		width: 100%;
-		min-height: var(--menu-row);
-		padding: 7px 10px;
-		background: transparent;
-		border: none;
-		border-radius: var(--menu-row-radius);
-		color: var(--foreground);
-		font-family: inherit;
-		font-size: 13px;
-		/* Keep a row on one line: the menu sizes to its widest row, not to a
-		   short chat title it hangs from. */
-		white-space: nowrap;
-		cursor: pointer;
-		text-align: left;
-		transition: background-color 120ms ease, color 120ms ease;
-	}
-	.dropdown-item:hover {
-		background: var(--hover-overlay);
-	}
-	.dropdown-item:focus-visible {
-		outline: 2px solid var(--ring);
-		outline-offset: -2px;
-	}
-	.dropdown-item :global(svg) {
-		flex: none;
-		color: var(--muted-foreground);
-	}
-	.dropdown-item.danger,
-	.dropdown-item.danger :global(svg) {
-		color: var(--destructive);
-	}
-	.dropdown-item.danger:hover {
-		background: color-mix(in oklch, var(--destructive) 12%, transparent);
-	}
-	.dropdown-item:disabled,
 	.sheet-row:disabled {
 		color: var(--muted-foreground);
 		cursor: default;
 	}
-	.dropdown-item:disabled:hover { background: transparent; }
-	.menu-back {
-		gap: 4px;
-		color: var(--muted-foreground);
-	}
 
-	/* "Fork to another worker" rows: a presence dot, and why a row is greyed. */
+	/* The sheet's "Fork to another worker" rows (the desktop menu's are
+	   SessionActionsMenu's): a presence dot, and why a row is greyed. */
 	.worker-dot {
 		flex: none;
 		width: 7px;
@@ -627,16 +500,6 @@
 		background: var(--success, oklch(0.7 0.15 150));
 		opacity: 1;
 	}
-	/* The worker list sizes to its names (two long ones may differ only at the
-	   end); past the cap a name wraps and the offline note stays in view. */
-	.menu.picking {
-		width: max-content;
-		min-width: 280px;
-		max-width: min(440px, calc(100vw - 16px));
-	}
-	.worker-item {
-		white-space: normal;
-	}
 	.worker-name {
 		min-width: 0;
 		overflow-wrap: anywhere;
@@ -647,16 +510,6 @@
 		padding-left: 12px;
 		font-size: 12px;
 		color: var(--muted-foreground);
-	}
-
-	.dropdown-divider {
-		height: 1px;
-		background: var(--border);
-		margin: 4px 0;
-	}
-
-	@media (max-width: 639px) {
-		.dropdown-item { min-height: 36px; }
 	}
 
 	/* ── Phone one-bar: chevron + bottom sheet ───────────────────────────── */
@@ -756,9 +609,8 @@
 
 	@media (prefers-reduced-motion: reduce) {
 		button.title-trigger,
-		.dropdown-item,
 		.chev-trigger,
 		.chev-trigger :global(svg) { transition: none; }
-		.menu, .stm-scrim, .stm-sheet { animation: none; }
+		.stm-scrim, .stm-sheet { animation: none; }
 	}
 </style>

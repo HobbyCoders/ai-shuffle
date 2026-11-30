@@ -32,6 +32,9 @@ type HeaderDropdownId =
 	| 'notifications'
 	// Bound-chat session title in the header breadcrumb (rename / fork / export / delete).
 	| 'session-title'
+	// A sidebar row's right-click menu (SessionContextMenu): the same actions
+	// for any chat in the list, so opening it closes the title menu and back.
+	| 'session-row-menu'
 	// The Vault panel above the composer (VaultPanel), opened by the composer's
 	// Vault chip. Not in the header, but one panel at a time still holds.
 	| 'vault'

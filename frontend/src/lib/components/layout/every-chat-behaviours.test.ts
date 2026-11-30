@@ -56,7 +56,13 @@ describe('no assistant mode anywhere', () => {
 		expect(titleMenu).toMatch(
 			/const canExport = \$derived\(\s*!!sessionId && \$activeSession\.sessionId === sessionId && \(\$activeSession\.messages\?\.length \?\? 0\) > 0\s*\);/
 		);
-		expect(titleMenu.match(/\{#if canExport && sessionId\}/g)).toHaveLength(2);
+		// The phone sheet carries the export rows itself; the desktop menu is the
+		// shared SessionActionsMenu (also a sidebar row's right-click menu).
+		expect(titleMenu.match(/\{#if canExport && sessionId\}/g)).toHaveLength(1);
+		expect(titleMenu).toMatch(/<SessionActionsMenu[\s\S]*?\{canExport\}/);
+		expect(lib('components/layout/SessionActionsMenu.svelte')).toMatch(
+			/\{#if canExport\}[\s\S]*?<ChatExportActions \{sessionId\} menu/
+		);
 		expect(mainPanel).not.toContain('ChatExportActions');
 		expect(mainPanel).toContain('const gitUiVisible = $derived(!!activeTab && shouldShowHeaderGitActions(headerGitInput));');
 		expect(mainPanel).toContain('{#if activeTab && gitUiVisible}');

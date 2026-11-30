@@ -77,6 +77,7 @@
 	import AwayAllChatsSwitch from './AwayAllChatsSwitch.svelte';
 	import DesktopUpdateButton from './sidebar/DesktopUpdateButton.svelte';
 	import SessionCard from './SessionCard.svelte';
+	import SessionContextMenu from './SessionContextMenu.svelte';
 	import { backToChats } from '$lib/services/session-navigation';
 	import SidebarRail from './sidebar/SidebarRail.svelte';
 	import PanelToggle from './view/PanelToggle.svelte';
@@ -230,6 +231,19 @@
 	const sidebarSessions = $derived(
 		$sessions.filter((s) => isVisibleSidebarSession(s, liveKeys))
 	);
+
+	// A row's right-click menu. It reads the live row, so a chat deleted or
+	// hidden while its menu is open takes the menu with it.
+	let rowMenu = $state<{ id: string; x: number; y: number } | null>(null);
+	const rowMenuSession = $derived(rowMenu ? (sidebarSessions.find((s) => s.id === rowMenu?.id) ?? null) : null);
+	function openRowMenu(id: string, x: number, y: number) {
+		rowMenu = { id, x, y };
+	}
+	// The menu floats in <body>: it goes with the list when the list is hidden
+	// (Ctrl+B collapses it, or another page takes the panel).
+	$effect(() => {
+		if (layout.current.sidebarCollapsed || ownsPanel) rowMenu = null;
+	});
 
 	// User-wide run and task updates own sidebar state, not transcript replay.
 	// A cached turn/task can be out of date when a session is selected. Only a
@@ -1066,6 +1080,7 @@
 		onOpen={onOpenSession}
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
+		onContextMenu={openRowMenu}
 	/>
 {/snippet}
 
@@ -1357,6 +1372,12 @@
 				<SnoozePicker now={snoozeOpenedAt} count={snoozeTargets.length} {phone} onPick={applySnooze} />
 			{/if}
 		</SidebarSheet>
+		{#if rowMenu && rowMenuSession}
+			<!-- A fresh menu per right-click, so it always opens at the new point. -->
+			{#key rowMenu}
+				<SessionContextMenu session={rowMenuSession} x={rowMenu.x} y={rowMenu.y} onClose={() => (rowMenu = null)} />
+			{/key}
+		{/if}
 	</div>
 
 		<SidebarSheet open={sheet === 'more'} label="More destinations" role="menu" {phone} placement="flyout" onClose={() => (sheet = null)}>

@@ -40,8 +40,9 @@
 	 * edge on hover. Settle has no Undo, since a settled session is one tap from
 	 * Active. Snooze sits beside Settle on an active row and beside Move to
 	 * Active on a settled one; a snoozed row offers Unsnooze, Snooze (a new wake
-	 * time) and Settle, and its line two says when it wakes. Rename, Fork, and
-	 * Delete live on the header session-title menu.
+	 * time) and Settle, and its line two says when it wakes. Rename, Fork, Copy
+	 * session ID and Delete live on the header session-title menu; on a desktop
+	 * a right-click on the row opens the same menu for that chat.
 	 */
 	import { untrack } from 'svelte';
 	import {
@@ -141,6 +142,10 @@
 		onSettled?: (sessionId: string) => void;
 		/** Opens the snooze picker for this row. Without it the row offers no Snooze. */
 		onSnooze?: (sessionId: string) => void;
+		/** Right-click (or the keyboard's menu key) on the row: open the chat
+		 *  actions menu at this viewport point. A touch long press keeps
+		 *  starting selection instead. */
+		onContextMenu?: (sessionId: string, x: number, y: number) => void;
 	}
 
 	let {
@@ -160,7 +165,8 @@
 		onLongPress,
 		onOpen,
 		onSettled,
-		onSnooze
+		onSnooze,
+		onContextMenu
 	}: Props = $props();
 
 	const live = $derived(isLiveStatus(status));
@@ -491,6 +497,7 @@
 	}
 
 	function handlePointerDown(event: PointerEvent) {
+		lastPressType = event.pointerType;
 		// Any fresh press clears the click guard the last gesture left behind.
 		suppressNextClick = false;
 		if (event.isPrimary === false || event.button !== 0 || isControlTarget(event.target)) return;
@@ -656,6 +663,27 @@
 		onOpen(session.id);
 	}
 
+	/** The pointer of the last press on the row, any button: a browser that
+	 *  sends `contextmenu` without a pointer type still says what made it. */
+	let lastPressType = '';
+
+	function handleContextMenu(event: MouseEvent) {
+		if (!onContextMenu || selecting || platform.isMobile || slideX !== null) return;
+		// A touch or pen long press is the row's own gesture (it starts selection).
+		const type = (event as PointerEvent).pointerType || lastPressType;
+		if (type === 'touch' || type === 'pen') return;
+		event.preventDefault();
+		let x = event.clientX;
+		let y = event.clientY;
+		// The keyboard's menu key carries no cursor point: open under the row.
+		if (x === 0 && y === 0 && frameRef) {
+			const rect = frameRef.getBoundingClientRect();
+			x = rect.left + 16;
+			y = rect.bottom;
+		}
+		onContextMenu(session.id, x, y);
+	}
+
 	function handleCardKeydown(event: KeyboardEvent) {
 		if (event.target !== event.currentTarget) return;
 		if (event.key === 'Enter' || event.key === ' ') {
@@ -697,6 +725,7 @@
 	onpointermove={handlePointerMove}
 	onpointerup={finishPointer}
 	onpointercancel={cancelPointer}
+	oncontextmenu={handleContextMenu}
 >
 	{#if lane}
 		<!-- Lane `l` is uncovered by a right swipe, lane `r` by a left one. -->
