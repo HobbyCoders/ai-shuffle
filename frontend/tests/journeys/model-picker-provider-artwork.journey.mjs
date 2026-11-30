@@ -132,7 +132,7 @@ const longDuplicate = {
 	async act({ page, mark, log }) {
 		await mark('check two long duplicate names with the same fallback mark');
 		await openPopup(page.locator('#api-user-model'), picker(page));
-		await picker(page).getByRole('textbox', { name: 'Search models' }).fill('long-horizontal');
+		await typeSearch(page, 'long-horizontal');
 		const rows = picker(page).getByRole('option', { name: longModel, exact: true });
 		expect(await rows.count() === 2, 'both gateway models are present');
 		for (const gateway of ['Private Gateway', 'Backup Gateway']) {
