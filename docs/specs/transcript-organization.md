@@ -23,7 +23,7 @@ Everything below is a rule the transcript builder (`frontend/src/lib/utils/work-
 **Now:** an unsettled turn renders every row flat (work-log.ts:607-622); `WorkLogGroup` live mode is dead code.
 
 **Rule:** the live turn is split into **runs** at every *protected* row (assistant prose, question, steer, worker card, failed tool, special tool). Within a run:
-- the **current** run (the one still receiving rows) folds as it goes: each row joins the run's live fold label the moment it completes, so under the label only what is still running shows (the active command, streaming thinking, a screenshot or generated media that never folds);
+- the **current** run (the one still receiving rows) folds as it goes: each row joins the run's live fold label the moment it completes, except the run's newest tool call, which keeps its own line under the label (running or finished) until the next tool call arrives and replaces it. Under the label the reader sees that last call plus whatever else is still running (streaming thinking, a screenshot or generated media that never folds);
 - every **earlier** run collapses into the existing live fold label `+N tool calls · Read 3 · Ran 2` (WorkLogGroup:117-121), one click to open. Its protected row that ended the run stays visible under it.
 
 Opening the current run's label shows its finished rows, and rows that finish while it is open join it in place.

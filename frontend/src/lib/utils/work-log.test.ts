@@ -396,9 +396,9 @@ describe('agent deliveries in settled work', () => {
 		expect(model.rewindEligible.every(eligible => !eligible)).toBe(true);
 		// Live, the answer ends the run of deliveries and tools before it.
 		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([answer]);
-		// Before it, the finished tool folds as it completes; the deliveries,
-		// sent in for the reader, stay until prose ends the run.
-		expect(collapsedVisibleMessages(buildDisplayItems(messages.slice(0, -1), LIVE))).toEqual(deliveries);
+		// Before it, the finished tool is the latest call and keeps its line; the
+		// deliveries, sent in for the reader, stay until prose ends the run.
+		expect(collapsedVisibleMessages(buildDisplayItems(messages.slice(0, -1), LIVE))).toEqual(messages.slice(0, -1));
 	});
 
 	it('unsent rows have a restore action but never consume sent-prompt ordinals', () => {
@@ -917,16 +917,36 @@ describe('buildDisplayItems — live turn', () => {
 		expect(collapsedVisibleMessages(buildDisplayItems([...messages, text('')], LIVE))).toEqual([messages[0], messages[3]]);
 	});
 
-	it('folds completed tools between calls, so nothing finished stays on screen', () => {
+	it('folds completed tools as the next call arrives, keeping only the latest call on screen', () => {
 		const messages = [user('go'), tool(), tool()];
 		const items = buildDisplayItems(messages, LIVE);
-		expect(collapsedVisibleMessages(items)).toEqual([messages[0]]);
-		expect(liveLog(items)!.runs!.map((run) => run.summary)).toEqual(['Ran 2 commands']);
+		expect(collapsedVisibleMessages(items)).toEqual([messages[0], messages[2]]);
+		expect(liveLog(items)!.runs!.map((run) => run.summary)).toEqual(['Ran 1 command']);
+	});
+
+	it('keeps the latest call on its own line after it finishes, until the next call replaces it', () => {
+		const prompt = user('go');
+		const first = tool({ toolStatus: 'running', streaming: true });
+		const firstDone = { ...first, toolStatus: 'complete' as const, streaming: false };
+		const thought = msg({ type: 'thinking', content: 'next step', streaming: false });
+		const second = tool({ toolStatus: 'running', streaming: true });
+		// Running: the call shows and nothing is folded yet.
+		expect(collapsedVisibleMessages(buildDisplayItems([prompt, first], LIVE))).toEqual([prompt, first]);
+		// Finished: it stays on screen rather than folding straight away.
+		expect(collapsedVisibleMessages(buildDisplayItems([prompt, firstDone], LIVE))).toEqual([prompt, firstDone]);
+		// Thinking after it folds, but does not take the call's place.
+		const thinking = buildDisplayItems([prompt, firstDone, thought], LIVE);
+		expect(collapsedVisibleMessages(thinking)).toEqual([prompt, firstDone]);
+		expect(liveLog(thinking)!.runs!.map((run) => run.folded.map((entry) => entry.message))).toEqual([[thought]]);
+		// The next call arrives: the finished one folds and the new one takes the line.
+		const replaced = buildDisplayItems([prompt, firstDone, thought, second], LIVE);
+		expect(collapsedVisibleMessages(replaced)).toEqual([prompt, second]);
+		expect(liveLog(replaced)!.runs!.map((run) => run.folded.map((entry) => entry.message))).toEqual([[firstDone, thought]]);
 	});
 
 	it('keeps completed subagent cards visible, folding the work either side of them', () => {
 		const messages = [user('go'), tool(), subagent(), tool()];
-		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[2]]);
+		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[2], messages[3]]);
 	});
 
 	it('shows a streaming code-mode cell as the live tail instead of going silent', () => {
@@ -990,7 +1010,7 @@ describe('buildDisplayItems — live turn', () => {
 
 	it('omits settled retry cards while the turn is live', () => {
 		const messages = [user('go'), tool(), retryCard({ settled: true, attempt: 2 }), tool()];
-		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0]]);
+		expect(collapsedVisibleMessages(buildDisplayItems(messages, LIVE))).toEqual([messages[0], messages[3]]);
 	});
 
 	it('omits an active retry card from the live run', () => {
@@ -1018,10 +1038,11 @@ describe('buildDisplayItems — live turn', () => {
 			const prefix = messages.slice(0, length);
 			const live = buildDisplayItems(prefix, LIVE);
 			expect(settledFolds(live)).toEqual([]);
-			// The prompt and the latest prose stay on screen; the routine work
-			// either side of the latest prose folds as each row completes.
+			// The prompt and the latest prose stay on screen, and so does the
+			// newest call after that prose; the rest of the routine work folds.
 			const latest = prefix.findLastIndex((m) => m.type === 'text');
-			const expected = latest < 0 ? [prefix[0]] : [prefix[0], prefix[latest]];
+			const lastCall = prefix.findLastIndex((m) => m.type === 'tool_use');
+			const expected = [prefix[0], ...(latest < 0 ? [] : [prefix[latest]]), ...(lastCall > latest ? [prefix[lastCall]] : [])];
 			expect(collapsedVisibleMessages(live)).toEqual(expected);
 		}
 		const settled = buildDisplayItems(messages, SETTLED);
@@ -2063,7 +2084,7 @@ describe('protected prose', () => {
  * Progressive live folding (transcript-organization spec §2): the live turn is
  * one work log cut into runs at each protected row. Earlier runs fold, the row
  * that ended each stays visible, and the current run folds each row as it
- * completes, so only what is still running shows.
+ * completes, except its newest tool call, which keeps its line until the next.
  */
 describe('live runs', () => {
 	type WorkLog = Extract<DisplayItem, { kind: 'work_log' }>;
@@ -2337,13 +2358,16 @@ describe('live runs', () => {
 		expect(liveLog(done)!.key).toBe(liveLog(started)!.key);
 	});
 
-	it('folds finished work whether or not prose has a word to show yet', () => {
+	it('keeps the latest call on screen until prose has a word to show', () => {
 		const prompt = user('go');
 		const a = tool();
 		const empty = msg({ type: 'text', content: '', streaming: true });
 		const items = buildDisplayItems([prompt, a, empty], LIVE);
-		expect(runsOf(liveLog(items)!)).toEqual([[0, [a]]]);
-		expect(collapsedVisibleMessages(items)).not.toContain(a);
+		expect(runsOf(liveLog(items)!)).toEqual([]);
+		expect(collapsedVisibleMessages(items)).toContain(a);
+		const worded = buildDisplayItems([prompt, a, { ...empty, content: 'Done' }], LIVE);
+		expect(runsOf(liveLog(worded)!)).toEqual([[0, [a]]]);
+		expect(collapsedVisibleMessages(worded)).not.toContain(a);
 	});
 
 	// Rows of the agent's own close a paragraph, so a streaming flag still set
@@ -2391,6 +2415,8 @@ describe('live runs', () => {
 			});
 		};
 		const FOLDED = ['read-a'];
+		// Before prose starts, the finished read is the latest call and keeps its line.
+		const SHOWN: string[] = [];
 
 		it.each([
 			['a human steer', steer, FOLDED],
@@ -2404,7 +2430,7 @@ describe('live runs', () => {
 				[prompt, read, started, row],
 				[prompt, read, grown, row],
 				[prompt, read, finished, row]
-			])).toEqual([FOLDED, FOLDED, withRow, withRow, withRow]);
+			])).toEqual([SHOWN, FOLDED, withRow, withRow, withRow]);
 		});
 
 		it('keeps the work folded through a queued peer message, using the real projection', () => {
@@ -2419,7 +2445,7 @@ describe('live runs', () => {
 				rows([prompt, read, finished], [peer])
 			];
 			expect(steps[2].at(-1)?.systemSubtype).toBe('agent_message');
-			expect(walk(steps)).toEqual([FOLDED, FOLDED, FOLDED, FOLDED, FOLDED]);
+			expect(walk(steps)).toEqual([SHOWN, FOLDED, FOLDED, FOLDED, FOLDED]);
 		});
 
 		it('keeps the work folded through several rows sent in, whatever order they land', () => {
@@ -2454,15 +2480,15 @@ describe('live runs', () => {
 			expect(prose?.content).toBe('Found it: more');
 			expect(growing.at(-1)?.role).toBe('user');
 			const hidden = walk([before, start, steered, growing]);
-			// The finished read folds as it completes, before any prose starts.
-			expect(hidden[0]).toHaveLength(1);
-			expect(hidden[1]).toEqual(hidden[0]);
+			// The finished read keeps its line until prose starts, then folds.
+			expect(hidden[0]).toEqual([]);
+			expect(hidden[1]).toHaveLength(1);
 			expect(hidden[2]).toEqual(hidden[1]);
 			expect(hidden[3]).toEqual(hidden[1]);
 		});
 
-		it('folds finished work without started prose, and the steer changes nothing', () => {
-			expect(walk([[prompt, read], [prompt, read, steer]])).toEqual([FOLDED, FOLDED]);
+		it('keeps the latest call on screen without started prose, and the steer changes nothing', () => {
+			expect(walk([[prompt, read], [prompt, read, steer]])).toEqual([SHOWN, SHOWN]);
 		});
 
 		it('keeps a protected row protected, and the prior finding on screen', () => {
