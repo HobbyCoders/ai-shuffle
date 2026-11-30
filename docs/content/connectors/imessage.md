@@ -8,7 +8,7 @@ order: 8
 
 Chat with your agent through iMessage and SMS, using the Apple ID on your Mac.
 
-**Availability:** this connector only works when AI Shuffle itself runs on the Mac that is signed in to Messages. The macOS desktop app is coming soon. AI Shuffle in Docker cannot use it, even on a Mac. Until then, [BlueBubbles](/docs/connectors/bluebubbles) can send iMessages from AI Shuffle on another machine.
+**Availability:** this connector only works when AI Shuffle itself runs on the Mac that is signed in to Messages. Use the macOS desktop app; AI Shuffle in Docker cannot use it, even on a Mac. For AI Shuffle on another machine, [BlueBubbles](/docs/connectors/bluebubbles) can send iMessages instead.
 
 ## You need
 
