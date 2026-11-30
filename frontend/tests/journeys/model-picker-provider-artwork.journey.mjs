@@ -7,6 +7,16 @@ const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['P
 const longModel = 'Opus ' + 'long-horizontal-model-name-'.repeat(10);
 const picker = (page) => page.locator('[data-model-picker-panel]').filter({ visible: true });
 
+// Type the query key by key, as a person does. The rows re-flow as the list
+// filters; the browser excuses that shift only within 500ms of a real key
+// press or click. fill() sends no key events, so with fill() the excuse came
+// from the click that opened the picker and ran out on a slow runner.
+async function typeSearch(page, query) {
+	const box = picker(page).getByRole('textbox', { name: 'Search models' });
+	await box.fill('');
+	await box.pressSequentially(query);
+}
+
 async function load({ page, status }, native = false) {
 	await page.route('**/api/v1/models', async (route) => {
 		const response = await route.fetch();
@@ -62,7 +72,7 @@ function composerCase(native = false) {
 			}
 			await checkRows(page);
 			await mark('search for the same model on different providers');
-			await picker(page).getByRole('textbox', { name: 'Search models' }).fill('opus');
+			await typeSearch(page, 'opus');
 			await checkRows(page);
 			log('Grouped and searched Opus rows name the serving provider; Antigravity, Claude, and custom monochrome vector marks visible.');
 		}
@@ -111,7 +121,7 @@ const automation = {
 	async act({ page, mark, log }) {
 		await mark('open the automation reasoning-model picker');
 		await openPopup(page.locator('#automation-model'), picker(page));
-		await picker(page).getByRole('textbox', { name: 'Search models' }).fill('opus');
+		await typeSearch(page, 'opus');
 		await checkRows(page);
 		log('Automation reasoning-model search shows all three Opus provider identities without saving or running a job.');
 	}
@@ -122,7 +132,7 @@ const longDuplicate = {
 	async act({ page, mark, log }) {
 		await mark('check two long duplicate names with the same fallback mark');
 		await openPopup(page.locator('#api-user-model'), picker(page));
-		await picker(page).getByRole('textbox', { name: 'Search models' }).fill('long-horizontal');
+		await typeSearch(page, 'long-horizontal');
 		const rows = picker(page).getByRole('option', { name: longModel, exact: true });
 		expect(await rows.count() === 2, 'both gateway models are present');
 		for (const gateway of ['Private Gateway', 'Backup Gateway']) {
