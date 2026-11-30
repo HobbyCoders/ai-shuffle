@@ -175,9 +175,6 @@ async def relay(websocket: WebSocket, upstream, device_id: str | None = None) ->
 async def forward_websocket(
     websocket: WebSocket, device_id: str, session_id: str
 ) -> None:
-    # The owning worker refused this viewer (the chat uses someone's own
-    # browser): pass that on as final, not as an outage to retry.
-    refused = False
     try:
         ctx, link = await peer_link(device_id)
         async with httpx.AsyncClient(follow_redirects=False) as client:
@@ -209,16 +206,11 @@ async def forward_websocket(
                     if exc.status_code == 401 and attempt == 0:
                         link.token = None
                         continue
-                    if exc.status_code == 403:
-                        refused = True
-                        return
                     raise
     except ConnectionClosed as exc:
-        if exc.rcvd is not None and exc.rcvd.code == 4003:
-            refused = True
         # Token renewal and ownership changes deliberately reconnect. They are
         # not outages and must not leave an error banner over a recovered feed.
-        elif exc.rcvd is None or exc.rcvd.code not in (1000, 1001, 1013):
+        if exc.rcvd is None or exc.rcvd.code not in (1000, 1001, 1013):
             with suppress(RuntimeError, WebSocketDisconnect):
                 await websocket.send_json({"type": "error", "message": UNAVAILABLE})
     except (
@@ -236,10 +228,7 @@ async def forward_websocket(
     finally:
         # 1013 permits the normal panel reconnect; never attach a local fallback.
         with suppress(RuntimeError, WebSocketDisconnect):
-            if refused:
-                await websocket.close(code=4003, reason="Only this browser's owner can open it")
-            else:
-                await websocket.close(code=1013, reason="Reconnect to the session's worker")
+            await websocket.close(code=1013, reason="Reconnect to the session's worker")
 
 
 async def require_owned(session_id: str) -> None:
@@ -252,8 +241,7 @@ async def require_owned(session_id: str) -> None:
 
 
 async def serve_peer(websocket: WebSocket, session_id: str) -> None:
-    from app.api.browser_panel import serve_watched_panel
-    from app.core import browser_extension
+    from app.api.browser_panel import serve_browser_panel
 
     # Peer credentials are accepted only here, never on the public browser API.
     try:
@@ -270,15 +258,8 @@ async def serve_peer(websocket: WebSocket, session_id: str) -> None:
             await run_sync(tokens.require_worker_device, websocket)
             await require_owned(session_id)
 
-    # The route refuses a chat already on someone's own browser; this worker
-    # cannot tell who watches through a peer, so a forwarded panel is closed
-    # too if the chat switches to one while it is open, or while it was still
-    # being admitted above.
-    async def serve():
-        await serve_watched_panel(websocket, session_id, browser_extension.no_browser)
-
     tasks = [
-        asyncio.create_task(serve()),
+        asyncio.create_task(serve_browser_panel(websocket, session_id)),
         asyncio.create_task(watch_authority()),
     ]
     try:
