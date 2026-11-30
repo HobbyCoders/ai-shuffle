@@ -1159,7 +1159,12 @@ function stoppedMidCall(message: ChatMessage): boolean {
  */
 function drawsCallRow(message: ChatMessage): boolean {
 	if (message.type !== 'tool_use' || isHiddenCodeModeCell(message)) return false;
-	return message.toolName !== 'Note' || notesFromToolMessage(message) !== null;
+	return !isEmptyNote(message);
+}
+
+/** A Note call with an empty scratchpad: the transcript draws no row for it. */
+function isEmptyNote(message: ChatMessage): boolean {
+	return message.type === 'tool_use' && message.toolName === 'Note' && notesFromToolMessage(message) === null;
 }
 
 function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: string | null, thinkingShown = true): void {
@@ -1265,10 +1270,12 @@ function emitLiveTurn(turn: Positioned[], items: DisplayItem[], sessionId?: stri
 	// agent delivered stays on screen, as a steer does: it was sent in for the
 	// reader, and folds once the agent's next prose ends the run. Nothing still
 	// streaming folds: a code-mode cell counts as routine whatever its state,
-	// and a streaming one is the only row that shows its work so far.
+	// and a streaming one is the only row that shows its work so far. An empty
+	// Note draws nothing, so folding it could leave a fold that opens onto
+	// nothing once the call above it holds its line.
 	const lastCall = open.findLast((entry) => drawsCallRow(entry.message));
-	foldRun(open.filter((entry) =>
-		entry !== lastCall && foldsWithRun(entry) && !agentDelivery(entry.message) && !entry.message.streaming), open[0]);
+	foldRun(open.filter((entry) => entry !== lastCall && foldsWithRun(entry)
+		&& !agentDelivery(entry.message) && !entry.message.streaming && !isEmptyNote(entry.message)), open[0]);
 
 	const folded = response.filter((entry) => hidden.has(entry)).map(({ message, index }) => ({ message, index }));
 	// A generated picture never folds here (it is the result), but the reply

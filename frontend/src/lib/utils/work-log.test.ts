@@ -951,6 +951,8 @@ describe('buildDisplayItems — live turn', () => {
 		// An empty scratchpad renders no row, so the finished command keeps the line.
 		const empty = buildDisplayItems([prompt, bash, emptyNote], LIVE);
 		expect(collapsedVisibleMessages(empty)).toContain(bash);
+		// Nor does the empty Note fold on its own: that fold would open onto nothing.
+		expect(liveLog(empty)!.runs ?? []).toEqual([]);
 		const fullNote = tool({ toolName: 'Note', toolResult: '# Notes\n- check the fold' });
 		// A Note that lists something does draw a row and takes the line as usual.
 		const full = buildDisplayItems([prompt, bash, fullNote], LIVE);
