@@ -598,10 +598,11 @@ describe('vault request rate', () => {
   });
   mount({sessionId: 's1'}); await flush();
   expect(sessionCalls()).toHaveLength(1);
+  expect(get(vaultSummary)?.error).toBe(true);
   gone = false;
   await vi.advanceTimersByTimeAsync(5000); await tick();
   expect(accessCalls()).toHaveLength(1);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(get(vaultSummary)?.error).toBe(false);
  });
  it('missing route (404 from an older worker): stops', async () => {
   m.get.mockImplementation(async (url: string) => {
