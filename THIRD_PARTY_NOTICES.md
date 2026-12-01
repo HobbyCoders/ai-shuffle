@@ -624,7 +624,7 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | whatwg-mimetype | 4.0.0 | MIT | https://www.npmjs.com/package/whatwg-mimetype/v/4.0.0 |
 | whatwg-url | 15.1.0 | MIT | https://www.npmjs.com/package/whatwg-url/v/15.1.0 |
 | why-is-node-running | 2.3.0 | MIT | https://www.npmjs.com/package/why-is-node-running/v/2.3.0 |
-| ws | 8.21.0 | MIT | https://www.npmjs.com/package/ws/v/8.21.0 |
+| ws | 8.23.1 | MIT | https://www.npmjs.com/package/ws/v/8.23.1 |
 | xml-name-validator | 5.0.0 | Apache-2.0 | https://www.npmjs.com/package/xml-name-validator/v/5.0.0 |
 | xmlchars | 2.2.0 | MIT | https://www.npmjs.com/package/xmlchars/v/2.2.0 |
 | zimmerframe | 1.1.4 | MIT | https://www.npmjs.com/package/zimmerframe/v/1.1.4 |
