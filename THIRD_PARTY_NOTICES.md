@@ -652,7 +652,7 @@ From `browser-mcp/package-lock.json`, production dependencies.
 | cookie | 0.7.2 | MIT | https://www.npmjs.com/package/cookie/v/0.7.2 |
 | cookie-signature | 1.2.2 | MIT | https://www.npmjs.com/package/cookie-signature/v/1.2.2 |
 | cors | 2.8.6 | MIT | https://www.npmjs.com/package/cors/v/2.8.6 |
-| cross-spawn | 7.0.6 | MIT | https://www.npmjs.com/package/cross-spawn/v/7.0.6 |
+| cross-spawn | 7.1.2 | MIT | https://www.npmjs.com/package/cross-spawn/v/7.1.2 |
 | debug | 4.4.3 | MIT | https://www.npmjs.com/package/debug/v/4.4.3 |
 | depd | 2.0.0 | MIT | https://www.npmjs.com/package/depd/v/2.0.0 |
 | dunder-proto | 1.0.1 | MIT | https://www.npmjs.com/package/dunder-proto/v/1.0.1 |
