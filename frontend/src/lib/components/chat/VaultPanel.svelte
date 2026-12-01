@@ -346,7 +346,11 @@
 			if (!alive) return;
 			error = getErrorMessage(e, 'The Vault is unavailable.');
 			const status = (e as {status?: number})?.status;
-			if ([401, 403, 404, 405].includes(status ?? 0)) {
+			// A chat that just moved workers can be missing here for a moment:
+			// retry with the backoff. A missing route (an older worker) or a
+			// refusal stays stopped.
+			const sessionGone = status === 404 && error.startsWith('Session not found');
+			if (!sessionGone && [401, 403, 404, 405].includes(status ?? 0)) {
 				denied = true;
 			} else {
 				failures++;

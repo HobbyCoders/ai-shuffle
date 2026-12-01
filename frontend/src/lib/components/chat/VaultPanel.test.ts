@@ -590,6 +590,28 @@ describe('vault request rate', () => {
   expect(accessCalls()).toHaveLength(2);
   expect(screen.queryByRole('alert')).toBeNull();
  });
+ it('session not found (a chat that just moved workers): retries with the backoff and recovers', async () => {
+  let gone = true;
+  m.get.mockImplementation(async (url: string) => {
+   if (gone) throw {status: 404, detail: 'Session not found: s1'};
+   return url.startsWith('/sessions/') ? {mode: 'code'} : snapshot;
+  });
+  mount({sessionId: 's1'}); await flush();
+  expect(sessionCalls()).toHaveLength(1);
+  gone = false;
+  await vi.advanceTimersByTimeAsync(5000); await tick();
+  expect(accessCalls()).toHaveLength(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+ });
+ it('missing route (404 from an older worker): stops', async () => {
+  m.get.mockImplementation(async (url: string) => {
+   if (url.startsWith('/sessions/')) return {mode: 'code'};
+   throw {status: 404, detail: 'Not Found'};
+  });
+  mount({sessionId: 's1'}); await flush();
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(accessCalls()).toHaveLength(1);
+ });
  it('pending: polls 2 s doubling to a 30 s cap, and an event resets the interval', async () => {
   snapshot = pending();
   mount({sessionId: 's1'}); await flush();
