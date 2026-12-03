@@ -600,7 +600,11 @@ What the child CLI is given, and what it is not:
   `DELEGATED_LOADED_TOOLS` (`app/core/provider/fluid_tool_bridge.py`), which
   took the CLI's "MCP tools" row from 30k to 12k tokens;
   `AI_SHUFFLE_PERF_BRIDGE_DEFER=0` on the worker loads everything again for
-  sessions started afterwards.
+  sessions started afterwards. A direct call to a deferred tool fails until
+  its schema is loaded, so when a tool the harness's own text names (history,
+  Plan, memory, the task tools, the browser server) is deferred, AI Shuffle's
+  delegated prompt adds one line telling the model to load it with ToolSearch
+  `select:<name>` first.
 - The `--resume` handle is kept per session. A handle the CLI rejects (its
   own store was pruned, or the id came from another machine) is dropped, the
   CLI restarted without it, and the turn replayed once into a fresh CLI

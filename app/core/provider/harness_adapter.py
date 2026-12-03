@@ -8815,7 +8815,7 @@ _DELEGATED_TASK_TOOLS = ("Task", "Swarm", "Monitor", "TaskOutput", "TaskStop", "
 # DELEGATED_BANNED_TOOLS): (app tools, what they are for, the CLI tools).
 _DELEGATED_STAND_INS = (
     (("RemoteTrigger", "NotifyDevices"),
-     "running the app's automations and notifying the user's devices",
+     "the app's automations and device notifications",
      ("RemoteTrigger", "PushNotification")),
     (("ListAgents", "SendMessage"), "messaging the app's workers",
      ("ListAgents", "SendMessage")),
@@ -9192,7 +9192,9 @@ def _app_guidance_blocks(
             plan_guidance(_delegated_permitted_names(options, registry)), ("Plan",),
         ))
     if not native:
-        blocks.extend(_delegated_tool_blocks(options, registry, leg=leg))
+        blocks.extend(_delegated_tool_blocks(
+            options, registry, leg=leg, external_servers=external_servers,
+        ))
     if native:
         recall = _recall_backend_available() and (
             permitted is None or {"SessionSearch", "SessionView"} <= permitted
@@ -9239,7 +9241,48 @@ def _app_guidance_blocks(
     return blocks
 
 
-def _delegated_tool_blocks(options: SessionOptions, registry: Any, *, leg: str = "claude") -> List[str]:
+# Claude Code's ToolSearch loads a deferred tool's schema by exact name.
+DELEGATED_DEFERRED_RULE = (
+    "A deferred tool named here or later needs ToolSearch `select:<name>` first."
+)
+# App tools the harness's own text names (prompt blocks, reminders,
+# trimmed-result placeholders and compaction digests).
+_HARNESS_NAMED_TOOLS = (
+    "HistoryExpand", "HistorySearch", "Plan", *_DELEGATED_MEMORY_TOOLS,
+    *_DELEGATED_RECALL_TOOLS, *_DELEGATED_TASK_TOOLS, "GetAppLogs", "GetAppErrors",
+)
+
+
+def _delegated_names_deferred(
+    options: SessionOptions, offered: Callable[[str], bool],
+    external_servers: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Whether the CLI defers a tool the harness's text names this session.
+
+    The bridge defers by :func:`_delegated_bridge_deferral`. The CLI defers
+    every tool of an ``--mcp-config`` server not marked ``alwaysLoad``, which
+    covers the browser server the verification block names. False when the
+    session may not call ToolSearch: the line would name a walled tool.
+    """
+    permit = _delegated_tool_predicate(options)
+    if permit is not None and not permit("ToolSearch"):
+        return False
+    deferral = _delegated_bridge_deferral(options)
+    if deferral is not None and any(
+        offered(tool) and deferral(_bundled_registry_name(tool)) for tool in _HARNESS_NAMED_TOOLS
+    ):
+        return True
+    if _session_mode(options) == "chat":
+        return False
+    if external_servers is None:
+        external_servers = _delegated_external_mcp_servers(options)
+    return "browser" in external_servers
+
+
+def _delegated_tool_blocks(
+    options: SessionOptions, registry: Any, *, leg: str = "claude",
+    external_servers: Optional[Dict[str, Any]] = None,
+) -> List[str]:
     """The delegated legs' "# Tool use" and "# App tools" blocks.
 
     ``DELEGATED_TOOL_USE_BLOCK`` restates Claude Code's preference for its
@@ -9247,6 +9290,13 @@ def _delegated_tool_blocks(options: SessionOptions, registry: Any, *, leg: str =
     because Opus kept doing file work through Bash with the CLI's bash-first
     steer switched off (session 42595afe). The notes say which app tools
     stand in for the CLI tools banned on this leg. Fixed at connect.
+
+    On the claude leg the CLI keeps most tools this prompt, its reminders
+    and its trimmed-result placeholders name (history, Plan, memory, the
+    task tools, the browser server) behind its ToolSearch, and a direct
+    call to one fails until its schema is loaded: 42 of 131 main-chat tool
+    errors in the 2026-12-02 audit. One line says so, only when a named
+    tool is in fact deferred.
     """
     offered = _delegated_offered(options, registry)
     permit = _delegated_tool_predicate(options)
@@ -9317,9 +9367,9 @@ def _delegated_tool_blocks(options: SessionOptions, registry: Any, *, leg: str =
     if tasks:
         suffixes = ", ".join(f"__{t}" for t in tasks)
         notes.append(
-            f"{', '.join(tasks)} in this prompt mean the app's MCP tools whose "
-            f"names end in {suffixes}. Claude Code's own tools of those names "
-            "are not available here, and Bash cannot run a command in the "
+            f"{', '.join(tasks)} in this prompt mean the app's tools ending "
+            f"in {suffixes}. Claude Code's own are not available here, and Bash "
+            "cannot run a command in the "
             "background: hand long-running work to the app's Monitor or Task."
         )
     for app_tools, purpose, cli_tools in _DELEGATED_STAND_INS:
@@ -9327,10 +9377,12 @@ def _delegated_tool_blocks(options: SessionOptions, registry: Any, *, leg: str =
         if shown:
             suffixes = _joined([f"__{t}" for t in shown])
             notes.append(
-                f"For {purpose}, use the app's MCP tools whose names end in "
+                f"For {purpose}, use the app's tools ending in "
                 f"{suffixes}. Claude Code's own {_joined(list(cli_tools))} are "
                 "not available here."
             )
+    if leg == "claude" and _delegated_names_deferred(options, offered, external_servers):
+        notes.append(DELEGATED_DEFERRED_RULE)
     if notes:
         blocks.append("# App tools on this session\n" + "\n".join(notes))
     return blocks
