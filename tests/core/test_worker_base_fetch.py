@@ -66,6 +66,19 @@ def test_base_commit_missing_on_origin_too_names_the_commit(origin):
     assert not git(parent, "branch", "--list", "chore/task-absent-base")
 
 
+def test_base_commit_with_no_origin_to_fetch_from_is_not_called_missing_on_origin(repo):  # noqa: F811
+    row, parent, base, _ = repo
+    assert not git(base, "remote")
+    absent = "3" * 40
+    with pytest.raises(worker_checkout.WorkerCheckoutError) as refused:
+        worker_checkout.prepare_worker_checkout(row, "no-origin", "coder", base_commit=absent)
+    message = str(refused.value)
+    assert absent in message
+    assert "could not be fetched from origin" in message
+    assert "not on origin" not in message
+    assert not git(parent, "branch", "--list", "chore/task-no-origin")
+
+
 def test_task_error_names_the_commit_and_logs_a_warning_without_traceback(origin, worker_runtime, caplog):  # noqa: F811
     absent = "2" * 40
     with caplog.at_level(logging.WARNING, logger="app.core.provider_agent"):

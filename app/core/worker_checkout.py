@@ -246,10 +246,11 @@ def prepare_worker_checkout(parent_row, worker_session_id, profile_id, tool_allo
     # the project admission lock while waiting on credentials or a fetch.
     if base_commit is not None:
         fetched = fetch_commit(parent_path, base_commit)
-        if fetched == "timeout":
+        if fetched == "unfetchable":
             raise WorkerCheckoutError(
-                f"Base commit {base_commit} is not in this repository and fetching it from origin "
-                "timed out; nothing was started. Retry, or check that origin is reachable.")
+                f"Base commit {base_commit} is not in this repository and could not be fetched from "
+                "origin; nothing was started. Check that this repository has an origin remote you can "
+                "reach and that its credentials work, or make the commit available locally.")
         if fetched == "missing":
             raise WorkerCheckoutError(
                 f"Base commit {base_commit} is not in this repository and is not on origin either; "
