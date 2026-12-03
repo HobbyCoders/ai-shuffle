@@ -2511,8 +2511,8 @@ class ChatWebSocketHandler:
                 raise ValueError("Queue owner changed during watch")
         except Exception as exc:
             logger.warning(
-                f"[Queue] Failed to load queued messages for "
-                f"{session_id} on watch: {exc}"
+                "[Queue] Failed to load queued messages for %s on watch: %s",
+                session_id, exc, extra={"session_id": session_id},
             )
             # Deliberately OMIT both arrays: unavailable is not an authoritative
             # empty snapshot. Clients retain cached chips and can re-watch to retry.
