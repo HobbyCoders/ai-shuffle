@@ -39,7 +39,7 @@ draft skips. Which of them a run starts depends on the files the change touches
 - `ci-fluid.yml`: the complete fluid unit suite in its isolated environment
   (four pytest workers, one test file per worker),
   plus a real-Claude-CLI tool-output contract matrix (2.1.286, 2.1.308,
-  2.1.314). Each contract job fetches its versioned Linux CLI fixture from
+  2.1.314, 2.1.335). Each contract job fetches its versioned Linux CLI fixture from
   `downloads.claude.ai`, verifies the vendor manifest's checksum and size,
   and runs it with isolated configuration against a scripted local Messages
   API. This adds a network fixture fetch, not live provider calls or user
