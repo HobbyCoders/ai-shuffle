@@ -33,9 +33,119 @@ _start_time: float = 0.0
 # Snapshot counter for trend tracking
 _snapshot_count: int = 0
 
-# Track RSS over time for growth rate detection
-_rss_history: list[tuple[float, float]] = []  # (monotonic_time, rss_mb)
-_RSS_HISTORY_MAX = 50  # Keep last ~4 hours of samples at 5-min interval
+# --- Memory warnings follow the SETTLED level, not raw samples ---
+# Raw RSS is spiky: on an always-on worker a background pass every ~5.5 min
+# pushed it up 230-475 MB and the memory went back to the OS within a minute,
+# while the monitor samples every 300 s. The lowest sample in an hour (12
+# ticks) misses those spikes, so it is the level the process settles at.
+_SETTLED_WINDOW_SECONDS = 3600
+# A settled level that rises across three consecutive one-hour windows (the
+# warm-up hour excluded) by more than this is worth one warning per run. Below
+# the slowest real rise measured over two hours (12 MB/h while idle, 24 MB)
+# and the smallest real step (+25 MB); far above the few MB the settled level
+# moves on a flat run.
+_SETTLED_RISE_MARGIN_MB = 20.0
+# The size warning: the settled level above this share of the memory the
+# process can actually use (container limit, else the machine). Half, because
+# the session CLIs, browsers and (in the Docker image) the database share that
+# memory with the backend.
+_SETTLED_SHARE_OF_LIMIT = 0.5
+
+
+class _SettledMemory:
+    """Lowest RSS sample per one-hour window of this process run."""
+
+    def __init__(self):
+        self._origin: Optional[float] = None
+        self._window: Optional[int] = None
+        self._window_min = 0.0
+        self.completed: list[tuple[int, float]] = []  # (window index, min MB)
+
+    def add(self, now: float, rss_mb: float) -> None:
+        if self._origin is None:
+            self._origin = now
+        window = int((now - self._origin) // _SETTLED_WINDOW_SECONDS)
+        if window != self._window:
+            if self._window is not None:
+                self.completed.append((self._window, self._window_min))
+                del self.completed[:-3]
+            self._window, self._window_min = window, rss_mb
+        else:
+            self._window_min = min(self._window_min, rss_mb)
+
+    def settled_mb(self) -> Optional[float]:
+        """The last full hour's settled level (None during the first hour)."""
+        return self.completed[-1][1] if self.completed else None
+
+    def rise(self) -> Optional[tuple[float, float]]:
+        """(from, to) when the last three full windows after the warm-up hour
+        are consecutive, never fall, and rise by more than the margin."""
+        if len(self.completed) < 3:
+            return None
+        (i, a), (j, b), (k, c) = self.completed
+        if i < 1 or (j, k) != (i + 1, i + 2):
+            return None
+        if b >= a and c >= b and c - a > _SETTLED_RISE_MARGIN_MB:
+            return a, c
+        return None
+
+
+_settled_memory = _SettledMemory()
+# Once per process run, and once per crossing: the monitor's own state, so the
+# on-demand diagnostics view (which calls _check_warnings too) never uses up a
+# warning the log should get.
+_settled_rise_warned = False
+_settled_over_share = False
+_RISE_TEMPLATE = ("Settled RSS rose from %.0fMB to %.0fMB over three consecutive "
+                  "hours - possible memory leak (warned once per run)")
+_SIZE_TEMPLATE = "Settled RSS is %.0fMB, over %.0f%% of the %.0fMB memory available (%s)"
+
+_memory_limit_cache: Optional[tuple[float, str]] = None
+_memory_limit_read = False
+
+
+def _read_text(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def _machine_memory_mb() -> Optional[float]:
+    """Physical memory of the machine in MB (Linux, macOS and Windows)."""
+    try:
+        import psutil
+        return psutil.virtual_memory().total / (1024 * 1024)
+    except Exception:
+        pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 * 1024)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _read_memory_limit() -> Optional[tuple[float, str]]:
+    """(MB, source) of the memory this process can use: the container's cgroup
+    limit when it has one (v2, then v1), else the machine's memory."""
+    machine = _machine_memory_mb()
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = _read_text(path).strip()
+        except (OSError, ValueError):
+            continue
+        if not raw.isdigit():
+            continue  # "max": no limit
+        limit = int(raw) / (1024 * 1024)
+        # cgroup v1 writes "no limit" as a number near 2**63 bytes.
+        if limit < (machine or 2 ** 40):
+            return limit, "cgroup"
+    return (machine, "machine") if machine else None
+
+
+def _memory_limit() -> Optional[tuple[float, str]]:
+    global _memory_limit_cache, _memory_limit_read
+    if not _memory_limit_read:
+        _memory_limit_cache = _read_memory_limit()
+        _memory_limit_read = True
+    return _memory_limit_cache
 
 # Process names of the CLI a delegated session runs. Only the backend's DIRECT
 # children with one of these names can be a session subprocess; everything
@@ -254,21 +364,20 @@ async def _collect_metrics() -> dict:
     except Exception as e:
         logger.debug(f"{_PREFIX} Failed to collect process metrics: {e}")
 
-    # --- RSS growth rate (detect monotonic memory growth) ---
+    # --- Settled RSS (lowest sample per hour) and the memory it can use ---
     rss_mb = metrics.get("process_rss_mb", 0)
     if rss_mb > 0:
-        now = time.monotonic()
-        _rss_history.append((now, rss_mb))
-        # Trim old entries
-        while len(_rss_history) > _RSS_HISTORY_MAX:
-            _rss_history.pop(0)
-        # Calculate growth rate if we have enough samples (at least 10 min of data)
-        if len(_rss_history) >= 3:
-            oldest_time, oldest_rss = _rss_history[0]
-            elapsed_hours = (now - oldest_time) / 3600
-            if elapsed_hours > 0.1:  # At least ~6 minutes of data
-                growth_mb_per_hour = (rss_mb - oldest_rss) / elapsed_hours
-                metrics["rss_growth_mb_per_hour"] = round(growth_mb_per_hour, 2)
+        _settled_memory.add(time.monotonic(), rss_mb)
+        settled = _settled_memory.settled_mb()
+        if settled is not None:
+            metrics["rss_settled_mb"] = round(settled, 1)
+        rise = _settled_memory.rise()
+        if rise is not None:
+            metrics["rss_settled_rise_from_mb"] = round(rise[0], 1)
+    limit = _memory_limit()
+    if limit is not None:
+        metrics["memory_limit_mb"] = round(limit[0], 1)
+        metrics["memory_limit_source"] = limit[1]
 
     # --- asyncio task count ---
     try:
@@ -452,10 +561,14 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
     if done_auto > 0:
         warnings.append(("automation_manager has %s completed tasks still in _running dict", (done_auto,)))
 
-    # High memory usage
-    rss = metrics.get("process_rss_mb", 0)
-    if rss > 500:
-        warnings.append(("Process RSS is %sMB - investigate memory usage", (rss,)))
+    # Settled memory above a share of what the process can use. The settled
+    # level, not a raw sample: a raw sample may be a spike handed back within
+    # a minute.
+    settled = metrics.get("rss_settled_mb")
+    limit_mb = metrics.get("memory_limit_mb")
+    if settled is not None and limit_mb and settled > _SETTLED_SHARE_OF_LIMIT * limit_mb:
+        warnings.append((_SIZE_TEMPLATE, (settled, _SETTLED_SHARE_OF_LIMIT * 100, limit_mb,
+                                          metrics.get("memory_limit_source", "machine"))))
 
     # Host close to the kernel OOM killer: warn at twice the admission floor,
     # before new top-level sessions start being refused at the floor itself.
@@ -523,10 +636,10 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
             (max_stream_secs,),
         ))
 
-    # RSS growth rate (sustained memory growth indicates leak)
-    rss_growth = metrics.get("rss_growth_mb_per_hour", 0)
-    if rss_growth > 10:
-        warnings.append(("RSS growing at %.1f MB/hour - sustained memory leak likely", (rss_growth,)))
+    # Settled level rising hour after hour (see _SettledMemory.rise)
+    rise_from = metrics.get("rss_settled_rise_from_mb")
+    if rise_from is not None and settled is not None:
+        warnings.append((_RISE_TEMPLATE, (rise_from, settled)))
 
     # Event loop lag
     lag = metrics.get("event_loop_lag_ms", 0)
@@ -883,6 +996,25 @@ def _orphan_reconcile_due(now: Optional[float] = None) -> bool:
     return True
 
 
+def _log_once(records: list[tuple[str, tuple]]) -> list[tuple[str, tuple]]:
+    """Drop memory warnings the log already has: the settled-level rise once
+    per process run, the size warning once per crossing (it re-arms when the
+    settled level falls back under the share)."""
+    global _settled_rise_warned, _settled_over_share
+    over_share = any(template is _SIZE_TEMPLATE for template, _ in records)
+    out = []
+    for template, args in records:
+        if template is _RISE_TEMPLATE:
+            if _settled_rise_warned:
+                continue
+            _settled_rise_warned = True
+        elif template is _SIZE_TEMPLATE and _settled_over_share:
+            continue
+        out.append((template, args))
+    _settled_over_share = over_share
+    return out
+
+
 async def _monitor_loop(interval_seconds: int):
     """Main monitoring loop."""
     global _snapshot_count, _start_time
@@ -899,7 +1031,7 @@ async def _monitor_loop(interval_seconds: int):
             logger.info(f"{_PREFIX} snapshot={_snapshot_count} uptime={uptime_minutes}m {formatted}")
 
             # Check for warning conditions
-            for template, args in _check_warning_records(metrics):
+            for template, args in _log_once(_check_warning_records(metrics)):
                 logger.warning(f"{_PREFIX} {template}", *args)
 
             # Run periodic cleanup sweeps
