@@ -80,6 +80,39 @@ async def test_real_spawn_exit_precedes_stdout_drain(monkeypatch, mock_db, mode)
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not __import__("shutil").which("bash"), reason="needs bash")
+async def test_real_shell_failed_stage_behind_tail_settles_non_zero(monkeypatch, mock_db):
+    """``pytest | tail`` settles with the failed stage's status, not tail's 0.
+
+    A real bash runs the command; nothing mocks the status."""
+    import shutil
+    from unittest.mock import AsyncMock
+    from app.mcp import builtin_tools as bt
+    from app.core.task_registry import task_registry
+    from fluid.tools import shell
+
+    bash = shutil.which("bash")
+    info = shell.ShellInfo(name="posix", path=bash, argv_prefix=(bash, "-c"))
+    monkeypatch.setattr(shell, "resolve_shell", lambda: info)
+    monkeypatch.setattr(bt, "_emit_shell_start_frame", AsyncMock())
+    monkeypatch.setattr(bt, "_emit_shell_settle_frame", AsyncMock())
+    sid = "pipeline-hidden-failure"
+    command = "sh -c 'echo 1 failed; exit 3' | tail -5"
+    outcome = await ms.make_fluid_monitor_spawner(sid)(
+        {"command": command, "wait_seconds": 20}, None,
+    )
+    task = bt._background_tasks.pop(outcome.ui["task_id"])
+    try:
+        assert task.command == command  # shown as written
+        assert task.exit_code == 3
+        assert outcome.ui["status"] == "error"
+        assert "1 failed" in outcome.text
+        assert "pipeline stage 1 of 2 exited 3" in outcome.text
+    finally:
+        task_registry.clear_session(sid)
+
+
+@pytest.mark.asyncio
 async def test_real_inline_failure_never_admits_background_wake(monkeypatch, mock_db):
     from unittest.mock import AsyncMock
     from app.mcp import builtin_tools as bt
