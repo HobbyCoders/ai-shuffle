@@ -14,10 +14,10 @@ by the ``GetAppErrors`` MCP tool, so an agent can debug what the user just hit
 
 Repeated errors that share a ``fingerprint`` within ``_DEDUPE_WINDOW_SECONDS``
 collapse onto one row so a render loop or crash storm can't flood the table:
-``occurrence_count`` is bumped, ``updated_at`` (last seen) refreshed and the
-row takes the latest sample's message and detail; ``created_at`` stays the
-first seen. Backend log records are keyed on where they were logged (see
-``record_error``'s ``group_key``), not on their formatted text.
+``occurrence_count`` is bumped and ``updated_at`` (last seen) refreshed;
+``created_at`` stays the first seen. Backend log records are keyed on where
+they were logged (see ``record_error``'s ``group_key``), not on their
+formatted text, and their row takes the latest sample's message and detail.
 
 All functions here are defensive: error logging must never raise back into the
 caller, and read paths must never crash a tool call.
@@ -88,11 +88,12 @@ def record_error(
     """Persist an error and return its row id (or None on failure).
 
     Repeated errors sharing a fingerprint within ``_DEDUPE_WINDOW_SECONDS``
-    collapse onto the existing row, which then shows the latest sample.
-    ``group_key`` replaces the message text in the fingerprint; the log
-    handler passes the logger, level, message template, code location and
-    exception type, so numbers, ids and paths in the message don't split a
-    repeat into new rows. Never raises — error logging must not break the
+    collapse onto the existing row. ``group_key`` replaces the message text in
+    the fingerprint (the log handler passes where and how the record was
+    logged, see ``error_log_handler._group_key``), so numbers, ids and paths
+    in the message don't split a repeat into new rows; such a row then shows
+    the latest sample. Without one, a repeat only bumps the count and last
+    seen. Never raises — error logging must not break the
     caller or the request/log path it runs in.
     """
     global _insert_count
@@ -107,16 +108,24 @@ def record_error(
         ctx_json = json.dumps(context) if context else None
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=_DEDUPE_WINDOW_SECONDS)
 
+        # A grouped repeat (same session, same call site) takes the latest
+        # sample. A text-keyed repeat (client reports) may come from another
+        # session, user or page than the row names, so it only counts.
+        if group_key:
+            latest_sample = (", message = %s, detail = %s, url = %s,"
+                             " status_code = %s, context = %s")
+            params = (message, detail, url, status_code, ctx_json, fp, cutoff)
+        else:
+            latest_sample, params = "", (fp, cutoff)
+
         with get_db() as conn:
             cursor = conn.cursor()
-            # Collapse onto a recent repeat if one exists; the row then
-            # describes the latest sample (created_at stays the first seen).
+            # Collapse onto a recent repeat if one exists (created_at stays
+            # the first seen).
             cursor.execute(
-                """UPDATE error_log
+                f"""UPDATE error_log
                       SET occurrence_count = occurrence_count + 1,
-                          updated_at = NOW(),
-                          message = %s, detail = %s, url = %s,
-                          status_code = %s, context = %s
+                          updated_at = NOW(){latest_sample}
                     WHERE id = (
                         SELECT id FROM error_log
                          WHERE fingerprint = %s
@@ -125,7 +134,7 @@ def record_error(
                          LIMIT 1
                     )
                     RETURNING id""",
-                (message, detail, url, status_code, ctx_json, fp, cutoff),
+                params,
             )
             row = cursor.fetchone()
             if row:

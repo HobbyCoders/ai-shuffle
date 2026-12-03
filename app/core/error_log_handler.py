@@ -38,8 +38,11 @@ from __future__ import annotations
 import copy
 import logging
 import logging.handlers
+import numbers
 import queue
+import re
 import threading
+from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -102,27 +105,61 @@ def _capture_level() -> int:
     return logging.ERROR
 
 
+# Longest piece of text (template or argument) that counts towards the key.
+_KEY_TEXT_CAP = 256
+_DIGITS = re.compile(r"\d+")
+
+
+def _key_text(value: object) -> str:
+    """Text that names a cause, with its counts and sizes masked: "host low
+    on memory: 812MB available" and "...640MB..." are one cause."""
+    return _DIGITS.sub("#", str(value)[:_KEY_TEXT_CAP])
+
+
 def _group_key(record: logging.LogRecord) -> str:
     """What makes two records "the same warning": where and how it was logged.
 
-    The logger, level, message TEMPLATE (``record.msg`` before its arguments
-    are filled in), module and line, and the exception type. Not the formatted
-    text: its megabytes, milliseconds, ids and paths made every row unique.
-    ``extra={"error_log_group": ...}`` narrows a shared call site further (the
-    access log groups by route and status).
+    The logger, level, module and line and the message TEMPLATE
+    (``record.msg`` before its arguments are filled in), plus one of:
+    - ``extra={"error_log_group": ...}`` when the call site names its own
+      group (the access log groups by route and status);
+    - for a record with a traceback, the exception type and the frame it was
+      raised in, not its message: the global handler logs every unhandled
+      exception from one line, and the same fault on another id is one fault;
+    - otherwise the text arguments (numbers are measurements, text names the
+      cause: which admission guard refused, which session is streaming).
+    Digits in text are masked and each piece is capped, so ids and sizes
+    embedded in a cause still group.
+
+    ``prepare`` computes this on the producer side, where the arguments
+    still exist; the persistence thread only sees the formatted message.
     """
-    template = getattr(record, "error_log_template", None)
-    if template is None:
-        template = str(record.msg)
-    exc_type = record.exc_info[0] if record.exc_info else None
+    key = getattr(record, "error_log_key", None)
+    if key is not None:
+        return key
+    exc_type, _exc, tb = record.exc_info or (None, None, None)
+    group = getattr(record, "error_log_group", None)
+    if group:
+        identity = [str(group)]
+    elif tb is not None:
+        while tb.tb_next is not None:
+            tb = tb.tb_next
+        code = tb.tb_frame.f_code
+        identity = [tb.tb_frame.f_globals.get("__name__", ""), code.co_name, str(tb.tb_lineno)]
+    else:
+        args = record.args
+        if isinstance(args, Mapping):
+            args = [args[k] for k in sorted(args, key=str)]
+        identity = [_key_text(a) for a in (args or ())
+                    if isinstance(a, bool) or not isinstance(a, numbers.Number)]
     return "\x1f".join((
         record.name,
         record.levelname,
         record.module,
         str(record.lineno),
-        template,
+        _key_text(record.msg),
         f"{exc_type.__module__}.{exc_type.__qualname__}" if exc_type else "",
-        str(getattr(record, "error_log_group", "") or ""),
+        *identity,
     ))
 
 
@@ -242,9 +279,9 @@ class _QueuedErrorLogHandler(logging.handlers.QueueHandler):
             # ContextVars belong to the producer, not the persistence thread.
             from app.core.session_context import get_current_session_id
             prepared = copy.copy(record)
-            # The template is the grouping key (see _group_key); keep it
-            # before the message is formatted for the persistence thread.
-            prepared.error_log_template = str(record.msg)
+            # The grouping key needs the template and arguments (see
+            # _group_key); build it before the message is formatted.
+            prepared.error_log_key = _group_key(record)
             prepared.msg, prepared.args = record.getMessage(), None
             # Keep exc_info: formatting a traceback stats every frame's source
             # file (linecache.checkcache), which stalled the event loop under

@@ -879,6 +879,7 @@ async def _periodic_cleanup() -> dict:
                     "%s session %s streaming for %.0fs "
                     "(observe-only — NOT evicting; SDK owns lifecycle)",
                     _PREFIX, session_id, secs,
+                    extra={"session_id": session_id},
                 )
             if long_streaming:
                 cleaned["long_streaming_observed"] = len(long_streaming)
