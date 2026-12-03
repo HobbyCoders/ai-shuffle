@@ -235,6 +235,14 @@ TABLE = [
 ]
 
 
+TRACED_MARKERS = ("set -x", "set -ex", "set -o xtrace")
+
+
+def traced(command: str) -> bool:
+    """Whether the command turns on xtrace (the table's rows spell it these ways)."""
+    return any(marker in command for marker in TRACED_MARKERS)
+
+
 @pytest.mark.parametrize(("command", "kind"), TABLE)
 def test_differential(command, kind, tmp_path):
     skip, reason = LAUNCH_SKIPS.get(command, (False, ""))
@@ -243,14 +251,27 @@ def test_differential(command, kind, tmp_path):
     info = bash_info()
     today = run_argv([BASH, "-c", command], tmp_path)
     now = run_argv(shell.pipeline_argv(command, info), tmp_path)
+    # The stages of a traced pipeline each write their own trace line, in no
+    # fixed order (a race in bash itself), so traced output is compared as a
+    # sorted list of lines. BASH_XTRACEFD=1 sends the trace to stdout, so both
+    # streams get it. Every other row is compared byte for byte.
+    if traced(command):
+        def view(text: str):
+            return sorted(text.splitlines(keepends=True))
+    else:
+        def view(text: str):
+            return text
     if kind in (SAME, GATED):
-        assert (now.returncode, now.stdout, now.stderr) == (today.returncode, today.stdout, today.stderr)
+        assert (now.returncode, view(now.stdout), view(now.stderr)) == (
+            today.returncode, view(today.stdout), view(today.stderr))
         return
     _, status, expected_note = kind
     assert today.returncode == 0, "a hidden-failure row must succeed under plain bash"
     assert now.returncode == status
-    assert now.stdout == today.stdout
-    assert now.stderr == today.stderr + expected_note
+    assert view(now.stdout) == view(today.stdout)
+    assert view(now.stderr) == view(today.stderr + expected_note)
+    # Whatever the trace order, the note is the last thing on stderr.
+    assert now.stderr[len(now.stderr) - len(expected_note):] == expected_note
 
 
 @pytest.mark.parametrize(("command", "kind"), TABLE)
