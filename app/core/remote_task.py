@@ -2371,6 +2371,8 @@ async def _finish_never_started(claimed: Mapping[str, Any]) -> bool:
     _finish_swarm_item(worker_id, "failed", text)
     # Settled by an earlier run of this close that stopped before its wake.
     replayed = (task_registry.get_task(root, worker_id) or {}).get("reason") == NEVER_STARTED_REASON
+    if not await _terminal_status_durable(worker_id, (root, owner)):
+        return False
     if owner_row is not None and (settled or replayed):
         frame = {"task_id": worker_id, "status": _WAKE_STATUS["failed"],
                  "tool_use_id": claimed.get("tool_use_id") or worker_id, "summary": text}
@@ -2395,6 +2397,29 @@ async def _finish_never_started(claimed: Mapping[str, Any]) -> bool:
         except Exception:  # noqa: BLE001 — the caller already has its outcome
             logger.warning("remote_task: could not release the branch of %s", worker_id, exc_info=True)
     await asyncio.to_thread(remote_tasks.finish_never_started, worker_id)
+    return True
+
+
+async def _terminal_status_durable(worker_id: str, session_ids: Tuple[str, str]) -> bool:
+    """Write the terminal status of ``worker_id`` for these sessions now, so a
+    restart cannot reload the child as running once its close is finished. The
+    queued snapshot drains first (it carries the summary and reason; a failed
+    write is dropped), then each row still non-terminal is settled directly.
+    False when that write failed: the close stays unfinished and is retried."""
+    from app.core import task_persistence
+    from app.core.task_registry import task_registry
+    from app.db import background_tasks
+
+    try:
+        await task_persistence.flush()
+        for session_id in dict.fromkeys(session_ids):
+            status = (task_registry.get_task(session_id, worker_id) or {}).get("status")
+            if status in background_tasks.TERMINAL_STATUSES:
+                await asyncio.to_thread(background_tasks.settle_background_task_row,
+                                        worker_id, session_id, status)
+    except Exception:  # noqa: BLE001 — the next tracking pass retries
+        logger.warning("remote_task: could not record the end of %s", worker_id, exc_info=True)
+        return False
     return True
 
 
