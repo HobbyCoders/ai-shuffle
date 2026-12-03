@@ -180,7 +180,10 @@ def test_a_cli_with_mods_gets_a_session_copy_of_the_mod(tmp_path, version) -> No
     argv = loop._build_argv()
     staged = tmp_path / "session" / "claude-mod"
     assert argv[argv.index("--plugin-dir") + 1] == str(staged)
-    assert argv.count("--plugin-dir") == 1
+    # The second folder is the separate pipeline-report plugin.
+    dirs = [argv[i + 1] for i, a in enumerate(argv) if a == "--plugin-dir"]
+    assert dirs == [str(staged), str(tmp_path / "session" / "pipeline-report-plugin")]
+    assert (Path(dirs[1]) / "hooks" / "register.ts").is_file()
     assert loop._claude_mod_state == "requested"
     # The CLI writes into the folder it loads, so it gets a copy, never the
     # shipped tree, and the copy carries only what the CLI loads.
@@ -201,7 +204,9 @@ def test_the_mod_flag_is_the_only_difference(tmp_path) -> None:
     assert off._claude_mod_state == "off"
     assert "--plugin-dir" not in without
     i = with_mod.index("--plugin-dir")
-    assert with_mod[:i] + with_mod[i + 2:] == without
+    # The mod and the pipeline-report plugin, side by side.
+    assert with_mod[i + 2] == "--plugin-dir"
+    assert with_mod[:i] + with_mod[i + 4:] == without
 
 
 def test_partial_messages_still_ride_after_the_mod(tmp_path) -> None:

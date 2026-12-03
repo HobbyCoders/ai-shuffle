@@ -34,7 +34,7 @@ from fluid.tools.registry import (
     current_call_in_cell,
     current_call_time_left,
 )
-from fluid.tools.shell import resolve_shell
+from fluid.tools.shell import pipeline_argv, resolve_shell
 
 DEFAULT_TIMEOUT_S = 120.0
 MIN_TIMEOUT_S = 1.0
@@ -351,7 +351,10 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     env.update(NO_COLOR="1", FORCE_COLOR="0")
     # Under Docker agent isolation the command starts through the spawn
     # runner as the agent account; otherwise all three come back unchanged.
-    argv, cwd, env = agent_runner.wrap([*resolve_shell().argv_prefix, command], cwd, env)
+    # A failed stage hidden behind the last one (``pytest | tail``) is
+    # reported, never changed: see fluid.tools.shell.pipeline_report_command.
+    shell_argv = await asyncio.to_thread(pipeline_argv, command, resolve_shell())
+    argv, cwd, env = agent_runner.wrap(shell_argv, cwd, env)
     # Windows: the job that lets a kill reach descendants whose parent
     # exited, taken before the shell runs so none can start outside it.
     proc, job = await spawn_tree(
