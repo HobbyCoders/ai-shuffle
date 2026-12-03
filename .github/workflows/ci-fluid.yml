@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # Verified stock function-hook builds, not a production version pin.
-        cli_version: ["2.1.286", "2.1.308", "2.1.314"]
+        cli_version: ["2.1.286", "2.1.308", "2.1.314", "2.1.335"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -81,3 +81,7 @@ jobs:
         env:
           FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
         run: python -m pytest fluid/tests/unit/test_delegated_tool_markers.py -q -p no:cacheprovider
+      - name: Report a pipeline stage hidden behind tail in the CLI's own Bash tool
+        env:
+          FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
+        run: python -m pytest fluid/tests/unit/test_delegated_pipeline_report.py -q -p no:cacheprovider

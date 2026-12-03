@@ -39,10 +39,15 @@ FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
 class ScriptedProvider:
-    """Exactly one tool-call response, then a terminal response; retain requests."""
+    """Exactly one tool-call response, then a terminal response; retain requests.
 
-    def __init__(self, calls):
+    ``one_per_turn`` sends the calls one response at a time instead, so they
+    run in order (calls in one response may run in parallel).
+    """
+
+    def __init__(self, calls, *, one_per_turn=False):
         self.calls = calls
+        self.one_per_turn = one_per_turn
         self.requests = []
 
     async def handle(self, reader, writer):
@@ -60,8 +65,10 @@ class ScriptedProvider:
                 return
             request = json.loads(body)
             self.requests.append(request)
-            first = len(self.requests) == 1
-            content = self.calls if first else [{"type": "text", "text": "Done."}]
+            turn = len(self.requests) - 1
+            first = turn < len(self.calls) if self.one_per_turn else turn == 0
+            calls = self.calls[turn:turn + 1] if self.one_per_turn else self.calls
+            content = calls if first else [{"type": "text", "text": "Done."}]
             message = {"id": "msg_fixture", "type": "message", "role": "assistant",
                        "model": request["model"], "content": [], "stop_reason": None,
                        "stop_sequence": None, "usage": {"input_tokens": 20, "output_tokens": 1}}
