@@ -240,10 +240,21 @@ def prepare_worker_checkout(parent_row, worker_session_id, profile_id, tool_allo
         raise WorkerCheckoutError("Invalid worker identity for a dedicated branch.")
     branch = branch or worker_branch(worker_session_id)
 
-    from app.core.git_fork_base import choose_worker_base
+    from app.core.git_fork_base import choose_worker_base, fetch_commit
 
     # Network freshness has its own repository lock/coalescing. Do not hold
     # the project admission lock while waiting on credentials or a fetch.
+    if base_commit is not None:
+        fetched = fetch_commit(parent_path, base_commit)
+        if fetched == "unfetchable":
+            raise WorkerCheckoutError(
+                f"Base commit {base_commit} is not in this repository and could not be fetched from "
+                "origin; nothing was started. Check that this repository has an origin remote you can "
+                "reach and that its credentials work, or make the commit available locally.")
+        if fetched == "missing":
+            raise WorkerCheckoutError(
+                f"Base commit {base_commit} is not in this repository and is not on origin either; "
+                "nothing was started. Push it to origin, or pass a commit origin has.")
     ref, base_note = choose_worker_base(parent_path, base_commit=base_commit)
     tip = git_service._run_git(parent_path, ["rev-parse", "--verify", f"{ref}^{{commit}}"], timeout=5)
     sha = tip.stdout.strip()

@@ -4010,7 +4010,6 @@ def run_database_maintenance(
         "audit_log": ("audit_log", "created_at < %s", (cutoff_7d,)),
         "sync_log": ("sync_log", "created_at < %s", (cutoff_7d,)),
         "connector_event_log": ("connector_event_log", "created_at < %s", (cutoff_7d,)),
-        "git_ops": ("git_ops", "status IN ('done', 'error') AND updated_at < %s", (cutoff_7d,)),
         "upload_blobs": ("upload_blobs", "created_at < %s", (cutoff_7d,)),
         "notifications_age": ("notifications", "created_at < %s", (cutoff_30d,)),
     }
@@ -4019,6 +4018,12 @@ def run_database_maintenance(
             results[f"cleaned_{name}"] = mutate_batches(table, predicate, params, stop=stop)
         except Exception as e:
             results[f"cleaned_{name}"] = f"error: {e}"
+    try:
+        # The one git_ops retention rule: it keeps a live chat's refusal record.
+        from app.db import git_ops as git_ops_db
+        results["cleaned_git_ops"] = git_ops_db.purge_terminal(7, stop=stop)
+    except Exception as e:
+        results["cleaned_git_ops"] = f"error: {e}"
     try:
         results["cleaned_notifications_cap"] = _prune_notifications_cap(
             NOTIFICATIONS_PER_USER_CAP, stop=stop)

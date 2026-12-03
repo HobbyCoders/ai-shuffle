@@ -107,7 +107,7 @@ def pg(cluster, monkeypatch):
 CASES = [
     ("conflicts", "sync_conflicts", "expires_at TIMESTAMPTZ", "expires_at", network.expire_conflicts, None),
     ("joins", "network_joins", "expires_at TIMESTAMPTZ, status TEXT, updated_at TIMESTAMPTZ", "expires_at", network.expire_joins, "status"),
-    ("git_ops", "git_ops", "updated_at TIMESTAMPTZ, status TEXT", "updated_at", git_ops.purge_terminal, None),
+    ("git_ops", "git_ops", "updated_at TIMESTAMPTZ, status TEXT, params JSONB NOT NULL DEFAULT '{}'", "updated_at", git_ops.purge_terminal, None),
     ("uploads", "upload_blobs", "created_at TIMESTAMPTZ", "created_at", upload_blobs.purge_old, None),
     ("interactions", "pending_interactions", "expires_at TIMESTAMPTZ, state TEXT, session_id TEXT, kind TEXT, payload TEXT", "expires_at", interactions.expire_due_interactions_detailed, "state"),
 ]
@@ -119,6 +119,7 @@ def test_retention_entry_points_page_and_stop(pg, case, stopping):
     sql, queries, commits, stop, state, _ = pg
     name, table, extra, timestamp, function, updated = case
     sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, {extra})")
+    sql("CREATE TABLE sessions (id TEXT PRIMARY KEY)")  # git_ops retention reads it
     status_col = "state" if name == "interactions" else "status" if name in {"joins", "git_ops"} else None
     status_value = "done" if name == "git_ops" else "pending"
     for i in range(6):
@@ -195,8 +196,10 @@ MAINTENANCE = ["usage_log", "audit_log", "sync_log", "connector_event_log", "git
 def test_general_maintenance_retention_each_delete(pg, target, stopping):
     sql, queries, commits, stop, state, _ = pg
     for table in MAINTENANCE[:6] + ["notifications"]:
-        sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, status TEXT, user_id TEXT)")
-    table = "notifications" if target.startswith("notifications") else target
+        sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, status TEXT, user_id TEXT"
+            + (", params JSONB NOT NULL DEFAULT '{}')" if table == "git_ops" else ")"))
+    sql("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+    table ="notifications" if target.startswith("notifications") else target
     count = 506 if target == "notifications_cap" else 6
     for i in range(count):
         age = "2999-01-01" if i == count - 1 else "2000-01-01"
@@ -213,6 +216,24 @@ def test_general_maintenance_retention_each_delete(pg, target, stopping):
     before = len(queries)
     database.run_database_maintenance(skip_vacuum=True, stop=stop)
     assert len(queries) == before
+
+
+def test_maintenance_keeps_a_live_chats_refused_checkout_record(pg):
+    """Maintenance uses ``git_ops.purge_terminal``'s rule, not its own DELETE."""
+    sql, *_ = pg
+    for table in MAINTENANCE[:6] + ["notifications"]:
+        if table != "git_ops":
+            sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, status TEXT, user_id TEXT)")
+    sql("CREATE TABLE git_ops (id TEXT PRIMARY KEY, status TEXT, params JSONB NOT NULL DEFAULT '{}', updated_at TIMESTAMPTZ)")
+    sql("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
+    sql("INSERT INTO sessions VALUES ('live-chat')")
+    for op_id, status, chat in (("refused", "error", "live-chat"), ("gone", "error", "deleted-chat"),
+                                ("settled", "done", None)):
+        params = '{"session_id": "%s"}' % chat if chat else "{}"
+        sql("INSERT INTO git_ops VALUES (%s, %s, %s, '2000-01-01')", (op_id, status, params))
+    result = database.run_database_maintenance(skip_vacuum=True)
+    assert result["cleaned_git_ops"] == 2
+    assert [row["id"] for row in sql("SELECT id FROM git_ops")] == ["refused"]
 
 
 def test_notification_cap_pages_owners_and_keeps_timestamp_ties_and_nulls(pg):

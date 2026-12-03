@@ -451,6 +451,44 @@ def _resolve_checkout_for_options(session_row: Dict[str, Any]) -> Optional[str]:
         ) from exc
 
 
+def own_new_branch_refusal(session_row: Dict[str, Any]) -> Optional[WorktreeUnavailableError]:
+    """Refuse a turn whose own remote "new branch" checkout is not ready.
+
+    A chat created from another device carries its new-branch intent on an
+    ``ensure_worktree`` op that names its ``session_id`` (only new-branch ops
+    do). Until that op is done the branch may already exist for ANOTHER chat,
+    and resolving the binding would run this turn in that chat's tree. Failed
+    and still-being-prepared get different messages; chats with no such op
+    (local, existing-branch, sharing) are untouched. Only ``done`` proves this
+    chat made the checkout: the branch-owner marker is written before
+    ``git worktree add`` and proves an attempt, so a failed op is refused even
+    when it names this chat. A chat has one such op, so retention deleting a
+    ``done`` one leaves no op (normal resolution), never a failure behind it.
+    """
+    from app.db import git_ops as git_ops_db
+
+    sid = session_row.get("id")
+    branch = session_row.get("branch") or session_row.get("worktree_branch")
+    if not sid or not branch:
+        return None
+    try:
+        own = git_ops_db.latest_session_op(settings.effective_instance_id, "ensure_worktree", sid)
+        if own is None or (own.get("params") or {}).get("branch") != branch or own.get("status") == "done":
+            return None
+        if own.get("status") in ("queued", "running"):
+            return WorktreeUnavailableError(sid, branch_name=branch, message=(
+                f"This chat's new branch '{branch}' is still being prepared on this device. "
+                "Nothing ran; send your message again in a moment."))
+    except Exception:  # noqa: BLE001 — a lookup failure must not block every turn
+        logger.debug("Could not read this chat's checkout op", exc_info=True)
+        return None
+    error = (own.get("result") or {}).get("error") or "the checkout could not be created"
+    return WorktreeUnavailableError(sid, branch_name=branch, message=(
+        f"This chat's new branch could not be created on this device: {worktree_error_detail(error).rstrip('.')}. "
+        "Nothing ran, and this chat will not use another chat's checkout. Start a new chat "
+        f"with a different branch name, or with '{branch}' selected as an existing branch to share it."))
+
+
 def _last_checkout_error(project_id: str, branch: str) -> Optional[str]:
     """Retain an inline/async claim's Git diagnostic if no ref was left to retry."""
     from app.db import git_ops as git_ops_db
@@ -1059,6 +1097,11 @@ def build_options_from_profile(
         # appear after this point.
         if session_row:
             _rescue_pending_checkout(session_row)
+            # A failed or unfinished own new-branch checkout must not resolve
+            # to another chat's checkout of the same branch name.
+            refusal = own_new_branch_refusal(session_row)
+            if refusal is not None:
+                raise refusal
 
         v2_cwd = _resolve_checkout_for_options(session_row) if session_row else None
         if v2_cwd is not None:
