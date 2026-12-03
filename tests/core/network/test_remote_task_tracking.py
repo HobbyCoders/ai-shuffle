@@ -603,6 +603,107 @@ def test_a_status_ask_during_a_start_in_flight_is_not_final(workers, monkeypatch
         assert remote_tasks.is_fenced_never_started("in-flight")
 
 
+class _Crash(Exception):
+    """The parent process dies here (the test restarts it next)."""
+
+
+def _crash(*args, **kwargs):
+    raise _Crash()
+
+
+@pytest.mark.parametrize("crash", ["before_wake", "after_wake"])
+def test_a_restart_between_the_never_started_close_and_its_wake_still_wakes_once(
+        workers, monkeypatch, kicks, crash):
+    a, b, router = network(workers, monkeypatch)
+    answer_start_with_502(router, monkeypatch, after_start=False)
+    with b.active():
+        result = dispatch(a, b)
+    child = result["worker_session_id"]
+    # The close is durable; the process dies before the wake, or after it
+    # but before the close was marked finished (during the branch release).
+    owner, name = ((turn_scheduler, "on_remote_task_terminal") if crash == "before_wake"
+                   else (remote_tasks, "finish_never_started"))
+    real = getattr(owner, name)
+    monkeypatch.setattr(owner, name, _crash)
+    with b.active():
+        asyncio.run(remote_task.check_targets())
+        assert remote_tasks.get_dispatch(child)["completion_id"] == remote_tasks.NEVER_STARTED_COMPLETION
+        assert len(wakes()) == (0 if crash == "before_wake" else 1)
+        flush()
+        restart_parent()
+        monkeypatch.setattr(owner, name, real)
+        assert asyncio.run(remote_task.reattach_all()) == 0
+        asyncio.run(remote_task.check_targets())
+        [wake] = wakes()
+        assert "never started this subagent" in wake["prompt"]
+        task = task_registry.get_task("caller", child)
+        assert task["status"] == "error" and task["reason"] == remote_task.NEVER_STARTED_REASON
+        assert remote_tasks.get_dispatch(child)["delivered_at"]
+        assert remote_tasks.unfinished_never_started() == []
+        # Once finished, later passes and restarts say nothing more.
+        flush()
+        restart_parent()
+        assert asyncio.run(remote_task.reattach_all()) == 0
+        asyncio.run(remote_task.check_targets())
+        assert len(wakes()) == 1
+
+
+def test_a_parent_restart_while_the_start_is_in_flight_resolves_it_by_id(workers, monkeypatch, kicks):
+    a, b, _ = network(workers, monkeypatch)
+    real_call = control.call
+
+    async def call(device_id, action, body, **kwargs):
+        if action == remote_task.TASK_START_ACTION:
+            _crash()  # a proxy holds the start; the parent dies before it times out
+        return await real_call(device_id, action, body, **kwargs)
+    monkeypatch.setattr(control, "call", call)
+    with b.active():
+        with pytest.raises(_Crash):
+            dispatch(a, b)
+        [row] = remote_tasks.tracked_dispatches()
+        child = row["worker_session_id"]
+        assert row["unconfirmed_start_at"] and child not in remote_task._starting
+        restart_parent()
+        monkeypatch.setattr(control, "call", real_call)
+        asyncio.run(remote_task.reattach_all())
+        asyncio.run(remote_task.check_targets())
+        assert remote_tasks.get_dispatch(child)["completion_id"] == remote_tasks.NEVER_STARTED_COMPLETION
+        [wake] = wakes()
+        assert "never started this subagent" in wake["prompt"]
+        assert task_registry.get_task("caller", child)["status"] == "error"
+        asyncio.run(remote_task.check_targets())
+        assert len(wakes()) == 1
+    with a.active():
+        assert remote_tasks.get_child(child) is None
+        assert remote_tasks.is_fenced_never_started(child)
+
+
+def test_a_poll_while_the_start_is_in_flight_leaves_that_start_alone(workers, monkeypatch, kicks):
+    a, b, _ = network(workers, monkeypatch)
+    real_call = control.call
+    polled = []
+
+    async def call(device_id, action, body, **kwargs):
+        if action == remote_task.TASK_START_ACTION:
+            # The tracking pass runs while the start is still on its way.
+            polled.append(await remote_task.check_targets())
+        return await real_call(device_id, action, body, **kwargs)
+    monkeypatch.setattr(control, "call", call)
+    with b.active():
+        result = dispatch(a, b)
+    assert result["ok"] is True and "did not confirm" not in result["note"], result
+    child = result["worker_session_id"]
+    assert polled == [0]
+    with b.active():
+        row = remote_tasks.get_dispatch(child)
+        assert row["completion_id"] is None and row["unconfirmed_start_at"] is None
+        assert row["target_state"] == remote_tasks.RUNNING
+        assert wakes() == []
+    with a.active():
+        assert remote_tasks.get_child(child) is not None
+        assert not remote_tasks.is_fenced_never_started(child)
+
+
 # --- a local-only session is unaffected ---------------------------------------------------
 
 def test_a_local_task_keeps_its_shape_and_nothing_is_checked(workers, monkeypatch, kicks):

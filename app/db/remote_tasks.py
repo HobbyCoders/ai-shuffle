@@ -141,15 +141,20 @@ def _row(row) -> Optional[Dict[str, Any]]:
 def record_dispatch(*, worker_session_id: str, target_device_id: str, owner_session_id: str,
                     root_session_id: str, tool_use_id: Optional[str], mode: str, label: str,
                     agent: str, target_name: Optional[str] = None,
-                    published_base: Optional[str] = None) -> None:
+                    published_base: Optional[str] = None, unconfirmed: bool = False) -> None:
+    """``unconfirmed``: written before its ``task-start`` is sent, so a
+    restart mid-send leaves a start the tracking pass resolves by id; a valid
+    answer clears it (:func:`note_contact`)."""
+    now = utc_now_iso()
     with get_db() as conn:
         init_schema(conn)
         conn.cursor().execute(
             "INSERT INTO remote_tasks (worker_session_id, target_device_id, owner_session_id, "
-            "root_session_id, tool_use_id, mode, label, agent, target_name, created_at, published_base) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (worker_session_id) DO NOTHING",
+            "root_session_id, tool_use_id, mode, label, agent, target_name, created_at, published_base, "
+            "unconfirmed_start_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (worker_session_id) DO NOTHING",
             (worker_session_id, target_device_id, owner_session_id, root_session_id, tool_use_id,
-             mode, label, agent, target_name, utc_now_iso(), published_base))
+             mode, label, agent, target_name, now, published_base, now if unconfirmed else None))
 
 
 def forget_dispatch(worker_session_id: str) -> None:
@@ -268,9 +273,11 @@ def claim_offline_notice(worker_session_id: str, *, unknown_start: bool = False)
 def close_never_started(worker_session_id: str) -> Optional[Dict[str, Any]]:
     """Claim the close of an unconfirmed start its target says it never made.
 
-    Atomic and once: the record leaves tracking (no report will come), so a
-    second pass, a restart or a re-attach never wakes the caller again.
-    Returns the row as it was, or None when there is nothing to close.
+    Atomic and once: the record leaves tracking (no report will come). It is
+    not delivered yet: ``delivered_at`` stays NULL until the caller was woken
+    (:func:`finish_never_started`), so a restart in between finishes it
+    (:func:`unfinished_never_started`). Returns the row as it was, or None
+    when there is nothing to close.
     """
     with get_db() as conn:
         init_schema(conn)
@@ -281,10 +288,34 @@ def close_never_started(worker_session_id: str) -> Optional[Dict[str, Any]]:
         if row is None:
             return None
         cursor.execute(
-            "UPDATE remote_tasks SET completion_id=%s, status='failed', delivered_at=%s "
+            "UPDATE remote_tasks SET completion_id=%s, status='failed', delivered_at=NULL "
             "WHERE worker_session_id=%s AND completion_id IS NULL RETURNING worker_session_id",
-            (NEVER_STARTED_COMPLETION, utc_now_iso(), worker_session_id))
+            (NEVER_STARTED_COMPLETION, worker_session_id))
         return row if cursor.fetchone() is not None else None
+
+
+def unfinished_never_started(worker_session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Records closed as never started whose caller may not have been woken yet."""
+    with get_db() as conn:
+        init_schema(conn)
+        cursor = conn.cursor()
+        sql = "SELECT * FROM remote_tasks WHERE completion_id=%s AND delivered_at IS NULL"
+        args: tuple = (NEVER_STARTED_COMPLETION,)
+        if worker_session_id is not None:
+            sql += " AND worker_session_id=%s"
+            args += (worker_session_id,)
+        cursor.execute(sql + " ORDER BY created_at", args)
+        return [_row(row) for row in cursor.fetchall()]
+
+
+def finish_never_started(worker_session_id: str) -> None:
+    """The caller of a record closed as never started was woken: done."""
+    with get_db() as conn:
+        init_schema(conn)
+        conn.cursor().execute(
+            "UPDATE remote_tasks SET delivered_at=%s WHERE worker_session_id=%s "
+            "AND completion_id=%s AND delivered_at IS NULL",
+            (utc_now_iso(), worker_session_id, NEVER_STARTED_COMPLETION))
 
 
 def noticed_unstopped(session_id: str) -> List[Dict[str, Any]]:

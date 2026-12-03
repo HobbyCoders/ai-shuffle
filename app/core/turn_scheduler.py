@@ -2818,18 +2818,24 @@ async def on_started_session_terminal(
         )
 
 
-async def on_remote_task_terminal(session_id: str, frame: Dict[str, Any]) -> None:
+async def on_remote_task_terminal(
+    session_id: str, frame: Dict[str, Any], *, steer: bool = True, admit: Optional[Callable[..., Any]] = None,
+) -> str:
     """A Task child this session sent to another worker reported back.
 
     The child has no registry row here (it ran on the other worker), so it is
     admitted to the OWN lane like a started session; the merge, mid-turn
     steer, Stop latch and one-wake-per-task latch are the ones local Task
     completions use. ``app.core.remote_task.handle_task_report`` deduplicates
-    retried deliveries durably before calling this.
+    retried deliveries durably before calling this; a wake that may be
+    replayed after a restart passes ``admit`` (``admit_report`` with a stable
+    id) and ``steer=False`` instead. Returns the outcome
+    (``_on_task_terminal_locked``).
     """
     await _record_swarm_worker_completion(session_id, frame)
     async with _terminal_delivery_lock(session_id):
-        await _on_task_terminal_locked(session_id, frame, started_session=True)
+        return await _on_task_terminal_locked(session_id, frame, started_session=True,
+                                              steer=steer, admit=admit)
 
 
 async def on_access_outcome(session_id: str, frame: Dict[str, Any]) -> None:
