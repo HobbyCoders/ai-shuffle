@@ -193,6 +193,21 @@ async def _mark_stale_background_task_rows() -> int:
     return count
 
 
+async def _settle_never_started_remote_rows() -> int:
+    """End the Task rows of remote children their target never started whose
+    close was delivered but whose terminal snapshot was lost with the previous
+    process (``settle_never_started_remote_tasks``). Returns the rows changed."""
+    from app.core.remote_task import NEVER_STARTED_REASON
+    from app.db.async_database import run_maintenance
+    from app.db.background_tasks import settle_never_started_remote_tasks
+
+    rows = await run_maintenance(settle_never_started_remote_tasks, NEVER_STARTED_REASON)
+    if rows:
+        from app.core.task_persistence import broadcast_running_task_presence
+        await broadcast_running_task_presence([_row_value(row, "session_id", 1) for row in rows])
+    return len(rows)
+
+
 def _interrupted_summary(row: Dict[str, Any], stranded: int) -> str:
     """Plain-language notice line for one interrupted task, by kind."""
     task_id = _row_value(row, "task_id", 0)
@@ -1040,6 +1055,7 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
         "statuses_reset": 0,
         "stray_cli_reaped": 0,
         "background_task_rows_killed": 0,
+        "never_started_rows_settled": 0,
         "turns_reaped": 0,
         "engine_pending_repaired": 0,
         "swarms_settled": 0,
@@ -1083,6 +1099,20 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             f"Boot reconcile failed while marking stale background-task rows: {exc}",
             detail=traceback.format_exc(),
             context={"reconcile": "background_tasks"},
+        )
+
+    # The sweep above leaves Task children on other workers running; end the
+    # ones whose target never started them and whose caller was already woken.
+    try:
+        counts["never_started_rows_settled"] = await _settle_never_started_remote_rows()
+    except Exception as exc:  # noqa: BLE001 — reconcile must never block boot
+        logger.exception("Boot reconcile: settling never-started remote Task rows failed")
+        await run_sync(
+            record_error,
+            "backend",
+            f"Boot reconcile failed while settling never-started remote Task rows: {exc}",
+            detail=traceback.format_exc(),
+            context={"reconcile": "never_started_remote_tasks"},
         )
 
     # Pending-set repair. Runs AFTER the stale-row sweep above: that sweep is

@@ -648,6 +648,104 @@ def test_a_restart_between_the_never_started_close_and_its_wake_still_wakes_once
         assert len(wakes()) == 1
 
 
+def boot_parent():
+    """A parent restart through the boot reconcile steps that touch Task rows."""
+    restart_parent()
+    asyncio.run(startup_reconcile._mark_stale_background_task_rows())
+    return asyncio.run(startup_reconcile._settle_never_started_remote_rows())
+
+
+def handoff_blocked(session_id):
+    from app.network import handoff
+
+    with get_db() as conn:
+        return handoff._has_live_tasks(conn.cursor(), session_id)
+
+
+def test_a_never_started_close_whose_snapshot_was_lost_is_ended_at_boot(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    answer_start_with_502(router, monkeypatch, after_start=False)
+    with b.active():
+        result = dispatch(a, b)
+    child = result["worker_session_id"]
+    with b.active():
+        flush()
+        assert background_tasks.get_background_task(child, "caller")["status"] == "running"
+        # The close is delivered, then the parent dies before the queued
+        # terminal snapshot is written.
+        real_enqueue = task_persistence.enqueue_task_snapshot
+        monkeypatch.setattr(task_persistence, "enqueue_task_snapshot", lambda *args, **kwargs: None)
+        asyncio.run(remote_task.check_targets())
+        assert remote_tasks.get_dispatch(child)["delivered_at"]
+        assert len(wakes()) == 1
+        assert background_tasks.get_background_task(child, "caller")["status"] == "running"
+        monkeypatch.setattr(task_persistence, "enqueue_task_snapshot", real_enqueue)
+        repaired = boot_parent()
+        assert handoff_blocked("caller") is False
+        row = background_tasks.get_background_task(child, "caller")
+        assert (row["status"], row["reason"]) == ("error", remote_task.NEVER_STARTED_REASON)
+        assert row["terminal_notified"] and repaired == 1
+        assert asyncio.run(remote_task.reattach_all()) == 0
+        asyncio.run(task_registry.ensure_hydrated("caller"))
+        assert task_registry.get_task("caller", child)["status"] == "error"
+        assert not handoff_blocked("caller")
+        asyncio.run(remote_task.check_targets())
+        assert len(wakes()) == 1
+        # The next boot finds nothing left to repair.
+        assert boot_parent() == 0
+        asyncio.run(remote_task.check_targets())
+        assert background_tasks.get_background_task(child, "caller")["status"] == "error"
+        assert len(wakes()) == 1
+
+
+def seed_closed_dispatch(child, *, delivered=True, root="root-chat", owner="caller"):
+    remote_tasks.record_dispatch(worker_session_id=child, target_device_id="device-target",
+                                 owner_session_id=owner, root_session_id=root, tool_use_id=None,
+                                 mode="none", label="Check", agent="general", unconfirmed=True)
+    assert remote_tasks.close_never_started(child) is not None
+    if delivered:
+        remote_tasks.finish_never_started(child)
+
+
+def seed_task_row(child, session_id, status, reason=None, remote="device-target"):
+    background_tasks.upsert_background_task({
+        "task_id": child, "session_id": session_id, "kind": "agent", "status": status,
+        "reason": reason, "remote_device_id": remote, "title": "Check"})
+
+
+def test_the_boot_repair_ends_only_delivered_never_started_rows(workers, monkeypatch, kicks):
+    a, b, _ = network(workers, monkeypatch)
+    with b.active():
+        # Only the caller's row is stale; the root's already ended.
+        seed_closed_dispatch("child-caller-stale")
+        seed_task_row("child-caller-stale", "root-chat", "error", remote_task.NEVER_STARTED_REASON)
+        seed_task_row("child-caller-stale", "caller", "running")
+        # Already terminal with another outcome: kept.
+        seed_closed_dispatch("child-already-ended")
+        seed_task_row("child-already-ended", "caller", "killed", "user_stop")
+        # Closed but not delivered yet: the tracking replay's to finish.
+        seed_closed_dispatch("child-undelivered", delivered=False)
+        seed_task_row("child-undelivered", "caller", "running")
+        # Really running on the other worker: no never-started dispatch.
+        remote_tasks.record_dispatch(worker_session_id="child-live", target_device_id="device-target",
+                                     owner_session_id="caller", root_session_id="caller", tool_use_id=None,
+                                     mode="none", label="Check", agent="general")
+        seed_task_row("child-live", "other-chat", "running")
+        assert boot_parent() == 1
+
+        def outcome(child, session_id):
+            row = background_tasks.get_background_task(child, session_id)
+            return row["status"], row["reason"]
+        assert outcome("child-caller-stale", "caller") == ("error", remote_task.NEVER_STARTED_REASON)
+        assert outcome("child-caller-stale", "root-chat") == ("error", remote_task.NEVER_STARTED_REASON)
+        assert outcome("child-already-ended", "caller") == ("killed", "user_stop")
+        assert outcome("child-undelivered", "caller") == ("running", None)
+        assert remote_tasks.get_dispatch("child-undelivered")["delivered_at"] is None
+        assert outcome("child-live", "other-chat") == ("running", None)
+        assert handoff_blocked("other-chat")
+        assert boot_parent() == 0
+
+
 def test_a_parent_restart_while_the_start_is_in_flight_resolves_it_by_id(workers, monkeypatch, kicks):
     a, b, _ = network(workers, monkeypatch)
     real_call = control.call
