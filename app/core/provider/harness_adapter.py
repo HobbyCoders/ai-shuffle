@@ -9245,31 +9245,57 @@ def _app_guidance_blocks(
 DELEGATED_DEFERRED_RULE = (
     "A deferred tool named here or later needs ToolSearch `select:<name>` first."
 )
-# App tools the harness's own text names (prompt blocks, reminders,
-# trimmed-result placeholders and compaction digests).
-_HARNESS_NAMED_TOOLS = (
-    "HistoryExpand", "HistorySearch", "Plan", *_DELEGATED_MEMORY_TOOLS,
-    *_DELEGATED_RECALL_TOOLS, *_DELEGATED_TASK_TOOLS, "GetAppLogs", "GetAppErrors",
-)
+# Claude Code's ToolSearch switch in its start-up environment. A falsy value,
+# or ``auto:N`` with N at 100 or more, loads every tool up front (the CLI's
+# tool-search mode reads ``process.env.ENABLE_TOOL_SEARCH``; checked in the
+# 2.1.332 bundle), so nothing is deferred.
+_CLI_TOOL_SEARCH_ENV = "ENABLE_TOOL_SEARCH"
+
+
+def _cli_tool_search_off(options: SessionOptions) -> bool:
+    """Whether the delegated CLI starts with its ToolSearch turned off.
+
+    Reads the environment the CLI child is spawned with: the host's, minus
+    host secrets, with the session's own variables on top
+    (``DelegatedLoop._child_env``). The app's auth and limit overlays never
+    set this variable, so ``options.env`` stands in for the full overlay.
+    """
+    from fluid.tools.child_env import claude_cli_env_with_overlay
+
+    value = claude_cli_env_with_overlay(options.env, os.environ).get(_CLI_TOOL_SEARCH_ENV)
+    value = str(value or "").strip().lower()
+    if value.startswith("auto:"):
+        try:
+            return float(value[len("auto:"):]) >= 100
+        except ValueError:
+            return False
+    return value in ("0", "false", "no", "off")
 
 
 def _delegated_names_deferred(
-    options: SessionOptions, offered: Callable[[str], bool],
+    options: SessionOptions, registered: Any,
     external_servers: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Whether the CLI defers a tool the harness's text names this session.
+    """Whether the CLI keeps a tool offered to this session behind ToolSearch.
 
-    The bridge defers by :func:`_delegated_bridge_deferral`. The CLI defers
-    every tool of an ``--mcp-config`` server not marked ``alwaysLoad``, which
-    covers the browser server the verification block names. False when the
-    session may not call ToolSearch: the line would name a walled tool.
+    While bridge deferral is on (:func:`_delegated_bridge_deferral`), every
+    bridged tool outside ``DELEGATED_LOADED_TOOLS`` is deferred, so one such
+    tool among the ``registered`` names the surface permits is enough: every
+    app tool the harness names (prompt blocks, reminders, placeholders,
+    digests) is a bridged tool, and no name list can fall behind. The CLI
+    also defers every tool of an ``--mcp-config`` server not marked
+    ``alwaysLoad``, which covers the browser server the verification block
+    names. False when the session may not call ToolSearch (the line would
+    name a walled tool) or the CLI starts with ToolSearch off.
     """
     permit = _delegated_tool_predicate(options)
     if permit is not None and not permit("ToolSearch"):
         return False
+    if _cli_tool_search_off(options):
+        return False
     deferral = _delegated_bridge_deferral(options)
     if deferral is not None and any(
-        offered(tool) and deferral(_bundled_registry_name(tool)) for tool in _HARNESS_NAMED_TOOLS
+        deferral(name) and (permit is None or permit(name)) for name in registered
     ):
         return True
     if _session_mode(options) == "chat":
@@ -9295,8 +9321,8 @@ def _delegated_tool_blocks(
     and its trimmed-result placeholders name (history, Plan, memory, the
     task tools, the browser server) behind its ToolSearch, and a direct
     call to one fails until its schema is loaded: 42 of 131 main-chat tool
-    errors in the 2026-12-02 audit. One line says so, only when a named
-    tool is in fact deferred.
+    errors in the 2026-12-02 audit. One line says so, only when a tool the
+    session is offered is in fact deferred (:func:`_delegated_names_deferred`).
     """
     offered = _delegated_offered(options, registry)
     permit = _delegated_tool_predicate(options)
@@ -9381,7 +9407,7 @@ def _delegated_tool_blocks(
                 f"{suffixes}. Claude Code's own {_joined(list(cli_tools))} are "
                 "not available here."
             )
-    if leg == "claude" and _delegated_names_deferred(options, offered, external_servers):
+    if leg == "claude" and _delegated_names_deferred(options, registered, external_servers):
         notes.append(DELEGATED_DEFERRED_RULE)
     if notes:
         blocks.append("# App tools on this session\n" + "\n".join(notes))
