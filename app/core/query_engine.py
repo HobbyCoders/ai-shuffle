@@ -2145,7 +2145,8 @@ async def _stream_to_websocket_turn(
     _build_opts_elapsed = time.monotonic() - _build_opts_start
     startup_timing.mark("options_built")
     if _build_opts_elapsed > 0.5:
-        logger.warning(f"[WS] build_options_from_profile took {_build_opts_elapsed:.2f}s for session {session_id}")
+        logger.warning("[WS] build_options_from_profile took %.2fs for session %s",
+                       _build_opts_elapsed, session_id)
 
     # Credential gate: every turn starts here whatever its source (chat,
     # connector, automation, wake-up, worker, a turn handed over from another

@@ -430,22 +430,32 @@ def _format_metrics(metrics: dict) -> str:
 
 def _check_warnings(metrics: dict) -> list[str]:
     """Check metrics for concerning values and return warning messages."""
+    return [template % args for template, args in _check_warning_records(metrics)]
+
+
+def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
+    """The warnings as (template, args) pairs.
+
+    The monitor logs them argument-style, so every tick's warning keeps one
+    template and its repeats group in the error log instead of each new
+    number making a new row.
+    """
     warnings = []
 
     # Done cleanup tasks indicate cleanup tasks that completed but weren't removed from dict
     done_cleanups = metrics.get("ws_done_cleanup_tasks", 0)
     if done_cleanups > 0:
-        warnings.append(f"websocket has {done_cleanups} completed cleanup tasks still in tracking dict")
+        warnings.append(("websocket has %s completed cleanup tasks still in tracking dict", (done_cleanups,)))
 
     # Done automations still in _running
     done_auto = metrics.get("automation_done_not_cleaned", 0)
     if done_auto > 0:
-        warnings.append(f"automation_manager has {done_auto} completed tasks still in _running dict")
+        warnings.append(("automation_manager has %s completed tasks still in _running dict", (done_auto,)))
 
     # High memory usage
     rss = metrics.get("process_rss_mb", 0)
     if rss > 500:
-        warnings.append(f"Process RSS is {rss}MB - investigate memory usage")
+        warnings.append(("Process RSS is %sMB - investigate memory usage", (rss,)))
 
     # Host close to the kernel OOM killer: warn at twice the admission floor,
     # before new top-level sessions start being refused at the floor itself.
@@ -457,15 +467,16 @@ def _check_warnings(metrics: dict) -> list[str]:
         except Exception:
             floor_mb = 0
         if floor_mb > 0 and host_available < 2 * floor_mb:
-            warnings.append(
-                f"Host memory low: {host_available}MB available "
-                f"(new sessions are refused below {floor_mb}MB)"
-            )
+            warnings.append((
+                "Host memory low: %sMB available "
+                "(new sessions are refused below %sMB)",
+                (host_available, floor_mb),
+            ))
 
     # Too many asyncio tasks
     task_count = metrics.get("asyncio_tasks", 0)
     if task_count > 100:
-        warnings.append(f"{task_count} asyncio tasks active - possible task leak")
+        warnings.append(("%s asyncio tasks active - possible task leak", (task_count,)))
 
     # Subprocess leak: a session CLI still running that no pooled session owns.
     # child_processes is NOT compared with the pool: it counts every descendant
@@ -473,66 +484,69 @@ def _check_warnings(metrics: dict) -> list[str]:
     # the browser MCP), so it outgrows the session count with no leak at all.
     untracked = metrics.get("session_cli_untracked", 0)
     if untracked > 0:
-        warnings.append(
-            f"{untracked} session CLI subprocess(es) not owned by any pooled "
-            f"session - possible subprocess leak"
-        )
+        warnings.append((
+            "%s session CLI subprocess(es) not owned by any pooled "
+            "session - possible subprocess leak",
+            (untracked,),
+        ))
 
     # New subprocess sessions refused. pool_max_size is only the WARM size
     # (idle sessions kept); busy sessions grow past it by design, so reaching
     # it is not a problem. The admission guards are the real limit.
     refusal = metrics.get("pool_admission_refusal")
     if refusal:
-        warnings.append(f"New subprocess sessions are being refused: {refusal}")
+        warnings.append(("New subprocess sessions are being refused: %s", (refusal,)))
 
     # DB connection pool near/at exhaustion. Warn early (>=80%) so a slow
     # slot leak is visible before it surfaces as "connection pool exhausted".
     db_in_use = metrics.get("db_pool_in_use")
     db_max = metrics.get("db_pool_max", 0)
     if db_in_use is not None and db_max and db_in_use >= 0.8 * db_max:
-        warnings.append(
-            f"DB connection pool near capacity ({db_in_use}/{db_max}) - "
-            f"possible slot leak or insufficient db_pool_max"
-        )
+        warnings.append((
+            "DB connection pool near capacity (%s/%s) - "
+            "possible slot leak or insufficient db_pool_max",
+            (db_in_use, db_max),
+        ))
 
     # Dead subprocesses in pool (connected flag but process gone)
     pool_dead = metrics.get("pool_dead_subprocesses", 0)
     if pool_dead > 0:
-        warnings.append(f"Session pool has {pool_dead} dead subprocess(es) - eviction will clean these")
+        warnings.append(("Session pool has %s dead subprocess(es) - eviction will clean these", (pool_dead,)))
 
     # Long-streaming sessions (OBSERVE-ONLY — the monitor does NOT evict these;
     # a long stream may be a legitimately busy multi-subagent orchestration).
     max_stream_secs = metrics.get("pool_max_streaming_seconds", 0)
     if max_stream_secs > 600:  # 10 minutes
-        warnings.append(
-            f"Longest streaming session: {max_stream_secs:.0f}s "
-            f"(observe-only — not evicted; may be a long orchestration)"
-        )
+        warnings.append((
+            "Longest streaming session: %.0fs "
+            "(observe-only — not evicted; may be a long orchestration)",
+            (max_stream_secs,),
+        ))
 
     # RSS growth rate (sustained memory growth indicates leak)
     rss_growth = metrics.get("rss_growth_mb_per_hour", 0)
     if rss_growth > 10:
-        warnings.append(f"RSS growing at {rss_growth:.1f} MB/hour - sustained memory leak likely")
+        warnings.append(("RSS growing at %.1f MB/hour - sustained memory leak likely", (rss_growth,)))
 
     # Event loop lag
     lag = metrics.get("event_loop_lag_ms", 0)
     if lag > 100:
-        warnings.append(f"Event loop lag is {lag}ms - asyncio may be congested")
+        warnings.append(("Event loop lag is %sms - asyncio may be congested", (lag,)))
 
     # File descriptor growth
     fds = metrics.get("open_file_descriptors", 0)
     if fds > 500:
-        warnings.append(f"{fds} open file descriptors - possible FD leak")
+        warnings.append(("%s open file descriptors - possible FD leak", (fds,)))
 
     # GC uncollectable objects (reference cycles that can't be freed)
     uncollectable = metrics.get("gc_gen2_uncollectable", 0)
     if uncollectable > 0:
-        warnings.append(f"{uncollectable} uncollectable objects in GC gen2 - reference cycle leak")
+        warnings.append(("%s uncollectable objects in GC gen2 - reference cycle leak", (uncollectable,)))
 
     # Git pool saturation
     git_queue = metrics.get("git_pool_queue_depth", 0)
     if git_queue > 4:
-        warnings.append(f"Git thread pool queue depth is {git_queue} - operations are backing up")
+        warnings.append(("Git thread pool queue depth is %s - operations are backing up", (git_queue,)))
 
     return warnings
 
@@ -749,8 +763,9 @@ async def _periodic_cleanup() -> dict:
             long_streaming = pool.report_long_streaming(warn_after_seconds=600)
             for session_id, secs in long_streaming:
                 logger.warning(
-                    f"{_PREFIX} session {session_id} streaming for {secs:.0f}s "
-                    f"(observe-only — NOT evicting; SDK owns lifecycle)"
+                    "%s session %s streaming for %.0fs "
+                    "(observe-only — NOT evicting; SDK owns lifecycle)",
+                    _PREFIX, session_id, secs,
                 )
             if long_streaming:
                 cleaned["long_streaming_observed"] = len(long_streaming)
@@ -884,9 +899,8 @@ async def _monitor_loop(interval_seconds: int):
             logger.info(f"{_PREFIX} snapshot={_snapshot_count} uptime={uptime_minutes}m {formatted}")
 
             # Check for warning conditions
-            warnings = _check_warnings(metrics)
-            for warning in warnings:
-                logger.warning(f"{_PREFIX} {warning}")
+            for template, args in _check_warning_records(metrics):
+                logger.warning(f"{_PREFIX} {template}", *args)
 
             # Run periodic cleanup sweeps
             cleaned = await _periodic_cleanup()

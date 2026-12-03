@@ -20,7 +20,8 @@ that tool returns by default — it still asks for ERROR+ unless the caller pass
 ``min_level: "WARNING"`` — they are simply there to be asked for.
 
 The warning population is bounded rather than unbounded: repeats inside the
-dedupe window collapse onto one row (``app.db.error_logs``), and pruning trims
+dedupe window collapse onto one row (``app.db.error_logs``; keyed on the call
+site and message template, see ``_group_key``), and pruning trims
 warnings to their own smaller ceiling BEFORE the table-wide trim, so a chatty
 warning can never evict the errors this table exists for.
 
@@ -99,6 +100,30 @@ def _capture_level() -> int:
     except Exception:  # noqa: BLE001 — logging must not depend on config load
         pass
     return logging.ERROR
+
+
+def _group_key(record: logging.LogRecord) -> str:
+    """What makes two records "the same warning": where and how it was logged.
+
+    The logger, level, message TEMPLATE (``record.msg`` before its arguments
+    are filled in), module and line, and the exception type. Not the formatted
+    text: its megabytes, milliseconds, ids and paths made every row unique.
+    ``extra={"error_log_group": ...}`` narrows a shared call site further (the
+    access log groups by route and status).
+    """
+    template = getattr(record, "error_log_template", None)
+    if template is None:
+        template = str(record.msg)
+    exc_type = record.exc_info[0] if record.exc_info else None
+    return "\x1f".join((
+        record.name,
+        record.levelname,
+        record.module,
+        str(record.lineno),
+        template,
+        f"{exc_type.__module__}.{exc_type.__qualname__}" if exc_type else "",
+        str(getattr(record, "error_log_group", "") or ""),
+    ))
 
 
 class ErrorLogDBHandler(logging.Handler):
@@ -191,6 +216,7 @@ class ErrorLogDBHandler(logging.Handler):
                     "func": record.funcName,
                     "line": record.lineno,
                 },
+                group_key=_group_key(record),
             )
         except Exception:
             pass
@@ -216,6 +242,9 @@ class _QueuedErrorLogHandler(logging.handlers.QueueHandler):
             # ContextVars belong to the producer, not the persistence thread.
             from app.core.session_context import get_current_session_id
             prepared = copy.copy(record)
+            # The template is the grouping key (see _group_key); keep it
+            # before the message is formatted for the persistence thread.
+            prepared.error_log_template = str(record.msg)
             prepared.msg, prepared.args = record.getMessage(), None
             # Keep exc_info: formatting a traceback stats every frame's source
             # file (linecache.checkcache), which stalled the event loop under

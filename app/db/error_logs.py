@@ -13,8 +13,11 @@ by the ``GetAppErrors`` MCP tool, so an agent can debug what the user just hit
 ("I got this error, check the logs and fix it").
 
 Repeated errors that share a ``fingerprint`` within ``_DEDUPE_WINDOW_SECONDS``
-collapse onto one row (``occurrence_count`` bumped, ``updated_at`` refreshed)
-so a render loop or crash storm can't flood the table.
+collapse onto one row so a render loop or crash storm can't flood the table:
+``occurrence_count`` is bumped, ``updated_at`` (last seen) refreshed and the
+row takes the latest sample's message and detail; ``created_at`` stays the
+first seen. Backend log records are keyed on where they were logged (see
+``record_error``'s ``group_key``), not on their formatted text.
 
 All functions here are defensive: error logging must never raise back into the
 caller, and read paths must never crash a tool call.
@@ -32,8 +35,10 @@ from typing import Optional, List, Dict, Any
 from app.db.base import get_db, rows_to_list, logger
 
 # Repeats of the same fingerprint seen within this window collapse onto the
-# existing row instead of inserting a new one.
-_DEDUPE_WINDOW_SECONDS = 300
+# existing row instead of inserting a new one. An hour, not five minutes: the
+# resource monitor repeats every 300 s plus its own work time, so a 300 s
+# window missed every repeat by milliseconds.
+_DEDUPE_WINDOW_SECONDS = 3600
 
 # Opportunistic pruning: every Nth fresh insert, trim the table back down.
 _PRUNE_EVERY = 200
@@ -47,12 +52,22 @@ _MAX_MESSAGE = 2000
 _MAX_DETAIL = 20000
 
 
-def _fingerprint(source: str, message: str, detail: Optional[str]) -> str:
-    """Stable short hash of (source, message, first line of detail) for dedupe."""
-    first_line = ""
-    if detail and detail.strip():
-        first_line = detail.strip().splitlines()[0]
-    raw = f"{source}\x1f{message}\x1f{first_line}"
+def _fingerprint(source: str, message: str, detail: Optional[str],
+                 group_key: Optional[str] = None,
+                 session_id: Optional[str] = None) -> str:
+    """Stable short hash for dedupe: (source, session, group_key) when the
+    caller names a group, else (source, message, first line of detail).
+
+    The session is part of a group so a session-filtered read
+    (``this_session_only``, ``?session_id=``) still finds its own repeats;
+    background warnings have no session and group across the whole app."""
+    if group_key:
+        raw = f"{source}\x1fgroup\x1f{session_id or ''}\x1f{group_key}"
+    else:
+        first_line = ""
+        if detail and detail.strip():
+            first_line = detail.strip().splitlines()[0]
+        raw = f"{source}\x1f{message}\x1f{first_line}"
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:16]
 
 
@@ -68,12 +83,17 @@ def record_error(
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
     context: Optional[Dict[str, Any]] = None,
+    group_key: Optional[str] = None,
 ) -> Optional[str]:
     """Persist an error and return its row id (or None on failure).
 
     Repeated errors sharing a fingerprint within ``_DEDUPE_WINDOW_SECONDS``
-    collapse onto the existing row. Never raises — error logging must not break
-    the caller or the request/log path it runs in.
+    collapse onto the existing row, which then shows the latest sample.
+    ``group_key`` replaces the message text in the fingerprint; the log
+    handler passes the logger, level, message template, code location and
+    exception type, so numbers, ids and paths in the message don't split a
+    repeat into new rows. Never raises — error logging must not break the
+    caller or the request/log path it runs in.
     """
     global _insert_count
     try:
@@ -83,17 +103,20 @@ def record_error(
             keep = _MAX_DETAIL - len(marker)
             detail = detail[:keep // 2] + marker + detail[-(keep - keep // 2):]
         source = source if source in VALID_SOURCES else "backend"
-        fp = _fingerprint(source, message, detail)
+        fp = _fingerprint(source, message, detail, group_key, session_id)
         ctx_json = json.dumps(context) if context else None
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=_DEDUPE_WINDOW_SECONDS)
 
         with get_db() as conn:
             cursor = conn.cursor()
-            # Collapse onto a recent identical error if one exists.
+            # Collapse onto a recent repeat if one exists; the row then
+            # describes the latest sample (created_at stays the first seen).
             cursor.execute(
                 """UPDATE error_log
                       SET occurrence_count = occurrence_count + 1,
-                          updated_at = NOW()
+                          updated_at = NOW(),
+                          message = %s, detail = %s, url = %s,
+                          status_code = %s, context = %s
                     WHERE id = (
                         SELECT id FROM error_log
                          WHERE fingerprint = %s
@@ -102,7 +125,7 @@ def record_error(
                          LIMIT 1
                     )
                     RETURNING id""",
-                (fp, cutoff),
+                (message, detail, url, status_code, ctx_json, fp, cutoff),
             )
             row = cursor.fetchone()
             if row:

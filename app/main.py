@@ -622,11 +622,16 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         if path in self.SKIP_PATHS or path.startswith(self.SKIP_PREFIXES):
             return response
 
+        # Both lines share one template per call site, so the error log would
+        # put every route in one row; group them by route pattern and status.
+        route = getattr(request.scope.get("route"), "path", None) or path
+        group = {"error_log_group": f"{request.method} {route} {status_code}"}
         if status_code >= 400:
             logger.warning(
                 '%s - "%s %s" %d (%.0fms)',
                 request.client.host if request.client else "-",
                 request.method, path, status_code, duration_ms,
+                extra=group,
             )
         elif (
             duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS
@@ -642,6 +647,7 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
                 'SLOW %s - "%s %s" %d (%.0fms)',
                 request.client.host if request.client else "-",
                 request.method, path, status_code, duration_ms,
+                extra=group,
             )
 
         return response
