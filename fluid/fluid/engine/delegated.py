@@ -177,6 +177,13 @@ from fluid.store.base import (
 from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from fluid.tools.shell import (
+    bash_env_value,
+    claude_code_bash,
+    claude_code_saves_functions,
+    claude_code_snapshot_reads_bash_env,
+    pipeline_report_bash_env,
+)
 
 if TYPE_CHECKING:
     from fluid.hooks.bus import HookBus
@@ -527,6 +534,10 @@ TOOL_OUTPUT_GUARD_MESSAGE = (
 CLAUDE_MOD_PLUGIN = "ai-shuffle@inline"
 # Unset leaves the mod on; otherwise only 1, true, yes or on keep it on.
 CLAUDE_MOD_ENV = "FLUID_CLAUDE_MOD"
+# The ``BASH_ENV`` startup file in the session's scratch folder through which
+# Claude Code's own Bash tool reports a pipeline stage that failed behind a
+# last stage that exited 0 (:func:`fluid.tools.shell.pipeline_report_bash_env`).
+PIPELINE_REPORT_BASH_ENV_FILE = "bash-env.sh"
 # Where the mod posts the plan usage the CLI measures (``claude_mod/hooks/
 # usage.ts``, contract in ``claude_mod_usage``): the bridge's HTTP route, the
 # unix socket it goes over (unset on a loopback port), and a per-session token
@@ -1943,6 +1954,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     pass
         self._prompt_file = self._prompt_file_text = None
         if self._tmpdir is not None:
+            bash_env = os.path.join(self._tmpdir, PIPELINE_REPORT_BASH_ENV_FILE)
+            if os.path.exists(bash_env):
+                try:
+                    os.unlink(bash_env)
+                except OSError:
+                    pass
             # Only this loop's own staged plugin copies are removed as trees.
             for name in ("claude-mod", "tool-output-guard"):
                 staged = os.path.join(self._tmpdir, name)
@@ -2340,6 +2357,44 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if self._compaction_route:
             env[CLAUDE_MOD_COMPACT_URL_ENV] = f"{origin}{COMPACT_PATH}"
         return env
+
+    def _pipeline_report_env(self, child_env: dict[str, str]) -> dict[str, str]:
+        """``BASH_ENV`` for this spawn when the CLI's Bash tool runs bash.
+
+        Claude Code's own Bash tool then reports a pipeline stage that failed
+        behind a last stage that exited 0, as Fluid's Bash does
+        (:func:`fluid.tools.shell.pipeline_report_bash_env`); the command the
+        model wrote is what every permission check, hook and transcript sees.
+        Rewritten on every spawn. Nothing for a CLI whose environment already
+        names a ``BASH_ENV`` (the user's file is read by bash itself, as
+        before), zsh, Windows, a one-shot loop (it runs no tool), a user with
+        no bash startup file or an environment in which bash reads no
+        ``BASH_ENV`` (posix mode, an exported ``SHELLOPTS``, differing real
+        and effective ids: the CLI's snapshot then carries no function, so
+        nothing would ever unset ``BASH_ENV`` in a tool shell that does not
+        read it), or a folder that cannot be written: the CLI then gets the
+        environment it had before."""
+        if (
+            getattr(self, "one_shot", False)
+            or claude_code_bash(child_env) is None
+            or not claude_code_saves_functions(child_env)
+            or not claude_code_snapshot_reads_bash_env(child_env)
+        ):
+            return {}
+        try:
+            path = os.path.join(self._ensure_tmpdir(), PIPELINE_REPORT_BASH_ENV_FILE)
+        except OSError:
+            return {}
+        value = bash_env_value(path)
+        # Fluid's own file handed back (a respawn) counts as none.
+        if child_env.get("BASH_ENV") not in (None, "", value):
+            return {}
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(pipeline_report_bash_env(value))
+        except OSError:
+            return {}
+        return {"BASH_ENV": value}
 
     def _tool_output_guard_env(self) -> dict[str, str]:
         return {
@@ -2813,6 +2868,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         child_env.pop(CLAUDE_MOD_COMPACT_URL_ENV, None)
         child_env.update(self._claude_mod_env())
         child_env.update(self._tool_output_guard_env())
+        child_env.update(self._pipeline_report_env(child_env))
         # The window this spawn pins, checked against the CLI's own first
         # context-usage report (#754).
         self._window_pinned = _positive_int(child_env.get(AUTO_COMPACT_WINDOW_ENV))
