@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from functools import lru_cache
@@ -93,6 +94,106 @@ def resolve_shell() -> ShellInfo:
     if sys.platform == "win32" or os.name == "nt":
         return _resolve_windows()
     return _resolve_posix()
+
+
+# ── A failed pipeline stage hidden behind the last one ──
+#
+# Without pipefail a shell reports only the last stage of a pipeline, so
+# ``pytest | tail -20`` exits 0 when the tests failed. pipefail is not the
+# answer: it changes how the command runs (``seq 1 200000 | head -1 && echo
+# next`` stops before ``next``, ``if … | grep -q`` takes the wrong branch).
+# Instead the command runs exactly as written, and this snippet, appended on
+# its own line, reads the statuses of the last pipeline it executed. Only
+# when the command ended with status 0, the last stage of that pipeline
+# exited 0 and an earlier stage exited non-zero (other than 141, the SIGPIPE
+# a stage gets when ``head`` stops reading) does it print one line naming
+# the stage and exit with that stage's status; otherwise its status is the
+# command's own. (``! a | b`` can end 0 with its last stage failed: nothing
+# is hidden there.) A command that set its own EXIT trap still gets the
+# note, but keeps its status: the trap reads ``$?`` and must see what it
+# saw before.
+#
+# It must be the first thing to run after the command (any command resets
+# PIPESTATUS) and bash only: dash has no PIPESTATUS and rejects the array
+# syntax. Arithmetic and ``[[ ]]`` are keywords, so an alias or function of
+# the user's shell cannot shadow them; ``set -e``/``set -u`` and ``set -x``
+# leave it alone (conditions are exempt, every name is assigned before use,
+# and its stderr, where xtrace writes, goes to /dev/null; the note leaves on
+# fd 3, a copy of the real stderr).
+PIPELINE_SIGPIPE_STATUS = 141
+PIPELINE_REPORT_SNIPPET = (
+    '{ __fluid_rc=$? __fluid_ps=("${PIPESTATUS[@]}") __fluid_i=0 __fluid_hit=0\n'
+    "while (( __fluid_rc == 0 && __fluid_hit == 0"
+    " && __fluid_ps[${#__fluid_ps[@]} - 1] == 0 && __fluid_i < ${#__fluid_ps[@]} - 1 )); do\n"
+    "if (( __fluid_ps[__fluid_i] != 0"
+    f" && __fluid_ps[__fluid_i] != {PIPELINE_SIGPIPE_STATUS} )); then\n"
+    "\\builtin printf 'pipeline stage %d of %d exited %d; the last stage exited 0\\n'"
+    " $((__fluid_i + 1)) ${#__fluid_ps[@]} ${__fluid_ps[__fluid_i]} >&3\n"
+    "__fluid_hit=${__fluid_ps[__fluid_i]}\n"
+    "fi\n"
+    "__fluid_i=$((__fluid_i + 1))\n"
+    "done\n"
+    "if (( __fluid_hit )) && [[ -z $(\\builtin trap -p EXIT) ]]; then __fluid_rc=$__fluid_hit; fi\n"
+    "(exit $__fluid_rc); } 3>&2 2>/dev/null"
+)
+
+# Whether the command in ``$__fluid_cmd`` gets the snippet: bash text, true
+# (status 0) only when it has a ``|``, does not end in a backslash (it would
+# join the appended line), does not end in ``&`` (an asynchronous command
+# leaves PIPESTATUS at an earlier pipeline) and parses cleanly on its own
+# (an unbalanced quote or an unterminated here-document would swallow the
+# appended line; a warning, such as a here-document closed by end of file,
+# counts as not clean). Only the end of the text is looked at, so a
+# here-document body is never read as shell syntax.
+# :func:`pipeline_report_command` runs it in a bash of its own.
+PIPELINE_GATE = (
+    '__fluid_t=${__fluid_cmd%"${__fluid_cmd##*[![:space:]]}"}\n'
+    "[[ $__fluid_cmd == *'|'* && $__fluid_cmd != *'\\' && $__fluid_t != *'&' ]]"
+    ' && __fluid_err=$(BASH_ENV= ENV= "$BASH" -n -c "$__fluid_cmd" 2>&1 </dev/null)'
+    " && [[ -z $__fluid_err ]]"
+)
+
+
+def _is_bash(info: ShellInfo) -> bool:
+    path = getattr(info, "path", "")
+    return getattr(info, "posix", False) and os.path.basename(path).lower() in ("bash", "bash.exe")
+
+
+def _gate_passes(command: str, info: ShellInfo) -> bool:
+    """:data:`PIPELINE_GATE` on ``command``, in a bash of its own that runs
+    nothing of the command (the parse check is ``bash -n``)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+    try:
+        done = subprocess.run(
+            [info.path, "-c", f"__fluid_cmd=$1\n{PIPELINE_GATE}", "fluid", command],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, env=env, check=False,
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return done.returncode == 0
+
+
+def pipeline_report_command(command: str, info: ShellInfo | None = None) -> str | None:
+    """``command`` with :data:`PIPELINE_REPORT_SNIPPET` on a line after it,
+    or None when it must run exactly as given.
+
+    Unchanged: a shell other than bash, and every command
+    :data:`PIPELINE_GATE` turns away. Blocking (the gate starts bash):
+    async callers run it in a thread."""
+    info = info or resolve_shell()
+    if not _is_bash(info) or "|" not in command or not _gate_passes(command, info):
+        return None
+    return f"{command}\n{PIPELINE_REPORT_SNIPPET}"
+
+
+def pipeline_argv(command: str, info: ShellInfo | None = None) -> list[str]:
+    """The argv that runs ``command`` and reports a hidden failed stage.
+
+    Byte-for-byte ``[*argv_prefix, command]`` wherever
+    :func:`pipeline_report_command` leaves the command alone."""
+    info = info or resolve_shell()
+    return [*info.argv_prefix, pipeline_report_command(command, info) or command]
 
 
 def describe(info: ShellInfo | None = None) -> str:

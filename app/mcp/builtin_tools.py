@@ -1378,7 +1378,7 @@ async def _spawn_background(
     # Windows, breaking every POSIX-syntax command the model writes for the
     # shell the environment block declares. stdin is closed so a command
     # that prompts exits instead of inheriting the server's stdin.
-    from fluid.tools.shell import resolve_shell
+    from fluid.tools.shell import pipeline_argv
     from app.core.process_tree import child_env, lower_priority, prefer_for_oom_kill, spawn_kwargs
 
     # Its own process group on BOTH platforms (POSIX session / Windows
@@ -1389,7 +1389,11 @@ async def _spawn_background(
     # cannot starve the event loop.
     from fluid.tools import agent_runner
 
-    argv, spawn_cwd, env = agent_runner.wrap([*resolve_shell().argv_prefix, command], cwd, child_env())
+    # The task keeps the command as written; only the argv appends the check
+    # that reports a failed stage hidden behind the last one (``pytest |
+    # tail``), so the settled exit code is that stage's.
+    shell_argv = await asyncio.to_thread(pipeline_argv, command)
+    argv, spawn_cwd, env = agent_runner.wrap(shell_argv, cwd, child_env())
     # An idle update restart must see this shell from before the process
     # exists until it is registered; refused while one is prepared (#1121).
     admission = restart_fence.admit("background shell") if session_id else None

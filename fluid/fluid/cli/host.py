@@ -79,7 +79,7 @@ from fluid.tools.child_env import shell_env
 from fluid.tools.priority import lower_process_group_priority, priority_creationflags
 from fluid.tools.process_tree import kill_tree, release_tree, spawn_tree
 from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome
-from fluid.tools.shell import resolve_shell
+from fluid.tools.shell import pipeline_argv
 
 log = logging.getLogger(__name__)
 
@@ -454,8 +454,8 @@ class CliHost:
             if flags:
                 spawn_kwargs["creationflags"] = flags
         process, job = await spawn_tree(
-            *resolve_shell().argv_prefix,
-            command,
+            # Reports a failed stage hidden behind the last one, as Bash does.
+            *await asyncio.to_thread(pipeline_argv, command),
             cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
