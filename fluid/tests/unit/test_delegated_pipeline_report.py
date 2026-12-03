@@ -4,7 +4,8 @@ stage that failed behind a last stage that exited 0 (``pytest | tail``).
 Set FLUID_TEST_CLAUDE_BIN to opt in (the "delegated tool-output contract" CI
 job does, for each pinned CLI build). No credentials: the isolated CLI runs
 real bash against a local scripted provider. Fluid only sets ``BASH_ENV`` for
-the CLI it starts (``DelegatedLoop._pipeline_report_env``); these tests catch
+the CLI it starts, and only when the user has none
+(``DelegatedLoop._pipeline_report_env``); these tests catch
 a CLI that stops passing it to its snapshot shell, stops saving shell
 functions into the snapshot, or stops running the command through a plain
 ``eval``. The CLI saves functions only when the user has a shell startup
@@ -38,6 +39,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") 
 
 HIDDEN = "sh -c 'echo 1 failed; exit 3' | tail -5"
 SIGPIPE = "seq 100000 | head -1"
+SNAPSHOT_NAMED = "SNAPSHOT_FILE=report.json sh -c 'exit 3' | tail -1"
 NOTE = "pipeline stage 1 of 2 exited 3; the last stage exited 0"
 
 
@@ -139,10 +141,14 @@ async def _run(tmp_path, stock_cli, calls, *, extra_env=None, bashrc=True):
 
 
 async def test_claude_code_bash_reports_the_hidden_stage(tmp_path, stock_cli):
-    (text, failed), (text2, failed2) = await _run(tmp_path, stock_cli, [HIDDEN, SIGPIPE])
+    (text, failed), (text2, failed2), (text3, failed3) = await _run(
+        tmp_path, stock_cli, [HIDDEN, SIGPIPE, SNAPSHOT_NAMED])
     assert failed, text
     assert "Exit code 3" in text and "1 failed" in text and NOTE in text, text
     assert not failed2 and text2.strip() == "1" and "pipeline stage" not in text2, text2
+    # A command that sets SNAPSHOT_FILE itself is not taken for the CLI's
+    # snapshot setup.
+    assert failed3 and "Exit code 3" in text3 and NOTE in text3, text3
 
 
 async def test_a_cd_is_tracked_and_an_error_names_the_snapshot(tmp_path, stock_cli):
@@ -167,14 +173,16 @@ async def test_a_cd_is_tracked_and_an_error_names_the_snapshot(tmp_path, stock_c
     assert re.search(r"/snapshot-bash-[^:\s]*\.sh: line \d+: nosuch-cmd-zz: command not found", err), err
 
 
-async def test_users_bash_env_and_a_nested_shell_level_still_report(tmp_path, stock_cli):
+async def test_a_users_bash_env_runs_as_before(tmp_path, stock_cli):
+    # A CLI started with the user's own BASH_ENV gets nothing from Fluid:
+    # bash reads the user's file itself, and no failure is reported.
     user = tmp_path / "user env.sh"
     user.write_text("user_fn() { echo from-user; }\n", encoding="utf-8")
     check = "user_fn; bash -c 'type -t eval; echo \"$BASH_ENV\"' | cat"
     (text, failed), (text2, failed2) = await _run(
         tmp_path, stock_cli, [check, HIDDEN], extra_env={"BASH_ENV": str(user), "SHLVL": "2"})
     assert not failed and f"from-user\nbuiltin\n{user}" in text, text
-    assert failed2 and NOTE in text2, text2
+    assert not failed2 and "1 failed" in text2 and "pipeline stage" not in text2, text2
 
 
 async def test_without_a_bashrc_nothing_changes(tmp_path, stock_cli):

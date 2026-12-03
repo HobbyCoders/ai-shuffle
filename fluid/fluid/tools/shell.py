@@ -319,24 +319,22 @@ def pipeline_argv(command: str, info: ShellInfo | None = None) -> list[str]:
 # it into every tool shell, and the CLI's own top-level ``eval '<command>'``
 # calls it. The permission check, hooks, transcript and UI only ever see the
 # command the model wrote: nothing is rewritten where the CLI can see it.
+# The snapshot bash's ``-c`` text begins with ``SNAPSHOT_FILE=`` (checked on
+# 2.1.286 to 2.1.335); a tool shell's begins with ``source <snapshot>``, so
+# a command that sets ``SNAPSHOT_FILE=`` itself is never taken for it.
 PIPELINE_SNAPSHOT_MARK = "SNAPSHOT_FILE="
 
 
-def _double_quoted(value: str) -> str:
-    """``value`` inside double quotes, as bash expands ``$BASH_ENV``."""
-    return '"' + value.replace('"', '\\"') + '"'
-
-
-def pipeline_report_bash_env(user_bash_env: str | None = None) -> str:
+def pipeline_report_bash_env() -> str:
     """The ``BASH_ENV`` startup file for one Claude Code process.
 
-    Every bash that reads it first sources the user's own ``BASH_ENV``, as
-    bash would have, and puts that value back (or unsets it), so nothing it
-    starts sees this file. Only the CLI's snapshot bash also gets the
-    function. Called from the top level with one argument (the CLI's call),
-    in a tool shell, the function removes itself (so an ``eval`` inside the
-    command, a sourced file or a function is the builtin), puts the user's
-    ``BASH_ENV`` back again, and evaluates the command with
+    Only for a CLI started with no ``BASH_ENV`` of the user's
+    (``DelegatedLoop._pipeline_report_env``): every bash that reads it
+    unsets ``BASH_ENV``, so nothing it starts sees this file, and only the
+    CLI's snapshot bash also gets the function. Called from the top level
+    with one argument (the CLI's call), in a tool shell, the function removes
+    itself (so an ``eval`` inside the command, a sourced file or a function
+    is the builtin), unsets ``BASH_ENV``, and evaluates the command with
     :data:`PIPELINE_REPORT_FUNCTION_SNIPPET` on a line after it when
     :data:`PIPELINE_TEXT_GATE` passes it, else exactly as written. The
     command runs with no positional parameters and no variable of the
@@ -349,29 +347,22 @@ def pipeline_report_bash_env(user_bash_env: str | None = None) -> str:
     works instead of failing; FUNCNAME, BASH_SOURCE and ``caller`` show the
     function. A CLI that stops calling plain ``eval`` or saving functions,
     and a user with no startup file, get the command exactly as before."""
-    restore = (f"\\builtin export BASH_ENV={shlex.quote(user_bash_env)}"
-               if user_bash_env else "\\builtin unset BASH_ENV")
+    snapshot = f"${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}*"
     lines = [
         "# Written by Fluid for one Claude Code process: reports a pipeline stage",
         "# that failed behind a last stage that exited 0. See fluid/tools/shell.py.",
         "\\builtin unset BASH_ENV",
-    ]
-    if user_bash_env:
-        path = _double_quoted(user_bash_env)
-        lines.append(f"if [[ -r {path} ]]; then \\builtin . {path}; fi")
-    lines += [
-        restore,
-        f"if [[ ${{BASH_EXECUTION_STRING-}} == *{PIPELINE_SNAPSHOT_MARK}* ]]; then",
+        f"if [[ {snapshot} ]]; then",
         "eval() {",
         '  \\builtin set -- "$_" "$@"',
         "  if [[ $# -ne 2 || ${#FUNCNAME[@]} -gt 2 || ${FUNCNAME[1]-main} != main"
-        f" || ${{BASH_EXECUTION_STRING-}} == *{PIPELINE_SNAPSHOT_MARK}* ]]; then",
+        f" || {snapshot} ]]; then",
         "    \\builtin shift",
         '    \\builtin eval "$@"',
         "    \\builtin return",
         "  fi",
         "  \\builtin unset -f eval",
-        f"  {restore}",
+        "  \\builtin unset BASH_ENV",
         f"  if [[ $2 == *'|'* && $(BASH_ENV= ENV= \"$BASH\" -c {shlex.quote(PIPELINE_TEXT_GATE)}"
         ' fluid "$2" 2>&1 </dev/null; \\builtin echo "/$?") == /0 ]]; then',
         f"    \\builtin set -- \"$1\" \"$2\"$'\\n'{shlex.quote(PIPELINE_REPORT_FUNCTION_SNIPPET)}",
@@ -399,8 +390,15 @@ def claude_code_bash(env: Mapping[str, str]) -> ShellInfo | None:
 
     Not :func:`resolve_shell`: Claude Code honours ``CLAUDE_CODE_SHELL``, then a
     bash or zsh ``$SHELL``, and otherwise finds bash itself (checked on the
-    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash)."""
+    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash). On
+    Windows the CLI runs Git Bash, from ``CLAUDE_CODE_GIT_BASH_PATH`` when
+    that is set (a path that is not a file: None, the CLI will not use it)."""
     if sys.platform == "win32" or os.name == "nt":
+        override = env.get("CLAUDE_CODE_GIT_BASH_PATH")
+        if override:
+            if not os.path.isfile(override):
+                return None
+            return ShellInfo(name="git-bash", path=override, argv_prefix=(override, "-c"))
         info = _resolve_windows()
         return info if info.name == "git-bash" else None
     for candidate in (env.get("CLAUDE_CODE_SHELL"), env.get("SHELL")):

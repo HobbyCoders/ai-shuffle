@@ -37,6 +37,7 @@ from tests.unit.test_pipeline_report import (
     TABLE,
     bash_info,
     hidden,
+    traced,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -143,6 +144,11 @@ EXTRA = [
     pytest.param("cd sub && false", SAME, id="cli-cd-then-failure"),
     pytest.param("echo $BASH_ENV | cat; bash -c 'type -t eval; echo \"[$BASH_ENV]\"' | cat", SAME,
                  id="cli-child-bash"),
+    # The snapshot bash is told by how the CLI's line begins, never by the
+    # command's text.
+    pytest.param("SNAPSHOT_FILE=report.json sh -c 'exit 3' | tail -1", hidden(3, 1, 2),
+                 id="cli-command-sets-snapshot-file"),
+    pytest.param("echo SNAPSHOT_FILE=x | cat; type -t eval | cat", SAME, id="cli-command-names-snapshot-file"),
     pytest.param("env | grep -c -e '^BASH_FUNC_' -e fluid | cat", SAME, id="cli-child-env"),
     pytest.param("nosuch-cmd-zz", accepted(_error_location), id="cli-error-location"),
     pytest.param("nosuch-cmd-zz | cat", hidden(127, 1, 2), id="cli-error-location-hidden"),
@@ -265,22 +271,23 @@ def base_env(**extra: str) -> dict[str, str]:
 class Cli:
     """One CLI process's worth of shell: a snapshot and the tool shells."""
 
-    def __init__(self, root: Path, *, fluid: bool, user_bash_env: str | None = None,
+    def __init__(self, root: Path, *, fluid: bool, env: dict[str, str] | None = None,
                  mark: str = shell.PIPELINE_SNAPSHOT_MARK):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         (root / "work" / "sub").mkdir(parents=True, exist_ok=True)
-        self.user_bash_env = user_bash_env
+        # The CLI's environment as Fluid hands it over (a user's BASH_ENV
+        # included), before Fluid's own startup file is added.
+        self.extra_env = dict(env or {})
         rc = root / "bashrc"
         rc.write_text("user_fn() { echo from-user-rc; }\n", encoding="utf-8")
         self.snapshot = root / "snapshot-bash.sh"
+        self.bash_env = None
         if fluid:
             startup = root / PIPELINE_REPORT_BASH_ENV_FILE
             with open(startup, "w", encoding="utf-8", newline="") as fh:
-                fh.write(shell.pipeline_report_bash_env(user_bash_env))
+                fh.write(shell.pipeline_report_bash_env())
             self.bash_env = shell.bash_env_value(str(startup))
-        else:
-            self.bash_env = user_bash_env
         # What the CLI's snapshot shell does: source the user's startup file,
         # then save every function (not ``_x`` ones) as an ``eval`` line.
         build = (
@@ -294,11 +301,11 @@ class Cli:
         )
         if mark != shell.PIPELINE_SNAPSHOT_MARK:
             build = build.replace("$SNAPSHOT_FILE", shlex.quote(str(self.snapshot)))
-        subprocess.run([BASH, "-c", build], env=self.env(), stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=30, check=True)
+        subprocess.run([BASH, "-c", build], cwd=str(root / "work"), env=self.env(),
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
 
     def env(self) -> dict[str, str]:
-        return base_env(**({"BASH_ENV": self.bash_env} if self.bash_env else {}))
+        return base_env(**self.extra_env, **({"BASH_ENV": self.bash_env} if self.bash_env else {}))
 
     def run(self, command: str, *, call: str = "eval") -> Run:
         cwd_file = self.root / "cwd"
@@ -312,10 +319,20 @@ class Cli:
         return Run(done, os.path.relpath(cwd, self.root) if cwd else "")
 
 
-def compare(command, kind, tmp_path, *, user_bash_env=None):
-    today_cli = Cli(tmp_path / "today", fluid=False, user_bash_env=user_bash_env)
-    now_cli = Cli(tmp_path / "now", fluid=True, user_bash_env=user_bash_env)
+def compare(command, kind, tmp_path):
+    today_cli = Cli(tmp_path / "today", fluid=False)
+    now_cli = Cli(tmp_path / "now", fluid=True)
     today, now = today_cli.run(command), now_cli.run(command)
+    # The stages of a traced pipeline each write their own trace line, in no
+    # fixed order (a race in bash itself), so traced output is compared as a
+    # sorted list of lines, as in ``test_pipeline_report``. Every other row
+    # is compared byte for byte.
+    if traced(command):
+        def view(text: str):
+            return sorted(text.splitlines(keepends=True))
+    else:
+        def view(text: str):
+            return text
     snapshot = str(now_cli.snapshot)
     # Paths differ only by the folder each launch got.
     today.stdout = today.stdout.replace(str(today_cli.root), "<root>")
@@ -328,8 +345,8 @@ def compare(command, kind, tmp_path, *, user_bash_env=None):
     now_out = at(now.stdout, snapshot).replace(str(now_cli.root), "<root>")
     kind = CLI_KIND.get(command, kind)
     if kind == SAME or kind == GATED:
-        assert (now.returncode, now_out, now_err, now.cwd) == (today.returncode, today_out, today_err,
-                                                               today.cwd)
+        assert (now.returncode, view(now_out), view(now_err), now.cwd) == (
+            today.returncode, view(today_out), view(today_err), today.cwd)
         return today, now
     if kind[0] == ACCEPTED:
         kind[1](today, now, {"snapshot": snapshot, "today_err": today_err, "now_err": now_err})
@@ -337,9 +354,11 @@ def compare(command, kind, tmp_path, *, user_bash_env=None):
     _, status, expected_note = kind
     assert today.returncode == 0, "a hidden-failure row must succeed under the CLI's line"
     assert now.returncode == status
-    assert now_out == today_out
+    assert view(now_out) == view(today_out)
     # Under xtrace the CLI's own ``pwd -P`` is traced only when it runs.
-    assert now_err == re.sub(r"^\+\S* pwd -P\n", "", today_err, flags=re.M) + expected_note
+    assert view(now_err) == view(re.sub(r"^\+\S* pwd -P\n", "", today_err, flags=re.M) + expected_note)
+    # Whatever the trace order, the note is the last thing on stderr.
+    assert now_err[len(now_err) - len(expected_note):] == expected_note
     # A reported failure is a failed command: the CLI's ``pwd -P`` does not
     # run, as after ``cd sub && false``.
     assert now.cwd == ""
@@ -358,27 +377,37 @@ def test_cli_line_differential(command, kind, tmp_path):
     compare(command, kind, tmp_path)
 
 
-@posix_launch
-def test_users_bash_env_is_sourced_once_and_restored_everywhere(tmp_path):
-    user = tmp_path / "user env.sh"
-    user.write_text('echo "user-env:${BASH_EXECUTION_STRING:0:12}" >&2\nuser_env_fn() { echo from-env; }\n',
-                    encoding="utf-8")
-    command = ("user_env_fn | cat; echo \"[$BASH_ENV]\"; "
-               "bash -c 'echo \"child[$BASH_ENV]\"; type -t eval; user_env_fn' | cat; "
-               "sh -c 'sh -c \"echo grandchild[\\$BASH_ENV]\"' | cat")
-    today, now = compare(command, SAME, tmp_path, user_bash_env=str(user))
-    assert f"[{user}]\nchild[{user}]\nbuiltin\nfrom-env\ngrandchild[{user}]\n" in now.stdout
-    # The tool shell and the child bash each sourced it once, as before.
-    assert now.stderr.count("user-env:") == 2
+# ── A user's own BASH_ENV: no report, the spawn exactly as before ──
 
 
 @posix_launch
-def test_hidden_failure_with_a_users_bash_env(tmp_path):
-    user = tmp_path / "user.sh"
-    user.write_text("export FROM_USER_ENV=1\n", encoding="utf-8")
-    today, now = compare("echo \"[$FROM_USER_ENV]\" >&2; sh -c 'exit 3' | tail -5", hidden(3, 1, 2),
-                         tmp_path, user_bash_env=str(user))
-    assert now.stderr.startswith("[1]\n")
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+async def test_a_users_bash_env_leaves_the_spawn_alone(tmp_path, relative):
+    # bash opens the BASH_ENV file itself, with no PATH search; Fluid does
+    # not try to reproduce that, so it adds nothing to such a spawn.
+    work = tmp_path / "cli" / "work"
+    work.mkdir(parents=True)
+    (work / "env.sh").write_text('echo user-env >&2\nuser_env_fn() { echo from-env; }\n', encoding="utf-8")
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "env.sh").write_text("echo decoy-env >&2\n", encoding="utf-8")
+    value = "env.sh" if relative else str(work / "env.sh")
+    child_env = {"SHELL": "/bin/sh", "PATH": f"{decoy}{os.pathsep}{os.path.dirname(BASH)}", "BASH_ENV": value}
+    before = dict(child_env)
+    loop = DelegatedLoop(store=MemoryStore(), model="claude-sonnet-4-6", claude_cmd=["claude"],
+                         cwd=str(tmp_path), registry=ToolRegistry())
+    try:
+        assert loop._pipeline_report_env(child_env) == {}
+        assert child_env == before
+        assert loop._tmpdir is None or not (Path(loop._tmpdir) / PIPELINE_REPORT_BASH_ENV_FILE).exists()
+    finally:
+        await loop.aclose()
+    # So the CLI's line runs as today: bash reads the user's own file, the
+    # hidden failure is not reported, and no child sees a function.
+    cli = Cli(tmp_path / "cli", fluid=False, env={"BASH_ENV": value, "PATH": child_env["PATH"]})
+    run = cli.run("user_env_fn | cat; bash -c 'type -t eval' | cat; sh -c 'exit 3' | tail -1")
+    assert (run.returncode, run.stdout, run.cwd) == (0, "from-env\nbuiltin\n", "work")
+    assert "decoy-env" not in run.stderr and "user-env" in run.stderr and "pipeline stage" not in run.stderr
 
 
 # ── Fails safe ──
@@ -403,31 +432,34 @@ def test_a_snapshot_shell_without_the_mark_defines_nothing(tmp_path):
 
 
 @posix_launch
-def test_a_shell_reading_the_startup_file_directly_defines_nothing(tmp_path):
-    # Git Bash tool shells (stdin a pipe) and every child of the CLI that is
-    # bash read BASH_ENV themselves: they only source and restore the user's.
-    user = tmp_path / "user.sh"
-    user.write_text("user_fn() { :; }\n", encoding="utf-8")
+@pytest.mark.parametrize("script", [
+    'type -t eval; echo "[${BASH_ENV-unset}]"',
+    # A launch string that names the mark later on, as a command can.
+    'echo SNAPSHOT_FILE=x >/dev/null; type -t eval; echo "[${BASH_ENV-unset}]"',
+], ids=["plain", "mark-not-first"])
+def test_a_shell_reading_the_startup_file_directly_defines_nothing(tmp_path, script):
+    # Git Bash tool shells (stdin a pipe) and every bash the CLI starts
+    # itself read BASH_ENV directly: they only unset it.
     startup = tmp_path / PIPELINE_REPORT_BASH_ENV_FILE
-    for value in (None, str(user)):
-        with open(startup, "w", encoding="utf-8", newline="") as fh:
-            fh.write(shell.pipeline_report_bash_env(value))
-        done = subprocess.run(
-            [BASH, "-c", 'type -t eval; echo "[${BASH_ENV-unset}]"; type -t user_fn || echo none'],
-            env=base_env(BASH_ENV=str(startup)), stdin=subprocess.PIPE, capture_output=True, text=True,
-            timeout=30, check=False,
-        )
-        expected = f"builtin\n[{value}]\nfunction\n" if value else "builtin\n[unset]\nnone\n"
-        assert (done.returncode, done.stdout, done.stderr) == (0, expected, "")
+    with open(startup, "w", encoding="utf-8", newline="") as fh:
+        fh.write(shell.pipeline_report_bash_env())
+    done = subprocess.run(
+        [BASH, "-c", script], env=base_env(BASH_ENV=str(startup)), stdin=subprocess.PIPE,
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (0, "builtin\n[unset]\n", "")
 
 
-def test_startup_file_has_no_carriage_return_and_quotes_the_users_path():
-    text = shell.pipeline_report_bash_env("/tmp/it's a $dir/env.sh")
-    assert "\r" not in text
-    assert "\\builtin export BASH_ENV='/tmp/it'\"'\"'s a $dir/env.sh'" in text
-    # No BASH_ENV of the user's: every reader is left with none.
-    unset = shell.pipeline_report_bash_env(None)
-    assert "export BASH_ENV" not in unset and unset.startswith("#") and "\\builtin unset BASH_ENV\n" in unset
+def test_startup_file_sources_nothing_and_has_no_carriage_return():
+    text = shell.pipeline_report_bash_env()
+    assert "\r" not in text and text.startswith("#")
+    # Every reader is left with no BASH_ENV; nothing of the user's is read.
+    assert "\\builtin unset BASH_ENV\n" in text
+    assert "export" not in text and "\\builtin . " not in text and "source" not in text
+    # The snapshot bash is told by how its launch string begins.
+    mark = shell.PIPELINE_SNAPSHOT_MARK
+    assert text.count(f"${{BASH_EXECUTION_STRING-}} == {mark}*") == 2
+    assert f"*{mark}" not in text
 
 
 # ── What one spawn adds to the CLI's environment ──
@@ -441,13 +473,12 @@ async def test_spawn_env_names_a_startup_file_only_for_bash(tmp_path):
         if not IS_WINDOWS:
             assert loop._pipeline_report_env({"SHELL": "/bin/zsh", "PATH": bash_dir}) == {}
             assert loop._pipeline_report_env({"CLAUDE_CODE_SHELL": "/bin/zsh", "PATH": bash_dir}) == {}
-        user = str(tmp_path / "user.sh")
-        added = loop._pipeline_report_env({"SHELL": "/bin/sh", "PATH": bash_dir, "BASH_ENV": user})
+        # An empty BASH_ENV names no file: bash reads nothing, so it counts as none.
+        added = loop._pipeline_report_env({"SHELL": "/bin/sh", "PATH": bash_dir, "BASH_ENV": ""})
         startup = Path(loop._tmpdir) / PIPELINE_REPORT_BASH_ENV_FILE
         assert added == {"BASH_ENV": shell.bash_env_value(str(startup))}
-        raw = startup.read_bytes().decode("utf-8")
-        assert "\r" not in raw and user in raw
-        # Handed its own file back (a respawn), it never sources itself.
+        assert startup.read_bytes().decode("utf-8") == shell.pipeline_report_bash_env()
+        # Handed its own file back (a respawn), it is not taken for the user's.
         again = loop._pipeline_report_env({"SHELL": "/bin/sh", "PATH": bash_dir, **added})
         assert again == added and str(startup) not in startup.read_text(encoding="utf-8")
         # A second loop has a folder of its own.
@@ -499,3 +530,23 @@ def test_claude_code_bash_follows_the_clis_choice(tmp_path):
     assert shell.claude_code_bash({"SHELL": BASH, "PATH": ""}).path == BASH
     assert shell.claude_code_bash({"SHELL": "/bin/sh", "PATH": bash_dir}) is not None
     assert shell.claude_code_bash({"PATH": str(tmp_path)}) is None
+
+
+def test_claude_code_bash_on_windows_honours_the_git_bash_override(tmp_path, monkeypatch):
+    # The CLI runs CLAUDE_CODE_GIT_BASH_PATH when it is set; discovery only
+    # otherwise. (Unit level: Windows itself is not run here.)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shell, "_resolve_windows",
+                        lambda: shell.ShellInfo(name="cmd", path="cmd.exe", argv_prefix=("cmd.exe", "/c")))
+    git_bash = tmp_path / "Tools" / "Git" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_bytes(b"")
+    found = shell.claude_code_bash({"CLAUDE_CODE_GIT_BASH_PATH": str(git_bash)})
+    assert (found.name, found.path) == ("git-bash", str(git_bash))
+    # Not set: discovery, which found no Git Bash here.
+    assert shell.claude_code_bash({}) is None
+    # Set to something that is not a file: the CLI will not run it either.
+    assert shell.claude_code_bash({"CLAUDE_CODE_GIT_BASH_PATH": str(tmp_path / "missing.exe")}) is None
+    monkeypatch.setattr(shell, "_resolve_windows",
+                        lambda: shell.ShellInfo(name="git-bash", path="bash.exe", argv_prefix=("bash.exe", "-c")))
+    assert shell.claude_code_bash({}).path == "bash.exe"

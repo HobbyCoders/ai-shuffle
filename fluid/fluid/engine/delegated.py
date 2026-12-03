@@ -2359,10 +2359,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         behind a last stage that exited 0, as Fluid's Bash does
         (:func:`fluid.tools.shell.pipeline_report_bash_env`); the command the
         model wrote is what every permission check, hook and transcript sees.
-        Rewritten on every spawn from the CLI's own environment, so a user's
-        ``BASH_ENV`` is still sourced. Nothing for zsh, a one-shot loop (it
-        runs no tool), or a folder that cannot be written: the CLI then gets
-        the environment it had before."""
+        Rewritten on every spawn. Nothing for a CLI whose environment already
+        names a ``BASH_ENV`` (the user's file is read by bash itself, as
+        before), zsh, a one-shot loop (it runs no tool), or a folder that
+        cannot be written: the CLI then gets the environment it had before."""
         if getattr(self, "one_shot", False) or claude_code_bash(child_env) is None:
             return {}
         try:
@@ -2370,14 +2370,14 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         except OSError:
             return {}
         value = bash_env_value(path)
-        user = child_env.get("BASH_ENV")
-        if user == value:
-            user = None  # never source itself, even if handed back
+        # Fluid's own file handed back (a respawn) counts as none.
+        if child_env.get("BASH_ENV") not in (None, "", value):
+            return {}
         try:
             # No newline translation: bash on Windows reads a CR as part of
             # the line.
             with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(pipeline_report_bash_env(user))
+                fh.write(pipeline_report_bash_env())
         except OSError:
             return {}
         return {"BASH_ENV": value}
