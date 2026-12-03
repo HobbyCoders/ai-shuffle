@@ -80,6 +80,19 @@ _TARGET_DDL = """CREATE TABLE IF NOT EXISTS remote_task_children (
 #: Columns added after the table first shipped (S8).
 _TARGET_ADDED = ("stop_requested_at", "scope_generation", "scope_epoch", "scope_input_order")
 
+#: Target side: worker ids this worker told their parent it never started
+#: (``task-status`` with ``unconfirmed_ids``). A start of one is refused, so
+#: that answer stays true. Kept apart from ``remote_task_children``, whose
+#: rows are real children.
+_NEVER_STARTED_DDL = """CREATE TABLE IF NOT EXISTS remote_task_never_started (
+    worker_session_id TEXT PRIMARY KEY,
+    parent_device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL)"""
+
+#: ``remote_tasks.completion_id`` of a record closed because its target never
+#: started the child (no report will ever come).
+NEVER_STARTED_COMPLETION = "never-started"
+
 RUNNING = "running"
 OWED = "owed"
 DELIVERED = "delivered"
@@ -105,6 +118,7 @@ def init_schema(conn=None) -> None:
     cursor = conn.cursor()
     cursor.execute(_PARENT_DDL)
     cursor.execute(_TARGET_DDL)
+    cursor.execute(_NEVER_STARTED_DDL)
     for name in _PARENT_ADDED:
         if not column_exists(cursor, "remote_tasks", name):
             cursor.execute(f"ALTER TABLE remote_tasks ADD COLUMN {name} TEXT")
@@ -148,7 +162,8 @@ def forget_dispatch(worker_session_id: str) -> None:
 
 
 def mark_start_unconfirmed(worker_session_id: str) -> None:
-    """A Swarm kept this uncertain admission pending; bound its unknown grace."""
+    """The start may or may not have reached the target: track it until the
+    target confirms or denies it, and bound its unknown grace."""
     with get_db() as conn:
         init_schema(conn)
         conn.cursor().execute(
@@ -248,6 +263,28 @@ def claim_offline_notice(worker_session_id: str, *, unknown_start: bool = False)
             "AND completion_id IS NULL AND offline_notice_at IS NULL AND stop_requested_at IS NULL "
             + guard + "RETURNING *", (utc_now_iso(), worker_session_id))
         return _row(cursor.fetchone())
+
+
+def close_never_started(worker_session_id: str) -> Optional[Dict[str, Any]]:
+    """Claim the close of an unconfirmed start its target says it never made.
+
+    Atomic and once: the record leaves tracking (no report will come), so a
+    second pass, a restart or a re-attach never wakes the caller again.
+    Returns the row as it was, or None when there is nothing to close.
+    """
+    with get_db() as conn:
+        init_schema(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM remote_tasks WHERE worker_session_id=%s AND completion_id IS NULL "
+                       "AND unconfirmed_start_at IS NOT NULL", (worker_session_id,))
+        row = _row(cursor.fetchone())
+        if row is None:
+            return None
+        cursor.execute(
+            "UPDATE remote_tasks SET completion_id=%s, status='failed', delivered_at=%s "
+            "WHERE worker_session_id=%s AND completion_id IS NULL RETURNING worker_session_id",
+            (NEVER_STARTED_COMPLETION, utc_now_iso(), worker_session_id))
+        return row if cursor.fetchone() is not None else None
 
 
 def noticed_unstopped(session_id: str) -> List[Dict[str, Any]]:
@@ -390,6 +427,38 @@ def children_for(worker_session_ids: List[str], parent_device_id: str) -> Dict[s
             f"WHERE parent_device_id=%s AND worker_session_id IN ({placeholders})",
             (parent_device_id, *worker_session_ids))
         return {row["worker_session_id"]: dict(row) for row in cursor.fetchall()}
+
+
+def fence_never_started(worker_session_id: str, parent_device_id: str) -> Optional[str]:
+    """Record that ``worker_session_id`` never started here, unless it did.
+
+    Returns the child's state when ``parent_device_id`` did start it here,
+    else None after the fence is written (a start of this id is refused from
+    now on). Call it holding the id's start lock.
+    """
+    with get_db() as conn:
+        init_schema(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT state FROM remote_task_children WHERE worker_session_id=%s "
+                       "AND parent_device_id=%s", (worker_session_id, parent_device_id))
+        row = cursor.fetchone()
+        if row is not None:
+            return row["state"]
+        cursor.execute(
+            "INSERT INTO remote_task_never_started (worker_session_id, parent_device_id, created_at) "
+            "VALUES (%s, %s, %s) ON CONFLICT (worker_session_id) DO NOTHING",
+            (worker_session_id, parent_device_id, utc_now_iso()))
+        return None
+
+
+def is_fenced_never_started(worker_session_id: str) -> bool:
+    """Whether this worker already told a parent it never started this id."""
+    with get_db() as conn:
+        init_schema(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT 1 FROM remote_task_never_started WHERE worker_session_id=%s",
+                       (worker_session_id,))
+        return cursor.fetchone() is not None
 
 
 def children_by_id(worker_session_ids: List[str]) -> Dict[str, Dict[str, Any]]:

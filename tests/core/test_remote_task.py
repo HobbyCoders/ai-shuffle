@@ -19,7 +19,7 @@ from app.core import task_dispatch as td
 from app.core.config import settings
 from app.core.session_modes import PERMISSION_MODE_STRICTNESS, strictest_permission_mode
 from app.core.worker_checkout import RemoteWorkerBranch, publish_worker_branch
-from app.db import checkouts, database, projects_v2
+from app.db import checkouts, database, projects_v2, remote_tasks
 from app.db.base import get_db
 from app.network import control, engine, membership, runners
 from tests.shared_fixtures import LOCAL_ME
@@ -363,10 +363,6 @@ def test_no_project_runs_in_the_target_workspace(world):
     (control.ControlRefused("The agent 'coder' does not exist on this worker; nothing was started."),
      "ServerWorker refused the subagent: The agent 'coder' does not exist", True),
     (control.ControlRefused("Unknown control action"), "ServerWorker refused the subagent: it runs an older release", True),
-    # The request was sent and timed out: the child may exist, so no "nothing was dispatched".
-    (control.RunnerUnreachable("ServerWorker did not answer in time while handling a request from DesktopWorker. "
-                               "It may still have been applied; check before retrying."),
-     "ServerWorker did not confirm the subagent", False),
 ])
 def test_an_unreachable_or_refusing_target_releases_the_pushed_branch(world, monkeypatch, failure, expected,
                                                                       started_nothing):
@@ -394,6 +390,32 @@ def test_an_unreachable_or_refusing_target_releases_the_pushed_branch(world, mon
     [branch] = pushed
     assert remote_tip(world.parent, branch) is None
     assert world.kicks == []
+
+
+@pytest.mark.parametrize("failure", [
+    # Read by type, not text: a 5xx carries no timeout wording.
+    control.MaybeApplied("HTTP 502 Bad gateway"),
+    control.MaybeApplied("ServerWorker did not answer in time while handling a request from DesktopWorker. "
+                         "It may still have been applied; check before retrying."),
+])
+def test_a_start_that_may_have_applied_keeps_its_record_and_branch(world, monkeypatch, failure):
+    pushed = []
+
+    async def call(device_id, action, body, **kwargs):
+        pushed.append(body["checkout"]["branch"])
+        raise failure
+    monkeypatch.setattr(control, "call", call)
+    result = dispatch({})
+    # Tracked like a started child, and told the start is unconfirmed: never
+    # "nothing was dispatched", which invites a duplicate.
+    assert result["ok"] is True
+    assert "did not confirm the subagent" in result["note"] and "unconfirmed" in result["note"]
+    assert remote_task.NOT_DISPATCHED not in result["note"]
+    row = remote_tasks.get_dispatch(result["worker_session_id"])
+    assert row is not None and row["completion_id"] is None
+    assert row["unconfirmed_start_at"] is not None  # the poll resolves it by id
+    [branch] = pushed
+    assert remote_tip(world.parent, branch) == world.tip  # kept: the child may be running on it
 
 
 def test_a_failed_publish_refuses_before_any_call(world, monkeypatch):
@@ -425,13 +447,13 @@ def test_an_invalid_answer_does_not_claim_nothing_started(world, monkeypatch):
         return {"worker_session_id": "someone-else"}
     monkeypatch.setattr(control, "call", call)
     result = dispatch({})
-    assert result["ok"] is False and "may have started there" in result["error"]
-    assert remote_task.NOT_DISPATCHED not in result["error"]
+    assert result["ok"] is True and "may have started there" in result["note"]
+    assert remote_task.NOT_DISPATCHED not in result["note"]
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT unconfirmed_start_at FROM remote_tasks")
         [row] = cursor.fetchall()
-        assert row["unconfirmed_start_at"] is None
+        assert row["unconfirmed_start_at"] is not None  # tracked until the target says
 
 
 def test_an_oversized_prompt_is_refused_before_any_push(world, monkeypatch):
