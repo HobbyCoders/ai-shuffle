@@ -577,6 +577,13 @@ def test_an_unconfirmed_start_without_a_final_answer_ends_with_one_notice(worker
         assert asyncio.run(remote_task.check_targets(now=late + timedelta(seconds=60))) == quiet
         assert asyncio.run(remote_task.check_targets(now=late + timedelta(seconds=120))) == quiet
         assert len(wakes()) == 1
+        # A parent restart does not bring it back as running.
+        flush()
+        restart_parent()
+        assert asyncio.run(remote_task.reattach_all()) == 0
+        assert task_registry.get_task("caller", child)["status"] == "error"
+        asyncio.run(remote_task.check_targets(now=late + timedelta(seconds=180)))
+        assert len(wakes()) == 1
 
 
 def test_a_status_ask_during_a_start_in_flight_is_not_final(workers, monkeypatch, kicks):
