@@ -459,8 +459,11 @@ def own_new_branch_refusal(session_row: Dict[str, Any]) -> Optional[WorktreeUnav
     do). Until that op is done the branch may already exist for ANOTHER chat,
     and resolving the binding would run this turn in that chat's tree. Failed
     and still-being-prepared get different messages; chats with no such op
-    (local, existing-branch, sharing) are untouched. A failure after this chat
-    recorded itself as the branch's minter falls through to normal resolution.
+    (local, existing-branch, sharing) are untouched. Only ``done`` proves this
+    chat made the checkout: the branch-owner marker is written before
+    ``git worktree add`` and proves an attempt, so a failed op is refused even
+    when it names this chat. A chat has one such op, so retention deleting a
+    ``done`` one leaves no op (normal resolution), never a failure behind it.
     """
     from app.db import git_ops as git_ops_db
 
@@ -476,11 +479,6 @@ def own_new_branch_refusal(session_row: Dict[str, Any]) -> Optional[WorktreeUnav
             return WorktreeUnavailableError(sid, branch_name=branch, message=(
                 f"This chat's new branch '{branch}' is still being prepared on this device. "
                 "Nothing ran; send your message again in a moment."))
-        from app.core import checkout_manager, project_resolver
-
-        project = project_resolver.resolve_project_v2(session_row)
-        if project and checkout_manager.new_branch_owner(project, branch) == sid:
-            return None  # This chat minted the branch; any checkout of it is its own.
     except Exception:  # noqa: BLE001 — a lookup failure must not block every turn
         logger.debug("Could not read this chat's checkout op", exc_info=True)
         return None

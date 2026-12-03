@@ -15,7 +15,7 @@ import pytest
 
 from app.api import sessions_worktree
 from app.api.sessions_helpers import CreateWorktreeSessionRequest
-from app.core import project_resolver, query_options
+from app.core import checkout_manager, project_resolver, query_options
 from app.db import database, git_ops as git_ops_db
 from app.db import network as store
 from app.db.base import get_db
@@ -71,9 +71,9 @@ def pair(workers, monkeypatch, tmp_path):
     return a, b, a_project, b_project, chat1_cwd
 
 
-def create_remote_chat(a, b, a_project, *, create_new_branch, branch=BRANCH):
+def create_remote_chat(a, b, a_project, *, create_new_branch, branch=BRANCH, base="main"):
     body = CreateWorktreeSessionRequest(
-        project_id=PROJECT_ID, branch_name=branch, base_branch="main",
+        project_id=PROJECT_ID, branch_name=branch, base_branch=base,
         create_new_branch=create_new_branch, target_instance_id=b.device_id,
     )
     with patch.object(sessions_worktree, "_broadcast_session_created"), a.active():
@@ -146,6 +146,10 @@ def test_failed_refusal_record_outlives_op_retention_while_the_chat_exists(pair)
             conn.cursor().execute("UPDATE git_ops SET updated_at = %s WHERE id = %s", (old, op["id"]))
         git_ops_db.purge_terminal(7)
         assert git_ops_db.get_op(op["id"]) is not None
+        # Periodic maintenance is the other retention entry point; same rule.
+        maintenance = database.run_database_maintenance(skip_vacuum=True)
+        assert maintenance["cleaned_git_ops"] == 0
+        assert git_ops_db.get_op(op["id"]) is not None
         with pytest.raises(query_options.WorktreeUnavailableError):
             build_options(sid)
         # Deleting the chat releases its record to normal retention.
@@ -154,15 +158,24 @@ def test_failed_refusal_record_outlives_op_retention_while_the_chat_exists(pair)
         assert git_ops_db.get_op(op["id"]) is None
 
 
-def test_failure_after_this_chat_minted_its_branch_keeps_normal_resolution(pair):
-    """E.g. a crashed executor failed as stale after the branch was created:
-    the branch is this chat's own, so its checkout is never another chat's."""
-    a, b, a_project, _, chat1_cwd = pair
-    sid = create_remote_chat(a, b, a_project, create_new_branch=True, branch="feat/fresh-name")
+def test_owner_marker_from_a_failed_attempt_does_not_admit_another_chats_checkout(pair):
+    """The owner marker is written before ``git worktree add``: it proves an
+    attempt, not a checkout. Only a ``done`` op admits the turn."""
+    a, b, a_project, b_project, _ = pair
+    branch = "feat/fresh-name"
+    sid = create_remote_chat(a, b, a_project, create_new_branch=True, branch=branch, base="no-such-base")
     with b.active():
-        assert asyncio.run(query_options.ensure_pending_checkout(database.get_session(sid))) is True
-        op = git_ops_db.latest_session_op(LEGACY_B, "ensure_worktree", sid)
-        git_ops_db.fail_op(op["id"], "stale running")
-        cwd = build_options(sid).cwd
-    assert cwd != chat1_cwd
-    assert git(cwd, "branch", "--show-current") == "feat/fresh-name"
+        assert asyncio.run(query_options.ensure_pending_checkout(database.get_session(sid))) is False
+        assert git_ops_db.latest_session_op(LEGACY_B, "ensure_worktree", sid)["status"] == "error"
+        # Another chat then takes the still-unused name locally; the marker stays.
+        git(b_project["path"], "branch", branch)
+        database.create_session("chat-2", "coder", project_id=PROJECT_ID, project_v2_id=b_project["pv2"]["id"])
+        database.set_session_branch("chat-2", branch, b_project["pv2"]["id"])
+        chat2_cwd = project_resolver.resolve_cwd(database.get_session("chat-2"))
+        assert chat2_cwd
+        project = project_resolver.resolve_project_v2(database.get_session(sid))
+        assert checkout_manager.new_branch_owner(project, branch) == sid
+        with pytest.raises(query_options.WorktreeUnavailableError) as refused:
+            options = build_options(sid)
+            pytest.fail(f"turn resolved to {options.cwd} (chat-2's checkout: {chat2_cwd})")
+    assert "will not use another chat's checkout" in str(refused.value)
