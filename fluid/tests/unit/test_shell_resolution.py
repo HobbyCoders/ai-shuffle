@@ -120,3 +120,121 @@ async def test_bash_tool_mkdir_p_and_cwd(tmp_path: Path):
 def test_describe_posix_shape():
     info = ShellInfo(name="posix", path="/bin/sh", argv_prefix=("/bin/sh", "-c"))
     assert describe(info) == "/bin/sh (the Bash tool uses POSIX shell syntax)"
+
+
+# ── POSIX: a deliberate interactive shell is kept, otherwise bash when installed ──
+
+
+def _file(path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+    return str(path)
+
+
+@pytest.fixture()
+def posix_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """No ``$SHELL``, no bash on PATH and none at the fixed locations.
+
+    Returns a function that installs a bash: on PATH (``which``) or at the
+    first fixed location (``fallback``)."""
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    missing = str(tmp_path / "absent" / "bash")
+    monkeypatch.setattr(shell_mod, "_BASH_FALLBACKS", (missing, missing))
+
+    def install(where: str) -> str:
+        bash = _file(tmp_path / where / "bash")
+        if where == "which":
+            monkeypatch.setattr(
+                shutil, "which", lambda name, *_a, **_k: bash if name == "bash" else None
+            )
+        else:
+            monkeypatch.setattr(shell_mod, "_BASH_FALLBACKS", (bash, missing))
+        return bash
+
+    return install
+
+
+def _resolved(path: str) -> ShellInfo:
+    return ShellInfo(name="posix", path=path, argv_prefix=(path, "-c"))
+
+
+@pytest.mark.parametrize("where", ["which", "fallback"])
+def test_posix_without_shell_uses_installed_bash(posix_env, where):
+    bash = posix_env(where)
+    assert shell_mod._resolve_posix() == _resolved(bash)
+
+
+@pytest.mark.parametrize("name", ["sh", "dash", "ash", "fish", "nu"])
+def test_posix_non_interactive_or_foreign_shell_gives_way_to_bash(
+    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    monkeypatch.setenv("SHELL", _file(tmp_path / "usr" / name))
+    bash = posix_env("which")
+    assert shell_mod._resolve_posix() == _resolved(bash)
+
+
+def test_posix_missing_shell_file_gives_way_to_bash(
+    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("SHELL", str(tmp_path / "gone" / "zsh"))
+    bash = posix_env("fallback")
+    assert shell_mod._resolve_posix() == _resolved(bash)
+
+
+@pytest.mark.parametrize("name", ["bash", "zsh", "ksh"])
+def test_posix_interactive_shell_is_kept_even_with_bash_installed(
+    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+):
+    chosen = _file(tmp_path / "chosen" / name)
+    monkeypatch.setenv("SHELL", chosen)
+    posix_env("which")
+    assert shell_mod._resolve_posix() == _resolved(chosen)
+
+
+@pytest.mark.parametrize(
+    ("shell_var", "expected"),
+    [
+        (None, "/bin/sh"),
+        ("dash", "dash"),  # a Bourne-style $SHELL that exists is still used
+        ("ash", "ash"),
+        ("sh", "sh"),
+        ("fish", "/bin/sh"),
+        ("missing-zsh", "/bin/sh"),
+    ],
+)
+def test_posix_without_bash_keeps_todays_result(
+    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shell_var, expected
+):
+    if shell_var == "missing-zsh":
+        monkeypatch.setenv("SHELL", str(tmp_path / "gone" / "zsh"))
+    elif shell_var is not None:
+        path = _file(tmp_path / "usr" / shell_var)
+        monkeypatch.setenv("SHELL", path)
+        expected = path if expected == shell_var else expected
+    assert shell_mod._resolve_posix() == _resolved(expected)
+
+
+def test_posix_bash_must_be_an_absolute_regular_file(
+    posix_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A ``bash`` directory on PATH, or one PATH finds through a relative
+    entry, is not used: the fixed location is."""
+    (tmp_path / "dir" / "bash").mkdir(parents=True)
+    found = iter([str(tmp_path / "dir" / "bash"), os.path.join("rel", "bash")])
+    bash = posix_env("fallback")
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: next(found))
+    assert shell_mod._resolve_posix() == _resolved(bash)
+    assert shell_mod._resolve_posix() == _resolved(bash)
+
+
+def test_posix_resolution_is_what_resolve_shell_returns_off_windows(
+    posix_env, monkeypatch: pytest.MonkeyPatch
+):
+    bash = posix_env("which")
+    monkeypatch.setattr(shell_mod.sys, "platform", "linux")
+    monkeypatch.setattr(shell_mod.os, "name", "posix")
+    info = resolve_shell()
+    assert info == _resolved(bash)
+    assert shell_mod._is_bash(info)
+    assert describe(info).startswith(f"{bash} (")
