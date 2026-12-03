@@ -15,6 +15,7 @@ from app.core.git_worktree_ops import repo_worktree_lock
 logger = logging.getLogger(__name__)
 FETCH_TIMEOUT = 5
 CHAT_FETCH_TIMEOUT = 60
+COMMIT_FETCH_TIMEOUT = 30
 FETCH_COALESCE_SECONDS = 10
 # Access for a key is serialized by that repository's worktree lock.
 _recent_fetches: dict[tuple[str, str], float] = {}
@@ -74,6 +75,40 @@ def fetch_base(path: str, branch: str | None = None, *,
         pass
     logger.warning("Checkout base fetch failed or timed out; using existing refs")
     return branch, False
+
+
+def _has_commit(path: str, sha: str) -> bool:
+    found = git_service._run_git(path, ["rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}"], timeout=5)
+    return found.returncode == 0 and found.stdout.strip() == sha
+
+
+def fetch_commit(path: str, sha: str, *, timeout: float = COMMIT_FETCH_TIMEOUT) -> str:
+    """Fetch one named commit from origin when this repository lacks it.
+
+    An explicit Task base is often a pull-request head pushed from another
+    machine. One bounded fetch under the repository lock; no ref is written.
+    Returns ``"present"``, ``"fetched"``, ``"timeout"`` or ``"missing"``.
+    """
+    if _has_commit(path, sha):
+        return "present"
+    try:
+        common = git_service._run_git(path, ["rev-parse", "--git-common-dir"], timeout=5)
+        if common.returncode:
+            return "missing"
+        root = str((Path(path) / common.stdout.strip()).resolve().parent)
+        with repo_worktree_lock(root):
+            if _has_commit(path, sha):
+                return "present"  # A concurrent dispatch fetched it first.
+            flags = ["--no-tags"]
+            if _git_version(root) >= (2, 29):
+                flags.append("--no-write-fetch-head")
+            checkout_transfer._run(path, "fetch", *flags, "origin", sha, timeout=timeout)
+    except ValueError:
+        logger.warning("Fetching base commit %s from origin timed out", sha)
+        return "timeout"
+    except (subprocess.SubprocessError, OSError):
+        return "missing"
+    return "fetched" if _has_commit(path, sha) else "missing"
 
 
 def caller_uses_default(path: str, default: str | None = None) -> bool:

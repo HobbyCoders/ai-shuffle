@@ -2927,7 +2927,12 @@ async def _dispatch_worker(
                     worker_session_id, branch, project_v2_id
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.exception("ProviderAgent: worker session creation failed")
+            from app.core.worker_checkout import WorkerCheckoutError
+            if isinstance(exc, WorkerCheckoutError):
+                # An expected refusal (e.g. an unknown base commit), not a crash.
+                logger.warning("ProviderAgent: worker checkout refused: %s", exc)
+            else:
+                logger.exception("ProviderAgent: worker session creation failed")
             create_error = exc
             if worker_checkout:
                 # Provisioned, but no session will ever run in it.
