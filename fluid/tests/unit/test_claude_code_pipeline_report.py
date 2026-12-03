@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -119,8 +120,20 @@ EXTRA = [
     pytest.param("echo SNAPSHOT_FILE=x | cat; type -t eval | cat", SAME, id="cli-command-names-snapshot-file"),
     # Both quotings of a single quote the CLI has used for its ``eval`` word.
     pytest.param("echo \"it's\" | cat; sh -c 'exit 3' | tail -1", hidden(3, 1, 2), id="cli-quote-in-command"),
-    # The line names the eval/pwd joint twice: not split, left alone.
-    pytest.param("echo ' eval x < /dev/null && pwd -P >| ' | cat; sh -c 'exit 3' | tail -1", SAME,
+    # S4 with the command's own stdin redirect: the CLI then leaves out its
+    # ``< /dev/null``, and the tool shell keeps its own stdin.
+    pytest.param(S4 + "; cat < /dev/null", SAME, id="cli-exit-trap-own-redirect"),
+    pytest.param("nosuch-cmd-zz < /dev/null", SAME, id="cli-error-location-own-redirect"),
+    # S7: the form without ``< /dev/null`` is reported too.
+    pytest.param("sh -c 'exit 3' < /dev/null | cat", hidden(3, 1, 2), id="cli-hidden-own-redirect"),
+    pytest.param("sh -c 'exit 3' <<< x | cat", hidden(3, 1, 2), id="cli-hidden-here-string"),
+    pytest.param("cat <<EOF | sh -c 'cat >/dev/null; exit 3' | cat\nx\nEOF", hidden(3, 2, 3),
+                 id="cli-hidden-here-document"),
+    pytest.param('echo "[$SHLVL][${RC_EXPORTED-}]"; bash -c \'echo "child=$SHLVL"\'; type eval | head -1', SAME,
+                 id="cli-shlvl"),
+    # The command names the eval/pwd joint itself: the joint with the quoted
+    # command still occurs once, so the line splits exactly and reports.
+    pytest.param("echo ' eval x < /dev/null && pwd -P >| ' | cat; sh -c 'exit 3' | tail -1", hidden(3, 1, 2),
                  id="cli-joint-in-command"),
 ]
 
@@ -201,15 +214,19 @@ class Run:
         self.returncode, self.stdout, self.stderr, self.cwd = done.returncode, done.stdout, done.stderr, cwd
 
 
-# 2.1.335 drops ``< /dev/null`` when the command reads a file on stdin.
-_READS_STDIN = re.compile(r"(?:^|[\s;&|])<(?![<(])\s*\S+")
+# The CLI (2.1.286 to 2.1.335) leaves out its ``< /dev/null`` when the command
+# has its own stdin redirect: ``< file``, a here-document or a here-string.
+_READS_STDIN = re.compile(r"(?:^|[\s;&|])<(?!\()")
 
 
 def cli_line(snapshot: Path, command: str, cwd_file: Path, *, call: str = "eval",
-             quote: str = "'\"'\"'") -> str:
+             quote: str = "'\"'\"'", dev_null: bool | None = None) -> str:
     """The CLI's tool line, as a live 2.1.x CLI writes it (its ``which``
-    guard included), quoting a single quote in the command with ``quote``."""
-    stdin = "" if _READS_STDIN.search(command) else " < /dev/null"
+    guard included), quoting a single quote in the command with ``quote``;
+    ``dev_null`` forces either form."""
+    if dev_null is None:
+        dev_null = not _READS_STDIN.search(command)
+    stdin = " < /dev/null" if dev_null else ""
     quoted = "'" + command.replace("'", quote) + "'"
     return (f"source {shlex.quote(str(snapshot))} 2>/dev/null || true"
             " && \\builtin shopt -u extglob 2>/dev/null || true"
@@ -217,17 +234,18 @@ def cli_line(snapshot: Path, command: str, cwd_file: Path, *, call: str = "eval"
             f" && {call} {quoted}{stdin} && pwd -P >| {shlex.quote(str(cwd_file))}")
 
 
-def base_env(**extra: str) -> dict[str, str]:
+def base_env(**extra: str | None) -> dict[str, str]:
+    """The environment, with ``extra`` on top; a ``None`` value unsets."""
     env = {k: v for k, v in os.environ.items()
-           if k not in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", MARK)}
+           if k not in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "POSIXLY_CORRECT", MARK)}
     env.update(extra)
-    return env
+    return {k: v for k, v in env.items() if v is not None}
 
 
 class Cli:
     """One CLI process's worth of shell: a snapshot and the tool shells."""
 
-    def __init__(self, root: Path, *, fluid: bool, env: dict[str, str] | None = None,
+    def __init__(self, root: Path, *, fluid: bool, env: dict[str, str | None] | None = None,
                  mark: str = shell.PIPELINE_SNAPSHOT_MARK, baked: str | None = None):
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
@@ -269,23 +287,37 @@ class Cli:
         return base_env(**self.extra_env, **({"BASH_ENV": self.bash_env} if self.bash_env else {}))
 
     def run(self, command: str, *, call: str = "eval", quote: str = "'\"'\"'",
-            env: dict[str, str] | None = None) -> Run:
+            env: dict[str, str] | None = None, dev_null: bool | None = None,
+            stdin_socket: bool = False) -> Run:
         cwd_file = self.root / "cwd"
         cwd_file.write_text("", encoding="utf-8")
-        done = subprocess.run(
-            [BASH, "-c", cli_line(self.snapshot, command, cwd_file, call=call, quote=quote)],
-            cwd=str(self.root / "work"), env=self.env() if env is None else env,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False,
-        )
+        line = cli_line(self.snapshot, command, cwd_file, call=call, quote=quote, dev_null=dev_null)
+        # The real CLI hands its tool shells a socket on stdin: with SHLVL
+        # below 2 bash then takes them for a remote shell. Ours is shut for
+        # writing, so a read sees end of file, as from /dev/null.
+        ours, theirs = socket.socketpair() if stdin_socket else (None, None)
+        try:
+            if ours is not None:
+                ours.shutdown(socket.SHUT_WR)
+            done = subprocess.run(
+                [BASH, "-c", line], cwd=str(self.root / "work"), env=self.env() if env is None else env,
+                stdin=theirs.fileno() if theirs is not None else subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+        finally:
+            for end in (ours, theirs):
+                if end is not None:
+                    end.close()
         cwd = cwd_file.read_text(encoding="utf-8").strip()
         return Run(done, os.path.relpath(cwd, self.root) if cwd else "")
 
 
-def compare(command, kind, tmp_path, *, quote: str = "'\"'\"'"):
+def compare(command, kind, tmp_path, *, quote: str = "'\"'\"'", env: dict[str, str | None] | None = None,
+            **how):
     # Names of one length: ``${#BASH_EXECUTION_STRING}`` holds both paths.
-    today_cli = Cli(tmp_path / "stock", fluid=False)
-    now_cli = Cli(tmp_path / "trial", fluid=True)
-    today, now = today_cli.run(command, quote=quote), now_cli.run(command, quote=quote)
+    today_cli = Cli(tmp_path / "stock", fluid=False, env=env)
+    now_cli = Cli(tmp_path / "trial", fluid=True, env=env)
+    today, now = today_cli.run(command, quote=quote, **how), now_cli.run(command, quote=quote, **how)
     # The stages of a traced pipeline each write their own trace line, in no
     # fixed order (a race in bash itself), so traced output is compared as a
     # sorted list of lines, as in ``test_pipeline_report``. Every other row
@@ -330,6 +362,83 @@ def test_cli_line_differential(command, kind, tmp_path):
     if skip:
         pytest.skip(reason)
     compare(command, kind, tmp_path)
+
+
+@posix_launch
+@pytest.mark.parametrize("shlvl", [None, "1"], ids=["shlvl-unset", "shlvl-1"])
+@pytest.mark.parametrize("dev_null", [True, False], ids=["dev-null", "own-redirect"])
+@pytest.mark.parametrize(("command", "kind"), TABLE + EXTRA)
+def test_cli_line_with_a_socket_on_stdin(command, kind, dev_null, shlvl, tmp_path):
+    # S4: the tool shell's real stdin. With SHLVL unset, bash takes the tool
+    # shell for a remote shell and skips BASH_ENV; the re-executed one must
+    # still read Fluid's file, in both forms of the CLI's line.
+    if command == OVERSIZE:
+        pytest.skip("the CLI's own line passes E2BIG (see test_cli_line_differential)")
+    skip, reason = LAUNCH_SKIPS.get(command, (False, ""))
+    if skip:
+        pytest.skip(reason)
+    home = tmp_path / "home"
+    home.mkdir()
+    # A remote shell reads ~/.bashrc: what it exports reaches the command.
+    (home / ".bashrc").write_text("export RC_EXPORTED=yes\n", encoding="utf-8")
+    compare(command, kind, tmp_path, env={"SHLVL": shlvl, "HOME": str(home)}, dev_null=dev_null,
+            stdin_socket=True)
+
+
+@posix_launch
+def test_a_remote_tool_shell_is_really_remote(tmp_path):
+    # The socket variant above does exercise bash's remote-shell rule: the
+    # stock tool shell reads ~/.bashrc only with SHLVL below 2. The accepted
+    # difference: what ~/.bashrc set without exporting it is not seen.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".bashrc").write_text("export RC_EXPORTED=yes\nrc_local=yes\n", encoding="utf-8")
+    command = 'echo "[${RC_EXPORTED-}][${rc_local-}][$SHLVL]"'
+    seen = {}
+    for shlvl in (None, "1"):
+        for fluid in (False, True):
+            cli = Cli(tmp_path / f"{shlvl}-{fluid}", fluid=fluid, env={"SHLVL": shlvl, "HOME": str(home)})
+            seen[shlvl, fluid] = cli.run(command, stdin_socket=True).stdout
+    assert seen == {(None, False): "[yes][yes][1]\n", (None, True): "[yes][][1]\n",
+                    ("1", False): "[][][2]\n", ("1", True): "[][][2]\n"}
+
+
+@posix_launch
+def test_a_posix_tool_shell_never_calls_the_function(tmp_path):
+    # The snapshot replays ``set -o posix`` from ~/.bashrc: a posix shell
+    # finds the special builtin ``eval`` before any function, so the tool
+    # shell runs stock, and the trigger never runs.
+    command = "sh -c 'exit 3' | tail -1; echo \"[${BASH_ENV-unset}]\"; shopt -qo posix && echo posix"
+    runs = []
+    for name, fluid in (("stock", False), ("trial", True)):
+        cli = Cli(tmp_path / name, fluid=fluid)
+        if fluid:
+            assert "eval ()" in cli.snapshot.read_text(encoding="utf-8")
+        with open(cli.snapshot, "a", encoding="utf-8") as fh:
+            fh.write("set -o posix\n")
+        run = cli.run(command)
+        runs.append((run.returncode, run.stdout, run.stderr, run.cwd))
+    assert runs[0] == runs[1] == (0, "[unset]\nposix\n", "", "work")
+
+
+@pytest.mark.parametrize("extra", [{"POSIXLY_CORRECT": "1"}, {"SHELLOPTS": "braceexpand:hashall:posix"},
+                                   {"SHELLOPTS": "braceexpand:hashall:privileged"}],
+                         ids=["posixly-correct", "shellopts-posix", "shellopts-privileged"])
+async def test_a_cli_whose_bash_reads_no_bash_env_gets_none(tmp_path, extra):
+    # Every bash it starts would skip BASH_ENV: no function in the snapshot,
+    # nothing to unset Fluid's file. So Fluid sets none.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".bashrc").write_text("", encoding="utf-8")
+    env = {"SHELL": "/bin/sh", "PATH": os.path.dirname(BASH), "HOME": str(home)}
+    assert shell.claude_code_snapshot_reads_bash_env(env)
+    assert not shell.claude_code_snapshot_reads_bash_env({**env, **extra})
+    loop = DelegatedLoop(store=MemoryStore(), model="claude-sonnet-4-6", claude_cmd=["claude"],
+                         cwd=str(tmp_path), registry=ToolRegistry())
+    try:
+        assert loop._pipeline_report_env({**env, **extra}) == {}
+    finally:
+        await loop.aclose()
 
 
 @posix_launch
@@ -442,6 +551,26 @@ def test_a_snapshot_shell_without_the_mark_defines_nothing(tmp_path):
     assert "eval ()" not in cli.snapshot.read_text(encoding="utf-8")
     run = cli.run("sh -c 'exit 3' | tail -5; type -t eval")
     assert (run.returncode, run.stdout, run.stderr) == (0, "builtin\n", "")
+
+
+@posix_launch
+@pytest.mark.parametrize("shlvl", [None, "1"], ids=["shlvl-unset", "shlvl-1"])
+def test_a_failed_exec_puts_shlvl_back_before_the_last_resort(tmp_path, shlvl):
+    # ``exec`` of something that is not a program fails: the tool shell goes
+    # on, with its own SHLVL, to the last resort.
+    junk = tmp_path / "not-a-program"
+    junk.write_bytes(b"\x7fELF\x00\x00junk")
+    junk.chmod(0o755)
+    command = 'echo "[$SHLVL][${FUNCNAME[0]-top}]"'
+    seen = []
+    for name, fluid in (("stock", False), ("trial", True)):
+        cli = Cli(tmp_path / name, fluid=fluid, env={"SHLVL": shlvl})
+        with open(cli.snapshot, "a", encoding="utf-8") as fh:
+            fh.write(f"BASH={shlex.quote(str(junk))}\n")
+        run = cli.run(command, stdin_socket=True)
+        seen.append(run.stdout)
+    level = "1" if shlvl is None else "2"
+    assert seen == [f"[{level}][top]\n", f"[{level}][eval]\n"]
 
 
 @posix_launch

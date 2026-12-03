@@ -44,12 +44,18 @@ SNAPSHOT_NAMED = "SNAPSHOT_FILE=report.json sh -c 'exit 3' | tail -1"
 NOTE = "pipeline stage 1 of 2 exited 3; the last stage exited 0"
 # Sol round 2: on the stock CLI this prints cleanup=<work>.
 S4 = "declare -r dir=work; trap 'printf \"cleanup=<%s>\\n\" \"$dir\"' EXIT"
+# Sol round 3: with its own stdin redirect the CLI leaves out its
+# ``< /dev/null``, so the tool shell keeps its socket on stdin.
+S4_OWN_REDIRECT = S4 + "; cat < /dev/null"
+HIDDEN_OWN_REDIRECT = "sh -c 'exit 3' < /dev/null | cat"
 ENV_CHECK = 'echo "[${BASH_ENV-}][${__FLUID_PIPELINE_REEXEC-}]"; type -t eval'
 # Read the same with the report on and off.
 AS_STOCK = [
     "nosuch-cmd-zz",
     "echo 'unterminated",
     S4,
+    S4_OWN_REDIRECT,
+    "nosuch-cmd-zz < /dev/null",
     ENV_CHECK,
     'echo "[${FUNCNAME[*]-}][$LINENO][$0][$-][$SHLVL]"; caller; echo "[$?]"',
     "return 3; echo after",
@@ -171,8 +177,8 @@ def shlvl(request, monkeypatch):
 
 
 async def test_claude_code_bash_reports_the_hidden_stage(tmp_path, stock_cli, shlvl):
-    (text, failed), (text2, failed2), (text3, failed3), (text4, failed4) = await _run(
-        tmp_path, stock_cli, [HIDDEN, SIGPIPE, SNAPSHOT_NAMED, S4])
+    (text, failed), (text2, failed2), (text3, failed3), (text4, failed4), (text5, failed5), (text6, failed6) = (
+        await _run(tmp_path, stock_cli, [HIDDEN, SIGPIPE, SNAPSHOT_NAMED, S4, S4_OWN_REDIRECT, HIDDEN_OWN_REDIRECT]))
     assert failed, text
     assert "Exit code 3" in text and "1 failed" in text and NOTE in text, text
     assert not failed2 and text2.strip() == "1" and "pipeline stage" not in text2, text2
@@ -181,6 +187,10 @@ async def test_claude_code_bash_reports_the_hidden_stage(tmp_path, stock_cli, sh
     assert failed3 and "Exit code 3" in text3 and NOTE in text3, text3
     # The command runs at the top level: its variables outlive it.
     assert not failed4 and text4.strip() == "cleanup=<work>", text4
+    # The same with the command's own stdin redirect (no ``< /dev/null`` in
+    # the CLI's line): still at the top level, and still reported.
+    assert not failed5 and text5.strip() == "cleanup=<work>", text5
+    assert failed6 and "Exit code 3" in text6 and NOTE in text6, text6
 
 
 async def test_commands_read_as_on_the_stock_cli(tmp_path, stock_cli, shlvl, monkeypatch):
