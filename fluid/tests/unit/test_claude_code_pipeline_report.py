@@ -349,10 +349,12 @@ def compare(command, kind, tmp_path, *, user_bash_env=None):
 @posix_launch
 @pytest.mark.parametrize(("command", "kind"), TABLE + EXTRA)
 def test_cli_line_differential(command, kind, tmp_path):
+    if command == OVERSIZE:
+        pytest.skip("the CLI's own line around 130,800 characters passes E2BIG; Fluid changes "
+                    "nothing in it (the gate leaves the command alone, checked above)")
     skip, reason = LAUNCH_SKIPS.get(command, (False, ""))
-    if skip or command == OVERSIZE:
-        pytest.skip(reason or "the CLI's own line around 130,800 characters passes E2BIG; Fluid "
-                    "changes nothing in it (the gate leaves the command alone, checked above)")
+    if skip:
+        pytest.skip(reason)
     compare(command, kind, tmp_path)
 
 
