@@ -1107,7 +1107,7 @@ def _is_sveltekit_package(package: Path) -> bool:
         if any((package / name).is_file() for name in _SVELTE_CONFIG_NAMES):
             return True
         manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(manifest, dict):
         return False
@@ -1227,7 +1227,8 @@ def _read_json_file(path: Path) -> Optional[Dict[str, Any]]:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # Nesting deeper than the parser's limit is as unreadable as bad JSON.
         return None
     return data if isinstance(data, dict) else None
 

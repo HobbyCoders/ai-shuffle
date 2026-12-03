@@ -264,14 +264,18 @@ class _KwargsLoop:
 async def test_time_rule_arrives_exactly_once(monkeypatch, tmp_path, fallback):
     """The relative-time rule reaches the model once per session: in the
     compiled prompt's environment section, or, when the compile fell back to
-    the raw profile text (a manifest the compiler cannot read), in the host
-    turn note and the internal wake note instead."""
+    the raw profile text (a compile step that raised), in the host turn note
+    and the internal wake note instead."""
     from fluid.context.time_awareness import RELATIVE_TIME_RULE
     from fluid.messages import Text
     from fluid.tools.time_context import delegated_wake_time
 
     if fallback:
-        (tmp_path / "package.json").write_text('{"scripts": true}', encoding="utf-8")
+        # A malformed manifest no longer raises (#1763); fail the probe itself.
+        def broken_probe(*_args, **_kwargs):
+            raise RuntimeError("environment probe failed")
+
+        monkeypatch.setattr("fluid.context.compiler.environment_block", broken_probe)
     monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
     clock = {"zone": "UTC"}
     adapter = ha.HarnessAdapter()

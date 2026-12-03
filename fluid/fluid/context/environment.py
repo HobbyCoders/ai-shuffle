@@ -198,9 +198,14 @@ def project_facts(cwd: str) -> str | None:
     if (root / "scripts" / "run_tests.sh").is_file():
         verify.append("scripts/run_tests.sh")
     if (root / "package.json").is_file():
+        # Any JSON shape can sit in a project's package.json: only an object
+        # whose "scripts" is an object names scripts; anything else is skipped.
         try:
-            scripts = _json.loads(_read_small(root / "package.json") or "{}").get("scripts") or {}
-        except (ValueError, AttributeError):
+            manifest = _json.loads(_read_small(root / "package.json") or "{}")
+        except (ValueError, RecursionError):
+            manifest = None
+        scripts = manifest.get("scripts") if isinstance(manifest, dict) else None
+        if not isinstance(scripts, dict):
             scripts = {}
         js_pm = next((pm for lock, pm in _JS_LOCKFILES if (root / lock).is_file()), "npm")
         verify.extend(f"{js_pm} run {name}" for name in _VERIFY_TARGETS if name in scripts)

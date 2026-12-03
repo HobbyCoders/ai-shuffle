@@ -114,6 +114,35 @@ def test_project_facts_tolerates_bad_package_json_and_reads_makefile(tmp_path: P
     assert "scripts/run_tests.sh; uv run pytest; make test; make lint" in facts
 
 
+@pytest.mark.parametrize("package_json", [
+    '{"scripts": true}',
+    '{"scripts": ["test", "lint"]}',
+    '{"scripts": 5}',
+    '{"scripts": "test lint"}',
+    '{"scripts": {"test": 5, "lint": null, "build": {"nested": [1]}}}',
+    '[1, 2]',
+    '"just a string"',
+    'null',
+    "[" * 200_000,  # under the size cap, deep enough to exhaust the decoder's recursion
+    '{not json',
+])
+def test_malformed_package_json_never_raises_out_of_the_environment_probe(
+    tmp_path: Path, package_json: str,
+) -> None:
+    """#1763: one malformed manifest dropped the whole compiled prompt."""
+    (tmp_path / "package.json").write_text(package_json)
+    (tmp_path / "Makefile").write_text("test:\n\techo\n")
+    facts = env.project_facts(str(tmp_path))
+    # The rest of the probe still reports what it could read.
+    assert "Project manifests: package.json, Makefile" in facts
+    assert "make test" in facts
+    # Only a scripts object names npm scripts; a list or string is not one.
+    if '"scripts": {' not in package_json:
+        assert "npm run" not in facts
+    block = env.environment_block(str(tmp_path), include_volatile=False)
+    assert "Project manifests: package.json" in block
+
+
 def test_read_small_skips_oversize_and_unreadable(tmp_path: Path, monkeypatch) -> None:
     big = tmp_path / "big"
     big.write_bytes(b"x" * (env._MAX_FACT_FILE_BYTES + 1))
