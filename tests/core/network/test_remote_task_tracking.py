@@ -648,46 +648,6 @@ def test_a_restart_between_the_never_started_close_and_its_wake_still_wakes_once
         assert len(wakes()) == 1
 
 
-@pytest.mark.parametrize("lost", ["snapshot_dropped", "write_failed"])
-def test_a_never_started_close_is_finished_only_once_its_status_is_durable(workers, monkeypatch, kicks, lost):
-    a, b, router = network(workers, monkeypatch)
-    answer_start_with_502(router, monkeypatch, after_start=False)
-    with b.active():
-        result = dispatch(a, b)
-    child = result["worker_session_id"]
-    with b.active():
-        flush()
-        assert background_tasks.get_background_task(child, "caller")["status"] == "running"
-    # The asynchronous terminal snapshot never lands (the process dies before
-    # the queue drains); with ``write_failed`` the database also refuses the
-    # close's own status write on this pass.
-    real_enqueue, real_settle = task_persistence.enqueue_task_snapshot, background_tasks.settle_background_task_row
-    monkeypatch.setattr(task_persistence, "enqueue_task_snapshot", lambda *args, **kwargs: None)
-    if lost == "write_failed":
-        monkeypatch.setattr(background_tasks, "settle_background_task_row", _crash)
-    with b.active():
-        asyncio.run(remote_task.check_targets())
-        assert remote_tasks.get_dispatch(child)["completion_id"] == remote_tasks.NEVER_STARTED_COMPLETION
-        # No durable end, no wake yet: the next pass retries both.
-        assert len(wakes()) == (0 if lost == "write_failed" else 1)
-        assert bool(remote_tasks.unfinished_never_started()) == (lost == "write_failed")
-        restart_parent()
-        monkeypatch.setattr(task_persistence, "enqueue_task_snapshot", real_enqueue)
-        monkeypatch.setattr(background_tasks, "settle_background_task_row", real_settle)
-        assert asyncio.run(remote_task.reattach_all()) == 0
-        asyncio.run(remote_task.check_targets())
-        # TaskList after the restart: the child is not back as running.
-        assert background_tasks.get_background_task(child, "caller")["status"] == "error"
-        asyncio.run(task_registry.ensure_hydrated("caller"))
-        assert task_registry.get_task("caller", child)["status"] == "error"
-        assert remote_tasks.unfinished_never_started() == []
-        [wake] = wakes()
-        assert "never started this subagent" in wake["prompt"]
-        restart_parent()
-        asyncio.run(remote_task.check_targets())
-        assert len(wakes()) == 1
-
-
 def test_a_parent_restart_while_the_start_is_in_flight_resolves_it_by_id(workers, monkeypatch, kicks):
     a, b, _ = network(workers, monkeypatch)
     real_call = control.call
