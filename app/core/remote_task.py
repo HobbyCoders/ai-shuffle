@@ -100,8 +100,6 @@ NOT_DISPATCHED = "nothing was dispatched"
 #: when the caller named the worker (or the project lives only there). A
 #: worker picked implicitly as the owner's default may still fall back here.
 OLDER_PEER = "update that worker before retrying"
-#: ``control.call``'s wording for a request that may have reached the peer.
-MAY_HAVE_APPLIED = "may still have been applied"
 
 #: Durable, on the child's first turn payload: the device the child owes its
 #: report to. S6 reads it (with :data:`REPORT_KEY`) to deliver the report.
@@ -533,64 +531,73 @@ async def _dispatch_remote(
 
     # The record exists before the target can possibly report, so a fast
     # child's report is never refused as unknown. It is dropped again only
-    # when the child provably never started.
+    # when the child provably never started. It is written unconfirmed, and a
+    # valid answer confirms it: a restart before that leaves a start the
+    # tracking pass resolves by id. Until this call settles it, the pass
+    # leaves it alone (``_starting``).
     from app.db import remote_tasks
 
-    await asyncio.to_thread(
-        remote_tasks.record_dispatch, worker_session_id=worker_id,
-        target_device_id=worker["device_id"], owner_session_id=caller_session_id,
-        root_session_id=root_session_id, tool_use_id=launch_tool_use_id, mode=mode,
-        label=label, agent=result_agent, target_name=name, published_base=state.base_commit)
-    # Its spend counts against the assistant's limits when the assistant started it.
-    await asyncio.to_thread(_link_job, caller_session_id, worker_id, worker["device_id"], label)
-
-    async def never_started() -> None:
-        from app.core.swarm import unbind_worker
-
-        unbind_worker(worker_id)
-        await release()
-        await asyncio.to_thread(remote_tasks.forget_dispatch, worker_id)
-        await asyncio.to_thread(_forget_job, worker_id)
-
-    # Bind before sending: a fast child's report may beat the start answer.
-    # This also lets the aggregate suppress that child's individual wake.
-    await _bind_swarm_item(worker_id, caller_session_id, worker=worker)
-    answer, warning = None, None
+    _starting.add(worker_id)
     try:
-        answer = await control.call(worker["device_id"], TASK_START_ACTION, body, timeout=START_TIMEOUT)
-    except control.ControlRefused as exc:
-        await never_started()
-        reason = str(exc).rstrip(".")
-        if "Unknown control action" in reason:
-            reason = "it runs an older release; ask the owner to update it"
-        elif "checkout description does not match this worker" in reason:
-            # Its release names worker branches differently from this one's.
-            reason += " (a version mismatch between the workers; update both to the same release)"
-        return {"ok": False, "error": f"{name} refused the subagent: {reason}; {NOT_DISPATCHED}."}
-    except control.RunnerUnreachable as exc:
-        if MAY_HAVE_APPLIED in str(exc):
-            warning = (
-                f"{name} did not confirm the subagent: {exc} Check that worker before "
-                "dispatching it again; if it did start, its report still comes back here.")
-        else:
+        await asyncio.to_thread(
+            remote_tasks.record_dispatch, worker_session_id=worker_id,
+            target_device_id=worker["device_id"], owner_session_id=caller_session_id,
+            root_session_id=root_session_id, tool_use_id=launch_tool_use_id, mode=mode,
+            label=label, agent=result_agent, target_name=name, published_base=state.base_commit,
+            unconfirmed=True)
+        # Its spend counts against the assistant's limits when the assistant started it.
+        await asyncio.to_thread(_link_job, caller_session_id, worker_id, worker["device_id"], label)
+
+        async def never_started() -> None:
+            from app.core.swarm import unbind_worker
+
+            unbind_worker(worker_id)
+            await release()
+            await asyncio.to_thread(remote_tasks.forget_dispatch, worker_id)
+            await asyncio.to_thread(_forget_job, worker_id)
+
+        # Bind before sending: a fast child's report may beat the start answer.
+        # This also lets the aggregate suppress that child's individual wake.
+        await _bind_swarm_item(worker_id, caller_session_id, worker=worker)
+        answer, warning = None, None
+        try:
+            answer = await control.call(worker["device_id"], TASK_START_ACTION, body, timeout=START_TIMEOUT)
+        except control.ControlRefused as exc:
             await never_started()
-            return {"ok": False, "error": f"{name} could not be reached: {str(exc).rstrip('.')}; {NOT_DISPATCHED}."}
-    if warning is None and (not isinstance(answer, dict) or answer.get("worker_session_id") != worker_id):
-        warning = (
-            f"{name} gave an invalid answer; the subagent may have started there. Check that "
-            "worker before dispatching it again.")
+            reason = str(exc).rstrip(".")
+            if "Unknown control action" in reason:
+                reason = "it runs an older release; ask the owner to update it"
+            elif "checkout description does not match this worker" in reason:
+                # Its release names worker branches differently from this one's.
+                reason += " (a version mismatch between the workers; update both to the same release)"
+            return {"ok": False, "error": f"{name} refused the subagent: {reason}; {NOT_DISPATCHED}."}
+        except control.RunnerUnreachable as exc:
+            if control.may_have_applied(exc):
+                warning = (
+                    f"{name} did not confirm the subagent: {str(exc).rstrip('.')}. Check that worker "
+                    "before dispatching it again; if it did start, its report still comes back here.")
+            else:
+                await never_started()
+                return {"ok": False, "error": f"{name} could not be reached: {str(exc).rstrip('.')}; {NOT_DISPATCHED}."}
+        if warning is None and (not isinstance(answer, dict) or answer.get("worker_session_id") != worker_id):
+            warning = (
+                f"{name} gave an invalid answer; the subagent may have started there. Check that "
+                "worker before dispatching it again.")
+        if not warning:
+            # A valid answer: the target holds the child.
+            await asyncio.to_thread(remote_tasks.note_contact, {worker_id: remote_tasks.RUNNING})
+    finally:
+        _starting.discard(worker_id)
+    swarm_item = False
     if warning:
         from app.core.swarm import owns_terminal
 
-        if not owns_terminal(caller_session_id):
-            await release()
-            return {"ok": False, "error": warning}
-        # An uncertain start still owns a Swarm slot and a possible child.
-        # Keep its branch and wait for the report/offline notice (or cancel),
-        # rather than failing the item and swallowing its later terminal wake.
-        # A reachable target that still knows no child gets the same bounded
-        # grace as an offline target, rather than holding the slot forever.
-        await asyncio.to_thread(remote_tasks.mark_start_unconfirmed, worker_id)
+        swarm_item = owns_terminal(caller_session_id)
+        # The child may be running there: keep its record (still unconfirmed)
+        # and its branch, and track it. The tracking pass asks the target by
+        # id whether it exists (check_targets): confirmed, it carries on;
+        # never started, it closes with one wake and the branch is released;
+        # no answer, the offline notice. A Swarm item keeps its slot until then.
         answer = {}
     await track_dispatch(
         worker_id=worker_id, target_device_id=worker["device_id"], worker_name=name,
@@ -601,8 +608,14 @@ async def _dispatch_remote(
         task_registry.advance_remote_stop_scope(sid, worker_id, answer.get("stop_scope"))
     receipt = remote_receipt(answer, worker=worker, worker_id=worker_id, result_agent=result_agent,
                              model_id=model_id, label=label, mode=mode)
-    if warning:
+    if swarm_item:
         receipt["note"] = warning + " Swarm is still waiting for its terminal outcome."
+    elif warning:
+        receipt["note"] = warning + (
+            f" Its start is unconfirmed, not refused: this worker asks {name} about it every "
+            "minute, and you are woken with its report, or told if it never started there or "
+            f"{name} stays unreachable. Do not dispatch it again before then. End the turn now "
+            "unless you have genuinely disjoint work.")
     return receipt
 
 
@@ -943,6 +956,11 @@ def prepare_task_start(body: Mapping[str, Any], from_device: str) -> Dict[str, A
     existing = _existing(start, from_device)
     if existing is not None:
         return existing
+    if remote_tasks.is_fenced_never_started(start.worker_session_id):
+        # This worker already told the parent the start never happened
+        # (handle_task_status); starting it now would contradict that.
+        raise ValueError("This worker already told the caller this subagent never started here; "
+                         "nothing was started.")
     profile = database.get_profile(start.agent)
     if profile is None:
         raise ValueError(f"The agent {start.agent!r} does not exist on this worker; nothing was started.")
@@ -1807,17 +1825,29 @@ MAX_STATUS_IDS = 200
 #: What a target says about a child: its ``remote_task_children`` state, or
 #: ``unknown`` when it has no such child for the asking worker.
 CHILD_UNKNOWN = "unknown"
+#: The parent's reading of an ``unknown`` answer that is final: asked about an
+#: unconfirmed start (``unconfirmed_ids``), the target waited out any start of
+#: that id in progress and fenced it, so it can never start there. A target of
+#: an earlier release never says so; its ``unknown`` keeps the grace.
+CHILD_NEVER_STARTED = "never_started"
+#: ``reason`` on a record closed because its target never started it.
+NEVER_STARTED_REASON = "worker_never_started"
 #: How long a target may go without answering before the caller is told it
 #: stopped waiting (:func:`notice_offline`).
 OFFLINE_NOTICE_SECONDS = 30 * 60
 #: ``reason`` on a record the offline notice settled.
 OFFLINE_REASON = "worker_unreachable"
-#: An uncertain Swarm start still unknown to its reachable target after grace.
+#: An uncertain start still unknown to its reachable target after grace.
 UNCONFIRMED_START_REASON = "worker_start_unconfirmed"
 
 #: When this process first checked its targets. Silence before it (this
 #: worker was down, not the target) never counts towards the notice.
 _tracking_started: Optional[Any] = None
+
+#: Worker ids whose ``task-start`` this process is sending now. The tracking
+#: pass leaves them alone; after a restart the set is empty, so an interrupted
+#: send is resolved by id like any unconfirmed start.
+_starting: set = set()
 
 
 def worker_display_name(device_id: Optional[str]) -> str:
@@ -2055,20 +2085,25 @@ async def _settle_tracked(dispatch: Mapping[str, Any], report: "_Report",
     return True
 
 
-async def _ask_status(target_device_id: str, ids: List[str]) -> Optional[Dict[str, Optional[str]]]:
+async def _ask_status(target_device_id: str, ids: List[str],
+                      unconfirmed: Optional[List[str]] = None) -> Optional[Dict[str, Optional[str]]]:
     """``{id: state}`` from the target, or None when it could not be reached.
 
     A refusal is an answer: the target is reachable (an older release refuses
     the action by name), but cannot confirm these children. Return CHILD_UNKNOWN
     so an uncertain start gets the existing grace; confirmed children still wait
-    for their reports.
+    for their reports. ``unconfirmed`` (a subset of ``ids``) asks the target to
+    make its ``unknown`` final for those starts; one that did answers
+    :data:`CHILD_NEVER_STARTED` for them. A target of an earlier release
+    ignores the field.
     """
     from app.network import control
 
+    body: Dict[str, Any] = {"version": WIRE_VERSION, "worker_session_ids": ids}
+    if unconfirmed:
+        body["unconfirmed_ids"] = unconfirmed
     try:
-        answer = await control.call(target_device_id, TASK_STATUS_ACTION,
-                                    {"version": WIRE_VERSION, "worker_session_ids": ids},
-                                    timeout=STATUS_TIMEOUT)
+        answer = await control.call(target_device_id, TASK_STATUS_ACTION, body, timeout=STATUS_TIMEOUT)
     except control.ControlRefused:
         return {worker_id: CHILD_UNKNOWN for worker_id in ids}
     except Exception as exc:  # noqa: BLE001 — unreachable, off-network: quiet
@@ -2079,6 +2114,8 @@ async def _ask_status(target_device_id: str, ids: List[str]) -> Optional[Dict[st
     for worker_id in ids:
         entry = children.get(worker_id) if isinstance(children, dict) else None
         state = entry.get("state") if isinstance(entry, dict) else None
+        if state == CHILD_UNKNOWN and entry.get("never_started") is True and worker_id in (unconfirmed or ()):
+            state = CHILD_NEVER_STARTED
         states[worker_id] = state if isinstance(state, str) and len(state) <= 40 else None
     return states
 
@@ -2117,9 +2154,11 @@ async def check_targets(now: Optional[Any] = None) -> int:
     time it went quiet. The registry records show the worker's state and that
     time; their status stays ``running`` until the report arrives, or until
     the target has been quiet for :data:`OFFLINE_NOTICE_SECONDS`
-    (:func:`notice_offline`). An uncertain Swarm start also fails after that
-    grace if the reachable target still reports :data:`CHILD_UNKNOWN`.
-    ``now`` (an aware datetime) is for tests.
+    (:func:`notice_offline`). An unconfirmed start is asked about by id: a
+    target that answers it never started it closes it
+    (:func:`close_never_started`); one that keeps answering
+    :data:`CHILD_UNKNOWN` (an earlier release cannot say more) fails it after
+    that grace. ``now`` (an aware datetime) is for tests.
     Returns how many children are unreachable.
     """
     from datetime import datetime, timezone
@@ -2131,16 +2170,23 @@ async def check_targets(now: Optional[Any] = None) -> int:
     now = now or datetime.now(timezone.utc)
     if _tracking_started is None:
         _tracking_started = now
+    await finish_never_started_all()
     rows = await asyncio.to_thread(remote_tasks.tracked_dispatches)
     by_target: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
+        if row["worker_session_id"] in _starting:
+            # Its task-start is still in flight from this process: asking
+            # about it could fence a start about to arrive. Its own answer
+            # (or failure) decides it first.
+            continue
         by_target.setdefault(row["target_device_id"], []).append(row)
     quiet = 0
     for target, group in by_target.items():
         for start in range(0, len(group), MAX_STATUS_IDS):
             chunk = group[start:start + MAX_STATUS_IDS]
             ids = [row["worker_session_id"] for row in chunk]
-            states = await _ask_status(target, ids)
+            unconfirmed = [row["worker_session_id"] for row in chunk if row.get("unconfirmed_start_at")]
+            states = await _ask_status(target, ids, unconfirmed)
             if states is None:
                 since = await asyncio.to_thread(remote_tasks.note_unreachable, ids)
                 quiet += len(since)
@@ -2154,6 +2200,13 @@ async def check_targets(now: Optional[Any] = None) -> int:
                     task_registry.update_remote_status(
                         session_id, worker_id, worker_state=mirrored.get(worker_id),
                         unreachable_since=since.get(worker_id))
+                if states is not None and states.get(worker_id) == CHILD_NEVER_STARTED:
+                    try:
+                        await close_never_started(row)
+                    except Exception:  # noqa: BLE001 — one child never blocks the others
+                        logger.warning("remote_task: closing never-started %s failed", worker_id,
+                                       exc_info=True)
+                    continue
                 unknown_start = bool(states is not None and states.get(worker_id) == CHILD_UNKNOWN
                                      and row.get("unconfirmed_start_at"))
                 waiting_since = row["unconfirmed_start_at"] if unknown_start else since.get(worker_id)
@@ -2196,11 +2249,13 @@ async def notice_offline(dispatch: Mapping[str, Any], since: str, *, unknown_sta
     wakes the caller again (``handle_task_report``), a message to it is
     refused with a plain reason while the worker stays away, and its spend is
     still collected when it is back (``spending_limits.refresh_remote``).
-    ``unknown_start`` instead ends a held uncertain Swarm admission whose
-    reachable target still knows no child, with :data:`UNCONFIRMED_START_REASON`.
+    ``unknown_start`` instead ends an unconfirmed start whose reachable target
+    still knows no child but cannot say it never started it (an earlier
+    release), with :data:`UNCONFIRMED_START_REASON`.
     True when this call sent the notice.
     """
     from app.core import remote_task_approvals, turn_scheduler
+    from app.core.swarm import workers as swarm_workers
     from app.db import database, remote_tasks
 
     worker_id = dispatch["worker_session_id"]
@@ -2210,11 +2265,16 @@ async def notice_offline(dispatch: Mapping[str, Any], since: str, *, unknown_sta
             return False
         root, owner = claimed["root_session_id"], claimed["owner_session_id"]
         name = worker_display_name(claimed["target_device_id"])
+        swarm_item = swarm_workers.get(worker_id) is not None
         text = (
             f"{name} is reachable but still knows no subagent for this uncertain start after "
             f"{OFFLINE_NOTICE_SECONDS // 60} minutes, so this stopped waiting for it. "
-            "The Swarm item failed; its dependent work will not run. "
-            "A report that still arrives later is accepted without rerunning the Swarm."
+            + ("The Swarm item failed; its dependent work will not run. "
+               "A report that still arrives later is accepted without rerunning the Swarm."
+               if swarm_item else
+               f"It most likely never started there ({name} may run an older release that cannot "
+               "confirm that); dispatch it again if you still need it. A report that still arrives "
+               "later is accepted.")
         ) if unknown_start else _offline_text(name, since)
         logger.warning("remote_task: %s %s since %s; told %s to stop waiting for %s",
                        name, "start unconfirmed" if unknown_start else "quiet", since, owner, worker_id)
@@ -2232,6 +2292,110 @@ async def notice_offline(dispatch: Mapping[str, Any], since: str, *, unknown_sta
             frame["agent_message_turn_id"] = f"offline:{since}"
         await turn_scheduler.on_remote_task_terminal(owner, frame)
         return True
+
+
+async def close_never_started(dispatch: Mapping[str, Any]) -> bool:
+    """Close an unconfirmed start its target says it never made, once.
+
+    The target fenced the id first (``handle_task_status``), so no child can
+    start there later: the record leaves tracking, the branch published for it
+    is released while still untouched, open approval prompts are withdrawn, a
+    Swarm item that launched it fails, and the caller wakes once with that
+    result (once more, past its latch, when an offline notice already woke
+    it). True when this call closed it.
+
+    The close is durable before anything else and marked finished only after
+    the wake (:func:`_finish_never_started`); every tracking pass, so also
+    the first after a restart, finishes one left in between
+    (:func:`finish_never_started_all`).
+    """
+    from app.db import remote_tasks
+
+    worker_id = dispatch["worker_session_id"]
+    async with _tracking_lock(worker_id):
+        claimed = await asyncio.to_thread(remote_tasks.close_never_started, worker_id)
+        if claimed is None:
+            return False
+        name = worker_display_name(claimed["target_device_id"])
+        logger.warning("remote_task: %s never started %s for %s; closed it", name, worker_id,
+                       claimed["owner_session_id"])
+        await _finish_never_started(claimed)
+        return True
+
+
+async def finish_never_started_all() -> int:
+    """Finish every record closed as never started whose caller may not have
+    been woken (a restart between the close and the wake). Returns how many."""
+    from app.db import remote_tasks
+
+    finished = 0
+    for row in await asyncio.to_thread(remote_tasks.unfinished_never_started):
+        worker_id = row["worker_session_id"]
+        try:
+            async with _tracking_lock(worker_id):
+                # Re-read under the lock: a close in progress here finishes it itself.
+                current = await asyncio.to_thread(remote_tasks.unfinished_never_started, worker_id)
+                if current:
+                    finished += bool(await _finish_never_started(current[0]))
+        except Exception:  # noqa: BLE001 — one record never blocks the others
+            logger.warning("remote_task: could not finish never-started %s", worker_id, exc_info=True)
+    return finished
+
+
+async def _finish_never_started(claimed: Mapping[str, Any]) -> bool:
+    """Settle, wake and release a record closed as never started, then mark it
+    finished. Safe to run again after a restart at any step: the wake is
+    admitted once under a stable id (``admit_report``), and a record already
+    settled as never started still owes that wake. Caller holds the tracking
+    lock. False when the wake failed (the next pass retries)."""
+    import functools
+
+    from app.core import remote_task_approvals, turn_scheduler
+    from app.core.session_orchestration import admit_report
+    from app.core.task_registry import task_registry
+    from app.core.worker_checkout import REMOTE_BRANCH, fetch_worker_commits, worker_branch
+    from app.db import database, remote_tasks
+
+    worker_id = claimed["worker_session_id"]
+    root, owner = claimed["root_session_id"], claimed["owner_session_id"]
+    name = worker_display_name(claimed["target_device_id"])
+    noticed = bool(claimed.get("offline_notice_at"))
+    text = (f"{name} never started this subagent. Its start could not be confirmed when it was "
+            f"dispatched, and {name} has since confirmed it holds no such subagent and will not "
+            "start it. Nothing ran there; dispatch it again if you still need it.")
+    owner_row = await asyncio.to_thread(database.get_session, owner)
+    await asyncio.to_thread(remote_task_approvals.drop_proxies, root, worker_id)
+    await asyncio.to_thread(_forget_job, worker_id)
+    notice = _Report(worker_id, "", "failed", text, False, [], dict(claimed), name)
+    settled = await _settle_tracked(claimed, notice, None, noticed=noticed, reason=NEVER_STARTED_REASON)
+    _finish_swarm_item(worker_id, "failed", text)
+    # Settled by an earlier run of this close that stopped before its wake.
+    replayed = (task_registry.get_task(root, worker_id) or {}).get("reason") == NEVER_STARTED_REASON
+    if owner_row is not None and (settled or replayed):
+        frame = {"task_id": worker_id, "status": _WAKE_STATUS["failed"],
+                 "tool_use_id": claimed.get("tool_use_id") or worker_id, "summary": text}
+        if noticed:
+            frame["agent_message_turn_id"] = f"never-started:{worker_id}"
+        outcome = await turn_scheduler.on_remote_task_terminal(
+            owner, frame, steer=False,
+            admit=functools.partial(admit_report, owner, f"remote-task-never-started:{worker_id}"))
+        if outcome == "failed":
+            return False
+    published = claimed.get("published_base")
+    if owner_row is not None and published:
+        # The report path's own release: no commits, tip still at base. After
+        # the wake, so a slow push never holds it back; a restart during it
+        # repeats it (compare-and-delete, so a second run is harmless).
+        block = {"mode": REMOTE_BRANCH, "branch": worker_branch(worker_id), "commits": 0,
+                 "base": published, "head": published}
+        try:
+            released = await asyncio.to_thread(fetch_worker_commits, owner_row, worker_id, block)
+            if not released.get("released"):
+                logger.info("remote_task: kept the branch of %s: %s", worker_id, released.get("reason"))
+        except Exception:  # noqa: BLE001 — the caller already has its outcome
+            logger.warning("remote_task: could not release the branch of %s", worker_id, exc_info=True)
+    await asyncio.to_thread(remote_tasks.finish_never_started, worker_id)
+    return True
 
 
 async def tracking_loop() -> None:
@@ -2293,10 +2457,32 @@ def answer_task_status(body: Mapping[str, Any], from_device: str) -> Dict[str, A
 
 
 async def handle_task_status(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
-    """``task-status`` control action."""
+    """``task-status`` control action.
+
+    ``unconfirmed_ids`` (optional, a subset of the asked ids) names starts the
+    parent could not confirm. For each one this worker does not know, and is
+    not starting right now, it fences the id under its start lock so it can
+    never start here, and answers ``never_started``: the parent may then close
+    it for good. One with a start in flight answers a plain ``unknown`` and is
+    asked again on the next pass.
+    """
+    from app.db import remote_tasks
     from app.db.async_database import run_sync
 
-    return await run_sync(answer_task_status, body, from_device)
+    answer = await run_sync(answer_task_status, body, from_device)
+    asked = body.get("unconfirmed_ids")
+    if not isinstance(asked, list):
+        return answer
+    children = answer["children"]
+    for worker_id in dict.fromkeys(asked):
+        if (not isinstance(worker_id, str) or worker_id not in children
+                or children[worker_id].get("state") != CHILD_UNKNOWN or worker_id[:64] in _start_locks):
+            continue
+        # The key handle_task_start locks, so a start and this fence never overlap.
+        async with _start_lock(worker_id[:64]):
+            state = await run_sync(remote_tasks.fence_never_started, worker_id, from_device)
+        children[worker_id] = {"state": state} if state else {"state": CHILD_UNKNOWN, "never_started": True}
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -2686,7 +2872,7 @@ async def _send_message(device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
         body = {key: value for key, value in body.items() if key != "kind"}
         return await _send_message(device_id, body)
     except control.RunnerUnreachable as exc:
-        if MAY_HAVE_APPLIED not in str(exc):
+        if not control.may_have_applied(exc):
             raise
         logger.info("remote_task: message %s unconfirmed, retrying once: %s", body["message_id"], exc)
     return await control.call(device_id, TASK_MESSAGE_ACTION, body, timeout=MESSAGE_TIMEOUT)
@@ -2702,7 +2888,7 @@ def _message_refusal(exc: Exception, *, who: str, where: str) -> str:
             return (f"Could not deliver to {who}: {where} runs an older release that cannot take "
                     "messages for subagents; ask the owner to update it. The message was not delivered.")
         return f"Could not deliver to {who}: {where} refused it: {reason}. The message was not delivered."
-    if MAY_HAVE_APPLIED in reason:
+    if control.may_have_applied(exc):
         return (f"Could not confirm delivery to {who}: {reason}. It may have arrived; do not assume "
                 "it did, and do not send it again until you have checked.")
     return (f"Could not deliver to {who}: {where} cannot be reached right now ({reason}). The message "
@@ -2809,7 +2995,7 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
         answer = await _send_message(dispatch["target_device_id"], body)
     except Exception as exc:  # noqa: BLE001 — refused or unreachable: say which
         if (dispatch.get("offline_notice_at") and isinstance(exc, control.RunnerUnreachable)
-                and MAY_HAVE_APPLIED not in str(exc)):
+                and not control.may_have_applied(exc)):
             return {"text": _offline_message_refusal(who, where, dispatch), "is_error": True}
         return {"text": _message_refusal(exc, who=who, where=where), "is_error": True}
     status = answer.get("status") if isinstance(answer, dict) else None

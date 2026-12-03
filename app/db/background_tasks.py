@@ -285,6 +285,41 @@ def mark_stale_background_tasks_killed(
     return rows
 
 
+def settle_never_started_remote_tasks(reason: str, *, stop=None) -> List[Dict[str, Any]]:
+    """Boot repair: end the rows of a remote Task its target never started.
+
+    The parent closes such a dispatch (``remote_tasks.completion_id`` =
+    never-started), wakes the caller, then sets ``delivered_at``. The terminal
+    status itself reaches this table only through the asynchronous snapshot
+    queue, so a parent that died before the queue drained left the root's or
+    caller's row ``running`` with ``remote_device_id`` set: the stale sweep
+    skips it, and it reads as live work forever (a hand-off refuses to move
+    the chat). Only dispatches already delivered are repaired (an undelivered
+    close is the tracking replay's to finish), only rows still non-terminal
+    (a terminal outcome is never overwritten), only this install's rows. The
+    caller was woken, so the row is latched notified. Idempotent: the root
+    and caller rows may commit in separate batches, and a restart between
+    them is repaired by the next boot. Returns the changed rows (``task_id``,
+    ``session_id``).
+    """
+    from app.db.remote_tasks import NEVER_STARTED_COMPLETION
+    from app.db.retention import mutate_batches
+
+    terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
+    rows: List[Dict[str, Any]] = []
+    mutate_batches("background_tasks",
+        f"instance_id = %s AND status NOT IN ({terminal_list}) AND EXISTS ("
+        "SELECT 1 FROM remote_tasks r WHERE r.worker_session_id = background_tasks.task_id "
+        "AND r.completion_id = %s AND r.delivered_at IS NOT NULL "
+        "AND background_tasks.session_id IN (r.root_session_id, r.owner_session_id))",
+        (settings.effective_instance_id, NEVER_STARTED_COMPLETION), keys=("task_id", "session_id"),
+        update=("status = 'error', reason = %s, terminal_notified = TRUE, "
+                "updated_at = CURRENT_TIMESTAMP, turn_order_write_nonce = %s"),
+        update_params=(reason, uuid.uuid4().hex),
+        returning="task_id, session_id", consume=rows.extend, stop=stop)
+    return rows
+
+
 def list_session_terminal_background_tasks(
     session_id: str, limit: int = 200,
 ) -> List[Dict[str, Any]]:

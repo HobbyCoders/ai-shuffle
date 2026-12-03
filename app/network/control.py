@@ -61,6 +61,17 @@ class MaybeApplied(RunnerUnreachable):
     it only to a peer that drops a repeated ``command_id``."""
 
 
+def may_have_applied(exc: BaseException) -> bool:
+    """Whether a failed :func:`call` may still have been applied by the peer.
+
+    True for :class:`MaybeApplied` (a timeout, a dropped connection, an
+    unreadable answer or any 5xx); False for a refusal (4xx) and for a call
+    that never reached the peer. Read the type, never the error text: a 5xx
+    message does not carry the timeout wording.
+    """
+    return isinstance(exc, MaybeApplied)
+
+
 class UnknownControlAction(LookupError):
     """No handler is registered for the requested control action."""
 

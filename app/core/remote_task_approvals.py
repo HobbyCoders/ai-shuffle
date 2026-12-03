@@ -274,9 +274,7 @@ async def ask_parent(kwargs: Mapping[str, Any], owed: Mapping[str, Any], *,
                 reason = f"{name} refused the approval request: {reason}"
             return await _no_answer(child_session_id, tool_name, reason)
         except Exception as exc:  # noqa: BLE001 — unreachable, off-network
-            from app.core.remote_task import MAY_HAVE_APPLIED
-
-            if MAY_HAVE_APPLIED in str(exc):
+            if control.may_have_applied(exc):
                 _withdraw_later(parent, approval_id, child_session_id)
             return await _no_answer(child_session_id, tool_name,
                                     f"{name} could not be reached to ask the owner ({exc})")
