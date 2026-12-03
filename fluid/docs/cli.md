@@ -275,7 +275,9 @@ loader:
   on Windows. Without it, fluid looks for Git Bash in `%ProgramFiles%\Git`,
   `%ProgramFiles(x86)%\Git`, `%LOCALAPPDATA%\Programs\Git`, and on `PATH`
   (skipping the WSL launcher in `System32`), and falls back to `cmd.exe`. On
-  POSIX, `$SHELL` is used when it is a Bourne-style shell, otherwise
+  POSIX, `$SHELL` is used when it names an existing bash, zsh or ksh;
+  otherwise bash is used when it is installed (on `PATH`, `/bin/bash` or
+  `/usr/bin/bash`), and without bash an existing Bourne-style `$SHELL` or
   `/bin/sh`. The prompt's environment block names the shell that was picked.
 - `FLUID_TRACE_REQUESTS=<dir>` — write every outbound model request body to
   `<dir>/<utc-timestamp>-<n>-<provider>.json` before it is sent. Diffing two

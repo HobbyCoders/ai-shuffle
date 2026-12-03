@@ -5,7 +5,11 @@ classifier in ``bash_risk`` parses POSIX syntax. Claude Code runs its Bash tool
 through Git Bash on Windows for the same reason, so fluid does too: when Git
 Bash is installed, commands go through ``bash.exe -c``; only when it is missing
 do they fall back to ``cmd.exe``. On POSIX the user's ``$SHELL`` is used when it
-is a Bourne-style shell, otherwise ``/bin/sh``.
+names an existing bash, zsh or ksh. Otherwise (unset, missing, ``sh``/``dash``/
+``ash``, or not Bourne-style such as fish) bash is used when it is installed:
+the tool is called Bash, models write bash syntax, and a failed pipeline stage
+behind ``tail`` is reported only under bash (see below). Without bash it is an
+existing Bourne-style ``$SHELL``, else ``/bin/sh``.
 
 :func:`resolve_shell` is cached for the process; :func:`describe` renders the
 ``Shell:`` line of the environment block so the prompt always names the shell
@@ -26,6 +30,10 @@ from pathlib import Path
 ENV_OVERRIDE = "FLUID_SHELL"
 
 _POSIX_SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ash", "ksh"}
+# A ``$SHELL`` someone chose to work in; kept as it is.
+_INTERACTIVE_SHELL_NAMES = {"bash", "zsh", "ksh"}
+# Where bash is looked for when PATH has none.
+_BASH_FALLBACKS = ("/bin/bash", "/usr/bin/bash")
 
 
 @dataclass(frozen=True)
@@ -76,16 +84,22 @@ def _resolve_windows() -> ShellInfo:
     return ShellInfo(name="cmd", path=comspec, argv_prefix=(comspec, "/d", "/s", "/c"))
 
 
+def _installed_bash() -> str | None:
+    """bash on PATH, else at a fixed location: an absolute path to a file."""
+    for candidate in (shutil.which("bash"), *_BASH_FALLBACKS):
+        if candidate and os.path.isabs(candidate) and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def _resolve_posix() -> ShellInfo:
     user_shell = os.environ.get("SHELL") or ""
-    if (
-        user_shell
-        and os.path.basename(user_shell) in _POSIX_SHELL_NAMES
-        and os.path.isfile(user_shell)
-    ):
+    name = os.path.basename(user_shell)
+    usable = bool(user_shell) and name in _POSIX_SHELL_NAMES and os.path.isfile(user_shell)
+    if usable and name in _INTERACTIVE_SHELL_NAMES:
         path = user_shell
     else:
-        path = "/bin/sh"
+        path = _installed_bash() or (user_shell if usable else "/bin/sh")
     return ShellInfo(name="posix", path=path, argv_prefix=(path, "-c"))
 
 

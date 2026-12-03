@@ -40,7 +40,7 @@ command = "notify-send 'fluid' 'turn finished'"
 | Key       | Required | Meaning |
 |-----------|----------|---------|
 | `event`   | yes      | `PreToolUse`, `PostToolUse`, `TurnStart`, `TurnEnd`, `SessionStart`, `SessionEnd`, `PreCompact`, `SubagentStop` or `Notification`. Claude Code's `UserPromptSubmit` and `Stop` are accepted as spellings of `TurnStart` and `TurnEnd`. |
-| `command` | yes      | Shell string. It runs through the same shell as the Bash tool (Git Bash on Windows when installed, otherwise `cmd.exe`; `$SHELL` or `/bin/sh` elsewhere), with the project directory as its working directory. |
+| `command` | yes      | Shell string. It runs through the same shell as the Bash tool (Git Bash on Windows when installed, otherwise `cmd.exe`; elsewhere a bash, zsh or ksh `$SHELL`, else bash when installed, else `$SHELL` or `/bin/sh`), with the project directory as its working directory. |
 | `matcher` | no       | Which tools a `PreToolUse`/`PostToolUse` hook applies to. Empty or `*` means every tool. Otherwise a regular expression or a glob; see [matchers](#matchers). Ignored for the other events. |
 | `timeout` | no       | Seconds the command may run. Default 60. |
 
