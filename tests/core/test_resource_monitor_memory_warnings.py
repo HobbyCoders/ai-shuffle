@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -63,7 +62,9 @@ class _Clock:
         return getattr(time, name)
 
 
-async def _memory_warnings(monkeypatch, caplog, series, *, memory_mb, source="machine"):
+async def _memory_warnings(monkeypatch, caplog, series, *, memory_mb, source="machine", gaps=None):
+    """``gaps`` maps a sample number (1-based) to extra seconds the machine
+    slept before taking it."""
     from app.core import process_metrics
     from app.core import resource_monitor as rm
 
@@ -75,6 +76,7 @@ async def _memory_warnings(monkeypatch, caplog, series, *, memory_mb, source="ma
 
     clock = _Clock()
     samples = iter(series)
+    taken = {"n": 0}
     real_sleep = asyncio.sleep
 
     def collect():
@@ -83,9 +85,10 @@ async def _memory_warnings(monkeypatch, caplog, series, *, memory_mb, source="ma
 
     async def fake_sleep(seconds, *args, **kwargs):
         if seconds == INTERVAL:
-            if clock.now >= len(series) * INTERVAL:
+            if taken["n"] >= len(series):
                 raise asyncio.CancelledError
-            clock.now += INTERVAL
+            taken["n"] += 1
+            clock.now += INTERVAL + (gaps or {}).get(taken["n"], 0)
             return None
         return await real_sleep(0)
 
@@ -138,6 +141,20 @@ async def test_warm_up_growth_in_the_first_hour_raises_no_warning(monkeypatch, c
 
     leak, size = await _memory_warnings(monkeypatch, caplog, _series(8, warm_up_then_flat),
                                         memory_mb=32768)
+
+    assert leak == []
+    assert size == []
+
+
+@pytest.mark.asyncio
+async def test_a_spike_just_before_the_machine_sleeps_is_not_a_settled_hour(monkeypatch, caplog):
+    """Three hours settle at 500 MB; the fourth hour's first sample catches a
+    spike, then a desktop sleeps for five hours. That one sample is not where
+    the process settled, and the hours it slept through break the trend."""
+    series = [500.0] * 36 + [800.0] + [500.0] * 36
+
+    leak, size = await _memory_warnings(monkeypatch, caplog, series, memory_mb=32768,
+                                        gaps={38: 5 * 3600})
 
     assert leak == []
     assert size == []

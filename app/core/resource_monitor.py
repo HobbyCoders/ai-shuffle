@@ -39,6 +39,11 @@ _snapshot_count: int = 0
 # while the monitor samples every 300 s. The lowest sample in an hour (12
 # ticks) misses those spikes, so it is the level the process settles at.
 _SETTLED_WINDOW_SECONDS = 3600
+# An hour counts only with at least half its 12 ticks. The monitor catches a
+# spike about once an hour, so six samples that are all spikes do not happen;
+# a window the machine slept through most of (a desktop install) is thin, and
+# its few samples may be nothing but a spike.
+_SETTLED_MIN_SAMPLES = 6
 # A settled level that rises across three consecutive one-hour windows (the
 # warm-up hour excluded) by more than this is worth one warning per run. Below
 # the slowest real rise measured over two hours (12 MB/h while idle, 24 MB)
@@ -59,27 +64,32 @@ class _SettledMemory:
         self._origin: Optional[float] = None
         self._window: Optional[int] = None
         self._window_min = 0.0
-        self.completed: list[tuple[int, float]] = []  # (window index, min MB)
+        self._window_samples = 0
+        # The last three windows with enough samples: (window index, min MB).
+        # A thin window is dropped, so it leaves a hole in the indices.
+        self.completed: list[tuple[int, float]] = []
 
     def add(self, now: float, rss_mb: float) -> None:
         if self._origin is None:
             self._origin = now
         window = int((now - self._origin) // _SETTLED_WINDOW_SECONDS)
         if window != self._window:
-            if self._window is not None:
+            if self._window is not None and self._window_samples >= _SETTLED_MIN_SAMPLES:
                 self.completed.append((self._window, self._window_min))
                 del self.completed[:-3]
-            self._window, self._window_min = window, rss_mb
+            self._window, self._window_min, self._window_samples = window, rss_mb, 1
         else:
             self._window_min = min(self._window_min, rss_mb)
+            self._window_samples += 1
 
     def settled_mb(self) -> Optional[float]:
-        """The last full hour's settled level (None during the first hour)."""
+        """The last full hour's settled level (None until one has passed)."""
         return self.completed[-1][1] if self.completed else None
 
     def rise(self) -> Optional[tuple[float, float]]:
         """(from, to) when the last three full windows after the warm-up hour
-        are consecutive, never fall, and rise by more than the margin."""
+        are consecutive (no thin or skipped hour between them), never fall,
+        and rise by more than the margin."""
         if len(self.completed) < 3:
             return None
         (i, a), (j, b), (k, c) = self.completed
