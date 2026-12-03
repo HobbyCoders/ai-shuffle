@@ -75,7 +75,10 @@ _TARGET_DDL = """CREATE TABLE IF NOT EXISTS remote_task_children (
     last_error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    stop_requested_at TEXT)"""
+    stop_requested_at TEXT,
+    scope_generation TEXT,
+    scope_epoch TEXT,
+    scope_input_order TEXT)"""
 
 #: Columns added after the table first shipped (S8).
 _TARGET_ADDED = ("stop_requested_at", "scope_generation", "scope_epoch", "scope_input_order")
@@ -119,12 +122,16 @@ def init_schema(conn=None) -> None:
     cursor.execute(_PARENT_DDL)
     cursor.execute(_TARGET_DDL)
     cursor.execute(_NEVER_STARTED_DDL)
+    # This runs on every use, from concurrent threads: two can both see a
+    # column missing, so the ALTER itself must tolerate the other adding it
+    # first (IF NOT EXISTS). The check keeps the ALTER, and the exclusive
+    # table lock it takes, off the path once the column exists.
     for name in _PARENT_ADDED:
         if not column_exists(cursor, "remote_tasks", name):
-            cursor.execute(f"ALTER TABLE remote_tasks ADD COLUMN {name} TEXT")
+            cursor.execute(f"ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS {name} TEXT")
     for name in _TARGET_ADDED:
         if not column_exists(cursor, "remote_task_children", name):
-            cursor.execute(f"ALTER TABLE remote_task_children ADD COLUMN {name} TEXT")
+            cursor.execute(f"ALTER TABLE remote_task_children ADD COLUMN IF NOT EXISTS {name} TEXT")
 
 
 def _row(row) -> Optional[Dict[str, Any]]:

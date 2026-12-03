@@ -385,6 +385,13 @@ def _should_skip(sql: str) -> bool:
     ))
 
 
+# SQLite has no ``ADD COLUMN IF NOT EXISTS``. The shim runs it as a catalog
+# check plus a plain ADD COLUMN in ONE locked step, so two threads adding the
+# same column behave as on PostgreSQL: one adds it, the other does nothing.
+_ADD_COLUMN_IF_NOT_EXISTS_RE = re.compile(
+    r"^(\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN)\s+IF\s+NOT\s+EXISTS\s+(\w+)", re.I)
+
+
 # ---------------------------------------------------------------------------
 # Cursor / connection wrappers
 # ---------------------------------------------------------------------------
@@ -407,8 +414,12 @@ class ShimCursor:
         tsql = translate_sql(sql)
         if _should_skip(tsql):
             return self
+        add = _ADD_COLUMN_IF_NOT_EXISTS_RE.match(tsql)
+        if add:
+            tsql = add.group(1) + " " + add.group(3) + tsql[add.end():]
         if not self._serialize:
-            self._cur.execute(tsql, params if params is not None else ())
+            if not (add and self._has_column(add.group(2), add.group(3))):
+                self._cur.execute(tsql, params if params is not None else ())
             return self
         _txn_acquire()
         try:
@@ -416,10 +427,16 @@ class ShimCursor:
                 raise ShimConnectionClosedError(
                     "pg_shim: connection closed (teardown in progress)"
                 )
-            self._cur.execute(tsql, params if params is not None else ())
+            if not (add and self._has_column(add.group(2), add.group(3))):
+                self._cur.execute(tsql, params if params is not None else ())
         finally:
             self._release_if_idle()
         return self
+
+    def _has_column(self, table, column):
+        return self._cur.connection.execute(
+            "SELECT 1 FROM pragma_table_xinfo(?) WHERE name = ?", (table, column)
+        ).fetchone() is not None
 
     def executemany(self, sql, seq_of_params):
         tsql = translate_sql(sql)
