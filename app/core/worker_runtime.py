@@ -50,7 +50,8 @@ def runtime_receipt(source: str, checkout: str) -> dict:
             data = json.loads(package.read_text(encoding="utf-8")) if package.stat().st_size < 65536 else {}
             if "@sveltejs/kit" in {**data.get("dependencies", {}), **data.get("devDependencies", {})}:
                 command += " && npx svelte-kit sync"
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            # Any shape or depth of package.json keeps the plain `npm ci`.
             pass
         commands.append({"command": command, "cwd": str(folder)})
     return {
