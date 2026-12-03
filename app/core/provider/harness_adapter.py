@@ -8815,7 +8815,7 @@ _DELEGATED_TASK_TOOLS = ("Task", "Swarm", "Monitor", "TaskOutput", "TaskStop", "
 # DELEGATED_BANNED_TOOLS): (app tools, what they are for, the CLI tools).
 _DELEGATED_STAND_INS = (
     (("RemoteTrigger", "NotifyDevices"),
-     "the app's automations and device notifications",
+     "automations and device notifications",
      ("RemoteTrigger", "PushNotification")),
     (("ListAgents", "SendMessage"), "messaging the app's workers",
      ("ListAgents", "SendMessage")),
@@ -9241,61 +9241,49 @@ def _app_guidance_blocks(
     return blocks
 
 
-# Claude Code's ToolSearch loads a deferred tool's schema by exact name.
+# Claude Code's ToolSearch loads a deferred tool's schema by exact name. Both
+# conditions are in the sentence, so it asks for nothing where the CLI loads
+# every tool directly (its ToolSearch switched off by environment, settings or
+# a disabled beta, none of which the app can see): there is no ToolSearch.
 DELEGATED_DEFERRED_RULE = (
-    "A deferred tool named here or later needs ToolSearch `select:<name>` first."
+    "If a tool named here or later is not in your tool list but ToolSearch is, "
+    "call ToolSearch `select:<name>`."
 )
-# Claude Code's ToolSearch switch in its start-up environment. A falsy value,
-# or ``auto:N`` with N at 100 or more, loads every tool up front (the CLI's
-# tool-search mode reads ``process.env.ENABLE_TOOL_SEARCH``; checked in the
-# 2.1.332 bundle), so nothing is deferred.
-_CLI_TOOL_SEARCH_ENV = "ENABLE_TOOL_SEARCH"
-
-
-def _cli_tool_search_off(options: SessionOptions) -> bool:
-    """Whether the delegated CLI starts with its ToolSearch turned off.
-
-    Reads the environment the CLI child is spawned with: the host's, minus
-    host secrets, with the session's own variables on top
-    (``DelegatedLoop._child_env``). The app's auth and limit overlays never
-    set this variable, so ``options.env`` stands in for the full overlay.
-    """
-    from fluid.tools.child_env import claude_cli_env_with_overlay
-
-    value = claude_cli_env_with_overlay(options.env, os.environ).get(_CLI_TOOL_SEARCH_ENV)
-    value = str(value or "").strip().lower()
-    if value.startswith("auto:"):
-        try:
-            return float(value[len("auto:"):]) >= 100
-        except ValueError:
-            return False
-    return value in ("0", "false", "no", "off")
+# App tools the harness names outside the "App tools" block: the context
+# window, planning, memory, past-session and verification sections, the memory
+# reminder, trimmed-result placeholders and compaction digests. The block
+# adds the names it writes itself (``_delegated_tool_blocks``).
+_HARNESS_NAMED_TOOLS = (
+    "HistoryExpand", "HistorySearch", "Plan", *_DELEGATED_MEMORY_TOOLS,
+    *_DELEGATED_RECALL_TOOLS, "GetAppLogs", "GetAppErrors",
+)
 
 
 def _delegated_names_deferred(
-    options: SessionOptions, registered: Any,
+    options: SessionOptions, offered: Callable[[str], bool], named: List[str],
     external_servers: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Whether the CLI keeps a tool offered to this session behind ToolSearch.
+    """Whether a tool the harness names to this session is deferred.
 
-    While bridge deferral is on (:func:`_delegated_bridge_deferral`), every
-    bridged tool outside ``DELEGATED_LOADED_TOOLS`` is deferred, so one such
-    tool among the ``registered`` names the surface permits is enough: every
-    app tool the harness names (prompt blocks, reminders, placeholders,
-    digests) is a bridged tool, and no name list can fall behind. The CLI
-    also defers every tool of an ``--mcp-config`` server not marked
-    ``alwaysLoad``, which covers the browser server the verification block
-    names. False when the session may not call ToolSearch (the line would
-    name a walled tool) or the CLI starts with ToolSearch off.
+    ``named`` is what the "App tools" block itself wrote for the session
+    (bundled search fallbacks, task tools, stand-ins), all offered;
+    ``_HARNESS_NAMED_TOOLS`` count when ``offered``. While bridge deferral is
+    on (:func:`_delegated_bridge_deferral`), a bridged tool outside
+    ``DELEGATED_LOADED_TOOLS`` is deferred. The CLI also defers every tool of
+    an ``--mcp-config`` server not marked ``alwaysLoad``, which covers the
+    browser server the verification block names. False when the session may
+    not call ToolSearch: the line would name a walled tool.
     """
     permit = _delegated_tool_predicate(options)
     if permit is not None and not permit("ToolSearch"):
         return False
-    if _cli_tool_search_off(options):
-        return False
     deferral = _delegated_bridge_deferral(options)
-    if deferral is not None and any(
-        deferral(name) and (permit is None or permit(name)) for name in registered
+    if deferral is not None and (
+        any(deferral(_bundled_registry_name(tool)) for tool in named)
+        or any(
+            offered(tool) and deferral(_bundled_registry_name(tool))
+            for tool in _HARNESS_NAMED_TOOLS
+        )
     ):
         return True
     if _session_mode(options) == "chat":
@@ -9322,7 +9310,7 @@ def _delegated_tool_blocks(
     task tools, the browser server) behind its ToolSearch, and a direct
     call to one fails until its schema is loaded: 42 of 131 main-chat tool
     errors in the 2026-12-02 audit. One line says so, only when a tool the
-    session is offered is in fact deferred (:func:`_delegated_names_deferred`).
+    harness names here is in fact deferred (:func:`_delegated_names_deferred`).
     """
     offered = _delegated_offered(options, registry)
     permit = _delegated_tool_predicate(options)
@@ -9375,9 +9363,12 @@ def _delegated_tool_blocks(
         else DELEGATED_TOOL_USE_HEADER + DELEGATED_BATCHING_RULE
     )
     notes: List[str] = []
+    # Every app tool a note below names, for the deferred-tool gate.
+    named: List[str] = []
     # The bundled Glob/Grep are only registered where the CLI may lack its own
     # (_registers_bundled_search), so the note exists only there.
     if search:
+        named.extend(search)
         own = _joined(search)
         verb = "are" if len(search) > 1 else "is"
         # A file-tool rule already names every callable search tool.
@@ -9391,23 +9382,25 @@ def _delegated_tool_blocks(
             + _joined([_bundled_cli_name(tool) for tool in search]) + "."
         )
     if tasks:
+        named.extend(tasks)
         suffixes = ", ".join(f"__{t}" for t in tasks)
         notes.append(
             f"{', '.join(tasks)} in this prompt mean the app's tools ending "
-            f"in {suffixes}. Claude Code's own are not available here, and Bash "
-            "cannot run a command in the "
+            f"in {suffixes}. Claude Code's own are not available, and Bash "
+            "cannot run in the "
             "background: hand long-running work to the app's Monitor or Task."
         )
     for app_tools, purpose, cli_tools in _DELEGATED_STAND_INS:
         shown = [t for t in app_tools if offered(t)]
         if shown:
+            named.extend(shown)
             suffixes = _joined([f"__{t}" for t in shown])
             notes.append(
                 f"For {purpose}, use the app's tools ending in "
                 f"{suffixes}. Claude Code's own {_joined(list(cli_tools))} are "
-                "not available here."
+                "not available."
             )
-    if leg == "claude" and _delegated_names_deferred(options, registered, external_servers):
+    if leg == "claude" and _delegated_names_deferred(options, offered, named, external_servers):
         notes.append(DELEGATED_DEFERRED_RULE)
     if notes:
         blocks.append("# App tools on this session\n" + "\n".join(notes))
