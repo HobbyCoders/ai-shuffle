@@ -129,36 +129,34 @@ def resolve_shell() -> ShellInfo:
 # closed) the note is dropped and the status logic runs the same.
 PIPELINE_SIGPIPE_STATUS = 141
 
+PIPELINE_REPORT_SNIPPET = (
+    '{ __fluid_rc=$? __fluid_ps=("${PIPESTATUS[@]}") __fluid_bg=${!:-}'
+    " __fluid_i=0 __fluid_hit=0 __fluid_at=0\n"
+    "while (( __fluid_rc == 0 && __fluid_hit == 0 && ${#__fluid_bg} == 0"
+    " && __fluid_ps[${#__fluid_ps[@]} - 1] == 0 && __fluid_i < ${#__fluid_ps[@]} - 1 )); do\n"
+    "if (( __fluid_ps[__fluid_i] != 0"
+    f" && __fluid_ps[__fluid_i] != {PIPELINE_SIGPIPE_STATUS} )); then"
+    " __fluid_hit=${__fluid_ps[__fluid_i]} __fluid_at=$((__fluid_i + 1)); fi\n"
+    "__fluid_i=$((__fluid_i + 1))\n"
+    "done\n"
+    "__fluid_out=$__fluid_rc\n"
+    "if (( __fluid_hit )) && [[ -z $(\\builtin trap -p EXIT) ]]; then __fluid_out=$__fluid_hit; fi\n"
+    "} 2>/dev/null\n"
+    "{ (( __fluid_out == __fluid_rc )) || \\builtin printf"
+    " 'pipeline stage %d of %d exited %d; the last stage exited 0\\n'"
+    ' "$__fluid_at" "${#__fluid_ps[@]}" "$__fluid_hit" >&3 || __fluid_at=0\n'
+    '\\builtin exit "$__fluid_out"; } 3>&2 2>/dev/null || \\builtin exit "$__fluid_out"'
+)
 
-def _report_snippet(leave: str) -> str:
-    """The snippet, ending in ``leave`` (``exit``, or ``return`` inside the
-    function of :func:`pipeline_report_bash_env`)."""
-    return (
-        '{ __fluid_rc=$? __fluid_ps=("${PIPESTATUS[@]}") __fluid_bg=${!:-}'
-        " __fluid_i=0 __fluid_hit=0 __fluid_at=0\n"
-        "while (( __fluid_rc == 0 && __fluid_hit == 0 && ${#__fluid_bg} == 0"
-        " && __fluid_ps[${#__fluid_ps[@]} - 1] == 0 && __fluid_i < ${#__fluid_ps[@]} - 1 )); do\n"
-        "if (( __fluid_ps[__fluid_i] != 0"
-        f" && __fluid_ps[__fluid_i] != {PIPELINE_SIGPIPE_STATUS} )); then"
-        " __fluid_hit=${__fluid_ps[__fluid_i]} __fluid_at=$((__fluid_i + 1)); fi\n"
-        "__fluid_i=$((__fluid_i + 1))\n"
-        "done\n"
-        "__fluid_out=$__fluid_rc\n"
-        "if (( __fluid_hit )) && [[ -z $(\\builtin trap -p EXIT) ]]; then __fluid_out=$__fluid_hit; fi\n"
-        "} 2>/dev/null\n"
-        "{ (( __fluid_out == __fluid_rc )) || \\builtin printf"
-        " 'pipeline stage %d of %d exited %d; the last stage exited 0\\n'"
-        ' "$__fluid_at" "${#__fluid_ps[@]}" "$__fluid_hit" >&3 || __fluid_at=0\n'
-        f'\\builtin {leave} "$__fluid_out"; }} 3>&2 2>/dev/null || \\builtin {leave} "$__fluid_out"'
-    )
-
-
-PIPELINE_REPORT_SNIPPET = _report_snippet("exit")
-# Claude Code runs ``eval '<command>' && pwd -P >| <file>``: the shell must
-# go on to its ``pwd`` (how the CLI follows a ``cd``), so inside the function
-# the snippet returns the status it would have exited with. A changed status
-# is non-zero, so the CLI skips ``pwd`` exactly as after any failed command.
-PIPELINE_REPORT_FUNCTION_SNIPPET = _report_snippet("return")
+# Claude Code runs ``eval '<command>' < /dev/null && pwd -P >| <file>``: the
+# shell must go on to its ``pwd`` (how the CLI follows a ``cd``) whenever the
+# command ended 0. So the snippet it gets leaves only with a non-zero status
+# (the CLI's ``&& pwd`` would be skipped then anyway, and nothing else
+# follows it on the line) and otherwise ends with status 0, as the command
+# did. The status rule is main's, unchanged.
+PIPELINE_REPORT_CLI_SNIPPET = PIPELINE_REPORT_SNIPPET.replace(
+    '\\builtin exit "$__fluid_out"', '(( __fluid_out == 0 )) || \\builtin exit "$__fluid_out"'
+)
 
 # Only plain commands get the snippet; everything else runs exactly as
 # today. Left alone: no ``|``; longer than the cap (the snippet must not
@@ -176,33 +174,12 @@ PIPELINE_REPORT_FUNCTION_SNIPPET = _report_snippet("return")
 # variables, which a ``readonly`` would break), and ``set``/``shopt``
 # touching verbose (it echoes the snippet's lines as bash reads them; plain
 # xtrace needs no gate, the snippet traces into /dev/null).
-#
-# One rule, two readers: :func:`_plain` here and :data:`PIPELINE_TEXT_GATE`
-# inside Claude Code's shell are both built from the constants below and
-# kept to ASCII (a word character is ``[A-Za-z0-9_-]``, a separator inside
-# a ``set`` line is ASCII white space), so they decide alike on any text.
-# ``set``/``shopt`` is read segment by segment (the text between ``\n``,
-# ``;``, ``&`` and ``|``): from its first standalone ``set`` or ``shopt``,
-# the words to the segment's end.
 PIPELINE_REPORT_MAX_CHARS = 8192
-_WORD_CHARS = "A-Za-z0-9_-"
-_UNINSTRUMENTED_COMMANDS = ("trap", "alias", "builtin", "enable")
-_UNINSTRUMENTED_NAMES = ("BASH_ALIASES", "BASH_XTRACEFD", "__fluid_")
-_OPTION_COMMANDS = ("set", "shopt")
-_SEGMENT_ENDS = "\n;&|"
-_OPTION_SPACE = " \t\r\f\v"
-_VERBOSE_WORD = "verbose"
-_VERBOSE_FLAG_PATTERN = "[-+][A-Za-z]*v[A-Za-z]*"
-
 _UNINSTRUMENTED_WORDS = re.compile(
-    rf"(?:^|[^{_WORD_CHARS}])(?:{'|'.join(_UNINSTRUMENTED_COMMANDS)})(?:[^{_WORD_CHARS}]|$)"
+    r"(?<![\w-])(?:trap|alias|builtin|enable)(?![\w-])|BASH_ALIASES|BASH_XTRACEFD|__fluid_"
 )
-_SEGMENT_SPLIT = re.compile(f"[{re.escape(_SEGMENT_ENDS)}]")
-_OPTION_COMMAND = re.compile(
-    rf"(?:^|[^{_WORD_CHARS}])(?:{'|'.join(_OPTION_COMMANDS)})((?:[^{_WORD_CHARS}].*)?)$", re.DOTALL,
-)
-_OPTION_WORD_SPLIT = re.compile(f"[{re.escape(_OPTION_SPACE)}]+")
-_VERBOSE_FLAG = re.compile(_VERBOSE_FLAG_PATTERN)
+_OPTION_COMMAND = re.compile(r"(?<![\w-])(?:set|shopt)(?![\w-])([^\n;&|]*)")
+_VERBOSE_FLAG = re.compile(r"[-+][A-Za-z]*v[A-Za-z]*")
 
 
 def _is_bash(info: ShellInfo) -> bool:
@@ -214,14 +191,11 @@ def _plain(command: str) -> bool:
     """Whether the text alone allows the snippet (see above)."""
     if "|" not in command or len(command) > PIPELINE_REPORT_MAX_CHARS or command.endswith("\\"):
         return False
-    if _UNINSTRUMENTED_WORDS.search(command) or any(n in command for n in _UNINSTRUMENTED_NAMES):
+    if _UNINSTRUMENTED_WORDS.search(command):
         return False
-    for segment in _SEGMENT_SPLIT.split(command):
-        options = _OPTION_COMMAND.search(segment)
-        if options is None:
-            continue
-        for word in _OPTION_WORD_SPLIT.split(options.group(1)):
-            if word == _VERBOSE_WORD or _VERBOSE_FLAG.fullmatch(word):
+    for options in _OPTION_COMMAND.finditer(command):
+        for word in options.group(1).split():
+            if word == "verbose" or _VERBOSE_FLAG.fullmatch(word):
                 return False
     return True
 
@@ -236,13 +210,30 @@ def _bash_quote(text: str) -> str:
     return f"$'{escaped}'"
 
 
-# :func:`_plain` as bash, for the text in ``$1``: run as ``"$BASH" -c GATE
-# fluid "$command"`` (no startup file), it exits 0 with no output only when
-# the command is plain and ``bash -n`` passes it without a word, as
-# :func:`pipeline_report_command` requires. A fresh bash of its own: the
-# command's shell keeps no variable and no locale change of it. C locale, so
-# every class is bytes; a UTF-8 character counts once in the length (its
-# continuation bytes are not counted), as Python counts it.
+# :func:`_plain` as bash, for the text in ``$1``, for Claude Code's shell:
+# run as ``"$BASH" -c GATE fluid "$command"`` (no startup file), it exits 0
+# with no output only when the command is plain and ``bash -n`` passes it
+# without a word, as :func:`pipeline_report_command` requires. It may refuse
+# more than :func:`_plain`, never less. It runs in the C locale, so every
+# class is bytes: a word character is ``[A-Za-z0-9_-]`` and any other byte
+# (each byte of a non-ASCII character too) ends a word. Python's ``\w`` takes
+# in more characters, so every word Python finds standing alone the gate
+# finds too (``例alias`` is a word to Python, ``alias`` alone to the gate).
+# ``set``/``shopt`` is read at every place it stands alone in a segment (the
+# text between ``\n``, ``;``, ``&`` and ``|``), the words from there to the
+# segment's end split on ASCII white space; a segment with a byte Python
+# could also split on (``\x1c``-``\x1f``, non-ASCII) after it is refused. A
+# UTF-8 character counts once in the length (its continuation bytes are not
+# counted), as Python counts it. A fresh bash of its own: the command's
+# shell keeps no variable and no locale change of it.
+_WORD_CHARS = "A-Za-z0-9_-"
+_UNINSTRUMENTED_COMMANDS = ("trap", "alias", "builtin", "enable")
+_UNINSTRUMENTED_NAMES = ("BASH_ALIASES", "BASH_XTRACEFD", "__fluid_")
+_OPTION_COMMANDS = ("set", "shopt")
+_SEGMENT_ENDS = "\n;&|"
+_OPTION_SPACE = " \t\r\f\v"
+_VERBOSE_WORD = "verbose"
+_VERBOSE_FLAG_PATTERN = "[-+][A-Za-z]*v[A-Za-z]*"
 PIPELINE_TEXT_GATE = "\n".join([
     "{ \\builtin set +euvx -f +o posix; \\builtin shopt -u nocasematch",
     "if [[ ${LC_ALL+set} ]]; then __fluid_lc=$LC_ALL; fi",
@@ -258,10 +249,13 @@ PIPELINE_TEXT_GATE = "\n".join([
     *(f"[[ $__fluid_c == *{_bash_quote(name)}* ]] && \\builtin exit 1" for name in _UNINSTRUMENTED_NAMES),
     f"IFS={_bash_quote(_SEGMENT_ENDS)}",
     "for __fluid_s in $__fluid_c; do",
-    "  [[ $__fluid_s =~ $__fluid_o ]] || \\builtin continue",
-    f"  IFS={_bash_quote(_OPTION_SPACE)}",
-    "  for __fluid_x in ${BASH_REMATCH[3]}; do",
-    f"    [[ $__fluid_x == {_VERBOSE_WORD} || $__fluid_x =~ $__fluid_v ]] && \\builtin exit 1",
+    "  while [[ $__fluid_s =~ $__fluid_o ]]; do",
+    "    __fluid_s=${BASH_REMATCH[3]}",
+    "    [[ $__fluid_s == *[$'\\x1c'-$'\\x1f'$'\\x80'-$'\\xff']* ]] && \\builtin exit 1",
+    f"    IFS={_bash_quote(_OPTION_SPACE)}",
+    "    for __fluid_x in $__fluid_s; do",
+    f"      [[ $__fluid_x == {_VERBOSE_WORD} || $__fluid_x =~ $__fluid_v ]] && \\builtin exit 1",
+    "    done",
     "  done",
     "done",
     "if [[ ${__fluid_lc+set} ]]; then LC_ALL=$__fluid_lc; else \\builtin unset LC_ALL; fi",
@@ -310,65 +304,155 @@ def pipeline_argv(command: str, info: ShellInfo | None = None) -> list[str]:
 #
 # The CLI runs each command as ``bash -c "source <snapshot> 2>/dev/null ||
 # true && … && eval '<command>' < /dev/null && pwd -P >| <file>"`` and builds
-# the snapshot once per process, in a bash whose ``-c`` text sets
-# ``SNAPSHOT_FILE=``, saving every shell function that bash has (only once
-# it has sourced a startup file of the user's). That snapshot bash reads
-# ``BASH_ENV``; a tool shell may not (with a socket on stdin and ``SHLVL``
-# unset bash reads ``~/.bashrc`` instead). So the startup file below defines
-# a function named ``eval`` in the snapshot bash alone, the snapshot carries
-# it into every tool shell, and the CLI's own top-level ``eval '<command>'``
-# calls it. The permission check, hooks, transcript and UI only ever see the
+# the snapshot once per process, in a bash whose ``-c`` text begins with
+# ``SNAPSHOT_FILE=`` (checked on 2.1.286 to 2.1.335; a tool shell's begins
+# with ``source <snapshot>``), saving every shell function that bash has,
+# but only when the user has the bash startup file it sources
+# (:func:`claude_code_saves_functions`). That snapshot bash reads
+# ``BASH_ENV``, so the startup file below defines a function named ``eval``
+# in it alone, the snapshot carries it into every tool shell, and the CLI's
+# own top-level ``eval '<command>'`` calls it. The function is only a
+# trigger: the user's command never runs in it. It re-executes the same
+# bash on the same line with Fluid's file as ``BASH_ENV``; that file is read
+# before bash parses the line and defines an alias named ``eval``, so the
+# CLI's ``eval`` word becomes code that removes the alias and the function
+# and then calls the builtin ``eval`` at the top level, exactly as the stock
+# CLI does. The permission check, hooks, transcript and UI only ever see the
 # command the model wrote: nothing is rewritten where the CLI can see it.
-# The snapshot bash's ``-c`` text begins with ``SNAPSHOT_FILE=`` (checked on
-# 2.1.286 to 2.1.335); a tool shell's begins with ``source <snapshot>``, so
-# a command that sets ``SNAPSHOT_FILE=`` itself is never taken for it.
 PIPELINE_SNAPSHOT_MARK = "SNAPSHOT_FILE="
+# Set (to the ``expand_aliases`` state, ``on`` or ``off``) only for the
+# re-executed shell, and unset before the command runs.
+PIPELINE_REEXEC_MARK = "__FLUID_PIPELINE_REEXEC"
+
+def _cli_alias() -> str:
+    """What the CLI's ``eval`` word becomes in the re-executed shell: remove
+    the alias and the function, put ``expand_aliases`` back, unset the mark,
+    and leave ``$_`` as the line left it (after ``eval`` returns, ``$_`` is
+    its last argument; cut at the first control character, so nothing of it
+    can end the ``#`` comment), then ``eval`` the command with the builtin."""
+    mark = PIPELINE_REEXEC_MARK
+    cleanup = (
+        "{ \\builtin unalias eval; \\builtin unset -f eval;"
+        f" if [[ ${{{mark}-}} == off ]]; then \\builtin shopt -u expand_aliases; fi;"
+        f" \\builtin unset {mark}; }} >/dev/null 2>&1; \\builtin :"
+    )
+    # The last word is a bare ``eval``: bash does not expand an alias inside
+    # its own text, and the cleanup has removed the function by the time it
+    # runs, so it is the builtin. ``\builtin eval`` there would make bash
+    # start the simple command one word earlier and number the lines of a
+    # multi-line command one lower than the stock CLI does.
+    return f'\\builtin eval {shlex.quote(cleanup)} "#" "${{_%%[[:cntrl:]]*}}" && eval'
 
 
-def pipeline_report_bash_env() -> str:
-    """The ``BASH_ENV`` startup file for one Claude Code process.
+def _ansi_c_word(text: str) -> str:
+    """``text`` as a bash ``$'...'`` quoted part whose raw text holds no
+    newline. Bash numbers an ``eval``'s lines from the line on which eval's
+    argument ends, so the check, joined straight onto the command's own
+    quoted word (left as the CLI wrote it) in this form, leaves the command's
+    line numbers exactly as on the stock CLI; with a literal newline before
+    it, every line would be numbered one plus the check's length higher."""
+    out = []
+    for ch in text:
+        if ch in "\\'":
+            out.append("\\" + ch)
+        elif ch == "\n":
+            out.append("\\n")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    return "$'" + "".join(out) + "'"
 
-    Only for a CLI started with no ``BASH_ENV`` of the user's
-    (``DelegatedLoop._pipeline_report_env``): every bash that reads it
-    unsets ``BASH_ENV``, so nothing it starts sees this file, and only the
-    CLI's snapshot bash also gets the function. Called from the top level
-    with one argument (the CLI's call), in a tool shell, the function removes
-    itself (so an ``eval`` inside the command, a sourced file or a function
-    is the builtin), unsets ``BASH_ENV``, and evaluates the command with
-    :data:`PIPELINE_REPORT_FUNCTION_SNIPPET` on a line after it when
-    :data:`PIPELINE_TEXT_GATE` passes it, else exactly as written. The
-    command runs with no positional parameters and no variable of the
-    function set, as at the top level. Any other call (the snapshot's own
-    ``eval`` lines, one in the snapshot bash) is ``builtin eval "$@"``.
 
-    The command runs inside the function, which the owner accepted: shell
-    error messages name the snapshot file and a line in it where they named
-    ``bash`` and the command's line; a top-level ``return`` or ``local``
-    works instead of failing; FUNCNAME, BASH_SOURCE and ``caller`` show the
-    function. A CLI that stops calling plain ``eval`` or saving functions,
-    and a user with no startup file, get the command exactly as before."""
-    snapshot = f"${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}*"
+def pipeline_report_bash_env(value: str) -> str:
+    """The ``BASH_ENV`` startup file for one Claude Code process, whose
+    ``BASH_ENV`` is ``value`` (:func:`bash_env_value` of the file's path).
+
+    Only for a CLI started with no ``BASH_ENV`` of the user's and whose
+    snapshot will carry functions (``DelegatedLoop._pipeline_report_env``).
+    Every bash that reads it unsets ``BASH_ENV``, so nothing it starts sees
+    this file. In the CLI's snapshot bash it also defines the trigger
+    function ``eval``. Called from the top level with one argument (the
+    CLI's call) in a tool shell, the function re-executes the same bash
+    (``exec -a "$0" "$BASH" -c <line>``) with :data:`PIPELINE_REEXEC_MARK`
+    and ``BASH_ENV`` set to this file. The line is ``$BASH_EXECUTION_STRING``
+    unchanged, or, when :data:`PIPELINE_TEXT_GATE` passes the command and
+    pure string comparison shows the line is exactly ``<head> eval <Q> <
+    /dev/null && pwd -P >| <tail>`` with ``<Q>`` the single-quoted command
+    (``'"'"'`` or ``'\\''`` escapes), the same line with a newline and
+    :data:`PIPELINE_REPORT_CLI_SNIPPET` joined onto ``<Q>`` as one
+    ``$'...'`` part (:func:`_ansi_c_word`), so eval gets the command, a
+    newline and the check, and numbers the command's lines as stock. In the
+    re-executed shell this file sees the mark and defines the alias of
+    :func:`_cli_alias`, so the command runs at the top level through the
+    builtin, as on the stock CLI. Any other call (the snapshot's own
+    ``eval`` lines, one in the snapshot bash, a nested one) is ``builtin
+    eval "$@"``.
+
+    Last resort only: a call with the mark still set means the re-executed
+    shell did not take this file's alias (or ``exec`` failed); the function
+    then removes itself, unsets the mark and ``BASH_ENV``, and evaluates the
+    command inside the function, with no positional parameters.
+
+    Differences from the stock CLI, accepted: one extra ``exec`` per Bash
+    call and the snapshot sourced twice; ``$BASH_EXECUTION_STRING`` holds the
+    appended check for a gated command; where bash takes the tool shell for
+    a remote shell (a socket on stdin and ``SHLVL`` below 2) the first shell
+    reads ``~/.bashrc`` and the re-executed one (stdin ``/dev/null``) does
+    not, so what ``~/.bashrc`` set that is neither exported nor in the
+    snapshot is not visible to the command; after a reported failure the
+    CLI skips its ``pwd -P``. No report for zsh, a one-shot loop, a
+    ``BASH_ENV`` of the user's, a user with no bash startup file, Windows."""
+    mark = PIPELINE_REEXEC_MARK
+    passthrough = (
+        "[[ $# -ne 1 || ${#FUNCNAME[@]} -gt 2 || ${FUNCNAME[1]-main} != main"
+        f" || ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]"
+    )
+    gate = (
+        f"$(BASH_ENV= ENV= \"$BASH\" -c {shlex.quote(PIPELINE_TEXT_GATE)}"
+        ' fluid "$1" 2>&1 </dev/null; \\builtin echo "/$?") == /0'
+    )
     lines = [
         "# Written by Fluid for one Claude Code process: reports a pipeline stage",
         "# that failed behind a last stage that exited 0. See fluid/tools/shell.py.",
         "\\builtin unset BASH_ENV",
-        f"if [[ {snapshot} ]]; then",
+        f"if [[ ${{{mark}+set}} ]]; then",
+        f"\\builtin export -n {mark}",
+        "\\builtin shopt -s expand_aliases",
+        f"\\builtin alias eval={shlex.quote(_cli_alias())}",
+        f"elif [[ ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]; then",
         "eval() {",
-        '  \\builtin set -- "$_" "$@"',
-        "  if [[ $# -ne 2 || ${#FUNCNAME[@]} -gt 2 || ${FUNCNAME[1]-main} != main"
-        f" || {snapshot} ]]; then",
-        "    \\builtin shift",
+        f"  if {passthrough}; then",
         '    \\builtin eval "$@"',
         "    \\builtin return",
         "  fi",
-        "  \\builtin unset -f eval",
-        "  \\builtin unset BASH_ENV",
-        f"  if [[ $2 == *'|'* && $(BASH_ENV= ENV= \"$BASH\" -c {shlex.quote(PIPELINE_TEXT_GATE)}"
-        ' fluid "$2" 2>&1 </dev/null; \\builtin echo "/$?") == /0 ]]; then',
-        f"    \\builtin set -- \"$1\" \"$2\"$'\\n'{shlex.quote(PIPELINE_REPORT_FUNCTION_SNIPPET)}",
+        f"  if [[ -z ${{{mark}+set}} && -x ${{BASH-}} ]]; then",
+        "    \\builtin local __fluid_line=\"${BASH_EXECUTION_STRING-}\" __fluid_al=off __fluid_xf=-u",
+        "    \\builtin local __fluid_sq=\\' __fluid_e __fluid_q __fluid_mid __fluid_head __fluid_tail",
+        "    \\builtin shopt -q expand_aliases && __fluid_al=on",
+        "    \\builtin shopt -q execfail && __fluid_xf=-s",
+        f"    if [[ $1 == *'|'* && {gate} ]]; then",
+        "      for __fluid_e in \"'\\\"'\\\"'\" \"'\\\\''\"; do",
+        "        __fluid_q=\"'${1//\"$__fluid_sq\"/\"$__fluid_e\"}'\"",
+        '        __fluid_mid=" eval $__fluid_q < /dev/null && pwd -P >| "',
+        '        __fluid_head=${__fluid_line%%"$__fluid_mid"*}',
+        '        __fluid_tail=${__fluid_line#*"$__fluid_mid"}',
+        '        if [[ $__fluid_head != "$__fluid_line" && $__fluid_tail != *"$__fluid_mid"*'
+        ' && $__fluid_head$__fluid_mid$__fluid_tail == "$__fluid_line" ]]; then',
+        f"          __fluid_q+={shlex.quote(_ansi_c_word(chr(10) + PIPELINE_REPORT_CLI_SNIPPET))}",
+        '          __fluid_line="$__fluid_head eval $__fluid_q < /dev/null && pwd -P >| $__fluid_tail"',
+        "          \\builtin break",
+        "        fi",
+        "      done",
+        "    fi",
+        "    \\builtin shopt -s execfail",
+        f"    {mark}=$__fluid_al BASH_ENV={shlex.quote(value)}"
+        ' \\builtin exec -a "$0" "$BASH" -c "$__fluid_line"',
+        '    \\builtin shopt "$__fluid_xf" execfail',
         "  fi",
-        # No positional parameter, and ``$_`` as the CLI's line left it.
-        '  \\builtin eval "\\\\builtin set --; \\\\builtin : $(\\builtin printf %q "$1")"$\'\\n\'"$2"',
+        "  \\builtin unset -f eval",
+        f"  \\builtin unset {mark} BASH_ENV",
+        "  \\builtin eval \"\\\\builtin set --\"$'\\n'\"$1\"",
         "}",
         "fi",
         "",
@@ -378,10 +462,27 @@ def pipeline_report_bash_env() -> str:
 
 def bash_env_value(path: str) -> str:
     """``path`` as the value of ``BASH_ENV``: bash expands the value as if
-    double-quoted, and Git Bash reads ``C:/…`` but not every ``C:\\…``."""
-    if os.name == "nt":
-        path = Path(path).as_posix()
+    double-quoted."""
     return path.replace("\\", "\\\\").replace("$", "\\$").replace("`", "\\`").replace('"', '\\"')
+
+
+def claude_code_saves_functions(env: Mapping[str, str]) -> bool:
+    """Whether Claude Code's snapshot will carry shell functions, given the
+    CLI's environment: only when the bash startup file it sources exists
+    (``~/.bashrc``; on macOS the first of ``~/.bash_profile``,
+    ``~/.bash_login``, ``~/.profile``). Checked on the real CLI (2.1.286,
+    2.1.335) on Linux: with only ``~/.bash_profile`` or ``~/.profile``, or
+    none, the snapshot had no function. The CLI finds the home folder from
+    ``HOME``, else the password database."""
+    home = env.get("HOME")
+    if not home:
+        try:
+            import pwd
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except (ImportError, KeyError, OSError):
+            return False
+    names = (".bash_profile", ".bash_login", ".profile") if sys.platform == "darwin" else (".bashrc",)
+    return any(os.path.isfile(os.path.join(home, name)) for name in names)
 
 
 def claude_code_bash(env: Mapping[str, str]) -> ShellInfo | None:
@@ -390,17 +491,10 @@ def claude_code_bash(env: Mapping[str, str]) -> ShellInfo | None:
 
     Not :func:`resolve_shell`: Claude Code honours ``CLAUDE_CODE_SHELL``, then a
     bash or zsh ``$SHELL``, and otherwise finds bash itself (checked on the
-    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash). On
-    Windows the CLI runs Git Bash, from ``CLAUDE_CODE_GIT_BASH_PATH`` when
-    that is set (a path that is not a file: None, the CLI will not use it)."""
+    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash). None
+    on Windows: the report there has never been run, so the CLI runs stock."""
     if sys.platform == "win32" or os.name == "nt":
-        override = env.get("CLAUDE_CODE_GIT_BASH_PATH")
-        if override:
-            if not os.path.isfile(override):
-                return None
-            return ShellInfo(name="git-bash", path=override, argv_prefix=(override, "-c"))
-        info = _resolve_windows()
-        return info if info.name == "git-bash" else None
+        return None
     for candidate in (env.get("CLAUDE_CODE_SHELL"), env.get("SHELL")):
         if not candidate:
             continue

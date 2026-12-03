@@ -4,15 +4,16 @@ stage that failed behind a last stage that exited 0 (``pytest | tail``).
 Set FLUID_TEST_CLAUDE_BIN to opt in (the "delegated tool-output contract" CI
 job does, for each pinned CLI build). No credentials: the isolated CLI runs
 real bash against a local scripted provider. Fluid only sets ``BASH_ENV`` for
-the CLI it starts, and only when the user has none
-(``DelegatedLoop._pipeline_report_env``); these tests catch
-a CLI that stops passing it to its snapshot shell, stops saving shell
-functions into the snapshot, or stops running the command through a plain
-``eval``. The CLI saves functions only when the user has a shell startup
-file, so each test writes an empty ``~/.bashrc`` first. They also check that
-the permission policy, Fluid's hooks, the permission prompt, the event
-stream and the model's own history saw only the command the model wrote,
-once.
+the CLI it starts, only when the user has none and has the startup file that
+makes the CLI save shell functions (``DelegatedLoop._pipeline_report_env``);
+these tests catch a CLI that stops passing it to its snapshot shell, stops
+saving shell functions into the snapshot, or stops running the command
+through a plain top-level ``eval``. Each test writes an empty ``~/.bashrc``
+first. Commands must read exactly as with the report off (the command runs
+at the top level, never inside Fluid's function), with ``SHLVL`` set and
+unset. They also check that the permission policy, Fluid's hooks, the
+permission prompt, the event stream and the model's own history saw only the
+command the model wrote, once.
 """
 from __future__ import annotations
 
@@ -41,6 +42,23 @@ HIDDEN = "sh -c 'echo 1 failed; exit 3' | tail -5"
 SIGPIPE = "seq 100000 | head -1"
 SNAPSHOT_NAMED = "SNAPSHOT_FILE=report.json sh -c 'exit 3' | tail -1"
 NOTE = "pipeline stage 1 of 2 exited 3; the last stage exited 0"
+# Sol round 2: on the stock CLI this prints cleanup=<work>.
+S4 = "declare -r dir=work; trap 'printf \"cleanup=<%s>\\n\" \"$dir\"' EXIT"
+ENV_CHECK = 'echo "[${BASH_ENV-}][${__FLUID_PIPELINE_REEXEC-}]"; type -t eval'
+# Read the same with the report on and off.
+AS_STOCK = [
+    "nosuch-cmd-zz",
+    "echo 'unterminated",
+    S4,
+    ENV_CHECK,
+    'echo "[${FUNCNAME[*]-}][$LINENO][$0][$-][$SHLVL]"; caller; echo "[$?]"',
+    "return 3; echo after",
+    'local x=1; echo "[$?]"',
+    "printf '%s\\n' one two | cat; echo \"[$_]\"",
+    "f() { echo in-f; }; f | cat; declare -F; alias; trap -p; shopt -p expand_aliases",
+    "bash -c 'echo \"[${BASH_ENV-}]\"; type -t eval' | cat",
+    "echo one\nnosuch-cmd-zz | cat\necho \"[$LINENO]\"",
+]
 
 
 def _results(provider: ScriptedProvider) -> dict[str, tuple[str, bool]]:
@@ -140,26 +158,53 @@ async def _run(tmp_path, stock_cli, calls, *, extra_env=None, bashrc=True):
         assert startup is None or not startup.exists()
 
 
-async def test_claude_code_bash_reports_the_hidden_stage(tmp_path, stock_cli):
-    (text, failed), (text2, failed2), (text3, failed3) = await _run(
-        tmp_path, stock_cli, [HIDDEN, SIGPIPE, SNAPSHOT_NAMED])
+@pytest.fixture(params=["1", None], ids=["shlvl-1", "shlvl-unset"])
+def shlvl(request, monkeypatch):
+    # The CLI's SHLVL decides whether its tool shells read BASH_ENV: with it
+    # unset (as in a container) and a socket on stdin, bash takes them for a
+    # remote shell and reads ~/.bashrc instead.
+    if request.param is None:
+        monkeypatch.delenv("SHLVL", raising=False)
+    else:
+        monkeypatch.setenv("SHLVL", request.param)
+    return request.param
+
+
+async def test_claude_code_bash_reports_the_hidden_stage(tmp_path, stock_cli, shlvl):
+    (text, failed), (text2, failed2), (text3, failed3), (text4, failed4) = await _run(
+        tmp_path, stock_cli, [HIDDEN, SIGPIPE, SNAPSHOT_NAMED, S4])
     assert failed, text
     assert "Exit code 3" in text and "1 failed" in text and NOTE in text, text
     assert not failed2 and text2.strip() == "1" and "pipeline stage" not in text2, text2
     # A command that sets SNAPSHOT_FILE itself is not taken for the CLI's
     # snapshot setup.
     assert failed3 and "Exit code 3" in text3 and NOTE in text3, text3
+    # The command runs at the top level: its variables outlive it.
+    assert not failed4 and text4.strip() == "cleanup=<work>", text4
 
 
-async def test_a_cd_is_tracked_and_an_error_names_the_snapshot(tmp_path, stock_cli):
+async def test_commands_read_as_on_the_stock_cli(tmp_path, stock_cli, shlvl, monkeypatch):
+    # The same calls with the report off: every text and status is the same.
+    on = await _run(tmp_path, stock_cli, [*AS_STOCK, HIDDEN])
+    assert on[-1][1] and NOTE in on[-1][0], on[-1]
+    monkeypatch.setattr(DelegatedLoop, "_pipeline_report_env", lambda self, env: {})
+    off = await _run(tmp_path, stock_cli, AS_STOCK)
+    assert on[:-1] == off
+    by_command = dict(zip(AS_STOCK, off))
+    assert re.fullmatch(r"(?:Exit code 127\n)?\S*bash: line \d+: nosuch-cmd-zz: command not found\s*",
+                        by_command["nosuch-cmd-zz"][0]), by_command["nosuch-cmd-zz"]
+    assert by_command[ENV_CHECK][0].strip() == "[][]\nbuiltin", by_command[ENV_CHECK]
+
+
+async def test_a_cd_is_tracked(tmp_path, stock_cli, shlvl):
     (tmp_path / "sub").mkdir()
-    calls = ["cd sub && echo in | cat", "pwd | cat", "nosuch-cmd-zz", "cd .. && pwd",
+    calls = ["cd sub && echo in | cat", "pwd | cat", "cd .. && pwd",
              "cd sub && sh -c 'exit 3' | tail -1", "pwd", "cd sub && false", "pwd"]
-    ((cd, _), (pwd, _), (err, err_failed), (back, _),
+    ((cd, _), (pwd, _), (back, _),
      (reported, reported_failed), (after_report, _), (_, plain_failed), (after_plain, _)) = await _run(
         tmp_path, stock_cli, calls)
     assert cd.strip() == "in"
-    # The CLI's ``pwd -P`` after the function's ``eval`` still ran.
+    # The CLI's ``pwd -P`` after the ``eval`` still ran.
     assert pwd.strip() == str((tmp_path / "sub").resolve()), pwd
     assert back.strip() == str(tmp_path.resolve()), back
     # A reported failure is a failed command: the CLI keeps the directory it
@@ -167,10 +212,6 @@ async def test_a_cd_is_tracked_and_an_error_names_the_snapshot(tmp_path, stock_c
     assert reported_failed and NOTE in reported, reported
     assert plain_failed
     assert after_report.strip() == after_plain.strip() == str(tmp_path.resolve()), (after_report, after_plain)
-    # The accepted wording: the CLI's snapshot file and a line in it, where
-    # the message named ``bash`` and the command's line.
-    assert err_failed
-    assert re.search(r"/snapshot-bash-[^:\s]*\.sh: line \d+: nosuch-cmd-zz: command not found", err), err
 
 
 async def test_a_users_bash_env_runs_as_before(tmp_path, stock_cli):
@@ -185,11 +226,14 @@ async def test_a_users_bash_env_runs_as_before(tmp_path, stock_cli):
     assert not failed2 and "1 failed" in text2 and "pipeline stage" not in text2, text2
 
 
-async def test_without_a_bashrc_nothing_changes(tmp_path, stock_cli):
-    # No startup file: the CLI saves no functions, and the command runs as
-    # it always has.
-    (text, failed), = await _run(tmp_path, stock_cli, [HIDDEN], bashrc=False)
-    assert not failed and "1 failed" in text and "pipeline stage" not in text
+async def test_without_a_bashrc_nothing_changes(tmp_path, stock_cli, shlvl):
+    # No startup file: the CLI saves no functions, so Fluid sets no BASH_ENV
+    # (nothing would unset it in a tool shell that does not read it), and the
+    # command runs as it always has.
+    check = 'echo "benv=${BASH_ENV-unset}"; bash -c \'echo "child=${BASH_ENV-unset}"\''
+    (text, failed), (text2, failed2) = await _run(tmp_path, stock_cli, [HIDDEN, check], bashrc=False)
+    assert not failed and "1 failed" in text and "pipeline stage" not in text, text
+    assert not failed2 and text2.strip() == "benv=unset\nchild=unset", text2
 
 
 async def test_zsh_gets_no_startup_file(tmp_path, stock_cli):

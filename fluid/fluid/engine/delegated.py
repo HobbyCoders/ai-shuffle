@@ -177,7 +177,12 @@ from fluid.store.base import (
 from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
-from fluid.tools.shell import bash_env_value, claude_code_bash, pipeline_report_bash_env
+from fluid.tools.shell import (
+    bash_env_value,
+    claude_code_bash,
+    claude_code_saves_functions,
+    pipeline_report_bash_env,
+)
 
 if TYPE_CHECKING:
     from fluid.hooks.bus import HookBus
@@ -2361,9 +2366,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         model wrote is what every permission check, hook and transcript sees.
         Rewritten on every spawn. Nothing for a CLI whose environment already
         names a ``BASH_ENV`` (the user's file is read by bash itself, as
-        before), zsh, a one-shot loop (it runs no tool), or a folder that
-        cannot be written: the CLI then gets the environment it had before."""
-        if getattr(self, "one_shot", False) or claude_code_bash(child_env) is None:
+        before), zsh, Windows, a one-shot loop (it runs no tool), a user with
+        no bash startup file (the CLI's snapshot then carries no function, so
+        nothing would ever unset ``BASH_ENV`` in a tool shell that does not
+        read it), or a folder that cannot be written: the CLI then gets the
+        environment it had before."""
+        if (
+            getattr(self, "one_shot", False)
+            or claude_code_bash(child_env) is None
+            or not claude_code_saves_functions(child_env)
+        ):
             return {}
         try:
             path = os.path.join(self._ensure_tmpdir(), PIPELINE_REPORT_BASH_ENV_FILE)
@@ -2374,10 +2386,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if child_env.get("BASH_ENV") not in (None, "", value):
             return {}
         try:
-            # No newline translation: bash on Windows reads a CR as part of
-            # the line.
             with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(pipeline_report_bash_env())
+                fh.write(pipeline_report_bash_env(value))
         except OSError:
             return {}
         return {"BASH_ENV": value}
