@@ -249,6 +249,18 @@ def list_ops_for_runner(runner_id: str, op: str, limit: int = 200) -> List[Dict[
         return _rows(cursor.fetchall())
 
 
+def latest_session_op(runner_id: str, op: str, session_id: str) -> Optional[Dict[str, Any]]:
+    """Newest op of one kind on one runner whose params name ``session_id``."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM git_ops WHERE runner_id = %s AND op = %s AND params ->> 'session_id' = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (runner_id, op, session_id),
+        )
+        return _row(cursor.fetchone())
+
+
 def touch_op(op_id: str) -> Optional[Dict[str, Any]]:
     """Heartbeat ``updated_at`` so a live executor is not treated as stale."""
     with get_db() as conn:
@@ -374,10 +386,17 @@ def purge_terminal(older_than_days: int = 7, *, stop=None) -> int:
 
     Ops are transport, not history: once settled and read, the row is dead
     weight. In-flight (``queued``/``running``) rows are NEVER swept. Returns the
-    number of rows removed.
+    number of rows removed. A failed op naming a chat that still exists is kept:
+    it is that chat's durable "new branch refused" record, which keeps its
+    turns out of another chat's checkout (``query_options.own_new_branch_refusal``).
     """
     from datetime import datetime, timedelta, timezone
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     from app.db.retention import mutate_batches
-    return mutate_batches("git_ops", "status IN ('done', 'error') AND updated_at < %s", (cutoff,), stop=stop)
+    return mutate_batches(
+        "git_ops",
+        "status IN ('done', 'error') AND updated_at < %s AND NOT (status = 'error' "
+        "AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id'))",
+        (cutoff,), stop=stop,
+    )
