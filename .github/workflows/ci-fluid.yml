@@ -64,8 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # Verified stock function-hook builds, not a production version pin.
-        # 2.1.332 has the tool.run event the pipeline-status report needs.
-        cli_version: ["2.1.286", "2.1.308", "2.1.314", "2.1.332"]
+        cli_version: ["2.1.286", "2.1.308", "2.1.314"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

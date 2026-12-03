@@ -63,7 +63,6 @@ Remember reach the model through the bundled bridge like any other builtin.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import enum
 import glob
 import hashlib
@@ -178,7 +177,7 @@ from fluid.store.base import (
 from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
-from fluid.tools.shell import ShellInfo, claude_code_bash, pipeline_report_command
+from fluid.tools.shell import bash_env_value, claude_code_bash, pipeline_report_bash_env
 
 if TYPE_CHECKING:
     from fluid.hooks.bus import HookBus
@@ -539,34 +538,13 @@ CLAUDE_MOD_ENV = "FLUID_CLAUDE_MOD"
 CLAUDE_MOD_URL_ENV = "FLUID_CLAUDE_MOD_URL"
 CLAUDE_MOD_SOCKET_ENV = "FLUID_CLAUDE_MOD_SOCKET"
 CLAUDE_MOD_TOKEN_ENV = "FLUID_CLAUDE_MOD_TOKEN"
+# The ``BASH_ENV`` startup file in the session's scratch folder
+# (``DelegatedLoop._pipeline_report_env``).
+PIPELINE_REPORT_BASH_ENV_FILE = "bash-env.sh"
 # The compaction route's URL, set only when this spawn's bridge mounts it: the
 # mod's handshake that the route exists (``claude_mod/hooks/mechanical.ts``,
 # ``mounted``), never a switch. Always dropped from the inherited environment.
 CLAUDE_MOD_COMPACT_URL_ENV = "FLUID_CLAUDE_MOD_COMPACT_URL"
-# Reporting a failed pipeline stage hidden behind the last one on Claude
-# Code's own Bash tool (``fluid.tools.shell.pipeline_report_command``). The
-# CLI runs ``eval '<command>'`` and then its own commands, so the check has to
-# be inside the model's command text, while permission checks, hooks, the
-# transcript and the chat must keep the command the model wrote. PreToolUse
-# judges the original; when it lets the call through it writes the reporting
-# command to ``<dir>/<tool_use_id>``. A small plugin's ``tool.run`` hook
-# (``claude_pipeline_report``), which fires only once the call is allowed,
-# re-issues the call with that text, and the nested call (a ``toolu_plugin_``
-# id carrying exactly that text) passes Fluid's PreToolUse and PostToolUse
-# without being judged or reported a second time. It is its own plugin, staged
-# beside the mod, because a CLI that does not know ``tool.run`` refuses the
-# whole module that registers it; nothing is offered until the plugin has
-# written ``<dir>/.ready``, so on such a CLI every call runs as before. The
-# plugin reads the folder once and unsets it.
-PIPELINE_REPORT_SOURCE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "claude_pipeline_report",
-)
-PIPELINE_REPORT_DIR_ENV = "FLUID_PIPELINE_REPORT_DIR"
-_PIPELINE_READY = ".ready"
-_PLUGIN_TOOL_USE_PREFIX = "toolu_plugin_"
-# Offers PreToolUse made that no run has used yet (a call refused after
-# PreToolUse never reaches the mod): bounded, oldest dropped.
-_PIPELINE_PENDING_LIMIT = 64
 
 
 def claude_mod_enabled(env: dict[str, str] | None = None) -> bool:
@@ -595,16 +573,6 @@ def register_recall_tools(registry: Any, *, claude_mod: bool, claude_mod_compact
     return True
 
 
-def _stage_plugin(source: str, dest: str) -> str:
-    """Copy a shipped plugin folder to ``dest`` (once) and return ``dest``."""
-    if not os.path.isfile(os.path.join(dest, ".claude-plugin", "plugin.json")):
-        shutil.copytree(
-            source, dest, dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("tests", "types", "tsconfig.json", "__pycache__"),
-        )
-    return dest
-
-
 def _stage_claude_mod(tmpdir: str) -> str:
     """Copy the shipped mod into ``tmpdir`` (once) and return the copy's path.
 
@@ -614,7 +582,13 @@ def _stage_claude_mod(tmpdir: str) -> str:
     whose file digest is checked again before every launch. The mod's tests
     stay behind; only the files the CLI loads are copied.
     """
-    return _stage_plugin(CLAUDE_MOD_SOURCE, os.path.join(tmpdir, "claude-mod"))
+    dest = os.path.join(tmpdir, "claude-mod")
+    if not os.path.isfile(os.path.join(dest, ".claude-plugin", "plugin.json")):
+        shutil.copytree(
+            CLAUDE_MOD_SOURCE, dest, dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("tests", "types", "tsconfig.json", "__pycache__"),
+        )
+    return dest
 
 
 _ON_WINDOWS = os.name == "nt"
@@ -1398,15 +1372,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._tool_output_guard_reported = False
         self._tool_output_guard_nonce = ""
         self._tool_output_guard_receipt: str | None = None
-        # Pipeline-status reporting beside the mod (``PIPELINE_REPORT_DIR_ENV``):
-        # the offers PreToolUse made (tool_use_id -> reporting command) and
-        # the ids of the mod's nested calls that carried one.
-        self._pipeline_plugin_dir: str | None = None
-        self._pipeline_dir: str | None = None
-        self._pipeline_ready = False
-        self._pipeline_shell: ShellInfo | None = None
-        self._pipeline_pending: dict[str, str] = {}
-        self._pipeline_nested: set[str] = set()
         # The host's taker of the plan usage the mod reports (see
         # ``CLAUDE_MOD_URL_ENV``), and the token for that route alone.
         self.plan_usage_sink = plan_usage_sink
@@ -1982,17 +1947,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     pass
         self._prompt_file = self._prompt_file_text = None
         if self._tmpdir is not None:
-            # Only this loop's own staged plugin copies, and its folder of
-            # pipeline-report offers, are removed as trees.
-            for name in ("claude-mod", "tool-output-guard", "pipeline-report-plugin", "pipeline-report"):
+            bash_env = os.path.join(self._tmpdir, PIPELINE_REPORT_BASH_ENV_FILE)
+            if os.path.exists(bash_env):
+                try:
+                    os.unlink(bash_env)
+                except OSError:
+                    pass
+            # Only this loop's own staged plugin copies are removed as trees.
+            for name in ("claude-mod", "tool-output-guard"):
                 staged = os.path.join(self._tmpdir, name)
                 if os.path.isdir(staged):
                     shutil.rmtree(staged, ignore_errors=True)
             self._claude_mod_dir = None
-            self._pipeline_plugin_dir = self._pipeline_dir = None
-            self._pipeline_ready = False
-            self._pipeline_pending = {}
-            self._pipeline_nested = set()
             try:
                 os.rmdir(self._tmpdir)  # only once empty; never a tree delete
             except OSError:
@@ -2310,9 +2276,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         ``_check_claude_mod``) and goes on without it.
         ``--setting-sources`` does not affect a --plugin-dir mod (checked on
         2.1.287 with an empty list, ``project`` and all three).
-        With the mod comes a second folder, the pipeline-report plugin
-        (``PIPELINE_REPORT_SOURCE``): a CLI too old for its hook event refuses
-        that plugin alone, and its commands then run unreported.
         """
         self._claude_mod_dir = None
         if not getattr(self, "claude_mod", False):
@@ -2336,16 +2299,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return []
         self._claude_mod_dir = path
         self._claude_mod_state = "requested"
-        argv = ["--plugin-dir", path]
-        self._pipeline_plugin_dir = None
-        try:
-            self._pipeline_plugin_dir = _stage_plugin(
-                PIPELINE_REPORT_SOURCE, os.path.join(self._ensure_tmpdir(), "pipeline-report-plugin"))
-        except OSError:
-            logger.debug("pipeline-report plugin not staged; commands run unreported", exc_info=True)
-        else:
-            argv += ["--plugin-dir", self._pipeline_plugin_dir]
-        return argv
+        return ["--plugin-dir", path]
 
     def _check_claude_mod(self, mapper: StreamJsonMapper) -> None:
         """Once per process: say whether the CLI loaded the mod it was given.
@@ -2397,88 +2351,37 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             env[CLAUDE_MOD_COMPACT_URL_ENV] = f"{origin}{COMPACT_PATH}"
         return env
 
-    def _pipeline_report_env(self, child_env: dict[str, str]) -> dict[str, str]:
-        """The pipeline-report folder, when this spawn stages that plugin and
-        the CLI's Bash tool will run bash (``PIPELINE_REPORT_DIR_ENV``)."""
-        self._pipeline_dir = None
-        self._pipeline_ready = False
-        self._pipeline_shell = claude_code_bash(child_env)
-        if not (getattr(self, "_claude_mod_dir", None) and getattr(self, "_pipeline_plugin_dir", None)
-                and self._pipeline_shell is not None):
-            return {}
-        path = os.path.join(self._ensure_tmpdir(), "pipeline-report")
-        try:
-            os.makedirs(path, mode=0o700, exist_ok=True)
-            # This spawn's plugin writes its own receipt.
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(path, _PIPELINE_READY))
-        except OSError:
-            logger.debug("no pipeline-report directory; commands run unreported", exc_info=True)
-            return {}
-        self._pipeline_dir = path
-        return {PIPELINE_REPORT_DIR_ENV: path}
-
-    def _pipeline_nested_call(self, tool_use_id: Any, tool_input: dict[str, Any]) -> bool:
-        """True for the mod's re-issue of a call PreToolUse already let through.
-
-        Only a plugin's own call id with exactly the reporting command Fluid
-        wrote for an in-flight call qualifies; anything else is judged as
-        usual."""
-        pending = getattr(self, "_pipeline_pending", None)
-        if not pending or not isinstance(tool_use_id, str):
-            return False
-        if not tool_use_id.startswith(_PLUGIN_TOOL_USE_PREFIX):
-            return False
-        command = tool_input.get("command")
-        for outer, wrapped in pending.items():
-            if wrapped == command:
-                del pending[outer]
-                self._pipeline_nested.add(tool_use_id)
-                return True
-        return False
-
-    async def _offer_pipeline_report(self, tool_input: dict[str, Any], tool_use_id: Any) -> None:
-        """Write the reporting command for an allowed Bash call, if it has one."""
-        folder = getattr(self, "_pipeline_dir", None)
-        command = tool_input.get("command")
-        if (folder is None or self._pipeline_shell is None
-                or not isinstance(command, str) or not isinstance(tool_use_id, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tool_use_id)
-                or tool_use_id.startswith(_PLUGIN_TOOL_USE_PREFIX)
-                or tool_input.get("run_in_background")):
-            return
-        if not self._pipeline_ready:
-            # Only once the plugin's hooks loaded: an older CLI refuses them.
-            self._pipeline_ready = os.path.isfile(os.path.join(folder, _PIPELINE_READY))
-            if not self._pipeline_ready:
-                return
-        try:
-            wrapped = await asyncio.to_thread(
-                pipeline_report_command, command, self._pipeline_shell)
-            if wrapped is None:
-                return
-            with open(os.path.join(folder, tool_use_id), "w", encoding="utf-8") as offer:
-                offer.write(wrapped)
-        except (OSError, ValueError):
-            logger.debug("pipeline report not offered for %s", tool_use_id, exc_info=True)
-            return
-        pending = self._pipeline_pending
-        pending[tool_use_id] = wrapped
-        while len(pending) > _PIPELINE_PENDING_LIMIT:
-            self._drop_pipeline_offer(next(iter(pending)))
-
-    def _drop_pipeline_offer(self, tool_use_id: str) -> None:
-        getattr(self, "_pipeline_pending", {}).pop(tool_use_id, None)
-        folder = getattr(self, "_pipeline_dir", None)
-        if folder and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tool_use_id):
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(folder, tool_use_id))
-
     def _tool_output_guard_env(self) -> dict[str, str]:
         return {
             f"{TOOL_OUTPUT_GUARD_ENV}RECEIPT": self._tool_output_guard_receipt or "",
             f"{TOOL_OUTPUT_GUARD_ENV}NONCE": self._tool_output_guard_nonce,
         }
+
+    def _pipeline_report_env(self, child_env: dict[str, str]) -> dict[str, str]:
+        """``BASH_ENV`` for this spawn when the CLI's Bash tool runs bash.
+
+        Claude Code's own Bash tool then reports a pipeline stage that failed
+        behind a last stage that exited 0, as Fluid's Bash does
+        (:func:`fluid.tools.shell.pipeline_report_bash_env`); the command the
+        model wrote is what every permission check, hook and transcript sees.
+        Rewritten on every spawn from the CLI's own environment, so a user's
+        ``BASH_ENV`` is still sourced. Nothing for zsh, a one-shot loop (it
+        runs no tool), or a folder that cannot be written."""
+        if getattr(self, "one_shot", False) or claude_code_bash(child_env) is None:
+            return {}
+        path = os.path.join(self._ensure_tmpdir(), PIPELINE_REPORT_BASH_ENV_FILE)
+        value = bash_env_value(path)
+        user = child_env.get("BASH_ENV")
+        if user == value:
+            user = None  # never source itself, even if handed back
+        try:
+            # No newline translation: bash on Windows reads a CR as part of
+            # the line.
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(pipeline_report_bash_env(user))
+        except OSError:
+            return {}
+        return {"BASH_ENV": value}
 
     def _check_tool_output_guard(self) -> bool:
         """Read only the host-chosen, per-process receipt; never tool content."""
@@ -2945,8 +2848,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # Only this spawn's own bridge may announce the compaction route.
         child_env.pop(CLAUDE_MOD_COMPACT_URL_ENV, None)
         child_env.update(self._claude_mod_env())
-        child_env.update(self._pipeline_report_env(child_env))
         child_env.update(self._tool_output_guard_env())
+        child_env.update(self._pipeline_report_env(child_env))
         # The window this spawn pins, checked against the CLI's own first
         # context-usage report (#754).
         self._window_pinned = _positive_int(child_env.get(AUTO_COMPACT_WINDOW_ENV))
@@ -5620,15 +5523,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if isinstance(tid, str) and tid and isinstance(agent, str) and agent:
                 self._remember_bridge_agent(tid, agent)
             return {}
-        tid = data.get("tool_use_id") or tool_use_id
-        if name == "Bash" and self._pipeline_nested_call(tid, tool_input):
-            # The model's own call was judged, and is shown, as written; the
-            # CLI runs this re-issue only after letting that call through, so
-            # it is not asked about again (PIPELINE_REPORT_DIR_ENV).
-            return {"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "allow",
-                "permissionDecisionReason": "already allowed as written",
-            }}
         specific: dict[str, Any] = {"hookEventName": "PreToolUse"}
         if self.hooks is not None:
             decision = await self.hooks.emit(PRE_TOOL_USE, self._cli_hook_payload(
@@ -5674,23 +5568,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             await self._hook_event(
                 "info", f"hook approved {name}; permission prompt skipped", PRE_TOOL_USE, name,
             )
-        if name == "Bash":
-            # After every check, on the input that will run.
-            await self._offer_pipeline_report(tool_input, tid)
         return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
 
     async def _cli_post_tool_use(
         self, event: str, data: dict[str, Any], tool_use_id: str | None,
     ) -> dict[str, Any]:
         name = str(data.get("tool_name") or "")
-        tid = data.get("tool_use_id") or tool_use_id
-        if isinstance(tid, str) and name == "Bash":
-            nested = getattr(self, "_pipeline_nested", set())
-            if tid in nested:
-                # The mod's re-issue: the model's own call reports the result.
-                nested.discard(tid)
-                return {}
-            self._drop_pipeline_offer(tid)
         if self.hooks is None or self._bridge_serves(name):
             return {}
         failed = event == "PostToolUseFailure"

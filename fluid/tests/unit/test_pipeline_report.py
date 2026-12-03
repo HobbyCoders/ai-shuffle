@@ -112,6 +112,9 @@ SAME_AS_TODAY = [
     pytest.param("trap 'echo trapped' EXIT; echo a | cat", id="own-exit-trap"),
     pytest.param("set -euo pipefail; echo a | cat", id="own-pipefail"),
     pytest.param("echo a | cat \\", id="trailing-backslash"),
+    pytest.param("! printf 'ok\\n' | grep error | grep fatal", id="negated"),
+    pytest.param("echo $# \"${1-none}\" | cat", id="no-arguments"),
+    pytest.param("echo a | cat\nnosuchcommand-xyz; true", id="error-line-number"),
 ]
 
 
@@ -123,10 +126,27 @@ def test_wrapper_keeps_output_and_status(command, tmp_path):
     assert (now.returncode, now.stdout, now.stderr) == (today.returncode, today.stdout, today.stderr)
 
 
-def test_failed_stage_with_own_exit_trap_still_runs_the_trap(tmp_path):
-    command = "trap 'echo trapped' EXIT; sh -c 'exit 3' | tail -1"
+def test_own_exit_trap_sees_the_status_it_saw_before(tmp_path):
+    # The trap reads $?: a command whose trap publishes only on success still
+    # publishes; the note is printed, the status stays the command's own.
+    command = "trap '[ $? -eq 0 ] && echo published' EXIT; sh -c 'exit 3' | tail -1"
     now = run_argv(shell.pipeline_argv(command, bash_info()), tmp_path)
-    assert now.returncode == 3 and "trapped" in now.stdout and "stage 1 of 2 exited 3" in now.stderr
+    assert now.returncode == 0 and "published" in now.stdout
+    assert "stage 1 of 2 exited 3" in now.stderr
+
+
+def test_negated_pipeline_with_failed_last_stage_is_not_reported(tmp_path):
+    # Statuses 0 1 1, final 0: the last stage failed, nothing is hidden.
+    command = "! printf 'ok\\n' | grep error | grep fatal"
+    now = run_argv(shell.pipeline_argv(command, bash_info()), tmp_path)
+    assert (now.returncode, now.stdout, now.stderr) == (0, "", "")
+
+
+def test_heredoc_body_with_apostrophe_is_reported(tmp_path):
+    command = "false | cat <<'EOF'\nit's failing\nEOF"
+    now = run_argv(shell.pipeline_argv(command, bash_info()), tmp_path)
+    assert now.returncode == 1 and now.stdout == "it's failing\n"
+    assert "stage 1 of 2 exited 1" in now.stderr
 
 
 def test_failed_stage_with_heredoc_and_comment(tmp_path):
@@ -141,7 +161,7 @@ def test_command_ending_in_background_runs_unwrapped():
     # An asynchronous command does not update PIPESTATUS: the earlier
     # pipeline's statuses would be misreported, so nothing is appended.
     info = bash_info()
-    for command in ("sh -c 'exit 3' | tail -1; sleep 0 &", "a | b & # comment", "a | b &\n"):
+    for command in ("sh -c 'exit 3' | tail -1; sleep 0 &", "a | b &\n", "a | b &\n\n  "):
         assert shell.pipeline_report_command(command, info) is None, command
     assert shell.pipeline_report_command("a | b && c", info) is not None
 
@@ -213,3 +233,136 @@ def test_claude_code_bash_follows_the_cli_not_shell_env(tmp_path):
     assert found is not None and os.path.basename(found.path) == "bash"
     assert claude_code_bash({"PATH": bash_dir}) is not None
     assert claude_code_bash({"SHELL": "/bin/zsh", "PATH": bash_dir}) is None
+
+
+# ── Claude Code's own Bash tool: the BASH_ENV startup file ──
+#
+# The two shells Claude Code starts, copied from what the real CLI runs (the
+# real CLI itself: test_delegated_pipeline_report.py): one ``bash -c -l``
+# whose script starts ``SNAPSHOT_FILE=`` saves every function it has into
+# the snapshot, then each command runs as ``bash -c "source <snapshot> … &&
+# eval '<command>' && pwd -P >| <file>"`` with the same environment.
+
+SNAPSHOT_SCRIPT = """SNAPSHOT_FILE={snap}
+echo '# Snapshot file' >| "$SNAPSHOT_FILE"
+declare -F | while read -r _ _ f; do
+  [[ $f == _[!_]* ]] || printf 'eval %q > /dev/null 2>&1\\n' "$(declare -f "$f")" >> "$SNAPSHOT_FILE"
+done"""
+
+
+def claude_code_shells(tmp_path, command, *, bash_env=None, user_bash_env=None, call="eval"):
+    """Run ``command`` as Claude Code's Bash tool would: (status, stdout, stderr)."""
+    import shlex
+
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
+    if user_bash_env:
+        env["BASH_ENV"] = user_bash_env
+    if bash_env:
+        startup = tmp_path / "bash-env.sh"
+        startup.write_text(shell.pipeline_report_bash_env(env.get("BASH_ENV")), encoding="utf-8")
+        env["BASH_ENV"] = shell.bash_env_value(str(startup))
+    snap = tmp_path / "snapshot.sh"
+    subprocess.run([BASH, "-c", "-l", SNAPSHOT_SCRIPT.format(snap=shlex.quote(str(snap)))], env=env, cwd=str(tmp_path),
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True)
+    line = (f"source {shlex.quote(str(snap))} 2>/dev/null || true && \\builtin shopt -u extglob 2>/dev/null || true"
+            f" && {call} {shlex.quote(command)} && pwd -P >| {shlex.quote(str(tmp_path / 'cwd'))}")
+    done = subprocess.run([BASH, "-c", line], env=env, cwd=str(tmp_path), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=30, check=False)
+    return done.returncode, done.stdout, done.stderr
+
+
+def test_claude_code_bash_reports_the_hidden_stage(tmp_path):
+    status, out, err = claude_code_shells(tmp_path, "sh -c 'echo 1 failed; exit 3' | tail -5",
+                                          bash_env=True)
+    assert status == 3 and out == "1 failed\n"
+    assert err == "pipeline stage 1 of 2 exited 3; the last stage exited 0\n"
+
+
+# Shell error messages name where the failing line was read. Inside the
+# ``eval`` function that is the snapshot file the function came from, and
+# bash lets neither BASH_SOURCE nor LINENO be changed there, so these keep
+# their status, output and message but not their "<file>: line N:" prefix.
+ERROR_LOCATION_CASES = {"unbalanced-quote", "unbalanced-double-quote", "unterminated-heredoc",
+                        "error-line-number"}
+SAME_AS_TODAY_WITH_ERROR_LOCATION = [p for p in SAME_AS_TODAY if p.id in ERROR_LOCATION_CASES]
+
+
+def without_error_location(stderr, name):
+    import re
+
+    lines = stderr.splitlines()
+    assert lines and all(line.startswith(f"{name}: ") for line in lines), stderr
+    return [re.sub(r"\bline \d+\b", "line N", line[len(name) + 2:]) for line in lines]
+
+
+@pytest.mark.parametrize("command", SAME_AS_TODAY_WITH_ERROR_LOCATION)
+def test_claude_code_bash_error_messages_name_the_snapshot(command, tmp_path):
+    today = claude_code_shells(tmp_path, command)
+    now = claude_code_shells(tmp_path, command, bash_env=True)
+    assert now[:2] == today[:2]
+    assert (without_error_location(now[2], str(tmp_path / "snapshot.sh"))
+            == without_error_location(today[2], BASH))
+
+
+@pytest.mark.parametrize("command", [p for p in SAME_AS_TODAY if p.id not in ERROR_LOCATION_CASES] + [
+    pytest.param("seq 1 200000 | head -1 && echo next", id="sigpipe"),
+    pytest.param("if seq 1 200000 | grep -q 5; then echo found; fi", id="grep-q"),
+    pytest.param("true | false", id="last-stage-fails"),
+    pytest.param("sh -c 'exit 3' | tail -1; sleep 0 &", id="background"),
+    pytest.param("type eval; declare -F | grep -c eval", id="eval-is-the-builtin"),
+    pytest.param("x='sh -c \"exit 3\" | tail -1'; eval \"$x\"", id="eval-inside-the-command"),
+    pytest.param("f() { eval 'false | true'; }; f; echo after", id="eval-inside-a-function"),
+])
+def test_claude_code_bash_changes_nothing_else(command, tmp_path):
+    today = claude_code_shells(tmp_path, command)
+    now = claude_code_shells(tmp_path, command, bash_env=True)
+    assert now == today
+
+
+def test_claude_code_bash_children_start_clean(tmp_path):
+    command = "bash -c 'type -t eval; echo \"${BASH_ENV-unset}\"' | cat"
+    assert claude_code_shells(tmp_path, command, bash_env=True) == (0, "builtin\nunset\n", "")
+
+
+def test_claude_code_bash_keeps_the_users_bash_env(tmp_path):
+    user = tmp_path / "user env.sh"
+    user.write_text("user_fn() { echo from-user; }\n", encoding="utf-8")
+    command = "user_fn; bash -c 'user_fn; echo \"$BASH_ENV\"' | cat"
+    expected = (0, f"from-user\nfrom-user\n{user}\n", "")
+    assert claude_code_shells(tmp_path, command, user_bash_env=str(user)) == expected
+    assert claude_code_shells(tmp_path, command, user_bash_env=str(user), bash_env=True) == expected
+    status, _, err = claude_code_shells(tmp_path, "user_fn; false | true", user_bash_env=str(user),
+                                        bash_env=True)
+    assert status == 1 and "stage 1 of 2 exited 1" in err
+
+
+def test_snapshot_eval_lines_are_not_wrapped(tmp_path):
+    # The snapshot defines each saved function with its own ``eval`` line;
+    # those run inside a sourced file and must reach the builtin untouched.
+    user = tmp_path / "user.sh"
+    user.write_text("piped() { false | true; }\n", encoding="utf-8")
+    status, out, err = claude_code_shells(tmp_path, "type -t piped; piped; echo $?",
+                                          user_bash_env=str(user), bash_env=True)
+    assert (status, out, err) == (0, "function\n0\n", "")
+    assert "eval ()" in (tmp_path / "snapshot.sh").read_text(encoding="utf-8")
+
+
+def test_another_bash_reading_the_file_gets_no_function(tmp_path):
+    startup = tmp_path / "bash-env.sh"
+    startup.write_text(shell.pipeline_report_bash_env(None), encoding="utf-8")
+    env = {"PATH": os.environ.get("PATH", ""), "BASH_ENV": str(startup)}
+    done = subprocess.run([BASH, "-c", "type -t eval; echo \"${BASH_ENV-unset}\""], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert done.stdout == "builtin\nunset\n"
+
+
+def test_a_cli_that_calls_builtin_eval_is_left_alone(tmp_path):
+    command = "sh -c 'exit 3' | tail -1"
+    assert claude_code_shells(tmp_path, command, bash_env=True, call="\\builtin eval") == (0, "", "")
+
+
+def test_bash_env_value_is_read_back_as_written(tmp_path):
+    folder = tmp_path / "a $HOME `x` \"q\""
+    folder.mkdir()
+    status, _, err = claude_code_shells(folder, "false | true", bash_env=True)
+    assert status == 1 and "stage 1 of 2 exited 1" in err

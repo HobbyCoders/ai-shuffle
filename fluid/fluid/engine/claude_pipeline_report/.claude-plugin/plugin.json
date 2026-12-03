@@ -1,5 +1,0 @@
-{
-  "name": "ai-shuffle-pipeline-report",
-  "version": "1.0.0",
-  "description": "Report a failed pipeline stage hidden behind the last one on the Bash tool."
-}

@@ -1279,11 +1279,6 @@
     "target_pr": 2,
     "base_settings": true
   },
-  "FLUID_PIPELINE_REPORT_DIR": {
-    "kind": "internal",
-    "reason": "Harness-made per-session folder where the delegated pipeline-status plugin reads the reporting command for an allowed Bash call; cleared from the environment before tool children inherit it; not user configuration",
-    "base_settings": false
-  },
   "FLUID_PROJECTS_DIR": {
     "kind": "infra",
     "reason": "Native per-project memory/session root",
