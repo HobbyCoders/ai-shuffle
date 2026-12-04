@@ -1719,9 +1719,9 @@ class TestNestedWorkerOwnership:
 
         Seen on a real install: two nested Reviewer workers died on a database
         lock timeout and their owners, parked "waiting for the review verdict",
-        were never woken. The owner's launch id was purged before the wake
-        ran, so ``on_task_terminal``'s ownership gate suppressed the wake as
-        "not the parent's background work".
+        were never woken. The owner's launch id was purged as the owner row
+        settled, so ``on_task_terminal``'s ownership gate suppressed the wake
+        as "not the parent's background work".
         """
         from app.core import turn_scheduler as ts_mod
 
@@ -1741,9 +1741,31 @@ class TestNestedWorkerOwnership:
 
         assert outcome.ok is False
         assert ("owner-1", "error", True) in gate
-        # The park gate is still released for the dead child.
+        # A scheduler wake that lands later (it runs off the dispatch) passes
+        # the gate too, and the dead child does not hold the owner's park gate.
+        assert task_registry.is_own_background_task("owner-1", outcome.session_id) is True
+        assert task_registry.get_task("owner-1", outcome.session_id)["status"] == "error"
         assert task_registry.has_unresolved_background_launches("owner-1") is False
-        assert task_registry.was_background_launch("owner-1", outcome.session_id) is False
+
+    @pytest.mark.parametrize("wake_owner, owner_row, still_own", [
+        (True, True, True),     # circuit-breaker kill, error: owner must hear it
+        (False, True, False),   # stop-all / turn-end teardown: stays quiet
+        (True, False, False),   # no owner row: nothing would resolve the launch
+    ])
+    def test_settling_a_failed_owner_row_keeps_the_launch_only_for_a_wake(
+        self, worker_env, wake_owner, owner_row, still_own
+    ):
+        if owner_row:
+            task_registry.start_task("owner-1", "w-9", "agent", "child", tool_use_id="w-9")
+        task_registry.mark_background_launch("owner-1", "w-9")
+
+        pa._settle_owner_row(
+            "owner-1", "w-9", "w-9", "killed", "stopped", wake_owner=wake_owner,
+        )
+
+        assert task_registry.was_background_launch("owner-1", "w-9") is still_own
+        # Either way the owner is never left parked on the dead child.
+        assert task_registry.has_unresolved_background_launches("owner-1") is False
 
     def test_a_depth_one_dispatch_is_unchanged(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
