@@ -163,7 +163,25 @@ await runJourney({
 			await menu(page).getByRole('menuitem', { name: /Customize the rail/ }).click();
 			const dialog = page.getByRole('dialog', { name: 'Customize the rail', exact: true });
 			await dialog.waitFor();
-			await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+			await mark('Customize keeps keyboard focus inside and on a reordered handle');
+			const done = dialog.getByRole('button', { name: 'Done', exact: true });
+			await page.waitForFunction(el => el === document.activeElement, await done.elementHandle());
+			await page.keyboard.press('Shift+Tab');
+			expect(await dialog.evaluate(el => el.contains(document.activeElement)), 'Shift+Tab from Done stays inside Customize');
+			await page.keyboard.press('Tab');
+			expect(await done.evaluate(el => el === document.activeElement), 'Tab from the last control wraps to Done');
+			const handle = dialog.getByRole('button', { name: /^Reorder / }).first();
+			const order = () => dialog.locator('[data-cid]').evaluateAll(rows => rows.map(row => row.dataset.cid).join());
+			const before = await order();
+			await handle.focus();
+			const label = await handle.getAttribute('aria-label');
+			const moved = dialog.getByRole('button', { name: label, exact: true });
+			for (const key of ['ArrowDown', 'ArrowUp']) {
+				await page.keyboard.press(key);
+				await page.waitForFunction(el => el === document.activeElement, await moved.elementHandle(), { timeout: 2000 });
+			}
+			expect(await order() === before, 'ArrowDown then ArrowUp restores the order');
+			await done.click();
 			await workspace(page).getByRole('button', { name: 'More', exact: true }).click();
 			await menu(page).waitFor();
 			await mark('Escape closes the active navigation overlay and returns focus to its launcher');
