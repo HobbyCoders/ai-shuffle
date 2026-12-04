@@ -1025,6 +1025,35 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 		switcher.destroy();
 	});
 
+	it('a row-less chat moved to a worker that stores the same project under another id stops offering the old one (#1725)', async () => {
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		const { switcher, getState } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
+		await switcher.switchSession('session-B', 'app', null, null, 'pv2-theirs');
+		await vi.waitFor(() => expect(openChatStoredProjectId([], getState())).toBe('app'));
+
+		// The move: the new owner keeps the shared project as 'app-2'. A slow read
+		// asked first answers last, with what the chat had before.
+		let resolveOld!: (value: unknown) => void;
+		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolveOld = done));
+		const older = switcher.revalidateStoredProject('session-B');
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
+		resolveOld({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true } });
+		await older;
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
+
+		// Unconfirmed: no project agents rather than another checkout's.
+		vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'));
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBeUndefined();
+		switcher.destroy();
+	});
+
 	it('a /live answer that changes the owner re-resolves the project even after it changed during the fetch', async () => {
 		// A stale row (or a hand-off) said this worker runs it; /live says another does.
 		_mockSessions.current = [{ id: 'session-B', project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: false }];

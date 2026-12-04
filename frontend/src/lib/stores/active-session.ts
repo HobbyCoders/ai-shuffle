@@ -1318,6 +1318,15 @@ export const activeSession = {
 		return mode;
 	},
 
+	/** The chat's sessions changed and the open one still has no row (#1725):
+	 *  read its stored project again, which a handoff may have changed. */
+	revalidateStoredProject(sessionsList: { id: string }[]): void {
+		const sessionId = _state.sessionId;
+		if (!sessionId || _state.liveStoredProject?.sessionId !== sessionId) return;
+		if (sessionsList.some(s => s.id === sessionId)) return;
+		void switcher.revalidateStoredProject(sessionId);
+	},
+
 	/**
 	 * The open session was a no-project chat and its refreshed row now has a
 	 * project (#371): attached from another tab, or by the worker that runs it
