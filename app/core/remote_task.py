@@ -2899,7 +2899,7 @@ class _Unconfirmed(Exception):
 
 
 async def _send_tracked(device_id: str, body: Dict[str, Any], key: Tuple[str, str, str, str],
-                        earlier: Optional[str]) -> Dict[str, Any]:
+                        earlier: Optional[str], *, wakes: str) -> Dict[str, Any]:
     """:func:`_send_message`, remembering a send that may have arrived.
 
     ``key`` names the message (who sends what to whom) and ``earlier`` is the
@@ -2909,12 +2909,15 @@ async def _send_tracked(device_id: str, body: Dict[str, Any], key: Tuple[str, st
     refused while an earlier one is unanswered: a refusal can come before the
     receiver's repeat check, so it says nothing of the earlier send. The
     record stays, so a later resend still carries that id. A refusal with no
-    earlier send is raised as it is: nothing of this message arrived.
+    earlier send is raised as it is: nothing of this message arrived. That
+    includes this worker's own refusal when ``device_id`` lacks a provider
+    capability the session ``wakes`` there needs (#1519).
     """
     from app.db import remote_tasks
     from app.network import control
 
     try:
+        await control.refuse_incapable(device_id, wakes)
         answer = await _send_message(device_id, body)
     except control.ControlRefused as exc:
         if earlier:
@@ -2955,7 +2958,7 @@ def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
     if control.may_have_applied(exc.cause):
         head = f"Could not confirm delivery to {who}: {reason}. It may have arrived."
     elif isinstance(exc.cause, control.ControlRefused):
-        head = (f"Could not confirm delivery to {who}: {where} refused this send ({reason}), and an "
+        head = (f"Could not confirm delivery to {who}: this send was refused ({reason}), and an "
                 "earlier send of this message may have arrived.")
     else:
         head = (f"Could not confirm delivery to {who}: {where} is not answering ({reason}), and an "
@@ -2964,11 +2967,20 @@ def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
             "when that worker answers: it keeps its id, so it is delivered at most once.")
 
 
-def _resume_reported(worker_session_id: str, turn_id: Any) -> bool:
-    """Whether the resumed run ``turn_id`` already reported here (its report
-    is the current completion or an earlier one)."""
+def _resume_reported(worker_session_id: str, answer: Mapping[str, Any], known: Optional[str]) -> bool:
+    """Whether the run a repeated message resumed already reported here.
+
+    The receiver names the report that resume followed (``resumed_after``):
+    once the current report ``known`` is another one, a report came back
+    since, from that run (on whichever of its turns it ended) or a later one.
+    An answer without it (an older receiver) is matched by the resumed turn's
+    id among the reports, which misses a run that ended on a later turn.
+    """
     from app.db import remote_tasks
 
+    if "resumed_after" in answer:
+        return answer["resumed_after"] != known
+    turn_id = answer.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
         return False
     dispatch = remote_tasks.get_dispatch(worker_session_id) or {}
@@ -3098,8 +3110,7 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
 
     try:
         # A message wakes or resumes the child there, on its provider row (#1519).
-        await control.refuse_incapable(dispatch["target_device_id"], worker_id)
-        answer = await _send_tracked(dispatch["target_device_id"], body, key, earlier)
+        answer = await _send_tracked(dispatch["target_device_id"], body, key, earlier, wakes=worker_id)
     except _Unconfirmed as exc:
         return {"text": _unconfirmed_text(exc, who=who, where=where), "is_error": True}
     except Exception as exc:  # noqa: BLE001 — refused or unreachable: say which
@@ -3110,7 +3121,7 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     status = answer.get("status") if isinstance(answer, dict) else None
     if status == RESUMED:
         turn_id = answer.get("turn_id")
-        if answer.get("duplicate") is True and await asyncio.to_thread(_resume_reported, worker_id, turn_id):
+        if answer.get("duplicate") is True and await asyncio.to_thread(_resume_reported, worker_id, answer, known):
             # The earlier send's resume already ran and reported: reopening
             # now would track a run that is not there and owes no report.
             return {"text": (f"The earlier send of this message had already resumed {who} (turn {turn_id}), "
@@ -3159,8 +3170,8 @@ async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: s
 
     try:
         # The message wakes main there, on its provider row (#1519).
-        await control.refuse_incapable(parent["device_id"], parent["owner_session_id"])
-        answer = await _send_tracked(parent["device_id"], body, key, earlier)
+        answer = await _send_tracked(parent["device_id"], body, key, earlier,
+                                     wakes=parent["owner_session_id"])
     except _Unconfirmed as exc:
         return {"text": _unconfirmed_text(exc, who=who, where=where), "is_error": True}
     except Exception as exc:  # noqa: BLE001 — refused or unreachable: say which
@@ -3331,7 +3342,11 @@ async def _message_child_locked(msg: Mapping[str, Any], from_device: str) -> Dic
     if not await asyncio.to_thread(remote_tasks.resume_child, worker_id, from_device,
                                    msg["known_completion_id"]):
         logger.warning("remote_task: resumed %s, but its report row did not reopen", worker_id)
-    return {"status": RESUMED, "turn_id": turn_id, "stop_scope": stop_scope}
+    # ``resumed_after`` names the report this resume followed, so a repeat of
+    # the message (its answer replayed later) can tell whether that run has
+    # since reported, whichever of its turns the report came from.
+    return {"status": RESUMED, "turn_id": turn_id, "stop_scope": stop_scope,
+            "resumed_after": msg["known_completion_id"]}
 
 
 async def _message_main(msg: Mapping[str, Any], from_device: str) -> Dict[str, Any]:

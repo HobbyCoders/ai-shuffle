@@ -11,7 +11,7 @@ import httpx
 
 from app.core import agent_messaging, remote_task
 from app.core.task_registry import task_registry
-from app.db import remote_tasks
+from app.db import remote_tasks, turns
 from app.db.base import get_db
 from tests.core.network.test_remote_task_control import (  # noqa: F401 — fixtures
     UNRAID_URL, WINDOWS_URL, kicks, network, started_child, wakes,
@@ -198,9 +198,41 @@ def test_a_refused_resend_of_an_unconfirmed_message_stays_unconfirmed(workers, m
     unconfirmed(send(b, child, TEXT))
     plan.append("403")
     text = unconfirmed(send(b, child, TEXT))
-    assert "refused this send" in text and "earlier send of this message may have arrived" in text
+    assert "this send was refused" in text and "earlier send of this message may have arrived" in text
     assert "already arrived" in send(b, child, TEXT).text
     assert len(on(a, child)) == 1
+
+
+def test_a_resend_this_worker_refuses_for_a_missing_capability_stays_unconfirmed(workers, monkeypatch, kicks):
+    """The sender's own provider-capability refusal also comes before any repeat check."""
+    from app.core import provider_capability
+
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    gap = ["ServerWorker no longer offers the provider this chat uses"]
+    real = provider_capability.session_refusal
+    monkeypatch.setattr(provider_capability, "session_refusal",
+                        lambda *args, **kwargs: gap[0] if gap else real(*args, **kwargs))
+    text = unconfirmed(send(b, child, TEXT))
+    assert "this send was refused (ServerWorker no longer offers" in text
+    assert "earlier send of this message may have arrived" in text
+    gap.clear()
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
+
+
+def test_a_capability_refusal_of_a_new_message_is_still_not_delivered(workers, monkeypatch, kicks):
+    from app.core import provider_capability
+
+    a, b, _ = network(workers, monkeypatch)
+    child = started_child(a, b)
+    monkeypatch.setattr(provider_capability, "session_refusal",
+                        lambda *args, **kwargs: "ServerWorker no longer offers the provider this chat uses")
+    outcome = send(b, child, TEXT)
+    assert outcome.is_error and "The message was not delivered" in outcome.text, outcome.text
+    assert on(a, child) == []
 
 
 def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(workers, monkeypatch, kicks):
@@ -226,6 +258,41 @@ def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(worke
     with b.active():
         record = remote_tasks.get_dispatch(child)
         assert record["completion_id"] == resumed["id"]
+        assert remote_tasks.past_completions(child) == [first["id"]]
+        assert task_registry.get_task("caller", child)["status"] == "completed"
+        assert len(wakes()) == 2
+
+
+def test_a_repeated_resume_whose_run_reported_on_a_later_turn_does_not_reopen_the_task(
+        workers, monkeypatch, kicks):
+    """The resumed run parks on a Monitor and ends on the wake turn, so its
+    report's id is not the turn the message started."""
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    first = deliver(a, child)
+    with b.active():
+        [wake] = wakes()
+    finish_wake(a, b, wake)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, "Now clean the cache."))
+    with a.active():
+        [resumed] = message_turns(child)
+        # The resumed turn ends with background work still running: no report yet.
+        assert turns.start_turn(resumed["id"])
+        assert turns.settle_turn(resumed["id"], "completed")
+        later = turns.enqueue_turn(child, "wakeup", prompt="The Monitor finished.")
+    finish_turn(a, child, later["id"], "Cache cleaned.")
+    with b.active():
+        assert remote_tasks.get_dispatch(child)["completion_id"] == later["id"]
+        assert len(wakes()) == 2
+    again = send(b, child, "Now clean the cache.")
+    assert not again.is_error, again.text
+    assert "had already resumed" in again.text and "its report already came back" in again.text
+    with a.active():
+        assert len(message_turns(child)) == 1
+    with b.active():
+        record = remote_tasks.get_dispatch(child)
+        assert record["completion_id"] == later["id"]
         assert remote_tasks.past_completions(child) == [first["id"]]
         assert task_registry.get_task("caller", child)["status"] == "completed"
         assert len(wakes()) == 2
