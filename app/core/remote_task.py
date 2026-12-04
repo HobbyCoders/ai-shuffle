@@ -2978,33 +2978,31 @@ def _resumed_turn_reported(worker_session_id: str, turn_id: Any) -> bool:
             or turn_id in remote_tasks.past_completions(worker_session_id))
 
 
-async def _resume_over(dispatch: Mapping[str, Any], answer: Mapping[str, Any],
-                       known: Optional[str]) -> Optional[bool]:
-    """Whether the run a repeated message resumed is over: True, False, or None (not known).
+async def _older_repeat_after(dispatch: Mapping[str, Any],
+                              answer: Mapping[str, Any]) -> Tuple[Optional[str], bool]:
+    """An older receiver's repeated resume: (the report to reopen from, whether it was placed).
 
-    The receiver names the report that resume followed (``resumed_after``):
-    once the current report ``known`` is another one, a report came back
-    since, from that run (on whichever of its turns it ended) or a later one.
-    An older receiver does not, so a report from the resumed turn itself
-    settles it, and otherwise that worker is asked: a child it no longer has
-    running ended that run. Its report still comes back if it has not yet,
-    and reopens the record then (:func:`handle_task_report`), so a caller
-    that cannot tell does not reopen either: reopening a run that is over
-    would track one that owes no report.
+    That receiver does not name the report the resume followed
+    (``resumed_after``). A report from the resumed turn itself means that run
+    is over. Otherwise that worker is asked: a child it still runs is in a run
+    that has not reported, so the record reopens from the report held here,
+    read before asking so that a report landing in between fails the
+    compare-and-set in :func:`reopen`; a child it no longer runs ended that
+    run. A worker that cannot say leaves it unplaced: the run's report still
+    comes back if it has not, and reopens the record then
+    (:func:`handle_task_report`), whereas reopening a run that is over would
+    track one that owes no report.
     """
     from app.db import remote_tasks
 
-    if "resumed_after" in answer:
-        return answer["resumed_after"] != known
     worker_id = dispatch["worker_session_id"]
     if await asyncio.to_thread(_resumed_turn_reported, worker_id, answer.get("turn_id")):
-        return True
+        return None, True
+    current = (await asyncio.to_thread(remote_tasks.get_dispatch, worker_id) or {}).get("completion_id")
     state = ((await _ask_status(dispatch["target_device_id"], [worker_id])) or {}).get(worker_id)
     if state == remote_tasks.RUNNING:
-        return False
-    if state in (remote_tasks.OWED, remote_tasks.DELIVERED, remote_tasks.REFUSED):
-        return True
-    return None
+        return current, True
+    return None, state in (remote_tasks.OWED, remote_tasks.DELIVERED, remote_tasks.REFUSED)
 
 
 def _with_repeat(text: str, answer: Mapping[str, Any]) -> str:
@@ -3140,20 +3138,28 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     status = answer.get("status") if isinstance(answer, dict) else None
     if status == RESUMED:
         turn_id = answer.get("turn_id")
-        over = await _resume_over(dispatch, answer, known) if answer.get("duplicate") is True else False
-        if over is not False:
-            # The earlier send's resume already ran: reopening now would track
-            # a run that is not there and owes no report.
+        repeat = answer.get("duplicate") is True
+        placed = True
+        if "resumed_after" in answer:
+            # The report the resume followed, as the receiver read it then
+            # (this send's own copy is stale when that report arrived during
+            # the send). reopen() compares it with the report held now, so a
+            # replayed answer whose run has reported since reopens nothing.
+            after = answer["resumed_after"]
+        elif repeat:
+            after, placed = await _older_repeat_after(dispatch, answer)
+        else:
+            after = known
+        reopened = isinstance(after, str) and bool(after) and await reopen(dispatch, after)
+        if repeat and not reopened:
+            # The earlier send's resume already ran, and its run has reported
+            # or is tracked here: reopening would track a run that owes no report.
             head = f"The earlier send of this message had already resumed {who} (turn {turn_id})"
-            tail = ("and that run has finished; its report comes back here, or already has" if over else
+            tail = ("and that run has reported here since, or is already tracked; its report "
+                    "reaches you either way" if placed else
                     f"and {where} could not say whether that run is still going, so it is not tracked "
                     "again here; if it is, its report still comes back and wakes you")
             return {"text": f"{head}, {tail}. It was not delivered twice.", "is_error": False}
-        # The report the resume followed, as the receiver names it: this
-        # send's own copy is stale when that report arrived during the send.
-        after = answer["resumed_after"] if "resumed_after" in answer else known
-        if isinstance(after, str) and after:
-            await reopen(dispatch, after)
         for sid, order in admitted.items():
             task_registry.advance_remote_stop_scope(sid, worker_id, answer.get("stop_scope"), new_input=True, admission_order=order)
         return {"text": _with_repeat(f"Resume queued for {who} (turn {answer.get('turn_id')}). You will be "

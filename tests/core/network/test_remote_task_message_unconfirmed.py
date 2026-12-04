@@ -269,7 +269,7 @@ def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(
         assert len(wakes()) == 2
     again = send(b, child, "Now clean the cache.")
     assert not again.is_error, again.text
-    assert "had already resumed" in again.text and "that run has finished" in again.text
+    assert "had already resumed" in again.text and "that run has reported here since" in again.text
     with a.active():
         assert len(message_turns(child)) == 1
     with b.active():
@@ -307,7 +307,7 @@ def test_a_repeated_resume_whose_run_reported_on_a_later_turn_does_not_reopen_th
         assert len(wakes()) == 2
     again = send(b, child, "Now clean the cache.")
     assert not again.is_error, again.text
-    assert "had already resumed" in again.text and "that run has finished" in again.text
+    assert "had already resumed" in again.text and "that run has reported here since" in again.text
     with a.active():
         assert len(message_turns(child)) == 1
     with b.active():
@@ -377,3 +377,45 @@ def test_a_retry_sent_before_the_report_arrived_still_reopens_on_the_resend(work
     with b.active():
         assert remote_tasks.past_completions(child) == [first["id"]]
         assert task_registry.get_task("caller", child)["status"] == "running"
+
+
+@pytest.mark.parametrize("older_receiver", [False, True])
+def test_a_report_that_lands_during_the_send_still_reopens_on_its_automatic_retry(
+        workers, monkeypatch, kicks, older_receiver):
+    """The send reads the record while the child runs (no report known), the
+    child's report lands here before the message reaches it, so the message
+    resumes it after that report, and the answer is lost. The automatic retry
+    in the same send gets the cached answer: the live run must be tracked."""
+    as_older_receiver(monkeypatch, older_receiver)
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    first = deliver(a, child)
+    with b.active():
+        [wake] = wakes()
+    finish_wake(a, b, wake)
+    real = remote_tasks.get_dispatch
+    stale = [True]
+
+    def before_the_report(worker_session_id):
+        record = real(worker_session_id)
+        if stale and record and worker_session_id == child:
+            stale.clear()
+            return {**record, "completion_id": None, "status": None, "delivered_at": None}
+        return record
+    monkeypatch.setattr(remote_tasks, "get_dispatch", before_the_report)
+    answers(router, monkeypatch, UNRAID_URL, "lost")
+    again = send(b, child, TEXT)
+    assert not stale
+    assert not again.is_error, again.text
+    assert again.text.startswith("Resume queued for Default on ServerWorker"), again.text
+    assert "already arrived" in again.text
+    with a.active():
+        [resumed] = message_turns(child)
+    with b.active():
+        assert remote_tasks.get_dispatch(child)["completion_id"] is None
+        assert remote_tasks.past_completions(child) == [first["id"]]
+        assert task_registry.get_task("caller", child)["status"] == "running"
+    finish_turn(a, child, resumed["id"], "Logs checked.")
+    with b.active():
+        assert remote_tasks.get_dispatch(child)["completion_id"] == resumed["id"]
+        assert len(wakes()) == 2
