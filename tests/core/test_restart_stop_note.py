@@ -87,9 +87,15 @@ def test_only_a_shutdown_stop_owes_the_note_and_a_resumed_task_drops_it(chat):
     _task(chat, "user-1", "killed", reason="user_stopped")
     assert [row["task_id"] for row in background_tasks.owed_restart_notes(chat)] == ["worker-1"]
 
-    # A worker resumed after the restart is running again: no note is owed.
+    # A worker resumed after the restart is running again: no note is owed,
+    # and none comes back when it finishes.
     _task(chat, "worker-1", "running")
+    assert background_tasks.owed_restart_notes(chat) == []
     _task(chat, "worker-1", "completed", summary="finished after all")
+    assert background_tasks.owed_restart_notes(chat) == []
+    # A terminal row rewritten (the persistence queue repeats snapshots) keeps
+    # its answer either way.
+    _task(chat, "user-1", "killed", reason=SERVER_SHUTDOWN_REASON)
     assert background_tasks.owed_restart_notes(chat) == []
 
     # A task first written already stopped (its running snapshot coalesced away).

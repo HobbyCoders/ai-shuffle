@@ -208,8 +208,9 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     model = EXCLUDED.model,
                     remote_device_id = EXCLUDED.remote_device_id,
                     assignment_owner = background_tasks.assignment_owner AND EXCLUDED.assignment_owner,
+                    -- Decided on the write that ends the task; a rewrite of a
+                    -- terminal row keeps it (a resumed task ends anew).
                     restart_note_owed = CASE
-                        WHEN EXCLUDED.status NOT IN ({terminal_list}) THEN FALSE
                         WHEN background_tasks.status NOT IN ({terminal_list})
                             THEN EXCLUDED.restart_note_owed
                         ELSE background_tasks.restart_note_owed END
