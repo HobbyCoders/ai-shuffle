@@ -113,60 +113,15 @@ def rule_key(applies_to: str, text: str) -> str:
 # The learner's refusal when a rule it writes adds nothing to a live one.
 ALREADY_SAID = "already says this"
 
-_RULE_WORD = re.compile(r"[a-z0-9]+")
-
-
-def _tokens(text: Any) -> tuple[str, ...]:
-    return tuple(_RULE_WORD.findall(str(text or "").casefold()))
-
-
 def same_rule(a: Any, b: Any) -> bool:
-    """Whether two rules are the same words in the same order, case and
-    punctuation aside: the only sameness provable without a judgement, so
-    the only one that archives or drops a rule with no model asked. Any
-    other difference ("never", a word order, an extra restriction) can
-    change what a rule asks."""
-    words = _tokens(a)
-    return bool(words) and words == _tokens(b)
-
-
-def rule_situation(text: Any) -> tuple[str, ...]:
-    """The words of a "When X: do Y" rule's X (case and punctuation aside);
-    empty for a rule without a colon."""
-    situation, colon, _ = str(text or "").partition(":")
-    return _tokens(situation) if colon else ()
-
-
-def rule_says(a: Any, b: Any) -> bool:
-    """Whether rule ``a`` already says rule ``b``: the same rule
-    (:func:`same_rule`), or the same situation with ``b``'s instruction,
-    word for word, as one whole clause of ``a``'s (the clauses
-    :func:`joined_rule` writes, split at ";"). A clause that only contains
-    ``b``'s words ("never show totals" for "show totals") does not count."""
-    if same_rule(a, b):
-        return True
-    if not rule_situation(a) or rule_situation(a) != rule_situation(b):
-        return False
-    wanted = _tokens(str(b).partition(":")[2])
-    clauses = [_tokens(c) for c in str(a).partition(":")[2].split(";")]
-    return bool(wanted) and any(c == wanted or c == ("also", *wanted) for c in clauses)
-
-
-def joined_rule(text: Any, other: Any) -> str | None:
-    """``text`` with ``other``'s instruction added as a clause of its own,
-    for two rules with the same situation: every word of both, nothing
-    reworded, so one row says what the two said. None when the situations
-    differ or the result is longer than MAX_RULE_CHARS."""
-    base, other = " ".join(str(text or "").split()), " ".join(str(other or "").split())
-    if not rule_situation(base) or rule_situation(base) != rule_situation(other):
-        return None
-    action = other.partition(":")[2].strip()
-    if not action:
-        return None
-    joined = f"{base.rstrip('.;, ')}; also {action[0].lower()}{action[1:]}"
-    if not joined.endswith((".", "!", "?")):
-        joined += "."
-    return joined if len(joined) <= MAX_RULE_CHARS else None
+    """Whether two rules are the same text, spacing, letter case and a
+    closing full stop aside (what :func:`rule_key` already treats as one
+    rule): the only sameness provable without a judgement, so the only one
+    that archives or refuses a rule with no model asked. Any other
+    difference (a word, its order, punctuation inside the rule) can change
+    what a rule asks, so the model decides those."""
+    left = _normal(a).rstrip(". ")
+    return bool(left) and left == _normal(b).rstrip(". ")
 
 
 def validate_rule(text: Any) -> str:

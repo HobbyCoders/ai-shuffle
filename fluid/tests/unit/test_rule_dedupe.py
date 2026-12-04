@@ -41,9 +41,10 @@ NOTIFY = [
     "When a completed task notification arrives: check whether its outcome is already reflected, "
     "finish any requested outstanding work, and otherwise stop with a brief acknowledgement.",
 ]
-# A copy of NOTIFY[1] (case and punctuation aside), as a second save or a
-# second worker can write: folded after every pass with no model call.
-NOTIFY_COPY = NOTIFY[1].replace(",", "").replace("When a", "when a")
+# A copy of NOTIFY[1] (letter case and the closing full stop aside), as a
+# second save or a second worker can write: folded after every pass with no
+# model call.
+NOTIFY_COPY = NOTIFY[1].rstrip(".").replace("When a", "when a")
 UNRELATED = "When starting a long-running server: confirm the port responds before saying it runs."
 OWNER_REVIEW = "When the owner limits a review to one change: review only that change."
 # A wording a learner pass writes that combines review variants.
@@ -131,12 +132,16 @@ def synth(store, provider=None, **kw) -> Synthesizer:
 
 # ─── what counts as the same rule ───────────────────────────────────────────
 
-def test_the_same_rule_is_the_same_words_in_order():
+def test_the_same_rule_is_the_same_text():
     assert behavior.same_rule(NOTIFY[1], NOTIFY_COPY)
-    assert behavior.same_rule("When X: do Y.", "when x - do y")
+    assert behavior.same_rule("When X: do Y.", "when x:  do y")
 
 
 @pytest.mark.parametrize("a, b", [
+    # Text in a script a word pattern would drop.
+    ("When replying in Chinese: use 简体中文.", "When replying in Chinese: use 繁體中文."),
+    ("When editing C:\\src: run unit tests.", "When editing C:\\docs: run unit tests."),
+    ("When X: do Y.", "When X - do Y."),
     # One word changes what a rule asks.
     ("When posting a summary: include customer names.", "When posting a summary: never include customer names."),
     ("When publishing a report: show totals before caveats.",
@@ -148,24 +153,6 @@ def test_the_same_rule_is_the_same_words_in_order():
 ])
 def test_rules_that_differ_by_any_word_are_not_the_same(a, b):
     assert not behavior.same_rule(a, b)
-
-
-def test_a_rule_says_another_only_as_a_whole_clause_for_the_same_situation():
-    both = "When publishing a report: show totals first; also link the raw data."
-    assert behavior.rule_says(both, "When publishing a report: link the raw data.")
-    assert behavior.rule_says(both, "when publishing a report: show totals first")
-    # Its words inside a longer clause are another instruction.
-    assert not behavior.rule_says("When posting a summary: never include customer names.",
-                                  "When posting a summary: include customer names.")
-    assert not behavior.rule_says(both, "When publishing a summary: link the raw data.")
-
-
-def test_a_joined_rule_keeps_both_instructions_word_for_word():
-    joined = behavior.joined_rule("When publishing a report: show totals first.",
-                                  "When publishing a report: Link the raw data.")
-    assert joined == "When publishing a report: show totals first; also link the raw data."
-    assert behavior.joined_rule("When publishing a report: show totals.", "When posting: link it.") is None
-    assert behavior.joined_rule(NOTIFY[0], NOTIFY[1].replace("finish", "finish " + "x " * 100)) is None
 
 
 # ─── the learner's writes ───────────────────────────────────────────────────
@@ -198,28 +185,15 @@ def test_a_copy_of_a_learned_rule_relearns_it_as_it_stands(tmp_path):
     assert entry.get("last_recalled_at")
 
 
-def test_a_new_instruction_for_a_learned_rules_situation_joins_that_rule(tmp_path):
+def test_a_reworded_rule_without_replaces_is_its_own_row_and_learned_rules_stay_as_they_are(tmp_path):
+    """Whether a reworded rule repeats a live one is the model's call
+    (replaces=); the writer neither folds nor rewords on its own."""
     store = SkillStore(tmp_path)
-    old, new = "When publishing a report: show totals first.", "When publishing a report: link the raw data."
-    first = learned(store, old)
-    changed, errors = apply(store, rule_tag(new))
-    assert changed == [f"rule:{first.id}"] and not errors
-    (rule,) = live_rules(store)
-    assert rule.id == first.id and rule.revision == first.revision + 1
-    assert rule.text == "When publishing a report: show totals first; also link the raw data."
-    assert behavior.rule_says(rule.text, old) and behavior.rule_says(rule.text, new)
-    # Learning the same instruction again adds nothing.
-    changed, errors = apply(store, rule_tag(new))
-    assert changed == [f"rule:{first.id}"] and [m.text for m in live_rules(store)] == [rule.text]
-
-
-def test_a_rule_too_long_to_join_is_added_as_its_own_row(tmp_path):
-    store = SkillStore(tmp_path)
-    learned(store, NOTIFY[0])
-    longer = "When a completed task notification arrives: " + "check each listed output in turn, " * 6 + "then stop."
-    changed, errors = apply(store, rule_tag(longer))
-    assert len(changed) == 1 and not errors
-    assert sorted(m.text for m in live_rules(store)) == sorted([NOTIFY[0], longer])
+    first = learned(store, NOTIFY[0])
+    changed, errors = apply(store, rule_tag(NOTIFY[1]))
+    assert len(changed) == 1 and changed != [f"rule:{first.id}"] and not errors
+    assert sorted(m.text for m in live_rules(store)) == sorted(NOTIFY)
+    assert next(m for m in live_rules(store) if m.id == first.id).revision == first.revision
 
 
 def test_a_new_rule_the_owners_own_rule_already_says_is_refused(tmp_path):

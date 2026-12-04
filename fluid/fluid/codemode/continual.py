@@ -1992,7 +1992,7 @@ class Synthesizer:
 
         Runs after a learner pass (on a chat's close by default) once the
         learner is on. A copy of a rule for the same models and scope, the
-        same words case and punctuation aside (behavior.same_rule), is
+        same text spacing and letter case aside (behavior.same_rule), is
         archived into the oldest after every pass, with no model call: it
         also folds the copies two workers can each save. The model merge runs
         once per store (RULE_MERGE_VERSION in its meta.json): calls list the
@@ -2666,13 +2666,11 @@ class Synthesizer:
         Near-duplicates update a rule instead of adding one: ``replaces``
         folds listed rules for the same models into the rule a tag writes
         (a new rule with ``replaces`` rewrites the first of them for the same
-        models and scope), each archived with a pointer to it. A new rule
-        with a live rule's situation word for word (same models and scope)
-        never adds a row (:meth:`_same_live_rule`): a rule that already says
-        it (:func:`behavior.rule_says`) is re-learned as it stands, or, the
-        owner's, refuses it; otherwise a learned rule takes the new
-        instruction as a clause of its own (:func:`behavior.joined_rule`),
-        nothing reworded."""
+        models and scope), each archived with a pointer to it; whether they
+        repeat it is the model's judgement, made with the live rules listed.
+        A new rule that is a live rule's text (same models and scope,
+        :func:`behavior.same_rule`) never adds a row: a learned one is
+        re-learned as it stands, and one the owner kept refuses it."""
         from fluid.codemode import behavior
 
         tags = list(_RULE_RE.finditer(text or ""))
@@ -2725,14 +2723,13 @@ class Synthesizer:
                             and (scope is None or prior.scope == scope)), None)
                 rule_id = old.id if old is not None else None
             if old is None:
-                twin, joined = self._same_live_rule(body, applies_to, scope or "global")
-                if twin is not None and joined is None and twin.protected:
+                twin = self._same_live_rule(body, applies_to, scope or "global")
+                if twin is not None and twin.protected:
                     errors.append(f"{label}: rule {twin.id} {behavior.ALREADY_SAID}")
                     continue
                 if twin is not None:
-                    # A learned rule that says it already is re-learned as it
-                    # stands; otherwise it takes the instruction as a clause.
-                    old, rule_id, body = twin, twin.id, joined or twin.text
+                    # The same rule is re-learned as it stands, never a copy.
+                    old, rule_id, body = twin, twin.id, twin.text
             folds = []
             for other in replaced:
                 prior = listed.get(other)
@@ -2776,35 +2773,17 @@ class Synthesizer:
                            for rid in self._fold_rules(saved, folds, errors))
         return changed
 
-    def _same_live_rule(self, body: str, applies_to: str, scope: str) -> tuple[Any, str | None]:
-        """The live rule for ``applies_to`` in ``scope`` with ``body``'s
-        situation word for word, and the wording it takes ``body`` in.
-
-        A rule that already says ``body`` (behavior.rule_says) comes first,
-        the owner's own before a learned one, with None for the wording.
-        Otherwise the newest learned rule that can take ``body``'s
-        instruction as a clause of its own (behavior.joined_rule), with
-        that wording. A rule the owner kept is never reworded. (None, None)
-        when none."""
+    def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
+        """The live rule for ``applies_to`` in ``scope`` that is ``body``
+        (behavior.same_rule), the owner's own before a learned one, then
+        the newest; None when none."""
         from fluid.codemode import behavior
 
-        says: list[Any] = []
-        joins: list[tuple[Any, str]] = []
-        for m in self._store.memories():
-            if not (is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                    and m.scope == scope and not (m.conflicted or m.conflict_settled)):
-                continue
-            if behavior.rule_says(m.text, body):
-                says.append(m)
-            elif not m.protected:
-                joined = behavior.joined_rule(m.text, body)
-                if joined is not None:
-                    joins.append((m, joined))
-        if says:
-            return max(says, key=lambda m: (bool(m.protected), *_rule_age(m))), None
-        if joins:
-            return max(joins, key=lambda j: _rule_age(j[0]))
-        return None, None
+        same = [m for m in self._store.memories()
+                if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
+                and m.scope == scope and not (m.conflicted or m.conflict_settled)
+                and behavior.same_rule(m.text, body)]
+        return max(same, key=lambda m: (bool(m.protected), *_rule_age(m))) if same else None
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:
         """Archive each rule of ``folds`` into ``keeper``, pointing at it.

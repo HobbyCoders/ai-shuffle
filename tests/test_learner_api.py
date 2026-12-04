@@ -274,7 +274,7 @@ def test_activity_shows_what_the_rule_merge_archived(world):
 
     client, store = world
     older = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")
-    copy = learned(store, "when a task notification arrives - check the result then stop with a brief note")
+    copy = learned(store, "when a task notification arrives: check the result, then stop with a brief note")
     synth = Synthesizer(object(), "gpt-test", store, session_model="gpt-test")
     # The copy folds with no model call; the merge is then marked done
     # without one, since no group of two rules is left.
