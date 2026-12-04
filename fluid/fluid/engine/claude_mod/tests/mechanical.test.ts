@@ -62,6 +62,22 @@ describe('mechanical compaction', () => {
     expect(JSON.stringify(rows).length).toBeLessThan(JSON.stringify(GROUP).length / 2)
   })
 
+  test('a kept row is answered as the engine\'s row, a rebuilt one as Fluid sent it', () => {
+    const rows = postedRows(GROUP)
+    const built = { role: 'user' as const, text: 'Fluid digest', toolUses: [] }
+    const answer = compactionAnswer({ messages: [built, rows[1], rows[2], rows[3], rows[4], rows[5]] }, rows, GROUP)
+    expect(answer).toEqual({ messages: [built, GROUP[1], GROUP[2], GROUP[3], GROUP[4], GROUP[5]] })
+  })
+
+  test('a group with one call rebuilt (its old input shortened) goes back as one row', () => {
+    const rows = postedRows(THREE)
+    const { handle: _cut, ...shortened } = rows[2]
+    shortened.toolUses = [{ ...shortened.toolUses[0], input: { file_path: 'b.py', limit: 1 } }]
+    const answer = compactionAnswer({ messages: [rows[0], rows[1], shortened, rows[3], ...rows.slice(4)] }, rows, THREE)
+    expect(answer).toEqual({ messages: [THREE[0], { role: 'assistant', text: '', toolUses: [
+      rows[1].toolUses[0], shortened.toolUses[0], rows[3].toolUses[0]] }, ...THREE.slice(4)] })
+  })
+
   test('a parallel group kept as the engine\'s own rows is accepted, calls then results', () => {
     const rows = postedRows(GROUP)
     const answer = [rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]]
@@ -82,7 +98,7 @@ describe('mechanical compaction', () => {
     })
   }
 
-  test('the hook posts and checks the slim rows, never the engine\'s duplicated outcomes', async ($, on) => {
+  test('the hook posts and checks the slim rows, and hands kept rows back as the engine\'s own', async ($, on) => {
     const calls = engine(on)
     mock.env(on, ENV)
     mock.clock(on, { now: 0 })
@@ -93,7 +109,9 @@ describe('mechanical compaction', () => {
       return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ messages: kept }) } }
     })
     await $.session.start(START)
-    expect(await $.session.compact({ trigger: 'manual', messages: GROUP })).toEqual({ messages: kept })
+    // Claude Code keeps a row's messages only when the row equals its own;
+    // the slim copy would be rebuilt, one message per call.
+    expect(await $.session.compact({ trigger: 'manual', messages: GROUP })).toEqual({ messages: GROUP })
     expect(calls.length).toBe(0)
     expect(body).not.toContain('"result"')
     expect(JSON.parse(body)).toEqual({ v: 1, trigger: 'manual', messages: kept })
