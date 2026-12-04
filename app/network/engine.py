@@ -1649,11 +1649,21 @@ def apply_envelope(cursor, data: Mapping[str, Any], *, ctx: Optional[NetworkCont
     if env.key_version not in ctx.keyring:
         raise TransientApplyError("unknown key version %d" % env.key_version)
 
-    # Stream ordering per (origin, incarnation).
+    # Stream ordering per (origin, incarnation). Each earlier incarnation of
+    # our own is history of its own that a restore lost (#1568); a later one
+    # never makes an earlier one stale.
+    own = env.origin_device_id == ctx.device_id
     highest = store.highest_incarnation(cursor, env.origin_device_id)
-    if env.origin_incarnation < highest:
+    if env.origin_incarnation < highest and not own:
         raise ApplyError("stale incarnation")
     watermark = store.get_watermark(cursor, env.origin_device_id, env.origin_incarnation)
+    if own:
+        # The outbox already holds that history up to its head, the point the
+        # restored backup ends. The re-import starts after it.
+        held = store.own_watermark(cursor, ctx.device_id, env.origin_incarnation)
+        if held > watermark:
+            store.set_watermark(cursor, ctx.device_id, env.origin_incarnation, held)
+            watermark = held
     if env.origin_seq <= watermark:
         # A previous catch-up may have stopped between committed chunks.
         result._pending_drains.add((env.origin_device_id, env.origin_incarnation))
@@ -1669,7 +1679,7 @@ def apply_envelope(cursor, data: Mapping[str, Any], *, ctx: Optional[NetworkCont
     outcome = _apply_next(cursor, ctx, env, member, result)
     store.set_watermark(cursor, env.origin_device_id, env.origin_incarnation, env.origin_seq)
     store.drop_pending_upto(cursor, env.origin_device_id, env.origin_incarnation, env.origin_seq)
-    if env.origin_incarnation > highest and highest:
+    if env.origin_incarnation > highest and highest and not own:
         store.clear_pending_stream(cursor, env.origin_device_id, highest)
     # Continue only after this transaction commits, not recursively under its
     # state lock. A legacy pending buffer can contain thousands of successors.
@@ -2085,8 +2095,20 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
     existing = store.get_record(cursor, env.collection, env.record_id)
     if coll.mode == policy.MODE_OWNER_ORDERED:
         # Owner-ordered: the owner's stream order is the order. No clock race.
-        wins = existing is None or env.origin_device_id == existing["origin_device_id"] or \
-            envelope_mod.compare(env.clock, env.origin_device_id, int(existing["clock"]), existing["origin_device_id"]) > 0
+        same_origin = existing is not None and env.origin_device_id == existing["origin_device_id"]
+        if same_origin and _own_history(ctx, env):
+            # Our own earlier incarnation, re-imported after a restore (#1568).
+            # A later incarnation was signed after it, whatever the clocks say
+            # (the restore fenced the clock only past the history one peer
+            # proved): the incarnation that wrote our version decides, then
+            # stream order. Without a retained op for it, the clock decides.
+            held = store.version_incarnation(cursor, env.collection, env.record_id,
+                                             origin_device_id=ctx.device_id, clock=int(existing["clock"]))
+            wins = env.origin_incarnation >= held if held is not None else envelope_mod.compare(
+                env.clock, env.origin_device_id, int(existing["clock"]), existing["origin_device_id"]) > 0
+        else:
+            wins = existing is None or same_origin or envelope_mod.compare(
+                env.clock, env.origin_device_id, int(existing["clock"]), existing["origin_device_id"]) > 0
     else:
         wins = existing is None or envelope_mod.compare(
             env.clock, env.origin_device_id, int(existing["clock"]), existing["origin_device_id"]) > 0
@@ -2162,7 +2184,8 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
         store.put_record(cursor, env.collection, env.record_id, clock=env.clock, origin_device_id=env.origin_device_id,
                          content_hash="", deleted=True, order_seq=env.order_seq)
     else:
-        plaintext = _prepare_mirror(cursor, coll, plaintext, origin_device_id=env.origin_device_id, ctx=ctx)
+        plaintext = _prepare_mirror(cursor, coll, plaintext, origin_device_id=env.origin_device_id, ctx=ctx,
+                                    own_history=_own_history(ctx, env))
         refresh_billing = _billing_refresh_needed(cursor, coll, env.record_id, plaintext)
         try:
             row = _materialize_op(cursor, coll, env.record_id, plaintext,
@@ -2218,17 +2241,25 @@ def _valid_snooze(value: Any) -> bool:
 
 
 def _prepare_mirror(cursor, coll: policy.Collection, plaintext: Mapping[str, Any], *,
-                    origin_device_id: Optional[str] = None, ctx: Optional[NetworkContext] = None) -> Mapping[str, Any]:
+                    origin_device_id: Optional[str] = None, ctx: Optional[NetworkContext] = None,
+                    own_history: bool = False) -> Mapping[str, Any]:
     """Owner-ordered rows may reference local-only rows; drop what we cannot see.
 
     ``origin_device_id`` is the worker that wrote the copy (the envelope's
-    signer, or a snapshot item's recorded origin).
+    signer, or a snapshot item's recorded origin). ``own_history`` marks a
+    verified envelope this worker signed in an earlier incarnation (#1568).
     """
     if coll.name == "sessions":
         from app.network import catalog
         return catalog.prepare_session_mirror(cursor, dict(plaintext), origin_device_id=origin_device_id,
-                                              device_id=ctx.device_id if ctx is not None else None)
+                                              device_id=ctx.device_id if ctx is not None else None,
+                                              own_history=own_history)
     return plaintext
+
+
+def _own_history(ctx: NetworkContext, env: Envelope) -> bool:
+    """An op this worker signed in an earlier incarnation, which a restore lost (#1568)."""
+    return env.origin_device_id == ctx.device_id and env.origin_incarnation < ctx.identity.incarnation
 
 
 def _after_mirror(cursor, coll: policy.Collection, plaintext: Mapping[str, Any]) -> None:
@@ -3631,6 +3662,12 @@ def _apply_batch(envelopes: Iterable[Mapping[str, Any]], *,
     return result
 
 
+# Advertised in the exchange by a worker that starts its own earlier
+# incarnation at its outbox head (``apply_envelope``, #1568). Only such a
+# requester is sent that history: an older one would buffer it unapplied.
+OWN_HISTORY_CAPABILITY = "own_history"
+
+
 def restored_from_backup(evidence_seq: int, evidence_incarnation: int, *,
                          evidence_network_id: str, evidence_device_id: str,
                          evidence_clock: int = 0) -> Optional[NetworkContext]:
@@ -3640,8 +3677,8 @@ def restored_from_backup(evidence_seq: int, evidence_incarnation: int, *,
     key, at a sequence past our outbox), never on a peer's bare claim.
 
     The restore also put back an older Lamport clock, while peers keep the
-    versions this device signed after the backup (they never send a device
-    its own ops). ``evidence_clock`` is the highest clock among those proofs:
+    versions this device signed after the backup (they send them back only
+    once the new stream exists, #1568). ``evidence_clock`` is the highest clock among those proofs:
     the clock moves past it before anything is signed in the new stream, or
     this device's next write, a tombstone included, would lose to its own
     older version on every peer that holds it (#1506).

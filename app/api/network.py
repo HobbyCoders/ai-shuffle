@@ -613,8 +613,10 @@ async def peer_exchange(body: ExchangeRequest, device_id: str = Depends(tokens.r
             elif released:
                 catalog.publish_owned()
             tokens.remember_binding_support(device_id, body.token_binding_proof)
+            own_history = body.capabilities.get(engine.OWN_HISTORY_CAPABILITY)
             ops, heads, snapshot = store.exchange_batch(body.watermarks, limit=body.limit, lane=body.lane,
-                                                       exclude_origin=device_id)
+                                                       exclude_origin=device_id,
+                                                       exclude_incarnation=body.incarnation if own_history else None)
             return {"ops": ops, "watermarks": heads, "generation": ctx.generation,
                     "key_version": ctx.key_version, "incarnation": ctx.identity.incarnation,
                     "endpoints": engine._own_endpoints(), "capabilities": transport._capabilities(),

@@ -792,7 +792,7 @@ def _log_heads(cursor, *, include_applied: bool = False) -> list[dict]:
 
 
 def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: Optional[str] = None,
-              exclude_origin: Optional[str] = None, _conn=None,
+              exclude_origin: Optional[str] = None, exclude_incarnation: Optional[int] = None, _conn=None,
               _heads: Optional[Dict[str, Dict[str, int]]] = None) -> List[dict]:
     """Ops the caller lacks: per origin/incarnation, everything past its watermark.
 
@@ -806,7 +806,21 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
     yet (a child whose parent comes from another origin) be resent forever
     while the parent's stream never got a turn. Each stream's slice is still
     a contiguous prefix past the caller's watermark.
+
+    ``exclude_origin`` is the caller itself. Its incarnations from
+    ``exclude_incarnation`` on (all of them when it is None) are left out: only
+    it writes its current stream. An earlier one is history a backup restore
+    lost (#1568), served only as an unbroken run past the outbox head the
+    caller advertises for it. A caller that advertises none (it left and
+    rejoined, keeping its data) already has that history, and past a hole
+    (retention, compaction) the caller could never apply it.
     """
+    def _unbroken(rows: List[dict], after: int) -> List[dict]:
+        for index, row in enumerate(rows):
+            if int(row["seq"]) != after + index + 1:
+                return rows[:index]
+        return rows
+
     def _fetch(cursor, origin: str, incarnation: int, after: int, head: int, count: int) -> List[dict]:
         # A concurrent append belongs to the next exchange, not beyond
         # the frontier advertised with this batch.
@@ -830,9 +844,12 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
                              for origin, incarnations in _heads.items() for inc, head in incarnations.items())
         lagging = []
         for origin, incarnation, head in streams:
-            if origin == exclude_origin:
+            held = watermarks.get(origin) or {}
+            last = held.get(str(incarnation), held.get(incarnation))
+            if origin == exclude_origin and (exclude_incarnation is None or incarnation >= exclude_incarnation
+                                             or lane or last is None):
                 continue
-            last = int((watermarks.get(origin) or {}).get(str(incarnation), (watermarks.get(origin) or {}).get(incarnation, 0)) or 0)
+            last = int(last or 0)
             if last < head:
                 lagging.append((origin, incarnation, last, head))
         if not lagging or limit <= 0:
@@ -845,6 +862,8 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
                 picked.append([])
                 continue
             rows = _fetch(cursor, origin, incarnation, last, head, min(remaining, share))
+            if origin == exclude_origin:
+                rows = _unbroken(rows, last)
             remaining -= len(rows)
             picked.append(rows)
         for index, (origin, incarnation, last, head) in enumerate(lagging):
@@ -854,6 +873,8 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
             if len(rows) < share:
                 continue  # this stream had no more to give
             more = _fetch(cursor, origin, incarnation, int(rows[-1]["seq"]), head, remaining)
+            if origin == exclude_origin:
+                more = _unbroken(more, int(rows[-1]["seq"]))
             remaining -= len(more)
             rows.extend(more)
         return [_load(r["envelope"], {}) for rows in picked for r in rows]
@@ -1743,6 +1764,15 @@ def record_ops(cursor, collection: str, record_id: str, *, origin_device_id: str
     return [_load(row["envelope"], {}) for row in cursor.fetchall()]
 
 
+def version_incarnation(cursor, collection: str, record_id: str, *, origin_device_id: str,
+                        clock: int) -> Optional[int]:
+    """The newest incarnation among the retained ops carrying this version of a record, else None."""
+    cursor.execute("SELECT MAX(incarnation) AS i FROM sync_ops WHERE collection = %s AND record_id = %s "
+                   "AND origin_device_id = %s AND clock = %s", (collection, record_id, origin_device_id, clock))
+    row = cursor.fetchone()
+    return int(row["i"]) if row and row["i"] is not None else None
+
+
 def membership_ops_after(cursor, origin: str, incarnation: int, seq: int) -> List[dict]:
     """Membership records this worker applied from ``origin`` past ``(incarnation, seq)``."""
     cursor.execute("""SELECT record_id, incarnation, seq FROM sync_ops
@@ -2199,7 +2229,8 @@ def finish_backfill(generation: int, _conn=None) -> bool:
 
 
 def exchange_batch(watermarks: dict, *, limit: int = 500, lane: Optional[str] = None,
-                   exclude_origin: str | None = None) -> tuple[List[dict], dict, bool]:
+                   exclude_origin: str | None = None,
+                   exclude_incarnation: int | None = None) -> tuple[List[dict], dict, bool]:
     """Read one frontier for a bounded batch and its snapshot-gap check."""
     with get_db() as conn:
         heads = local_watermarks(conn)
@@ -2210,7 +2241,7 @@ def exchange_batch(watermarks: dict, *, limit: int = 500, lane: Optional[str] = 
         snapshot = requires_snapshot(watermarks, exclude_origin=exclude_origin,
                                      _conn=conn, _heads=heads, _check_retired_tail=False)
         ops = ops_since(watermarks, limit=limit, lane=lane, exclude_origin=exclude_origin,
-                        _conn=conn, _heads=heads)
+                        exclude_incarnation=exclude_incarnation, _conn=conn, _heads=heads)
         from app.network import nested_secret_sync
         if not nested_secret_sync.ops_compatible(ops, exclude_origin, conn.cursor()):
             # Signed history cannot be rewritten or filtered without stream

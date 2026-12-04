@@ -221,10 +221,25 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   put back an older Lamport clock, so the device first moves its clock past
   that op's clock, then bumps its incarnation and starts a fresh stream: its
   next write, a deletion included, outranks the versions it signed after the
-  backup that peers still hold (#1506). Peers never send a device its own ops,
-  so those later versions are not copied back to it (#1568). Until the first
-  comparison with a peer after start, the outbox is held so a restored worker
-  never reuses sequence numbers peers already hold.
+  backup that peers still hold (#1506). A peer's exchange answer leaves out the
+  requester's current incarnation, which only the requester writes, but serves
+  its earlier ones past the head of the requester's own outbox, so the restored
+  device re-imports the versions it signed after the backup (#1568). Each
+  earlier incarnation is its own stream, and a later one never makes it stale.
+  Shared collections compare clocks as usual. In owner-ordered collections the
+  incarnation that wrote the version held decides, then stream order: a write
+  in the current stream outranks the re-imported history even when a peer that
+  was offline at the restore brings a tail with higher clocks. The loser is
+  kept in `sync_conflicts`. A re-imported chat copy also restores the chat's
+  owner-only columns (account label, permission binding) on the worker that
+  runs it. An earlier incarnation is served only past the outbox head the
+  requester advertises for it, as an unbroken run: a worker that left the
+  network and rejoined has an empty outbox but kept its data, so it is sent
+  none of its old stream. A peer that does not send its incarnation, or does
+  not advertise the `own_history` capability (an older worker would buffer
+  that history without applying it), gets none of its own streams, as before.
+  Until the first comparison with a peer after start, the outbox is held so a
+  restored worker never reuses sequence numbers peers already hold.
 - **Snapshots carry only signed deletions.** A snapshot page lists a record as
   deleted only when its sync record is a tombstone. A live record whose row
   the sender no longer has (lost without a tombstone, or now local only) is

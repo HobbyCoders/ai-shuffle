@@ -1402,7 +1402,7 @@ def _capabilities() -> dict:
     except Exception:  # noqa: BLE001
         capabilities = {}
     return {**capabilities, CAPABILITY: 1, memory_records.CAPABILITY: 1,
-            memory_records.STORE_CAPABILITY: 1}
+            memory_records.STORE_CAPABILITY: 1, engine.OWN_HISTORY_CAPABILITY: 1}
 
 
 
