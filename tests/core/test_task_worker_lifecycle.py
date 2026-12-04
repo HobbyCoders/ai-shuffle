@@ -1767,6 +1767,43 @@ class TestNestedWorkerOwnership:
         # Either way the owner is never left parked on the dead child.
         assert task_registry.has_unresolved_background_launches("owner-1") is False
 
+    @pytest.mark.parametrize("reason, woken", [
+        (sup.RATE_LIMITED_REASON, True),   # circuit breaker: owner must hear it
+        ("stop_all", False),               # a human stop stays quiet
+    ])
+    def test_a_circuit_breaker_kill_wakes_the_owner_directly(
+        self, worker_env, mock_db, reason, woken
+    ):
+        """The owner hears a breaker kill now, not after the chip's write."""
+        def _tear_down(sid):
+            record = sup.get_worker("root-1", sid)
+            record.torn_down = True
+            record.torn_down_reason = reason
+
+        worker_env.tm.on_wait = _tear_down
+
+        outcome = self._dispatch_nested()
+
+        owner_wakes = [f for sid, f in worker_env.wakes if sid == "owner-1"]
+        if woken:
+            assert [f["status"] for f in owner_wakes] == ["killed"]
+            assert owner_wakes[0]["task_id"] == outcome.session_id
+        else:
+            assert owner_wakes == []
+        assert task_registry.get_task("owner-1", outcome.session_id)["status"] == "killed"
+        assert task_registry.has_unresolved_background_launches("owner-1") is False
+
+    def test_retiring_a_superseded_attempt_drops_its_kept_launch(self, worker_env):
+        task_registry.start_task("owner-1", "w-9", "agent", "child", tool_use_id="w-9")
+        task_registry.mark_background_launch("owner-1", "w-9")
+        pa._settle_owner_row("owner-1", "w-9", "w-9", "error", "reset", wake_owner=True)
+        assert task_registry.was_background_launch("owner-1", "w-9") is True
+
+        pa.retire_superseded_attempt("owner-1", "w-9")
+        pa.retire_superseded_attempt("owner-1", "never-launched")  # never raises
+
+        assert task_registry.was_background_launch("owner-1", "w-9") is False
+
     def test_a_depth_one_dispatch_is_unchanged(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
             parent_session_id="root-1",
@@ -2066,6 +2103,54 @@ class TestAbandonedRetryStillTellsTheParent:
         owner, worker, _summary = announced[0]
         assert owner == "owner-1", "the dispatching session, not the routing root"
         assert worker == "w-1"
+
+    def test_an_admitted_retry_retires_the_failed_attempts_launch(
+        self, mock_db, monkeypatch
+    ):
+        """Only the retry is owed a report once it is admitted."""
+        from app.core import config as cfg
+
+        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
+        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
+        retired = []
+        monkeypatch.setattr(
+            pa, "retire_superseded_attempt",
+            lambda owner, worker: retired.append((owner, worker)),
+        )
+
+        async def _admit(worker_id, **kwargs):
+            return None, 0.0
+
+        monkeypatch.setattr(td, "_reserve_admission", _admit)
+        attempts = []
+
+        async def dispatcher(**kwargs):
+            attempts.append(kwargs["worker_session_id"])
+            if len(attempts) == 1:
+                return WorkerOutcome(
+                    ok=False, session_id=kwargs["worker_session_id"],
+                    error="reset", frames_forwarded=0,
+                )
+            return WorkerOutcome(
+                ok=True, session_id=kwargs["worker_session_id"], report="done",
+            )
+
+        outcome = _run(td._dispatch_worker_with_retries(
+            kwargs=dict(
+                parent_session_id="root-1", context_session_id="owner-1",
+                profile_id="p1", prompt="go", label="x",
+                worker_session_id="w-1",
+            ),
+            background=True,
+            lane="native",
+            provider_id=None,
+            parent_session_id="root-1",
+            dispatcher=dispatcher,
+        ))
+
+        assert outcome.ok is True
+        assert attempts[0] == "w-1" and len(attempts) == 2
+        assert retired == [("owner-1", "w-1")]
 
     def test_the_announcement_reaches_the_scheduler(self, worker_env, mock_db):
         task_registry.start_task("owner-1", "w-9", "agent", "stranded")

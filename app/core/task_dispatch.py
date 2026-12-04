@@ -1134,6 +1134,11 @@ async def _dispatch_worker_with_retries(
                     final.error[:240],
                 )
             return final
+        owner = kwargs.get("context_session_id")
+        if background and owner and owner != parent_session_id:
+            # The retry now carries the owner's wait; the failed attempt's kept
+            # launch id (see provider_agent._settle_owner_row) is done.
+            provider_agent.retire_superseded_attempt(owner, worker_id)
 
 
 # ---------------------------------------------------------------------------

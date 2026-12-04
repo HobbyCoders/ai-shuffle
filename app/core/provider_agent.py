@@ -2509,7 +2509,9 @@ async def _notify_caller_terminal(
     BACKGROUND dispatch, and only on the non-teardown path — a synchronous
     dispatch has no detached caller to wake (its report is the tool result of a
     turn that is still running), and supervisor teardown coalesces its kills
-    into one system note and must not also spawn N wakes.
+    into one system note and must not also spawn N wakes. The one teardown
+    exception is a circuit-breaker kill of a NESTED worker: the coalesced note
+    goes to the root, so the dispatching worker is woken here with the failure.
 
     ``task_id`` is MANDATORY on the frame (the contentless-frame choke drops a
     frame carrying nothing renderable) and is the worker's session id — the same
@@ -2584,6 +2586,28 @@ async def _pause_for_usage_limit(
             worker_session_id, exc_info=True,
         )
         return None
+
+
+def retire_superseded_attempt(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop a failed nested attempt's launch id once its retry is admitted.
+
+    :func:`_settle_owner_row` keeps a failed child's launch id so the owner's
+    wake passes its ownership gate. An attempt that is being retried sends no
+    wake, and once the retry is admitted its own launch is what the owner
+    waits on; the old id would otherwise count as finished work still owing a
+    report. Never raises.
+    """
+    from app.core.task_registry import task_registry
+
+    try:
+        key = task_registry.get_task_tool_use_id(owner_session_id, worker_session_id)
+        if key:
+            task_registry.discard_background_launch(owner_session_id, key)
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "ProviderAgent: superseded attempt purge failed for %s",
+            worker_session_id, exc_info=True,
+        )
 
 
 async def announce_abandoned_retry(
@@ -3644,18 +3668,26 @@ async def _dispatch_worker(
                 # park-gate residue; it knows nothing about the owner's copy.
                 # Settle it here or the dispatching worker keeps an unresolved
                 # launch and a "running" row for a worker that is already dead.
+                # A provider circuit breaker is a failure the owner must hear
+                # about; stop-all and turn-end teardowns stay quiet.
+                breaker = (
+                    supervised.torn_down_reason
+                    == provider_agent_supervisor.RATE_LIMITED_REASON
+                )
+                torn_down_summary = _torn_down_error(
+                    supervised.torn_down_reason, worker_session_id
+                )
                 _settle_owner_row(
                     owner_session_id, worker_session_id, launch_key, "killed",
-                    _torn_down_error(
-                        supervised.torn_down_reason, worker_session_id
-                    ),
-                    # A provider circuit breaker is a failure the owner must
-                    # hear about; stop-all and turn-end teardowns stay quiet.
-                    wake_owner=(
-                        supervised.torn_down_reason
-                        == provider_agent_supervisor.RATE_LIMITED_REASON
-                    ),
+                    torn_down_summary, wake_owner=breaker,
                 )
+                if breaker and background:
+                    # The direct wake a normal terminal sends, rather than
+                    # waiting on the chip callback's transcript write.
+                    await emit_shielded(_notify_caller_terminal(
+                        owner_session_id, worker_session_id, launch_key,
+                        "killed", torn_down_summary,
+                    ))
             if provider_agent_supervisor.get_worker(parent_session_id, worker_session_id) is supervised:
                 provider_agent_supervisor.unregister_worker(
                     parent_session_id, worker_session_id
