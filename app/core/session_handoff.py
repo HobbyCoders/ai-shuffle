@@ -25,7 +25,8 @@ as the Stop button does, then moves. The rules (#1819):
   its id as the turn's ``command_id``, so a resend after a lost reply is
   dropped there. When the move is cancelled, fails, expires or is refused,
   they are sent here instead. A message that cannot be sent is named in the
-  chat; none is dropped silently.
+  chat; none is dropped silently. One whose send went unanswered is never
+  named as not sent: the new worker is asked whether it has it by id.
 * Approval and Vault cards refuse the move. Question-only waits
   detach their callback and carry a durable card; its answer starts a new turn.
 * Pending wake-ups move with the chat (``app.network.handoff``). They remain
@@ -53,7 +54,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,13 @@ HOLD_SOURCES = ("user", "queue")
 FORWARD_WINDOW_S = 300
 FORWARD_RETRY_S = 2.0
 FORWARD_RETRY_MAX_S = 30.0
+# A held message whose send may have applied (``control.MaybeApplied``) is
+# marked with this key in its ``session_moves`` entry, so a delivery that runs
+# out of time, before or after a restart, asks the new worker about it by id
+# (``held-status``) instead of telling the owner to send it again.
+ATTEMPTED_KEY = "maybe_sent"
+# Command ids per ``held-status`` question.
+HELD_STATUS_BATCH = 100
 # What the new worker's "note" operation accepts in a hand-off row's data.
 NOTE_STATUSES = ("moved", "held_failed", "resume_failed")
 NOTE_KEYS = ("handoff_id", "status", "worker", "count", "unconfirmed", "messages", "reason", "resume")
@@ -538,6 +546,60 @@ def _delivered(session_id: str, entry: Dict[str, Any]) -> None:
         session_moves.remove_held(session_id, str(entry.get("id") or ""))
 
 
+def _mark_attempted(session_id: str, entry: Dict[str, Any]) -> None:
+    """Record that a send of ``entry`` may have reached the new worker."""
+    from app.db import session_moves
+
+    entry[ATTEMPTED_KEY] = True
+    with _hold_lock:
+        session_moves.mark_held(session_id, str(entry.get("id") or ""), ATTEMPTED_KEY)
+
+
+async def _arrived(session_id: str, target_id: str, command_ids: List[str]) -> Tuple[Set[str], bool]:
+    """Ask ``target_id`` which of ``command_ids`` it has for ``session_id``.
+
+    Returns ``(present, older)``. ``present`` is what it confirmed (a turn with
+    that id, or a message it holds for its own move). ``older`` is True when it
+    refused the question: a version without ``held-status``, or a worker that
+    no longer runs the chat. Unreachable or unanswered: nothing confirmed.
+    """
+    from app.network import control
+
+    present: Set[str] = set()
+    for start in range(0, len(command_ids), HELD_STATUS_BATCH):
+        batch = command_ids[start:start + HELD_STATUS_BATCH]
+        try:
+            result = await control.call(target_id, "session-move", {
+                "session_id": session_id, "op": "held-status", "command_ids": batch})
+        except control.ControlRefused:
+            logger.info("%s cannot say which messages of %s it has", target_id, session_id, exc_info=True)
+            return present, True
+        except Exception:  # noqa: BLE001 — a read: unreachable or unanswered confirms nothing
+            logger.warning("Could not ask %s which messages of %s it has", target_id, session_id, exc_info=True)
+            return present, False
+        answer = result.get("present") if isinstance(result, dict) else None
+        if isinstance(answer, list):
+            present.update(value for value in answer if isinstance(value, str) and value in batch)
+    return present, False
+
+
+def _held_present(session_id: str, command_ids: Any) -> List[str]:
+    """New owner: which of ``command_ids`` it has for ``session_id`` (``held-status``).
+
+    The rule the forwarded-turn handler drops a repeat by (a turn with that
+    ``command_id``), plus a message held here for this worker's own move.
+    """
+    if (not isinstance(command_ids, list) or len(command_ids) > HELD_STATUS_BATCH
+            or any(not isinstance(value, str) or not 0 < len(value) <= 200 for value in command_ids)):
+        raise ValueError("Invalid held-status question")
+    from app.db import session_moves, turns
+
+    held = {_held_command_id(entry) for entry in (session_moves.get(session_id) or {}).get("held") or []
+            if isinstance(entry, dict)}
+    return [value for value in dict.fromkeys(command_ids)
+            if value in held or turns.get_turn_by_command(session_id, value) is not None]
+
+
 def _take_rest(session_id: str) -> List[Dict[str, Any]]:
     from app.db import session_moves
 
@@ -711,29 +773,48 @@ def _waited(deadline: float, delay: float) -> Optional[str]:
     return f" (it did not answer for {minutes} minute{'' if minutes == 1 else 's'})"
 
 
-async def _send_resume(session_id: str, target_id: str, resume: Dict[str, Any], deadline: float) -> str:
-    """Send the resume turn to ``target_id``. Returns why it was not sent ("" when it was).
+async def _send_resume(session_id: str, target_id: str, resume: Dict[str, Any],
+                       deadline: float) -> Tuple[str, bool]:
+    """Send the resume turn to ``target_id``.
 
-    Only a worker that drops a repeated ``command_id`` gets one
-    (``resume_plan``), so a send whose reply was lost is retried.
+    Returns ``(reason, unconfirmed)``: why it was not sent ("" when it was),
+    and whether it may have arrived all the same (a send went unanswered and
+    ``target_id`` could not confirm its id; an older worker that cannot be
+    asked keeps the plain reason). Only a worker that drops a repeated
+    ``command_id`` gets one (``resume_plan``), so a send whose reply was lost
+    is retried with the same id.
     """
     from app.network import control
 
     delay = FORWARD_RETRY_S
+    maybe = False
     while True:
         try:
             await control.submit_turn(target_id, session_id, **resume)
-            return ""
+            return "", False
         except control.ControlRefused as exc:
-            return f" ({exc})" if str(exc) else ""
-        except Exception:  # noqa: BLE001 — MaybeApplied or unreachable: retried
+            reason = f" ({exc})" if str(exc) else ""
+            break
+        except control.MaybeApplied:
+            maybe = True
+            logger.warning("No answer to the hand-off resume of %s from %s", session_id, target_id,
+                           exc_info=True)
+        except Exception:  # noqa: BLE001 — nothing reached the new worker: retried
             logger.warning("Could not send the hand-off resume of %s to %s", session_id, target_id,
                            exc_info=True)
-        reason = _waited(deadline, delay)
-        if reason is not None:
-            return reason
+        waited = _waited(deadline, delay)
+        if waited is not None:
+            reason = waited
+            break
         await asyncio.sleep(delay)
         delay = min(delay * 2, FORWARD_RETRY_MAX_S)
+    if not maybe:
+        return reason, False
+    command_id = str(resume.get("command_id") or "")
+    present, older = await _arrived(session_id, target_id, [command_id])
+    if command_id in present:
+        return "", False
+    return reason, not older
 
 
 class _SourceRevoked(Exception):
@@ -835,6 +916,9 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
                 unconfirmed.append(entry)
                 await asyncio.to_thread(_delivered, session_id, entry)
                 continue
+            if not entry.get(ATTEMPTED_KEY):
+                # Kept across a restart: never reported as not sent from here on.
+                await asyncio.to_thread(_mark_attempted, session_id, entry)
         except Exception:  # noqa: BLE001 — nothing reached the new worker: retried
             logger.warning("Could not send held message of %s to %s", session_id, target_id, exc_info=True)
         else:
@@ -847,16 +931,36 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
             break
         await asyncio.sleep(delay)
         delay = min(delay * 2, FORWARD_RETRY_MAX_S)
+    # Out of time or refused: a message whose send went unanswered may be
+    # there. Ask by id; one it has was delivered.
+    older = not resend_safe
+    left = ((await asyncio.to_thread(session_moves.get, session_id)) or {}).get("held") or []
+    attempted = [entry for entry in left if isinstance(entry, dict) and entry.get(ATTEMPTED_KEY)]
+    if attempted:
+        present, refused = await _arrived(session_id, target_id, [_held_command_id(entry) for entry in attempted])
+        older = older or refused
+        for entry in attempted:
+            if _held_command_id(entry) in present:
+                await asyncio.to_thread(_delivered, session_id, entry)
     # Publish only after human delivery: preserved held-peer wakes cannot run
     # ahead of the person's newer instruction either.
     await _finalize_moved_wakes(session_id, target_id, release=True)
     resume_reason: Optional[str] = None
+    resume_unconfirmed = False
     if resume is not None and await asyncio.to_thread(_first_held, session_id) is None:
         # Every held message is there: the resume runs after them. The row
         # stays until it is sent, so a restart resends it (dropped there).
-        resume_reason = await _send_resume(session_id, target_id, resume, deadline)
-    unsent = await asyncio.to_thread(_take_rest, session_id)
-    if resume_reason:
+        resume_reason, resume_unconfirmed = await _send_resume(session_id, target_id, resume, deadline)
+    rest = await asyncio.to_thread(_take_rest, session_id)
+    unsent = [entry for entry in rest if not entry.get(ATTEMPTED_KEY)]
+    unconfirmed += [entry for entry in rest if entry.get(ATTEMPTED_KEY)]
+    if resume_unconfirmed:
+        await _tell(session_id, target_id,
+                    f"{label} did not confirm that this chat continued there{resume_reason}. "
+                    "It may already be running; check there before sending a message.",
+                    {"handoff_id": handoff_id, "status": "resume_failed", "worker": label,
+                     "reason": str(resume_reason).strip(" ()"), "unconfirmed": 1})
+    elif resume_reason:
         await _tell(session_id, target_id,
                     f"Could not continue this chat on {label}{resume_reason}. Send a message there to continue.",
                     {"handoff_id": handoff_id, "status": "resume_failed", "worker": label, "reason": resume_reason.strip(" ()")})
@@ -865,8 +969,13 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
         parts.append(f"Could not send {_messages(len(unsent))} to {label}{reason}: {_quoted(unsent)}. "
                      "Send them again there.")
     if unconfirmed:
-        parts.append(f"{label} did not confirm {_messages(len(unconfirmed))}: {_quoted(unconfirmed)}. "
-                     "Check there before sending them again.")
+        if older:
+            check = "Check there before sending them again."
+        elif len(unconfirmed) == 1:
+            check = "It may already have arrived; check there before sending it again."
+        else:
+            check = "They may already have arrived; check there before sending them again."
+        parts.append(f"{label} did not confirm {_messages(len(unconfirmed))}: {_quoted(unconfirmed)}. {check}")
     if not parts:
         return
     if resume is not None and resume_reason is None:
@@ -1655,6 +1764,8 @@ async def handle_control(body: Dict[str, Any], from_device: str) -> Dict[str, An
     op = str(body.get("op") or "")
     if op == "note":
         return await _note(session_id, body.get("content"), body.get("data"))
+    if op == "held-status":
+        return {"present": await run_sync(_held_present, session_id, body.get("command_ids"))}
     if op == "queue":
         from app.core.provider_agent import is_subagent_row
         from app.api.git_owner import SUBAGENT_GIT_REFUSED

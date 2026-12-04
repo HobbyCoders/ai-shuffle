@@ -104,6 +104,30 @@ def set_wake_token(session_id: str, token: str) -> None:
                        (token, session_id))
 
 
+def mark_held(session_id: str, held_id: str, key: str) -> bool:
+    """Set ``key`` on one held message. False when it is not held.
+
+    Read-modify-write: the caller holds the session_handoff hold lock, as for
+    ``append_held``."""
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(f"SELECT held FROM session_moves WHERE session_id={ph()}", (session_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        held = parse_jsonb(row["held"])
+        held = held if isinstance(held, list) else []
+        entry = next((entry for entry in held if isinstance(entry, dict) and entry.get("id") == held_id), None)
+        if entry is None:
+            return False
+        if entry.get(key) is True:
+            return True
+        entry[key] = True
+        cursor.execute(f"UPDATE session_moves SET held={ph()} WHERE session_id={ph()}",
+                       (json.dumps(held), session_id))
+        return cursor.rowcount > 0
+
+
 def remove_held(session_id: str, held_id: str) -> bool:
     """Drop one held message by its id. False when it is not held."""
     with get_db() as conn:
