@@ -8,26 +8,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
-const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0, ready: true }));
+const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0, ready: true, urls: [] as string[] }));
 
 vi.mock('$app/navigation', async () => {
 	const { page } = await import('$app/state');
 	return {
-		pushState: async (_url: string, state: Entry) => {
+		pushState: async (url: string, state: Entry) => {
 			if (!h.ready) throw new Error('router not ready');
 			h.stack = [...h.stack.slice(0, h.index + 1), state];
 			h.index = h.stack.length - 1;
+			h.urls.push(url);
 			page.state = state;
 		},
-		replaceState: async (_url: string, state: Entry) => {
+		replaceState: async (url: string, state: Entry) => {
 			if (!h.ready) throw new Error('router not ready');
 			h.stack[h.index] = state;
+			h.urls.push(url);
 			page.state = state;
 		}
 	};
 });
 
 import {
+	addressedHere,
+	addressFor,
+	addressRule,
 	appHistory,
 	baseHistoryState,
 	claimOverlayEntry,
@@ -58,6 +63,7 @@ beforeEach(() => {
 	h.stack = [{ chatSession: 'a' }];
 	h.index = 0;
 	h.ready = true;
+	h.urls = [];
 	page.state = h.stack[0];
 	vi.spyOn(history, 'back').mockImplementation(() => landLater(-1));
 	vi.spyOn(history, 'go').mockImplementation((delta = 0) => landLater(delta));
@@ -369,5 +375,111 @@ describe('overlayEntry', () => {
 		await appHistory.settled();
 		expect(order).toEqual(['firstOpen+secondOpen', 'firstOpen']);
 		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('adopt takes over the entry the page reloaded on, pushing nothing, and Back from it closes the overlay', async () => {
+		// A reload with the overlay showing again: the entry it was on survives,
+		// emptied by the router, with the page it was opened over still under it.
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = h.stack[1];
+		const close = vi.fn();
+		const sheet = overlayEntry('sheetOpen', close);
+		sheet.adopt();
+		expect(sheet.live).toBe(true);
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { sheetOpen: true }]);
+
+		sheet.adopt(); // already its own: nothing more
+		await appHistory.settled();
+		expect(h.stack).toHaveLength(2);
+
+		readerSteps(-1);
+		expect(close).toHaveBeenCalledOnce();
+		expect(sheet.live).toBe(false);
+	});
+
+	it('adopt leaves the overlay closed when the router could not write its entry', async () => {
+		h.ready = false;
+		const sheet = overlayEntry('sheetOpen', vi.fn());
+		sheet.adopt();
+		await appHistory.settled();
+		expect(sheet.live).toBe(false);
+	});
+});
+
+describe('addresses', () => {
+	addressRule(['place'], (state) => (typeof state.place === 'string' ? { place: state.place } : null));
+	afterEach(() => window.history.replaceState(null, '', '/'));
+
+	it('an entry gets the address its state names, and an entry without one loses it', () => {
+		window.history.replaceState(null, '', '/?keep=1');
+		expect(addressFor({ place: 'usage' })).toBe('/?keep=1&place=usage');
+		window.history.replaceState(null, '', '/?keep=1&place=usage');
+		expect(addressFor({ place: 'usage' })).toBe('');
+		expect(addressFor({ place: 'files' })).toBe('/?keep=1&place=files');
+		expect(addressFor({ chatSession: 'a' })).toBe('/?keep=1');
+	});
+
+	it('writes each entry with its address', async () => {
+		await appHistory.push((current) => ({ ...current, place: 'usage' }));
+		await appHistory.replace(() => ({ chatSession: 'a' }));
+		expect(h.urls).toEqual(['/?place=usage', '']);
+	});
+
+	it('readdress gives the current entry its address and nothing else: same state, no step, nothing held', async () => {
+		h.stack = [{ place: 'usage' }];
+		const state = h.stack[0];
+		page.state = state;
+		window.history.replaceState({ router: 'meta' }, '', '/');
+		const done = appHistory.readdress();
+		expect(appHistory.busy).toBe(false);
+		expect(await done).toBe(true);
+		expect(window.location.search).toBe('?place=usage');
+		expect(window.history.state).toEqual({ router: 'meta' });
+		expect(page.state).toEqual(state);
+		expect(h.urls).toEqual([]);
+
+		expect(await appHistory.readdress()).toBe(false);
+	});
+
+	it('readdress waits for a step in flight, then names the entry that step landed on', async () => {
+		// The mocked router leaves the address bar alone, so the entry the push
+		// landed on still needs its address when readdress runs.
+		const replace = vi.spyOn(window.history, 'replaceState');
+		const pushed = appHistory.push((current) => ({ ...current, place: 'files' }));
+		const done = [appHistory.readdress(), appHistory.readdress()];
+		// Not a step of its own: nothing after it waits for it.
+		const after = appHistory.push((current) => ({ ...current, place: 'usage' }));
+		expect(window.location.search).toBe('');
+		await Promise.all([pushed, after]);
+		expect(await Promise.all(done)).toEqual([true, true]);
+		expect(replace).toHaveBeenCalledOnce();
+		expect(window.location.search).toBe('?place=usage');
+	});
+
+	it('knows which entries this tab gave an address, by the router’s number for them', async () => {
+		/** The router numbers each entry in `history.state`; a reload keeps it. */
+		const standOn = (id: number | null) =>
+			window.history.replaceState(id === null ? null : { 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		standOn(1);
+		await appHistory.replace(() => ({ chatSession: 'a' }));
+		expect(addressedHere()).toBe(false);
+		await appHistory.replace(() => ({ place: 'usage' }));
+		expect(addressedHere()).toBe(true);
+		// A rewrite of the address counts too (a wide Settings page switched).
+		standOn(2);
+		page.state = { place: 'files' } as Entry;
+		expect(addressedHere()).toBe(false);
+		expect(await appHistory.readdress()).toBe(true);
+		expect(addressedHere()).toBe(true);
+		// Another entry, such as a link the app never loaded on, was not.
+		standOn(3);
+		expect(addressedHere()).toBe(false);
+		standOn(1);
+		expect(addressedHere()).toBe(true);
+		// Not numbered yet: nothing can be said for it.
+		standOn(null);
+		expect(addressedHere()).toBe(false);
 	});
 });
