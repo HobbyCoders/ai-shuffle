@@ -328,6 +328,7 @@ def reset_for_tests() -> None:
         _context = None
         _listeners.clear()
         _kick = None
+        _parent_waits.clear()
 
 
 def on_applied(listener: Callable[[List[Tuple[str, str, str]]], None]) -> Callable[[], None]:
@@ -1713,7 +1714,7 @@ def redact_stored_conflicts() -> int:
     return rewritten
 
 
-def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]:
+def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope, *, waited: bool = False) -> Optional[str]:
     """An enforced child dependency that was deleted, not merely slow to arrive.
 
     Only CASCADE children are terminal on parent deletion. Optional references
@@ -1726,8 +1727,13 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]
     Their tombstones are terminal even when concurrent child clocks are higher.
     Agent IDs are routinely reused: permission rules always wait for their agent.
     Do not add reusable-ID parents here without a causal/recreation check.
+
+    ``waited``: every shared reference a parent's deletion cascades or clears
+    (``_PARENT_REFERENCES``, scanned collections only, so never an
+    owner-ordered one). The caller asks only once the op has waited
+    ``DELETED_PARENT_WAIT_S`` for a re-creation (#1720).
     """
-    dependencies = {
+    dependencies = _PARENT_REFERENCES.get(env.collection, ()) if waited else {
         "session_tags": (("session_id", "sessions"), ("tag_id", "tags")),
         "note_attachments": (("note_id", "notes"),),
         "api_user_credentials": (("api_user_id", "api_users"),),
@@ -1746,6 +1752,33 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]
         if version and version["deleted"] and _read_row(cursor, policy.collection(parent), rid) is None:
             return f"parent deleted: {parent}/{rid}"
     return None
+
+
+# #1720: a child of a parent this worker holds a tombstone for, where the
+# parent's id can be reused (agents) or the reference is optional (SET NULL),
+# may name a re-creation still on its way in another origin's stream, so it
+# waits. Not forever: after this long since its first such refusal here it is
+# kept as a conflict like a terminal parent's child, and the rest of its stream
+# applies. The wait is in memory; a restart starts it again.
+DELETED_PARENT_WAIT_S = 600.0
+_parent_waits: Dict[Tuple[str, str, int, int], float] = {}
+
+
+def _parent_wait_over(ctx: NetworkContext, env: Envelope) -> bool:
+    """Whether this op has waited ``DELETED_PARENT_WAIT_S`` for its deleted parent.
+
+    The entry stays after the wait is over, so a rolled-back apply (the
+    shim's chunk fallback, a failed commit) does not start the wait again.
+    Other entries older than six waits are dropped: their op applied, or was
+    kept as a conflict, long ago (one not retried since then waits again).
+    """
+    key = (ctx.device_id, env.origin_device_id, env.origin_incarnation, env.origin_seq)
+    now = time.monotonic()
+    with _lock:
+        first = _parent_waits.setdefault(key, now)
+        for stale in [k for k, seen in _parent_waits.items() if now - seen > 6 * DELETED_PARENT_WAIT_S and k != key]:
+            del _parent_waits[stale]
+    return now - first >= DELETED_PARENT_WAIT_S
 
 
 def _lock_deleted_session_handoffs(cursor, items: Iterable[Mapping[str, Any]]) -> None:
@@ -1896,9 +1929,11 @@ def _apply_next(cursor, ctx: NetworkContext, env: Envelope, member: Member, resu
                 or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY):
             deleted = _deleted_parent(cursor, ctx, env)
             if deleted is None:
-                # Ordering is per origin, not global. A genuinely missing
-                # parent can still arrive; retain the child and its position.
-                raise TransientApplyError("Referenced record has not arrived yet") from exc
+                deleted = _deleted_parent(cursor, ctx, env, waited=True)
+                if deleted is None or not _parent_wait_over(ctx, env):
+                    # Ordering is per origin, not global. A genuinely missing
+                    # parent can still arrive; retain the child and its position.
+                    raise TransientApplyError("Referenced record has not arrived yet") from exc
             # CASCADE deletion wins over an in-flight child. Keep the refusal
             # as a conflict, then allow its retraction and later lifecycle ops
             # to drain instead of retrying an impossible dependency forever.
@@ -2448,6 +2483,12 @@ _CLEARED_REFERENCES: Dict[str, Tuple[Tuple[str, str], ...]] = {}
 for _parent, _set_null in _SET_NULL_CHILDREN.items():
     for _child, _column in _set_null:
         _CLEARED_REFERENCES[_child] = _CLEARED_REFERENCES.get(_child, ()) + ((_column, _parent),)
+# child collection -> (foreign-key column, parent collection), CASCADE and SET
+# NULL alike: what ``_deleted_parent(waited=True)`` checks (#1720).
+_PARENT_REFERENCES: Dict[str, Tuple[Tuple[str, str], ...]] = dict(_CLEARED_REFERENCES)
+for _parent, _cascade in _CASCADE_CHILDREN.items():
+    for _child, _column in _cascade:
+        _PARENT_REFERENCES[_child] = _PARENT_REFERENCES.get(_child, ()) + ((_column, _parent),)
 
 LOCAL_CHANGE_WAITS = "A local change is waiting to be signed"
 
