@@ -351,10 +351,23 @@ describe('saving only what changed', () => {
   expect(s.transport.put).not.toHaveBeenCalled();
   expect(s.server).toEqual({ theme: 'dark' });
   expect(owner.state.layout).toEqual({ collapsed: false, width: 320 });
-  // The next boot uploads this browser's own value (the default) as usual.
+  // Until the owner really saves that key, no boot uploads it; a real edit does.
   owner.sync.stop(false);
   const next = s.tab(true, { layout: owner.state.layout }); await next.sync.hydrate();
-  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: false, width: 320 } });
+  expect(s.server).toEqual({ theme: 'dark' });
+  next.edit('layout', { collapsed: true, width: 320 }); await settle();
+  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: true, width: 320 } });
+ });
+ it('two writable tabs that both loaded a cached preview value upload neither', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const preview = s.tab(false); await preview.sync.hydrate();
+  preview.edit('layout', { collapsed: false, width: 400 }); await settle();
+  preview.sync.stop(false);
+  const one = s.tab(true, { layout: preview.state.layout }), two = s.tab(true, { layout: preview.state.layout });
+  await one.sync.hydrate(); await two.sync.hydrate();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  expect(s.server).toEqual({ theme: 'dark' });
+  for (const t of [one, two]) expect(t.state.layout).toEqual({ collapsed: false, width: 320 });
  });
  it('two preview tabs editing different keys each keep their own mark', async () => {
   const s = versionedServer();

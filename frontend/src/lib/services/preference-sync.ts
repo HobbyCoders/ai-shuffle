@@ -208,8 +208,10 @@ export class PreferenceSync {
     // the local value meanwhile rather than resetting it.
     if (!this.writable || e.refused) return;
     // The local value is a preview's choice, not this browser's own: put the
-    // store back to its default and upload nothing now.
-    if (this.previewEdited(key)) { e.adapter.apply(undefined); this.markPreviewEdit(key, false); return; }
+    // store back to its default and upload nothing. The mark stays (another
+    // tab may still hold the cached value) until the server holds a value for
+    // this key or a real save lands.
+    if (this.previewEdited(key)) { e.adapter.apply(undefined); return; }
     e.initialized = true;
     e.running = true;
     try {
@@ -231,7 +233,7 @@ export class PreferenceSync {
     }
     finally { if (epoch === this.epoch) e.running = false; }
     if (epoch === this.epoch && e.pending) await this.flush(key, e);
-   } else { e.adapter.apply(undefined); this.markPreviewEdit(key, false); }
+   } else e.adapter.apply(undefined);
   }));
   if (epoch !== this.epoch || !this.active) return;
   const invalidated = [...this.earlyInvalidations];
@@ -254,7 +256,8 @@ export class PreferenceSync {
    if (epoch === this.epoch && revision === e.revision && request === e.request && !e.pending) {
     e.version = response ? response.version : null;
     e.saved = response ? known(response.value) : undefined;
-    this.initialized(key, e); e.adapter.apply(response?.value); this.markPreviewEdit(key, false);
+    this.initialized(key, e); e.adapter.apply(response?.value);
+    if (response) this.markPreviewEdit(key, false);
    }
   } catch { /* reconnect retries authoritative reads, never migrates a failed GET */ }
  }
