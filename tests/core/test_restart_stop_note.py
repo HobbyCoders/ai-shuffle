@@ -135,6 +135,26 @@ async def test_a_retry_of_a_refused_turn_does_not_repeat_the_note(
     assert background_tasks.owed_restart_notes(chat) == []
 
 
+@pytest.mark.asyncio
+async def test_a_retry_of_a_refused_oversized_prompt_still_carries_the_note(
+    monkeypatch, tmp_path, provider, chat
+):
+    """An oversized prompt renders as a preview stub, which drops the note
+    stored at its end; the Retry must send the note again."""
+    _stopped_by_shutdown(chat, "build-1")
+    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)], Messages.text("ok"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra["app_session_id"] = chat
+        failed = await run.turn("build log:\n" + "x" * 26_000)
+        assert failed[-1].is_error
+        await _resume(run)
+
+    sent = str(provider.requests[-1].body["messages"])
+    assert "large user attachment" in sent
+    assert NOTE in sent
+    assert background_tasks.owed_restart_notes(chat) == []
+
+
 def test_every_owed_task_is_named_at_once(chat):
     for n in range(64):
         _stopped_by_shutdown(chat, f"worker-{n}")

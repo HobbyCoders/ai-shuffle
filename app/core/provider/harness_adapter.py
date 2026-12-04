@@ -2605,11 +2605,14 @@ class HarnessAdapter(ProviderAdapter):
 
     async def _replayed_user_text(self) -> str:
         """Text of the trailing user messages a Resume replays (after the
-        last answer; a reply cut off by an error is not an answer)."""
+        last answer; a reply cut off by an error is not an answer). A text
+        block over the intake stub size renders as a preview, so its text
+        is not what the model sees and is left out."""
         store = getattr(self._engine, "store", None)
         sid = self._sdk_session_id
         if not sid or store is None or not hasattr(store, "load_path"):
             return ""
+        limit = _compaction_config().intake_stub_chars
         texts: list[str] = []
         for node in reversed(await store.load_path(sid) or []):
             message = node.message
@@ -2617,7 +2620,10 @@ class HarnessAdapter(ProviderAdapter):
                 if texts or not (message.provider_meta or {}).get(INTERRUPTED_META_KEY):
                     break
                 continue
-            texts.append(message.text())
+            texts.extend(
+                text for block in message.content
+                if isinstance(text := getattr(block, "text", None), str) and len(text) <= limit
+            )
         return "\n".join(texts)
 
     async def _clear_restart_note(self, task_ids: list[str]) -> None:
