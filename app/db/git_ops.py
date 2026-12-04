@@ -148,6 +148,13 @@ def _is_stale_running(row: Dict[str, Any]) -> bool:
     return age > STALE_RUNNING_SECONDS
 
 
+def is_stale_inflight(row: Dict[str, Any]) -> bool:
+    """A queued or running row that nothing is working on any more: running
+    without a heartbeat past ``STALE_RUNNING_SECONDS``, or queued past
+    ``QUEUED_MAX_AGE_SECONDS``."""
+    return _is_stale_running(row) or is_stale_queued(row)
+
+
 def _matching_inflight(
     runner_id: str,
     project_v2_id: Optional[str],

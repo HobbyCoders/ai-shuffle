@@ -190,6 +190,9 @@ CHECKOUT_PREPARING = "checkout_preparing"
 #: An expected state, not a failure: the chat's next turn prepares it.
 CHECKOUT_ABSENT = "checkout_absent"
 CHECKOUT_STATES = frozenset({CHECKOUT_PREPARING, CHECKOUT_ABSENT})
+#: ``error_code`` of the 409 for a chat whose own new-branch checkout failed
+#: (#2045): a real failure that will not change by asking again, not a state.
+CHECKOUT_REFUSED = "checkout_refused"
 
 
 def own_worker_name() -> Optional[str]:
@@ -245,12 +248,21 @@ def _checkout_being_prepared(session: dict) -> bool:
         return False
 
 
-def _own_new_branch_state(session: dict) -> Optional[Tuple[str, str]]:
-    """Whether this chat's own new-branch checkout is not done, as its turns
-    see it (``query_options.own_new_branch_refusal``, #2045).
+_OWN_FAILED_FALLBACK = (
+    "This chat's new branch could not be created on this device. Nothing ran, and this chat "
+    "will not use another chat's checkout. Start a new chat with a different branch name."
+)
 
-    ``("failed", refusal text)`` or ``("preparing", "")``; None when the chat
-    has no such op, it is done, or the lookup failed. Until it is done, a
+
+def _own_new_branch_state(session: dict) -> Optional[Tuple[str, str]]:
+    """Whether this chat's own new-branch checkout is not done, read the way
+    its turns read it (``query_options.own_new_branch_refusal``, #2045).
+
+    ``("failed", refusal text)``, ``("preparing", "")`` while a fresh op is
+    queued or running, or ``("absent", "")`` when the op is stale (a crashed
+    claim past its heartbeat cutoff, or queued past its age limit): nothing is
+    preparing it now, and the chat's next turn deals with it. None when the
+    chat has no such op, it is done, or the lookup failed. Until it is done, a
     checkout already on that branch is ANOTHER chat's.
     """
     try:
@@ -258,13 +270,17 @@ def _own_new_branch_state(session: dict) -> Optional[Tuple[str, str]]:
         from app.core.query_options import own_new_branch_refusal
         from app.db import git_ops as git_ops_db
 
-        refusal = own_new_branch_refusal(session)
-        if refusal is None:
+        branch = session.get("branch") or session.get("worktree_branch")
+        if not session.get("id") or not branch:
             return None
         own = git_ops_db.latest_session_op(settings.effective_instance_id, "ensure_worktree", session.get("id"))
-        if own and own.get("status") == "error":
-            return "failed", str(refusal)
-        return "preparing", ""
+        if own is None or (own.get("params") or {}).get("branch") != branch or own.get("status") == "done":
+            return None
+        if own.get("status") in ("queued", "running"):
+            return ("absent", "") if git_ops_db.is_stale_inflight(own) else ("preparing", "")
+        # Failed: the turn's own words (a second read, only on this rare path).
+        refusal = own_new_branch_refusal(session)
+        return "failed", str(refusal) if refusal is not None else _OWN_FAILED_FALLBACK
     except Exception:  # noqa: BLE001
         logger.debug("new-branch op lookup failed for session %s", session.get("id"), exc_info=True)
         return None
@@ -309,8 +325,12 @@ def _resolve_working_dir(
                 # Not coming: every turn of this chat refuses (#2045), so say
                 # so instead of "prepared the next time the chat runs", and
                 # never show (or let Git actions touch) another chat's checkout
-                # that holds the branch name.
-                raise SessionCheckoutUnavailable(status_code=status.HTTP_409_CONFLICT, detail=own[1])
+                # that holds the branch name. Typed so a viewer stops polling
+                # for an answer that will not change; the text is the turn's.
+                raise SessionCheckoutUnavailable(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"error_code": CHECKOUT_REFUSED, "error": own[1]},
+                )
             cwd = resolve_existing_cwd(session) if own is None else None
             if cwd:
                 return cwd, True
@@ -319,7 +339,7 @@ def _resolve_working_dir(
                 # checkout lives instead of showing an error: a live
                 # ensure_worktree op will create it (#1342), or it is absent
                 # until the chat's next turn prepares it.
-                preparing = own is not None or _checkout_being_prepared(session)
+                preparing = own[0] == "preparing" if own is not None else _checkout_being_prepared(session)
                 code = CHECKOUT_PREPARING if preparing else CHECKOUT_ABSENT
                 raise SessionCheckoutUnavailable(
                     status_code=status.HTTP_409_CONFLICT,

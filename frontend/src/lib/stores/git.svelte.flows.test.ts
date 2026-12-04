@@ -362,6 +362,35 @@ describe('git store — a new worktree chat whose checkout is still being create
 		expect(shown()).toBe('Git unavailable');
 	});
 
+	it('a final checkout refusal shows its text and stops polling until a manual retry', async () => {
+		const text = "This chat's new branch could not be created on this device. Start a new chat.";
+		const refused = { status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text } } };
+		mocks.getGitStatus.mockRejectedValue(refused);
+		await git.loadRepository('p', false, 's-refused');
+		expect(git.current.error).toBe(text);
+		expect(git.current.checkoutState).toBeNull();
+		expect(git.checkoutRefused).toBe(true);
+		const calls = mocks.getGitStatus.mock.calls.length;
+		await git.refreshStatus();
+		await git.refreshStatus();
+		expect(mocks.getGitStatus.mock.calls.length).toBe(calls); // The idle poll asks nothing.
+		// A manual Retry asks again; another context is not affected.
+		await git.retryLoad();
+		expect(mocks.getGitStatus.mock.calls.length).toBe(calls + 1);
+		mocks.getGitStatus.mockResolvedValue(status());
+		await git.loadRepository('p', false, 's1');
+		expect(git.checkoutRefused).toBe(false);
+		expect(shown()).toBe('feat/x');
+	});
+
+	it('a plain 409 keeps the regular poll running (it may be transient)', async () => {
+		mocks.getGitStatus.mockRejectedValue(plain409);
+		await git.loadRepository('p', false, 's-new');
+		const calls = mocks.getGitStatus.mock.calls.length;
+		await git.refreshStatus();
+		expect(mocks.getGitStatus.mock.calls.length).toBeGreaterThan(calls);
+	});
+
 	it('a real failure after the checkout exists still shows Git unavailable', async () => {
 		await git.loadRepository('p', false, 's1');
 		expect(shown()).toBe('feat/x');

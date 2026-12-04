@@ -311,6 +311,18 @@ function _checkoutStateOf(e: unknown): CheckoutState | null {
 	};
 }
 
+/** The scope whose owner refused its checkout for good (`checkout_refused`:
+ *  the chat's own new-branch checkout failed, #2045). Its refusal stays on
+ *  screen, but automatic polling stops for that scope only; a manual Retry or
+ *  any new load clears it. */
+let _refusedScope: string | null = null;
+
+function _isCheckoutRefused(e: unknown): boolean {
+	if (!isApiError(e) || e.status !== 409) return false;
+	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
+	return !!detail && typeof detail === 'object' && (detail as { error_code?: unknown }).error_code === 'checkout_refused';
+}
+
 function _stopCheckoutRetry(): void {
 	if (_checkoutRetry !== null) clearTimeout(_checkoutRetry);
 	_checkoutRetry = null;
@@ -584,6 +596,7 @@ async function _loadCore(
 	const cached = _restoreFromCache(key) ?? (!worktreeId && !_branchSessions.has(sessionId ?? '') ? _nonRepoProjects.get(projectId) : undefined);
 	_loadedScope = scope;
 	_loadedKey = key;
+	_refusedScope = null; // Every load asks again (a manual Retry included).
 	// A retry of the same checkout keeps its neutral checkout line on screen; a
 	// new context drops it and its round of retries.
 	if (_checkoutWait && _checkoutWait.key !== key) _stopCheckoutRetry();
@@ -724,6 +737,7 @@ async function _loadCore(
 			return;
 		}
 		_leaveCheckoutState();
+		if (_isCheckoutRefused(e)) _refusedScope = scope;
 		// A 404 on the initial load means the worktree's folder is gone (cleaned-up
 		// / reused worktree session). _checkWorktreeGone clears state to a definitive
 		// no-repo status so the header hides Ship It rather than showing stale controls.
@@ -1140,6 +1154,9 @@ export const git = {
 		// The chat's checkout is absent or being prepared on its owner: the
 		// backoff in _awaitCheckout owns the retries, not the regular poll.
 		if (_state.checkoutState) return;
+		// The owner refused this chat's checkout for good: the same answer
+		// would come back every cycle. A manual Retry asks again.
+		if (_refusedScope !== null && _refusedScope === _loadedScope) return;
 		// Status alone cannot hydrate the header after an initial owner/network
 		// failure. Retry the coherent load (including branches and PR state),
 		// preserving the session target and the load's overlap/stale-response guards.
@@ -1214,6 +1231,7 @@ export const git = {
 			if (_isServerError(e)) { _recordServerError(); return; }
 			const checkout = _checkoutStateOf(e);
 			if (checkout) { _awaitCheckout(checkout); return; }
+			if (_isCheckoutRefused(e)) _refusedScope = scope;
 			const error = e as { detail?: string };
 			_update((s) => ({ ...s, error: error.detail || 'Failed to refresh status' }));
 		} finally {
@@ -1760,6 +1778,7 @@ export const git = {
 		_appliedSeq.clear();
 		_worktreeGone = false;
 		_stopCheckoutRetry();
+		_refusedScope = null;
 		_set({ ...EMPTY_STATE });
 	},
 
@@ -1823,6 +1842,11 @@ export const git = {
 		if (!_state.checkoutState) return;
 		_stopCheckoutRetry();
 		return git.retryLoad();
+	},
+
+	/** Whether automatic polling is stopped by a `checkout_refused` answer (for tests). */
+	get checkoutRefused() {
+		return _refusedScope !== null && _refusedScope === _loadedScope;
 	},
 
 	/** Whether a round of checkout retries is scheduled (for tests). */

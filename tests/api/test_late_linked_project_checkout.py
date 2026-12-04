@@ -167,9 +167,24 @@ def test_a_failed_new_branch_op_answers_the_turn_refusal_not_a_state(no_checkout
     with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
         git_helpers._resolve_working_dir("p", session_id="s1")
     assert exc.value.status_code == 409
-    assert isinstance(exc.value.detail, str)  # Plain: a real refusal, no retries.
-    assert "could not be created" in exc.value.detail
-    assert "Start a new chat" in exc.value.detail
+    # A real refusal, typed so a viewer stops polling; the text is the turn's.
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_REFUSED
+    assert "could not be created" in exc.value.detail["error"]
+    assert "Start a new chat" in exc.value.detail["error"]
+
+
+@pytest.mark.parametrize("stale", [
+    {"status": "running", "updated_at": "2020-01-01T00:00:00+00:00", "created_at": "2020-01-01T00:00:00+00:00"},
+    {"status": "queued", "created_at": "2020-01-01T00:00:00+00:00"},
+], ids=["crashed-claim", "queued-past-age-limit"])
+def test_a_stale_own_new_branch_op_answers_absent_not_preparing(no_checkout, monkeypatch, stale):
+    """Nothing is preparing a crashed or long-queued op, so the panel must not
+    say "being set up"; it still never resolves to another chat's checkout."""
+    op = {"id": "op1", "params": {"branch": "feature/x", "session_id": "s1"}, **stale}
+    monkeypatch.setattr(git_ops_db, "latest_session_op", lambda runner, kind, sid: op if sid == "s1" else None)
+    with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
+        git_helpers._resolve_working_dir("p", session_id="s1")
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
 
 
 def test_a_failed_lookup_answers_checkout_absent(no_checkout, monkeypatch):

@@ -112,11 +112,12 @@ def test_refused_new_branch_turn_is_refused_not_run_in_the_other_chats_checkout(
             build_options(sid)
         assert build_options("chat-1").cwd == chat1_cwd
         # The Git panel (and its Discard) never reaches chat-1's checkout
-        # either: it gets the same refusal, as plain text, not a state to wait on.
+        # either: it gets the same refusal, typed as final, not a state to wait on.
         with pytest.raises(git_helpers.SessionCheckoutUnavailable) as panel:
             git_helpers._resolve_working_dir(PROJECT_ID, session_id=sid)
         assert panel.value.status_code == 409
-        assert isinstance(panel.value.detail, str) and "Start a new chat" in panel.value.detail
+        assert panel.value.detail["error_code"] == git_helpers.CHECKOUT_REFUSED
+        assert "Start a new chat" in panel.value.detail["error"]
         assert git_helpers._resolve_working_dir(PROJECT_ID, session_id="chat-1") == (chat1_cwd, True)
 
 
@@ -140,10 +141,19 @@ def test_new_branch_still_being_prepared_is_refused_with_its_own_message(pair):
         # Its Git panel waits for its own checkout, never chat-1's.
         with pytest.raises(git_helpers.SessionCheckoutUnavailable) as panel:
             git_helpers._resolve_working_dir(PROJECT_ID, session_id=sid)
+        # The claim crashed (no heartbeat past the cutoff): nothing is preparing
+        # it, so the panel stops saying so, and still never shows chat-1's tree.
+        old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+            seconds=git_ops_db.STALE_RUNNING_SECONDS + 60)
+        with get_db() as conn:
+            conn.cursor().execute("UPDATE git_ops SET updated_at = %s WHERE id = %s", (old, queued["id"]))
+        with pytest.raises(git_helpers.SessionCheckoutUnavailable) as stale:
+            git_helpers._resolve_working_dir(PROJECT_ID, session_id=sid)
     message = str(refused.value)
     assert "still being prepared" in message
     assert "already exists" not in message
     assert panel.value.detail["error_code"] == git_helpers.CHECKOUT_PREPARING
+    assert stale.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
 
 
 def test_failed_refusal_record_outlives_op_retention_while_the_chat_exists(pair):
