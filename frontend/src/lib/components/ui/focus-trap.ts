@@ -86,8 +86,10 @@ export function wrapTabWithin(node: HTMLElement, event: KeyboardEvent) {
 	}
 }
 
-/** Mounted traps, innermost (most recently opened) last. */
+/** Mounted traps, in the order they opened. */
 const openTraps: HTMLElement[] = [];
+/** The open trap that last had focus inside it (the innermost one, if nested). */
+let focusOwner: HTMLElement | null = null;
 
 function focusLost() {
 	const active = document.activeElement;
@@ -117,16 +119,24 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 		wrapTabWithin(node, event);
 	}
 
+	function onFocusIn(event: FocusEvent) {
+		const target = event.target as Node;
+		// A trap nested inside this one claims its own focus.
+		if (!openTraps.some((other) => other !== node && node.contains(other) && other.contains(target))) focusOwner = node;
+	}
+
 	// Removing the focused control (a "Remove" row button, a toolbar the view
 	// swaps out) drops focus to the page body, where neither the Tab wrap nor
-	// the dialog's own Escape handler would see the next key. Put focus back
-	// on the dialog itself; Tab from there goes to its first control.
+	// the dialog's own Escape handler would see the next key. The trap that
+	// had that focus puts it back on the dialog itself (whichever trap opened
+	// last); Tab from there goes to its first control.
 	const observer = new MutationObserver(() => {
-		if (openTraps.at(-1) === node && node.isConnected && focusLost()) node.focus({ preventScroll: true });
+		if (focusOwner === node && node.isConnected && focusLost()) node.focus({ preventScroll: true });
 	});
 	observer.observe(node, { childList: true, subtree: true });
 
 	openTraps.push(node);
+	node.addEventListener('focusin', onFocusIn);
 	node.addEventListener('keydown', onKeydown);
 	// A microtask lets a sibling `use:portal` reparent the node and child
 	// components finish mounting before focus moves.
@@ -141,6 +151,8 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 			observer.disconnect();
 			const index = openTraps.lastIndexOf(node);
 			if (index !== -1) openTraps.splice(index, 1);
+			if (focusOwner === node) focusOwner = null;
+			node.removeEventListener('focusin', onFocusIn);
 			node.removeEventListener('keydown', onKeydown);
 			if (opener?.isConnected && (returnFocus?.() ?? true)) opener.focus({ preventScroll: true });
 		}

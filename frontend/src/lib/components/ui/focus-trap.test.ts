@@ -55,12 +55,40 @@ describe('focusTrap', () => {
 		expect(document.activeElement).toBe(node);
 	});
 
-	it('leaves that to the innermost dialog when two are open', async () => {
+	it('leaves that to the dialog that had the focus when two are open', async () => {
+		const first = dialog('<button>First</button>');
+		const second = dialog('<button id="gone">Second</button><button>Stay</button>');
+		await flush();
+		second.querySelector<HTMLButtonElement>('#gone')!.focus();
+		first.append(document.createElement('span'));
+		second.querySelector('#gone')!.remove();
+		await flush();
+		expect(document.activeElement).toBe(second);
+	});
+
+	it('recovers in the earlier dialog when focus was there and a later one is also open', async () => {
+		const gallery = dialog('<button id="fit">Fit</button><button>Close</button>');
+		await flush();
+		const prompt = dialog('<button>Allow</button>');
+		await flush();
+		expect(prompt.contains(document.activeElement)).toBe(true);
+		const fit = gallery.querySelector<HTMLButtonElement>('#fit')!;
+		fit.focus();
+		fit.remove();
+		await flush();
+		expect(document.activeElement).toBe(gallery);
+	});
+
+	it('lets a dialog nested inside another recover its own focus', async () => {
 		const outer = dialog('<button>Outer</button>');
-		const inner = dialog('<button id="gone">Inner</button><button>Stay</button>');
+		await flush();
+		const inner = document.createElement('div');
+		inner.tabIndex = -1;
+		inner.innerHTML = '<button id="gone">Inner</button><button>Stay</button>';
+		outer.append(inner);
+		traps.push(focusTrap(inner));
 		await flush();
 		inner.querySelector<HTMLButtonElement>('#gone')!.focus();
-		outer.append(document.createElement('span'));
 		inner.querySelector('#gone')!.remove();
 		await flush();
 		expect(document.activeElement).toBe(inner);
