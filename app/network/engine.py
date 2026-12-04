@@ -1761,23 +1761,25 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope, *, waited: bool 
 # kept as a conflict like a terminal parent's child, and the rest of its stream
 # applies. The wait is in memory; a restart starts it again.
 DELETED_PARENT_WAIT_S = 600.0
-_parent_waits: Dict[Tuple[str, str, int, int], float] = {}
+# (network, this device, origin, incarnation) -> (seq, first refusal). Only a
+# stream's next op is ever applied, so one entry per stream: its blocked head.
+_parent_waits: Dict[Tuple[str, str, str, int], Tuple[int, float]] = {}
 
 
 def _parent_wait_over(ctx: NetworkContext, env: Envelope) -> bool:
     """Whether this op has waited ``DELETED_PARENT_WAIT_S`` for its deleted parent.
 
     The entry stays after the wait is over, so a rolled-back apply (the
-    shim's chunk fallback, a failed commit) does not start the wait again.
-    Other entries older than six waits are dropped: their op applied, or was
-    kept as a conflict, long ago (one not retried since then waits again).
+    shim's chunk fallback, a failed commit) or a peer that went offline does
+    not start the wait again. The stream's next blocked op replaces it.
     """
-    key = (ctx.device_id, env.origin_device_id, env.origin_incarnation, env.origin_seq)
+    key = (ctx.network_id, ctx.device_id, env.origin_device_id, env.origin_incarnation)
     now = time.monotonic()
     with _lock:
-        first = _parent_waits.setdefault(key, now)
-        for stale in [k for k, seen in _parent_waits.items() if now - seen > 6 * DELETED_PARENT_WAIT_S and k != key]:
-            del _parent_waits[stale]
+        seq, first = _parent_waits.get(key, (None, now))
+        if seq != env.origin_seq:
+            first = now
+            _parent_waits[key] = (env.origin_seq, first)
     return now - first >= DELETED_PARENT_WAIT_S
 
 
