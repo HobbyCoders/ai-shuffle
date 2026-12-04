@@ -2100,6 +2100,8 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
                 local_plain = None
             incoming_hash = content_hash(coll, plaintext) if env.op == OP_UPSERT else ""
             if local_plain is not None and content_hash(coll, local_plain) != incoming_hash:
+                if env.op == OP_DELETE and present is not False:
+                    _keep_deleted_attachment(cursor, coll, local_row)
                 store.add_conflict(cursor, collection=env.collection, record_id=env.record_id,
                                    losing_clock=int(existing["clock"]), losing_device_id=existing["origin_device_id"],
                                    losing_record=redact_secrets(local_plain), winning_clock=env.clock,
@@ -2896,6 +2898,9 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_clock=int(known["clock"]) if known else 0, losing_device_id=ctx.device_id,
                                losing_record=redact_secrets(losing), winning_clock=winner[0],
                                winning_device_id=winner[1])
+    for target, target_id, target_row, known, _target_hash, _target_deleted in targets[1:]:
+        if target.name == "note_attachments" and target_row is not None:
+            _keep_cascaded_attachment(cursor, ctx, target, target_id, target_row, known, winner)
     kept = []
     for child, child_id, child_row, cleared in cleared_children:
         changed, unsigned_after = _cleared_child_unsigned(cursor, ctx, child, child_id, child_row, cleared)
@@ -2921,6 +2926,40 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_record=redact_secrets(losing), winning_clock=int(known["clock"]),
                                winning_device_id=known["origin_device_id"])
     return row is not None
+
+
+def _keep_cascaded_attachment(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
+                              row: Mapping[str, Any], known: Optional[Mapping[str, Any]],
+                              winner: Tuple[int, str]) -> None:
+    """A winning note deletion cascades away this attachment (#1693).
+
+    Its bytes are in no op, so when the deleter never signed the version held
+    here, keep the row as a conflict and its bytes while the conflict lasts
+    (``blobs.keep_attachment_bytes``). An attachment the deleter signed last
+    was in front of it when it deleted the note.
+    """
+    if known is not None and known["origin_device_id"] == winner[1]:
+        return
+    try:
+        losing = serialize_row(coll, row, cursor=cursor)
+    except ApplyError:
+        losing = None
+    if losing is None:
+        return
+    from app.network import blobs
+    blobs.keep_attachment_bytes(row)
+    store.add_conflict(cursor, collection=coll.name, record_id=record_id,
+                       losing_clock=int(known["clock"]) if known else 0,
+                       losing_device_id=known["origin_device_id"] if known else ctx.device_id,
+                       losing_record=redact_secrets(losing), winning_clock=winner[0], winning_device_id=winner[1])
+
+
+def _keep_deleted_attachment(cursor, coll: policy.Collection, row: Optional[Mapping[str, Any]]) -> None:
+    """A peer's winning tombstone removes this attachment row, and its loss is
+    recorded as a conflict: keep the bytes that conflict names (#1693)."""
+    if coll.name == "note_attachments" and row is not None:
+        from app.network import blobs
+        blobs.keep_attachment_bytes(row)
 
 
 # Set by ``_apply_batch`` for the whole batch: it carries verified proof that
@@ -3946,6 +3985,8 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
             continue
         if item["deleted"]:
             if present is not False:  # see _apply_in_order
+                if conflict and coll.name == "note_attachments":  # the local row lost
+                    _keep_deleted_attachment(cursor, coll, _read_row(cursor, coll, item["record_id"]))
                 _materialize_op(cursor, coll, item["record_id"], None, cached=known,
                                 origin_device_id=item["origin_device_id"])
             local_hash = ""

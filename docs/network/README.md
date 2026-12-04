@@ -123,7 +123,16 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
 7. **Blobs.** Artifacts and note attachments travel as records naming a hash;
    bytes are fetched in encrypted 2 MiB parts from any online holder at
    `/peer/blob/{hash}/parts/{index}` and stored locally after a content-hash
-   check. An artifact download on a mirror fetches on demand.
+   check. An artifact download on a mirror fetches on demand. A note
+   attachment's bytes live only in its row, so when a peer's winning deletion
+   removes an attachment this worker holds (the note's deletion cascading, or
+   the attachment's own tombstone) and the deleting peer never signed the
+   version held here, the attachment is listed in `sync_conflicts` and its
+   bytes are copied to `network-kept-blobs/` in the data directory first. They
+   stay readable by `blob_hash` here, and servable to peers, until no conflict
+   names that hash (dismissed, or expired after 30 days; a day's grace before
+   the file goes). An attachment that names the hash again takes its bytes
+   from that copy.
 8. **Plugins.** `network_plugins_desired` carries each plugin's id, version,
    enabled flag and config; binaries never travel. A worker's scan publishes a
    row only for a plugin the table does not have yet or when its enabled flag
@@ -323,5 +332,6 @@ its own database, data directory and identity:
 | Certificate, revocation, key-wrap and device-token refusals (a challenge is spendable only by its device) | `test_verification_refusals.py` |
 | A session an API key places on another worker keeps its owner | `test_remote_session_api_owner.py` |
 | Facts, skills, plugins, blobs, owners | `test_collections.py` |
+| A peer's winning deletion keeps the attachment bytes it never saw | `test_attachment_cascade_bytes.py` |
 | Prose skill folders | `test_prose_skills_sync.py` |
 | Shared-database cluster migration | `test_migrate.py` |
