@@ -372,7 +372,16 @@ def test_a_refused_held_message_is_kept_and_reported(workers, monkeypatch):
         return True
 
     held = [entry]
-    monkeypatch.setattr(session_handoff, "_first_held", lambda session_id: held[0] if held else None)
+
+    def mark(session_id, marked, attempted):
+        if attempted:
+            marked[session_handoff.ATTEMPTED_KEY] = True
+        else:
+            marked.pop(session_handoff.ATTEMPTED_KEY, None)
+        return True
+    monkeypatch.setattr(session_handoff, "_first_held",
+                        lambda session_id, skip=(): next((e for e in held if e.get("id") not in skip), None))
+    monkeypatch.setattr(session_handoff, "_set_attempted", mark)
     monkeypatch.setattr(session_handoff, "_delivered", lambda session_id, done: held.clear())
     monkeypatch.setattr(session_handoff, "_take_rest", lambda session_id: list(held))
     monkeypatch.setattr(session_handoff, "_resend_safe", lambda target_id: True)
