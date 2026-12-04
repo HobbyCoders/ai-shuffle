@@ -17,17 +17,29 @@ def test_real_pg_run_refuses_app_modules_imported_before_conftest(tmp_path):
     Collecting must fail before any test can connect.
     """
     (tmp_path / "preload_app_plugin.py").write_text("import app.db.base  # noqa: F401\n")
-    env = dict(os.environ)
+    # The plugin's import reads settings before conftest can isolate them: give
+    # it an empty env file and a throwaway data dir, never the checkout's.
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("")
+    env = {
+        key: value for key, value in os.environ.items()
+        # The caller's own pytest plugins may not import from the child's path.
+        if key not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
+    }
     env.update(
         ALLOW_REAL_PG="1",
         # Nothing listens here; the guard must refuse before anything connects.
         TEST_POSTGRES_DSN="postgresql://nobody@127.0.0.1:9/none",
         PYTHONPATH=os.pathsep.join([str(tmp_path), str(REPO_ROOT)]),
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        AI_SHUFFLE_ENV_FILE=str(empty_env),
+        DATA_DIR=str(tmp_path / "data"),
     )
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "preload_app_plugin", "--collect-only", "-q",
-         "-o", "addopts=", "-p", "no:cacheprovider", "tests/test_conftest_guard.py"],
-        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120,
+         "-o", "addopts=", "-p", "no:cacheprovider",
+         str(REPO_ROOT / "tests" / "test_conftest_guard.py")],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
     )
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
