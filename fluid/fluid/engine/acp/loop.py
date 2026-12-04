@@ -1472,6 +1472,9 @@ class AcpLoop:
         meta = await self._ensure_session()
         sid = meta.session_id
         turn_id = new_id("turn")
+        # The turn's prompt is stored (resumable): a retry's prompt already is,
+        # even when reading it back fails.
+        prompt_saved = isinstance(op, Resume)
         try:
             try:
                 await self._ensure_process()
@@ -1506,6 +1509,7 @@ class AcpLoop:
                     **({"ts": op.accepted_at} if op.accepted_at is not None else {}),
                 )
                 await self.store.append(sid, user_node)
+                prompt_saved = True
             await self._emit(TurnStarted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                                          model=self.model or self._current_config("model") or "",
                                          provider=self.provider, source=op.source))
@@ -1533,7 +1537,13 @@ class AcpLoop:
             raise
         except Exception as exc:  # noqa: BLE001 — every turn ends on a terminal event
             logger.warning("ACP turn failed", exc_info=True)
-            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc)))
+            # The native loop's words, never repr(exc): the owner reads this,
+            # and a Task stores it as the worker's outcome. A prompt whose own
+            # insert failed is not resumable: the words say to send it again.
+            from fluid.engine.delegated import _engine_failure_message
+
+            message, _transient = _engine_failure_message(exc, prompt_saved=prompt_saved)
+            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=message))
         finally:
             self._steering_open = False
             self._mapper = None
