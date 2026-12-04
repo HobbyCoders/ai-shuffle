@@ -4,6 +4,20 @@ import UserMessage from './UserMessage.svelte';
 
 afterEach(cleanup);
 
+describe('UserMessage question answers', () => {
+	it('shows each question over its answer, and a skip as Skipped', () => {
+		const content = 'Answer to your question:\nColour?\nTeal\nPosition?\nUser skipped this question.';
+		const { container } = render(UserMessage, { props: { content, questionAnswers: {
+			lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }, { question: 'Position?', answer: 'User skipped this question.' }]
+		} } });
+		const pairs = [...container.querySelectorAll('.qa-pair')].map((pair) => [
+			pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent
+		]);
+		expect(pairs).toEqual([['Colour?', 'Teal'], ['Position?', 'Skipped']]);
+		expect(container.textContent).not.toContain('Answer to your question:');
+	});
+});
+
 describe('UserMessage disclosure', () => {
 	it('does not add disclosure chrome to a short prompt', () => {
 		render(UserMessage, { props: { content: 'Keep this short prompt visible.' } });

@@ -161,6 +161,22 @@ describe('UserQuestion — nonmodal answer form', () => {
 			answers: { 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' }, skipped: []
 		});
 	});
+	it('picking a single answer moves to the next open question, and the last one stays put', async () => {
+		const onRespond = vi.fn();
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), onRespond });
+		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		expect(onRespond).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
+		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' });
+	});
+	it('a multiple-choice pick stays on its question', async () => {
+		render(UserQuestion, { data: data([question({ multiSelect: true }), question({ question: 'Which cache?', header: 'Cache' })]) });
+		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
+	});
 	it('skipping the last open question sends the batch with the skip out of band', async () => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), onRespond });
 		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));

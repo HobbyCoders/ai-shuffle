@@ -86,9 +86,25 @@
 		written[index] = '';
 		skipped[index] = false;
 		const values = selections[index] ?? [];
-		selections[index] = questions[index].multiSelect
-			? values.includes(label) ? values.filter(value => value !== label) : [...values, label]
-			: [label];
+		if (questions[index].multiSelect) {
+			selections[index] = values.includes(label) ? values.filter(value => value !== label) : [...values, label];
+			return;
+		}
+		selections[index] = [label];
+		// One choice answers the question: move on to the next open one. The last
+		// one stays put so the answers can be checked before they are sent.
+		if (index === active) {
+			const next = nextOpen(index);
+			if (next !== -1) active = next;
+		}
+	}
+	/** The first unanswered, unskipped question after `from`, wrapping round; -1 when none. */
+	function nextOpen(from: number): number {
+		for (let step = 1; step < questions.length; step++) {
+			const i = (from + step) % questions.length;
+			if (!skipped[i] && !answer(i)) return i;
+		}
+		return -1;
 	}
 	function writeAnswer(index: number, value: string) {
 		written[index] = value;
@@ -222,29 +238,29 @@
 
 <style>
 	.question-form { padding: 0.75rem; color: var(--foreground); }
-	h3 { margin: 0 0 0.75rem; font-size: 0.8125rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+	h3 { margin: 0 0 0.75rem; font-size: var(--fs-body); line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
 	fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 	.choices { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-	.choices label { display: flex; flex: 1 1 9rem; align-items: flex-start; gap: 0.5rem; padding: 0.625rem; border: 1px solid var(--border); border-radius: calc(var(--radius, 10px) - 4px); font-size: 0.75rem; line-height: 1.4; cursor: pointer; min-width: 0; }
+	.choices label { display: flex; flex: 1 1 9rem; align-items: flex-start; gap: 0.5rem; padding: 0.625rem; border: 1px solid var(--border); border-radius: calc(var(--radius, 10px) - 4px); font-size: var(--fs-body); line-height: 1.4; cursor: pointer; min-width: 0; }
 	.choices label:hover { background: var(--muted); }
 	.choices label.selected { border-color: var(--border-strong); background: var(--muted); }
 	.choices input { margin: 2px 0 0; accent-color: var(--foreground); flex-shrink: 0; }
 	.choices span { overflow-wrap: anywhere; }
-	.choices small { display: block; color: var(--muted-foreground); margin-top: 3px; font-size: 0.6875rem; }
+	.choices small { display: block; color: var(--muted-foreground); margin-top: 3px; font-size: var(--fs-small); }
 	.answer-row { display: flex; align-items: flex-end; gap: 0.625rem; margin-top: 0.75rem; }
 	.written-answer { flex: 1; min-width: 0; }
-	.written-answer label { display: block; font-size: 0.6875rem; color: var(--muted-foreground); margin-bottom: 5px; }
-	textarea { display: block; width: 100%; min-height: 34px; max-height: 7rem; resize: vertical; padding: 7px 9px; border: 1px solid var(--border); border-radius: calc(var(--radius, 10px) - 4px); background: var(--background); color: var(--foreground); font: inherit; font-size: 0.75rem; line-height: 1.5; }
+	.written-answer label { display: block; font-size: var(--fs-label); color: var(--muted-foreground); margin-bottom: 5px; }
+	textarea { display: block; width: 100%; min-height: 34px; max-height: 7rem; resize: vertical; padding: 7px 9px; border: 1px solid var(--border); border-radius: calc(var(--radius, 10px) - 4px); background: var(--background); color: var(--foreground); font: inherit; font-size: var(--fs-body); line-height: 1.5; }
 	textarea::placeholder { color: var(--muted-foreground); }
 	button { font: inherit; cursor: pointer; }
-	.submit-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: calc(var(--radius, 10px) - 4px); background: var(--foreground); color: var(--background); font-size: 0.6875rem; white-space: nowrap; }
+	.submit-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: calc(var(--radius, 10px) - 4px); background: var(--foreground); color: var(--background); font-size: var(--fs-small); white-space: nowrap; }
 	button:disabled { opacity: 0.45; cursor: not-allowed; }
-	.question-footer { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.625rem; font-size: 0.625rem; color: var(--muted-foreground); }
-	.skip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 0; flex-shrink: 0; background: none; color: var(--muted-foreground); border: 0; font-size: 0.625rem; }
+	.question-footer { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.625rem; font-size: var(--fs-label); color: var(--muted-foreground); }
+	.skip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 0; flex-shrink: 0; background: none; color: var(--muted-foreground); border: 0; font-size: var(--fs-label); }
 	.skip:hover { color: var(--foreground); }
-	.selection-hint { color: var(--muted-foreground); font-size: 0.6875rem; margin: -0.375rem 0 0.625rem; }
+	.selection-hint { color: var(--muted-foreground); font-size: var(--fs-label); margin: -0.375rem 0 0.625rem; }
 	.question-tabs { display: flex; gap: 0.375rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-	.question-tabs button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--muted-foreground); font-size: 0.6875rem; padding: 4px 7px; }
+	.question-tabs button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--muted-foreground); font-size: var(--fs-label); padding: 4px 7px; }
 	.question-tabs button.chosen { color: var(--foreground); background: var(--muted); border-color: var(--border); }
 	button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--ring, var(--foreground)); outline-offset: 2px; }
 	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

@@ -11,6 +11,7 @@
 	import { formatMessageTime, formatMessageTimeFull, messageTimeISO } from '$lib/utils/message-time';
 	import { shouldCollapseUserMessage, userBubbleParts } from '$lib/utils/message-presentation';
 	import AttachmentChip from './AttachmentChip.svelte';
+	import { QUESTION_SKIPPED_ANSWER, type QuestionAnswerMessage } from './question-answer';
 
 	interface Props {
 		content: string;
@@ -26,9 +27,11 @@
 		uploadPaths?: string[];
 		uploadReferences?: import('$lib/api/rewind').UploadReference[];
 		midTurn?: boolean;  // Steered into a turn already under way: the time line says so
+		/** Set when this message answers the question tray: shown as question and answer pairs. */
+		questionAnswers?: QuestionAnswerMessage | null;
 	}
 
-	let { content, timestamp, sessionId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [] }: Props = $props();
+	let { content, timestamp, sessionId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
 
 	let isHovered = $state(false);
 	let expanded = $state(false);
@@ -50,8 +53,20 @@
 	<div class="usercol">
 		<div class="bubble" title={formatMessageTimeFull(timestamp)}>
 			{#if notSent}<div class="not-sent-label">Not sent (stopped)</div>{/if}
+			{#if questionAnswers}
+				{#if questionAnswers.lead}<div class="bubble-text qa-lead">{questionAnswers.lead}</div>{/if}
+				<dl class="qa-pairs" data-testid="question-answers">
+					{#each questionAnswers.pairs as pair}
+						<div class="qa-pair">
+							<dt class="qa-question">{pair.question}</dt>
+							<dd class="bubble-text qa-answer" class:is-skipped={pair.answer === QUESTION_SKIPPED_ANSWER}>{pair.answer === QUESTION_SKIPPED_ANSWER ? 'Skipped' : pair.answer}</dd>
+						</div>
+					{/each}
+				</dl>
+			{:else}
 			<div class="bubble-text" class:is-collapsed={collapsed}>{#each parts as part}{#if typeof part === 'string'}{part}{:else}<AttachmentChip path={part.path} />{/if}{/each}</div>
-			{#if collapsible}
+			{/if}
+			{#if collapsible && !questionAnswers}
 				<button
 					type="button"
 					class="message-disclosure"
@@ -152,6 +167,17 @@
 		-webkit-mask-image: linear-gradient(to bottom, black 78%, transparent 100%);
 		mask-image: linear-gradient(to bottom, black 78%, transparent 100%);
 	}
+
+	/* An answered question: each question as a quiet label over its answer. */
+	.qa-lead { margin-bottom: 0.5rem; }
+	.qa-pairs { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; }
+	.qa-question {
+		font-size: var(--fs-label);
+		color: var(--muted-foreground);
+		overflow-wrap: anywhere;
+	}
+	.qa-answer { margin: 0; }
+	.qa-answer.is-skipped { color: var(--muted-foreground); font-style: italic; }
 
 	.message-disclosure {
 		display: inline-flex;
