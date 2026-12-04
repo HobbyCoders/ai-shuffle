@@ -605,6 +605,15 @@ class HarnessAdapter(ProviderAdapter):
         """Direct access to the underlying fluid engine."""
         return self._engine
 
+    def bridge_work_age(self) -> Optional[float]:
+        """Seconds the oldest request the engine's tool bridge is still
+        answering has run (a compaction the Claude mod asked for, a bridged
+        tool call, a hook), or None. The session pool counts it as work."""
+        work = getattr(self._engine, "bridge_work", None)
+        if work is None:
+            return None
+        return work.oldest_age()
+
     @property
     def hooks(self) -> HookBus:
         """fluid's HookBus for this session, on whichever leg it runs.
@@ -1628,6 +1637,23 @@ class HarnessAdapter(ProviderAdapter):
         finally:
             await self.disconnect_transport(session_id=session_id, grace_period=grace_period)
 
+    def _close_left_only_the_learner(self, engine: Any) -> bool:
+        """After a timed-out ``engine.aclose()``: True when the close had
+        reached its last step, the shielded wait for the learner's drain
+        (session reflection), and nothing else of the session is still open.
+        A timeout earlier in the close (the CLI still stopping, a steer check,
+        a bridge request still being answered) is not that, even if
+        reflection has already started."""
+        try:
+            from fluid.codemode.journal import close_waiting_on_drain
+
+            return (
+                close_waiting_on_drain(getattr(engine, "_journal", None))
+                and self.bridge_work_age() is None
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
     async def disconnect_transport(
         self, *, session_id: Optional[str] = None,
         grace_period: float = _ENGINE_CLOSE_GRACE_SECONDS,
@@ -1638,7 +1664,16 @@ class HarnessAdapter(ProviderAdapter):
             if engine is not None:
                 await asyncio.wait_for(engine.aclose(), timeout=grace_period)
         except asyncio.TimeoutError:
-            logger.warning("[HarnessAdapter] engine.aclose() timed out after %.1fs", grace_period)
+            if self._close_left_only_the_learner(engine):
+                # By design: the drain is its own shielded task with its own
+                # budget; the deadline ended only this wait, nothing is lost.
+                logger.info(
+                    "[HarnessAdapter] Engine closed; the learner's session "
+                    "reflection is still finishing in the background, past "
+                    "the %.1fs close deadline", grace_period,
+                )
+            else:
+                logger.warning("[HarnessAdapter] engine.aclose() timed out after %.1fs", grace_period)
         except Exception as exc:  # never let teardown raise
             logger.warning("[HarnessAdapter] engine.aclose() failed: %r", exc)
         finally:

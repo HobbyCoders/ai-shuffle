@@ -347,6 +347,81 @@ async def test_a_turn_whose_tool_result_was_not_saved_ends_on_an_error(tmp_path:
         await d.close()
 
 
+class OperationalError(Exception):
+    """Stands in for the database driver's base class (matched by name)."""
+
+
+class LockNotAvailable(OperationalError):
+    """PostgreSQL 55P03, as psycopg raises it."""
+
+
+class _LockedReplyStore(SerializingStore):
+    """Times out writing the first reply node, as a held row lock does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def append(self, session_id, node):
+        if node.message.role == "assistant" and not self.failed:
+            self.failed = True
+            raise LockNotAvailable("canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes")
+        await super().append(session_id, node)
+
+
+async def test_a_turn_a_storage_timeout_ended_says_so_in_plain_words(tmp_path: Path) -> None:
+    """Not ``repr(exc)`` (``LockNotAvailable('canceling statement …')``),
+    which the owner read and a Task stored as the worker's outcome: the
+    native loop's words, which say it was transient and how to go on."""
+    store = _LockedReplyStore()
+    d = await _driver(tmp_path, store=store)
+    try:
+        end = await d.turn("hello")
+        assert isinstance(end, ErrorEvent), end
+        assert store.failed
+        assert end.message.startswith(
+            "the turn stopped on a transient storage or transport failure (LockNotAvailable: "
+        ), end.message
+        assert "resume the turn" in end.message
+        assert "LockNotAvailable('" not in end.message
+    finally:
+        await d.close()
+
+
+class _LockedPromptStore(SerializingStore):
+    """Times out writing the second turn's prompt node."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.users = 0
+        self.failed = False
+
+    async def append(self, session_id, node):
+        if node.message.role == "user":
+            self.users += 1
+            if self.users == 2:
+                self.failed = True
+                raise LockNotAvailable("canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes")
+        await super().append(session_id, node)
+
+
+async def test_a_prompt_whose_own_insert_timed_out_says_to_send_it_again(tmp_path: Path) -> None:
+    """The prompt never reached the store, so nothing holds it to resume
+    (Resume answers "Nothing to resume"): the words say to send it again."""
+    store = _LockedPromptStore()
+    d = await _driver(tmp_path, store=store)
+    try:
+        assert not isinstance(await d.turn("hello"), ErrorEvent)
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert store.failed
+        assert "before its prompt was saved (LockNotAvailable: " in end.message, end.message
+        assert "send it again" in end.message
+        assert "resume the turn" not in end.message
+    finally:
+        await d.close()
+
+
 async def test_host_tools_reach_the_agent_over_the_bundled_bridge(tmp_path: Path) -> None:
     seen: list[dict] = []
     registry = ToolRegistry()
@@ -1878,6 +1953,35 @@ async def test_resume_op_resends_an_unanswered_prompt(tmp_path: Path) -> None:
         assert len(prompts) == 2
         texts = [b.get("text") for b in prompts[1]["params"]["prompt"]]
         assert texts == ["hello", "(retry)"]
+    finally:
+        await d.close()
+
+
+class _LockedReadStore(SerializingStore):
+    """Times out reading a node back while ``self.fail`` is set."""
+
+    fail = False
+
+    async def get_node(self, session_id, node_id):
+        if self.fail:
+            self.fail = False
+            raise LockNotAvailable("canceling statement due to lock timeout")
+        return await super().get_node(session_id, node_id)
+
+
+async def test_a_retry_whose_prompt_read_timed_out_still_says_resume(tmp_path: Path) -> None:
+    """The retried prompt is stored already: a failed read of it must not
+    tell the user to send it again (that would add a second copy)."""
+    store = _LockedReadStore()
+    d = await _driver(tmp_path, session_id="s-1", store=store)
+    try:
+        assert isinstance(await d.turn("hello"), TurnComplete)
+        store.fail = True
+        await d.loop.submit(Resume())
+        end = await d.until(TERMINAL)
+        assert isinstance(end, ErrorEvent), end
+        assert "resume the turn" in end.message, end.message
+        assert "send it again" not in end.message
     finally:
         await d.close()
 

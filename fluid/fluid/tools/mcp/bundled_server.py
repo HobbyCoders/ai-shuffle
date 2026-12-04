@@ -63,7 +63,9 @@ import logging
 import os
 import re
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -118,6 +120,39 @@ class JsonHttpRoute:
 
     handler: Callable[[Any], Awaitable[dict[str, Any]]]
     max_body_bytes: int
+
+
+class BridgeWork:
+    """The requests a bridge server is answering right now.
+
+    A request counts from its first line until its answer is written (or the
+    caller is found gone), so a tool call, a hook or a compaction POST still
+    running in the parent is visible to whoever decides that the session is
+    idle; the connection the CLI's tool server keeps open between calls does
+    not count. Every entry is removed in a ``finally``: it clears when the
+    request's own work ends, whether the caller is still there or not.
+    """
+
+    def __init__(self) -> None:
+        self._started: dict[int, float] = {}
+        self._next = 0
+
+    @contextmanager
+    def track(self) -> Iterator[None]:
+        key = self._next
+        self._next += 1
+        self._started[key] = time.monotonic()
+        try:
+            yield
+        finally:
+            self._started.pop(key, None)
+
+    def oldest_age(self) -> float | None:
+        """Seconds the oldest request has been running, or None when idle."""
+        if not self._started:
+            return None
+        return time.monotonic() - min(self._started.values())
+
 
 # Largest HTTP body and header block an HTTP route reads, and how long one
 # request may take to arrive.
@@ -175,6 +210,7 @@ async def serve_registry_socket(
     agent_id_for_tool: Callable[[str | None], str | None] | None = None,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
+    work: BridgeWork | None = None,
 ) -> asyncio.AbstractServer:
     """Serve ``list``/``call`` requests against ``registry`` over a socket.
 
@@ -208,6 +244,9 @@ async def serve_registry_socket(
     ``http_routes`` (with ``http_token``, required for them) maps a path to
     the handler of a JSON ``POST`` there; see ``_serve_http``.
 
+    ``work`` records each request while it is being answered (see
+    :class:`BridgeWork`).
+
     Lines on this socket carry whole tool arguments and whole results, so
     both sides read with the same cap as the CLI's stdout.
 
@@ -224,6 +263,8 @@ async def serve_registry_socket(
 
     ctx = ctx or ToolCtx()
     routes = http_routes if http_token else None
+    if work is None:
+        work = BridgeWork()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -232,42 +273,49 @@ async def serve_registry_socket(
                 line = await reader.readline()
                 if not line:
                     return
-                if first and routes and _HTTP_REQUEST_LINE.match(line):
-                    assert http_token is not None
-                    await _serve_http(line, reader, writer, http_token, routes)
-                    return
-                first = False
-                try:
-                    req = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(req, dict):
-                    continue
-                if token is not None and not _token_ok(token, req.get("token")):
-                    if not await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode()):
-                        logger.info("bridge client left before its unauthorized reply")
-                    return
-                call_ctx = ctx
-                if req.get("op") == "call" and agent_id_for_tool is not None:
-                    tid = req.get("tool_use_id")
-                    agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
-                    extra = _CallExtra(ctx.extra, {"agent_id": agent_id})
-                    call_ctx = replace(ctx, extra=extra)  # type: ignore[arg-type]
-                resp = await _answer(
-                    registry, call_ctx, req,
-                    tool_filter=tool_filter, permissions=permissions, hooks=hooks,
-                    on_stop=on_stop, deferred=deferred, call_through=call_through,
-                    on_input_required=on_input_required,
-                )
-                if not await _send(writer, (json.dumps(resp) + "\n").encode()):
-                    # The CLI (or its tool server) went while the call ran, e.g.
-                    # a stopped session. A call has had its effect: only the
-                    # answer is lost, and nothing here runs it again.
-                    logger.info("bridge client left before the answer to %s %s",
-                                req.get("op"), req.get("name") or "")
-                    return
+                with work.track():
+                    if first and routes and _HTTP_REQUEST_LINE.match(line):
+                        assert http_token is not None
+                        await _serve_http(line, reader, writer, http_token, routes)
+                        return
+                    first = False
+                    if not await _serve_line(line, writer):
+                        return
         finally:
             writer.close()
+
+    async def _serve_line(line: bytes, writer: asyncio.StreamWriter) -> bool:
+        """Answer one request line; False when the connection is done."""
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            return True
+        if not isinstance(req, dict):
+            return True
+        if token is not None and not _token_ok(token, req.get("token")):
+            if not await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode()):
+                logger.info("bridge client left before its unauthorized reply")
+            return False
+        call_ctx = ctx
+        if req.get("op") == "call" and agent_id_for_tool is not None:
+            tid = req.get("tool_use_id")
+            agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
+            extra = _CallExtra(ctx.extra, {"agent_id": agent_id})
+            call_ctx = replace(ctx, extra=extra)  # type: ignore[arg-type]
+        resp = await _answer(
+            registry, call_ctx, req,
+            tool_filter=tool_filter, permissions=permissions, hooks=hooks,
+            on_stop=on_stop, deferred=deferred, call_through=call_through,
+            on_input_required=on_input_required,
+        )
+        if not await _send(writer, (json.dumps(resp) + "\n").encode()):
+            # The CLI (or its tool server) went while the call ran, e.g.
+            # a stopped session. A call has had its effect: only the
+            # answer is lost, and nothing here runs it again.
+            logger.info("bridge client left before the answer to %s %s",
+                        req.get("op"), req.get("name") or "")
+            return False
+        return True
 
     tcp = _parse_address(socket_path)
     if tcp is not None:

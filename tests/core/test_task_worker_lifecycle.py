@@ -1949,6 +1949,110 @@ class TestWorkerEndsWithOutstandingWork:
         assert worker_env.tm.waits > 1
         task_registry.clear_session(outcome.session_id)
 
+    def test_a_child_between_retries_does_not_spend_the_drain_budget(
+        self, worker_env, mock_db, monkeypatch
+    ):
+        """A rate-limit backoff can outlast the drain; the retry loop bounds it.
+
+        The worker ends its turn while its child waits out a re-dispatch
+        backoff longer than the settle budget. It must not be failed with
+        "background work outstanding" while the retry is still coming.
+        """
+        from app.core import config as cfg
+
+        monkeypatch.setattr(
+            cfg.settings, "task_worker_background_settle_seconds", 0.05, raising=False
+        )
+        state = {}
+
+        def _child_backing_off(sid):
+            if state:
+                return
+            state["sid"] = sid
+            pa.hold_pending_retry(sid, "child-1", "child")
+
+            async def _retry_then_finish():
+                await asyncio.sleep(0.3)  # six drain budgets
+                task_registry.start_task(sid, "child-2", "agent", "child")
+                pa.release_pending_retry(sid, "child-1")
+                await asyncio.sleep(0.01)
+                task_registry.complete_task(sid, "child-2", "completed")
+
+            state["task"] = asyncio.ensure_future(_retry_then_finish())
+
+        worker_env.tm.on_wait = _child_backing_off
+        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "Child reported back.")
+
+        outcome = _run(pa.dispatch_worker(
+            parent_session_id="parent-1", profile_id="p1", prompt="go", background=True,
+        ))
+
+        assert outcome.ok is True, outcome.error
+        assert outcome.report == "Child reported back."
+        task_registry.clear_session(outcome.session_id)
+
+    def test_a_wake_queued_as_the_drain_empties_is_read_as_the_report(
+        self, worker_env, mock_db, monkeypatch
+    ):
+        """The retry finishes between the drain's idle read and its work read.
+
+        Its hold is gone and its wake is queued, but not yet run: the drain
+        must wait that wake out rather than report the interim reply.
+        """
+        from app.db import turns as turns_db
+
+        state = {"wake_queued": False, "woke": False}
+        original_still_working = pa._worker_still_working
+
+        def _still_working(sid):
+            answer = original_still_working(sid)
+            if state.get("release_now"):
+                # The race: right after the idle read, the child's retry ends,
+                # its hold is released and the owner's wake is queued.
+                state.pop("release_now")
+                pa.release_pending_retry(sid, "child-1")
+                state["wake_queued"] = True
+            return answer
+
+        monkeypatch.setattr(pa, "_worker_still_working", _still_working)
+        monkeypatch.setattr(
+            turns_db, "session_has_unsettled_turns", lambda sid: state["wake_queued"]
+        )
+        original_wait = worker_env.tm.wait_session_idle
+
+        async def _wait(session_id, timeout=300.0):
+            if state["wake_queued"]:
+                state["wake_queued"] = False
+                state["woke"] = True
+            return await original_wait(session_id, timeout)
+
+        monkeypatch.setattr(worker_env.tm, "wait_session_idle", _wait)
+        from app.core import turn_manager as tm_mod
+        monkeypatch.setattr(tm_mod, "wait_session_idle", _wait)
+
+        def _child_backing_off(sid):
+            pa.hold_pending_retry(sid, "child-1", "child")
+
+            async def _arm():
+                await asyncio.sleep(0.05)
+                state["release_now"] = True
+
+            state["task"] = asyncio.ensure_future(_arm())
+
+        worker_env.tm.on_wait = _child_backing_off
+        monkeypatch.setattr(
+            pa, "final_assistant_text",
+            lambda sid: "Child reported back." if state["woke"] else "Waiting on the child.",
+        )
+
+        outcome = _run(pa.dispatch_worker(
+            parent_session_id="parent-1", profile_id="p1", prompt="go", background=True,
+        ))
+
+        assert state["woke"] is True, "the queued wake was never waited out"
+        assert outcome.report == "Child reported back."
+        task_registry.clear_session(outcome.session_id)
+
     def test_a_clean_worker_pays_nothing_for_the_drain(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
             parent_session_id="parent-1", profile_id="p1", prompt="go",
@@ -2154,6 +2258,114 @@ class TestAbandonedRetryStillTellsTheParent:
         assert attempts[0] == "w-1" and len(attempts) == 2, "the retry was cancelled"
         assert outcome.ok is True
         assert retired == [("owner-1", "w-1")]
+
+    def test_the_owner_keeps_background_work_while_a_retry_is_pending(
+        self, mock_db, monkeypatch
+    ):
+        """A parked worker whose child waits out a re-dispatch is still working.
+
+        The failed attempt's row is terminal and the retry's row does not exist
+        until it is admitted, so without a hold the dispatching worker's park
+        probe finds nothing running and books its parking remark as its report.
+        """
+        from app.core import config as cfg
+        from app.core import worker_checkout
+
+        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
+        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
+        seen = {}
+
+        async def _reclaim(worker_id):
+            seen["before_backoff"] = pa._active_worker_background_work("owner-1")
+
+        monkeypatch.setattr(worker_checkout, "reclaim_finished_worker_checkout", _reclaim)
+
+        async def _admit(worker_id, **kwargs):
+            seen["at_admission"] = pa._active_worker_background_work("owner-1")
+            return None, 0.0
+
+        monkeypatch.setattr(td, "_reserve_admission", _admit)
+        attempts = []
+
+        async def dispatcher(**kwargs):
+            attempt = kwargs["worker_session_id"]
+            attempts.append(attempt)
+            # dispatch_worker's finally asks the predicate BEFORE it marks the
+            # owner's row terminal; from that answer on, the owner must be held.
+            retrying = kwargs["suppress_caller_wake"]("error", "reset", 0)
+            seen.setdefault("when_suppressed", pa._active_worker_background_work("owner-1"))
+            if len(attempts) == 2:
+                assert retrying is False, "the last attempt is not retried"
+            return WorkerOutcome(
+                ok=False, session_id=attempt, error="reset", frames_forwarded=0,
+            )
+
+        outcome = _run(td._dispatch_worker_with_retries(
+            kwargs=dict(
+                parent_session_id="root-1", context_session_id="owner-1",
+                profile_id="p1", prompt="go", label="x",
+                worker_session_id="w-1",
+            ),
+            background=True,
+            lane="native",
+            provider_id=None,
+            parent_session_id="root-1",
+            dispatcher=dispatcher,
+        ))
+
+        assert len(attempts) == 2 and outcome.ok is False
+        for phase in ("when_suppressed", "before_backoff", "at_admission"):
+            held = seen[phase]
+            assert [r["id"] for r in held] == ["w-1"], phase
+            assert held[0]["kind"] == "agent" and held[0]["status"] == "running"
+        assert pa._active_worker_background_work("owner-1") == [], "hold released"
+        assert pa._active_worker_background_work("root-1") == []
+
+    def test_a_refused_retry_keeps_the_hold_until_its_wake_is_written(
+        self, mock_db, monkeypatch
+    ):
+        """The abandoned-retry wake replaces the hold; no gap between them.
+
+        Released first, a park probe during the announcement would book the
+        owner's parking remark as its report before the failure reached it.
+        """
+        from app.core import config as cfg
+
+        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
+        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
+        announced = []
+
+        async def _announce(owner, worker, summary):
+            announced.append(worker)
+            assert [r["id"] for r in pa._active_worker_background_work(owner)] == ["w-1"]
+
+        monkeypatch.setattr(pa, "announce_abandoned_retry", _announce)
+
+        async def _refuse(worker_id, **kwargs):
+            return "Server is at capacity — nothing freed.", 0.0
+
+        monkeypatch.setattr(td, "_reserve_admission", _refuse)
+
+        async def dispatcher(**kwargs):
+            return WorkerOutcome(
+                ok=False, session_id=kwargs["worker_session_id"],
+                error="reset", frames_forwarded=0,
+            )
+
+        _run(td._dispatch_worker_with_retries(
+            kwargs=dict(
+                parent_session_id="root-1", context_session_id="owner-1",
+                profile_id="p1", prompt="go", label="x",
+                worker_session_id="w-1",
+            ),
+            background=True,
+            lane="native",
+            provider_id=None,
+            parent_session_id="root-1",
+            dispatcher=dispatcher,
+        ))
+        assert announced == ["w-1"]
+        assert pa._active_worker_background_work("owner-1") == []
 
     def test_the_announcement_reaches_the_scheduler(self, worker_env, mock_db):
         task_registry.start_task("owner-1", "w-9", "agent", "stranded")

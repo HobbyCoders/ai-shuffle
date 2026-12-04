@@ -1427,6 +1427,23 @@ async def _worker_showed_progress(feed: Any) -> bool:
 PARK_RECHECK_SECONDS = 5.0
 
 
+async def _drained_work_left_a_wake(worker_session_id: str) -> bool:
+    """True when a queued or running turn exists after a drain emptied.
+
+    The drain's idle read can land just before the finishing work queues its
+    wake; that wake, not the turn read earlier, is the worker's report. An
+    unreadable state answers False (settle as before). Never raises.
+    """
+    try:
+        from app.db import turns as turns_db
+
+        return bool(await asyncio.to_thread(turns_db.session_has_unsettled_turns, worker_session_id))
+    except Exception:  # noqa: BLE001
+        logger.debug("ProviderAgent: post-drain wake check failed for %s",
+                     worker_session_id, exc_info=True)
+        return False
+
+
 def _worker_still_working(worker_session_id: str) -> bool:
     """True when a worker that LOOKS idle has not actually finished.
 
@@ -1845,14 +1862,50 @@ def _active_worker_background_work(worker_session_id: str) -> List[Dict[str, Any
     try:
         from app.core.task_registry import task_registry
 
-        return [record for record in task_registry.get_active(worker_session_id) or []
-                if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
+        active = [record for record in task_registry.get_active(worker_session_id) or []
+                  if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
     except Exception:  # noqa: BLE001
         logger.debug(
             "ProviderAgent: background-work probe failed for worker %s",
             worker_session_id, exc_info=True,
         )
-        return []
+        active = []
+    # Read from worker threads too (the park probe): copy in one C-level step.
+    pending = list(_PENDING_RETRIES.get(worker_session_id, {}).values())
+    return active + [dict(record) for record in pending]
+
+
+#: ``{owner session: {failed attempt id: record}}`` for child Task dispatches
+#: waiting out a re-dispatch (start failure or short rate limit). In that gap
+#: the failed attempt's row is terminal and the retry's row does not exist
+#: yet, so without this a dispatching WORKER that parked on the child reads as
+#: stranded and is booked ``completed`` on its parking remark, and the retry
+#: then finds its checkout gone. In-memory like the registry rows it stands in
+#: for: a restart ends the retry loop too.
+_PENDING_RETRIES: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+
+def hold_pending_retry(owner_session_id: str, worker_session_id: str, label: Optional[str]) -> None:
+    """Count a child's pending re-dispatch as the owner's live background work."""
+    if not owner_session_id or not worker_session_id:
+        return
+    _PENDING_RETRIES.setdefault(owner_session_id, {})[worker_session_id] = {
+        "id": worker_session_id,
+        "kind": "agent",
+        "status": "running",
+        "subject": f"{label or 'Task worker'} (re-dispatch pending)",
+        "pending_retry": True,
+    }
+
+
+def release_pending_retry(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop :func:`hold_pending_retry`'s record. Never raises."""
+    held = _PENDING_RETRIES.get(owner_session_id)
+    if held is None:
+        return
+    held.pop(worker_session_id, None)
+    if not held:
+        _PENDING_RETRIES.pop(owner_session_id, None)
 
 
 def _work_task_id(record: Mapping[str, Any]) -> Optional[str]:
@@ -3351,9 +3404,22 @@ async def _dispatch_worker(
             else:
                 outstanding = _active_worker_background_work(worker_session_id)
                 if not outstanding:
+                    if announced_drain and await _drained_work_left_a_wake(worker_session_id):
+                        # The drained work's wake was queued after the idle
+                        # read above: wait that turn out and read it instead.
+                        wait_verdict = await _await_worker_idle(
+                            worker_session_id, provider_id, feed=feed,
+                            first_frame_deadline=None, wall_cap=wall_cap,
+                        )
+                        continue
                     break
                 now = asyncio.get_event_loop().time()
-                if settle_deadline is None:
+                if all(record.get("pending_retry") for record in outstanding):
+                    # Only a child between re-dispatch attempts: its retry loop
+                    # bounds the wait (rate-limit backoffs can outlast the
+                    # drain budget), and the wall cap still applies.
+                    settle_deadline = None
+                elif settle_deadline is None:
                     settle_deadline = now + settle_budget
                 if not announced_drain:
                     announced_drain = True
@@ -3363,7 +3429,7 @@ async def _dispatch_worker(
                         "%.0fs before writing its report",
                         worker_session_id, len(outstanding), settle_budget,
                     )
-                if now >= settle_deadline:
+                if settle_deadline is not None and now >= settle_deadline:
                     break
             pause = PARK_RECHECK_SECONDS
             if hard_deadline is not None:
