@@ -729,6 +729,9 @@ def _invalidate_github_auth_caches(value: Optional[bool] = None, *, account_chan
     github_service.invalidate_auth_cache(value)
     if account_changed:
         github_service.invalidate_repos_cache()
+        # As for GitLab: the Git panel must not keep showing the old account's PRs.
+        from app.api.git_operations import _invalidate_pr_state_cache
+        _invalidate_pr_state_cache()
 
 
 @router.get("/github/status")

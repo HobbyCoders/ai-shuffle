@@ -496,7 +496,7 @@ The pull request for the current branch.
 
 `has_github` is `false` without a GitHub remote or a signed-in GitHub CLI. `mergeable` is `null` while GitHub is still computing it. With no open pull request, `merged_head_sha` is the last merged pull request's head, so already-merged work can be recognized. When GitHub cannot be reached, `pr_lookup_failed` is `true`; `open_pr` is then the last known answer with `stale: true`, or `null` when none is known, which means unknown rather than "no pull request".
 
-Answers are kept for 45 seconds. An older answer, up to five minutes old, is returned at once while one background lookup per branch replaces it, so the next request sees the new state. Committing, pushing, or creating, merging or closing a pull request through the app clears the kept answers, so the request after it looks GitHub up again.
+Answers are kept for 45 seconds. An older answer, up to five minutes old, is returned at once while one background lookup per branch replaces it, so the next request sees the new state. Committing, pushing, creating, merging or closing a pull request through the app (including Merge when green), signing in or out of GitHub, and switching the project's repository clear the kept answers, so the request after it looks GitHub up again.
 
 ### Worktrees
 

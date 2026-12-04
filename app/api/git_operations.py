@@ -35,7 +35,6 @@ from pydantic import BaseModel, Field
 
 from app.core.git_service import git_service
 from app.core.github_service import (
-    CACHE_MISS,
     GitHubCliError,
     TTLCache,
     github_service,
@@ -1386,6 +1385,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
 
     lookup_ok = True
     failure = ""
+    signed_out = False
     try:
         # Both of these shell out (git remote / gh auth status) — keep them off
         # the event loop. is_authenticated is cached inside github_service, so
@@ -1406,6 +1406,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         # asks for THAT account and a GitLab sign-in cannot enable Create PR
         # on a GitHub checkout.
         result["provider"] = "gitlab" if isinstance(forge, GitLabService) else "github"
+        signed_out = bool(repo) and not authenticated
         if repo and authenticated:
             result["has_github"] = True
             try:
@@ -1448,12 +1449,23 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         result["has_github"] = False
         lookup_ok = False
 
+    if lookup_ok and signed_out and _stale_pr_state(cache_key) is not None:
+        # "Not signed in" is also what a timed-out ``gh auth status`` reports,
+        # so a known answer is kept, flagged stale, rather than dropped. A
+        # sign-in or sign-out through the app clears it at once.
+        lookup_ok = False
+        failure = f"pr-state: GitHub CLI not signed in or not answering for {project_id} ({branch})"
+
     current = generation == _pr_state_generation
     if lookup_ok:
         _pr_state_failures.invalidate(cache_key)
-        # Only a complete, authoritative answer is cached. "No GitHub remote" /
-        # "not signed in" stay uncached so they cost nothing to correct.
-        if result["has_github"]:
+        # Only a complete, authoritative answer is cached. "No remote" / "not
+        # signed in" stay uncached so they cost nothing to correct, and "no
+        # remote" evicts an older answer, which polls would otherwise serve.
+        if not result["has_github"]:
+            if current:
+                _pr_state_cache.invalidate(cache_key)
+        else:
             # A create/merge may invalidate while gh is running. An older
             # flight may answer its waiters, but must not repopulate the cache.
             if current:

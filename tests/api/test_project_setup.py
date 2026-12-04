@@ -595,6 +595,120 @@ def test_a_peer_answer_superseded_while_in_flight_is_not_stored():
     asyncio.run(scenario())
 
 
+def test_a_change_to_another_peer_does_not_discard_this_peers_read():
+    async def scenario():
+        project_setup.invalidate_peer_status()
+        gate = asyncio.Event()
+
+        async def read():
+            await gate.wait()
+            return {"status": {"project_ids": ["kept"]}, "unsupported": False}
+
+        waiter = asyncio.create_task(project_setup.cached_peer_status(PEER, read))
+        await asyncio.sleep(0)
+        project_setup.invalidate_peer_status("another-peer")  # its setup progress, say
+        gate.set()
+        await waiter
+        assert project_setup._peer_status[PEER][1]["status"]["project_ids"] == ["kept"]
+        project_setup.invalidate_peer_status()
+
+    asyncio.run(scenario())
+
+
+def test_only_the_overview_uses_cached_peer_answers(client, ws, test_db, network):
+    _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+
+    async def peer_worker(device_id, action, body):
+        return {"project_ids": [], "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    _overview_state(client)
+    assert _status_calls(network) == 1
+    # A setup looks for the clone URL with a plain _collect: it asks the peer
+    # now, not the overview's minute-old answer.
+    peer_row = {"id": PEER, "device_name": "Studio", "online": True}
+    asyncio.run(project_workers._collect([peer_row], "dev-me"))
+    assert _status_calls(network) == 2
+
+
+def test_a_background_read_begun_before_a_removal_does_not_restore_the_offline_catalog(
+        client, ws, test_db, network):
+    import threading
+
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    release = threading.Event()
+    reply = {"ids": [pv2["id"]], "block": False}
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            reply["ids"] = []
+            return {"removed": ["demo-copy"]}
+        ids = list(reply["ids"])  # what the peer has when the read reaches it
+        while reply["block"] and body.get("project_v2_id") is None and not release.is_set():
+            await asyncio.sleep(0.01)
+        return {"project_ids": ids, "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "ready"
+    assert pv2["id"] in setup_db.peer_catalogs()[PEER]
+    _age_peer_answer(30)
+    reply["block"] = True
+    try:
+        _overview_state(client)  # served at once; its refresh reads the pre-removal list and hangs
+        assert client.delete(f"/api/v1/projects/workers/{PEER}",
+                             params={"project_v2_id": pv2["id"]}).status_code == 200
+        assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
+    finally:
+        release.set()
+    _drain_peer_reads()
+    assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
+
+
+def test_a_delayed_catalog_write_from_before_a_removal_does_not_restore_it(
+        client, ws, test_db, network, monkeypatch):
+    """The read's generation check passed, but its database write is slow:
+    the removal's catalog update must still come last."""
+    import threading
+
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    reply = {"ids": [pv2["id"]]}
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            reply["ids"] = []
+            return {"removed": ["demo-copy"]}
+        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "ready"
+
+    real_save = setup_db.save_peer_catalog
+    armed, entered, release = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_save(device_id, ids):
+        if armed.is_set():
+            armed.clear()  # only the background refresh's write is slow
+            entered.set()
+            release.wait(5)
+        real_save(device_id, ids)
+
+    monkeypatch.setattr(setup_db, "save_peer_catalog", slow_save)
+    _age_peer_answer(30)
+    armed.set()
+    timer = threading.Timer(0.3, release.set)
+    try:
+        _overview_state(client)  # served at once; its refresh reads the pre-removal list
+        assert entered.wait(5), "the background refresh never wrote the catalog"
+        timer.start()  # the old write lands while the removal is under way
+        assert client.delete(f"/api/v1/projects/workers/{PEER}",
+                             params={"project_v2_id": pv2["id"]}).status_code == 200
+    finally:
+        release.set()
+        timer.cancel()
+    _drain_peer_reads()
+    assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
+
+
 def test_older_peer_is_unsupported(client, ws, test_db, network):
     pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
 

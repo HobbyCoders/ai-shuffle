@@ -402,6 +402,46 @@ class TestStaleWhileRevalidate:
         assert third["stale"] is False
         assert third["pr_lookup_failed"] is False
 
+    def test_not_signed_in_keeps_the_old_answer_flagged_stale(self, pr_client, mock_github_service):
+        """gh reports "not signed in", which a timed-out ``gh auth status``
+        also looks like: the old PR is no longer served as current, but is
+        kept, flagged stale, until the staleness limit."""
+        assert pr_client.get("/api/v1/projects/p1/git/pr-state").json()["open_pr"]["number"] == 7
+        _expire(self.KEY)
+        mock_github_service.is_authenticated.return_value = False
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; the refresh finds no sign-in
+        _drain_refreshes()
+        data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
+        assert data["open_pr"]["number"] == 7
+        assert data["stale"] is True
+        assert data["pr_lookup_failed"] is True
+
+        _age(self.KEY, gitops._PR_STATE_STALE_MAX_SECONDS + 1)
+        data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
+        assert data["has_github"] is False
+        assert data["open_pr"] is None
+        assert data["pr_lookup_failed"] is False
+
+    def test_removed_remote_evicts_the_old_answer(self, pr_client, mock_github_service):
+        """No remote any more is authoritative: polls stop serving the old PR."""
+        assert pr_client.get("/api/v1/projects/p1/git/pr-state").json()["open_pr"]["number"] == 7
+        _expire(self.KEY)
+        mock_github_service.get_repo_from_remote.return_value = None
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; the refresh finds no remote
+        _drain_refreshes()
+        assert gitops._pr_state_cache.peek(self.KEY) is None
+        data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
+        assert data["has_github"] is False
+        assert data["open_pr"] is None
+
+    def test_github_sign_in_or_out_through_the_app_drops_answers(self, pr_client):
+        from app.api.auth import _invalidate_github_auth_caches
+
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+        assert gitops._pr_state_cache.peek(self.KEY) is not None
+        _invalidate_github_auth_caches(False)  # what github_logout does on success
+        assert gitops._pr_state_cache.peek(self.KEY) is None
+
     def test_stale_answer_expires_eventually(self, pr_client, mock_github_service):
         """Past the staleness ceiling the state is reported as unknown rather
         than serving something arbitrarily old."""
