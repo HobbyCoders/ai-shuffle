@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import re
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from difflib import SequenceMatcher
@@ -470,6 +471,19 @@ def start_drain(journal: Any) -> asyncio.Task:
     return task
 
 
+#: Drains an engine's close has reached :func:`wait_drain` for (weak: a drain
+#: leaves with its task).
+_AWAITED: "weakref.WeakSet[asyncio.Task]" = weakref.WeakSet()
+
+
+def close_waiting_on_drain(journal: Any) -> bool:
+    """True while an engine's close is waiting in :func:`wait_drain` for the
+    drain :func:`start_drain` started for ``journal``, and that drain still
+    runs: the close has finished everything else and only reflection is left."""
+    task = getattr(journal, "_drain_task", None)
+    return task is not None and not task.done() and task in _AWAITED
+
+
 async def _drain(journal: Any) -> None:
     try:
         await journal.aclose()
@@ -506,6 +520,7 @@ async def wait_drain(task: asyncio.Task) -> None:
     deferral = _DEFER.get()
     if deferral is not None and deferral.active:
         return
+    _AWAITED.add(task)
     await asyncio.shield(task)
 
 

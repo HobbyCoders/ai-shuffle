@@ -101,8 +101,12 @@ async def test_native_loop_golden() -> None:
 
     # Assembled assistant message: thinking + reasoning envelope + text + tool_use
     path = await store.load_path(loop.session_id)
-    assert [n.message.role for n in path] == ["user", "assistant"]
-    assistant = path[-1].message
+    # With no registry nothing runs the call: reply settlement answers it
+    # before the ending, so no card stays open (#1770).
+    assert [n.message.role for n in path] == ["user", "assistant", "user"]
+    [settled] = path[-1].message.content
+    assert settled.is_error and settled.tool_use_id == tool_uses[0].tool_use_id
+    assistant = path[1].message
     kinds = [type(b).__name__ for b in assistant.content]
     assert kinds == ["Thinking", "Reasoning", "Text", "ToolUseBlock"]
     reasoning = assistant.content[1]

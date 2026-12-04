@@ -45,6 +45,28 @@ describe('tool.call pre-execution gate (no permission prompt needed)', () => {
       if (scenario.blocked) expect(result.deny).toContain('Use Read')
     })
   }
+  test("a subagent's Bash call runs untouched, without asking the main loop anything", async ($, on) => {
+    let queried = 0
+    on('env.get', () => { queried++; return { value: undefined } })
+    on('tool.list', () => { queried++; return { value: [{ name: 'Bash' }, { name: 'Read' }] } })
+    on('session.messages', () => { queried++; return { value: [{ role: 'user', text: 'Inspect the file', toolUses: [] }] } })
+    // From 2.1.335 the runner checks the Bash call itself; only the guard asks
+    // about the replacement tool.
+    on('tool.check', (_$, e) => { if (e.tool !== 'Bash') queried++; return { decision: 'allow' } })
+    const ran: unknown[] = []
+    on('tool.call', (_$, e) => { ran.push(e); return { result: {} } })
+    const event = { tool: 'Bash', command: 'cat f', agentId: 'a1' }
+    expect((await $.tool.call(event)).deny).toBe(undefined)
+    // The runner adds its own tool_use_id; the command reaches the tool as sent.
+    expect(ran.length).toBe(1)
+    expect(ran[0]).toMatchObject(event)
+    expect(queried).toBe(0)
+    // The same call from the main conversation is refused: the case is not vacuous.
+    expect((await $.tool.call({ tool: 'Bash', command: 'cat f' })).deny).toContain('Use Read')
+    expect(ran.length).toBe(1)
+    expect(queried).toBeGreaterThan(0)
+  })
+
   test('agent introspection failure allows rather than overrules the user', async ($, on) => {
     mock.env(on, {})
     on('tool.list', () => ({ value: [{ name: 'Read' }] }))
@@ -122,7 +144,7 @@ describe('effective replacement permission and real user intent', () => {
       const text = refusal(c.command, ['Read', 'Grep', 'Glob', 'Write', 'Edit'])
       if (text) {
         expect(text.length <= 75).toBe(true)
-        expect(text).toContain('or a pipeline')
+        expect(text).toContain('or another command')
       }
     }
     expect(replacementInput(classify('cd src && cat f')!)).toEqual({ file_path: 'src/f' })

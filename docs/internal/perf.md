@@ -199,9 +199,12 @@ A sweep skips when glibc reports less than 32 MiB free, or when neither RSS nor
 free-heap bytes changed by 32 MiB since the previous trim. Free arena address
 space can stay high after pages have been returned, so it alone is not a leak.
 
-Each attempted trim logs an INFO `[MemoryReclaim]` line with
-`reclaimed_bytes`, before/after RSS, free-heap bytes and `trim_ms`, without
-session content. Reclaimed bytes are the observed nonnegative RSS decrease;
+Each attempted trim logs a `[MemoryReclaim]` line with `reclaimed_bytes`,
+before/after RSS, free-heap bytes, `heap_in_use_bytes`, `heap_arena_bytes`,
+`heap_mmap_bytes` and `trim_ms`, without session content. It is DEBUG unless
+the trim reclaimed at least 100 MiB, then INFO. For a settled level that
+creeps, rising in-use bytes mean live allocations; flat in-use under a rising
+arena means fragmentation. Reclaimed bytes are the observed nonnegative RSS decrease;
 concurrent allocations can offset it. The work is off-loop but glibc can still
 stall allocating threads: compare its duration and allocating-thread latency
 under the same burst before changing the cadence. In a private dev instance,

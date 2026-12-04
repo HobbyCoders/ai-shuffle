@@ -88,6 +88,21 @@ def test_offline_owner_never_falls_back_to_local(remote, monkeypatch):
     assert "Owning worker" in response.json()["detail"]
 
 
+def test_a_lost_answer_to_a_forwarded_write_says_it_may_have_run(remote, monkeypatch):
+    # The owner got the push but its answer was lost: "unreachable" would
+    # tell the person nothing ran, and invite a blind repeat.
+    _, client = remote
+    lost = control.MaybeApplied("Owner did not answer in time. It may still have been applied.")
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=lost))
+    response = client.post("/api/v1/projects/pv2-shared/git/push?session_id=session-b", json={})
+    assert response.status_code == 503
+    assert "may have run there" in response.json()["detail"]
+    assert "unreachable" not in response.json()["detail"]
+    read = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    assert read.status_code == 503
+    assert "did not answer this Git read" in read.json()["detail"]
+
+
 def test_access_checked_before_forwarding(remote, monkeypatch):
     _, client = remote
     call = AsyncMock()
@@ -384,6 +399,14 @@ def test_sessionless_worker_forwarding_access_and_offline(worker_repositories, m
     response = client.post(f"/api/v1/projects/{project['id']}/git/{action}?worker_id=worker-other&checkout_branch=main", json={})
     assert response.status_code == 503, response.text
     assert "No local Git action" in response.json()["detail"]
+    assert "unreachable" in response.json()["detail"]
+    call.side_effect = control.MaybeApplied("lost answer")
+    response = client.post(f"/api/v1/projects/{project['id']}/git/{action}?worker_id=worker-other&checkout_branch=main", json={})
+    assert response.status_code == 503, response.text
+    assert "may have run there" in response.json()["detail"]
+    assert "No local Git action" in response.json()["detail"]
+    assert "unreachable" not in response.json()["detail"]
+    call.side_effect = control.RunnerUnreachable("offline")
     assert call.call_args.args[0:2] == ("worker-other", "project-git")
     assert call.call_args.args[2]["branch"] == "main"
     assert (b / "tracked.txt").read_text() == "initial\n"

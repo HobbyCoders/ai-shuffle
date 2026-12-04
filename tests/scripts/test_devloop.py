@@ -532,6 +532,34 @@ def test_the_dev_agent_becomes_the_composer_default_for_the_owner(monkeypatch):
                                    seed_module.DEV_AGENT_ID)
 
 
+def test_the_dev_agents_workers_run_on_the_fake_ai_without_an_owner_pick(bare_db, mock_encryption):
+    """Unset, the Dev agent's Task and Swarm workers wait on a model card
+    (``model_source == "unset"``); the seeded default runs them on the Fake AI."""
+    from app.core import agent_provider_models as apm, subagent_default
+    from app.db import database
+
+    database.create_model_provider("fake", seed_module.PROVIDER_NAME, "openai",
+                                   "http://127.0.0.1:9/v1", models=[{"id": "fake-ai"}],
+                                   default_model="fake-ai")
+    database.create_profile(seed_module.DEV_AGENT_ID, "Dev agent", None,
+                            {"provider": "fake", "model": "prov:fake:fake-ai"})
+    database.create_profile("helper", "Helper", None, {"model": "sonnet"})
+
+    def helper():
+        targets = apm.available_subagents(seed_module.DEV_AGENT_ID, "fake")
+        assert [t.id for t in targets] == ["helper"]  # never the caller itself
+        return targets[0].model_source, targets[0].model
+
+    assert helper() == ("unset", "")
+    seed_module.make_fake_ai_the_subagent_default("prov:fake:fake-ai")
+    assert subagent_default.read().model == "prov:fake:fake-ai"
+    assert helper() == ("default", "fake-ai")
+
+    subagent_default.write("sonnet")  # a pick made on this instance is kept
+    seed_module.make_fake_ai_the_subagent_default("prov:fake:fake-ai")
+    assert subagent_default.read().model == "sonnet"
+
+
 # ─── voice seed ─────────────────────────────────────────────────────────────
 
 

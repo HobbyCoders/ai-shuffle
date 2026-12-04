@@ -126,6 +126,27 @@ async def test_control_boundary_preserves_status_and_omits_private_data(metrics,
     assert not control.inbound_https.get()
 
 
+@pytest.mark.parametrize("phase,endpoint,expected_ms", [
+    ("status", "handoff-status", 10_000.0), ("receive", "handoff", None),
+])
+async def test_handoff_status_long_poll_is_timed_apart(metrics, monkeypatch, caplog, phase, endpoint, expected_ms):
+    """A status read that held the 10 s poll wait is not a slow hand-off phase."""
+    from app.network import handoff
+    measured, _ = metrics
+    caplog.set_level(logging.INFO, logger=request_metrics.__name__)
+    fake_time = iter([100.0, 110.0])
+    monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: next(fake_time)))
+    monkeypatch.setattr(transport, "note_contact", lambda device: None)
+    monkeypatch.setattr(handoff, "_POLL_WAIT_S", 10.0)
+    monkeypatch.setattr(control, "handle", AsyncMock(return_value={"operation": "op-1"}))
+    request = SimpleNamespace(json=AsyncMock(return_value={"session_id": "s1", "phase": phase, "operation": "op-1"}),
+                              url=SimpleNamespace(scheme="https"), scope={}, state=SimpleNamespace())
+    assert await api.peer_control("handoff", request, "peer-device") == {"operation": "op-1"}
+    measured.flush()
+    assert [e["endpoint"] for e in summary(caplog)] == [endpoint]
+    assert getattr(request.state, "access_log_expected_ms", None) == expected_ms
+
+
 async def test_real_sealed_lan_exchange_and_direct_controls_are_separate(workers, addresses, metrics, caplog):
     from app.network import engine
     measured, _ = metrics

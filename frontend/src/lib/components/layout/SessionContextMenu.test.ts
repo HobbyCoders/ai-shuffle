@@ -114,10 +114,10 @@ describe('SessionContextMenu', () => {
 		renderMenu();
 		await tick();
 
-		const menu = screen.getByRole('menu', { name: 'Session actions' });
+		const menu = screen.getByRole('menu', { name: 'Chat actions' });
 		const names = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent?.trim());
-		expect(names).toEqual(['Rename session', 'Fork session', 'Copy session ID', 'Delete']);
-		expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Rename session' }));
+		expect(names).toEqual(['Rename chat', 'Fork chat', 'Copy session ID', 'Delete']);
+		expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Rename chat' }));
 		const point = document.querySelector('.point') as HTMLElement;
 		expect([point.style.left, point.style.top]).toEqual(['120px', '240px']);
 		// It takes the one-open-menu slot, and checks for workers that came online.
@@ -142,10 +142,10 @@ describe('SessionContextMenu', () => {
 
 	it('renames in place: the rows give way to the title field', async () => {
 		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
 
 		expect(screen.queryByRole('menu')).toBeNull();
-		const input = screen.getByLabelText('Rename session') as HTMLInputElement;
+		const input = screen.getByLabelText('Rename chat') as HTMLInputElement;
 		expect(input.value).toBe('Sidebar chat');
 		await fireEvent.input(input, { target: { value: 'Renamed from the list' } });
 		await fireEvent.keyDown(input, { key: 'Enter' });
@@ -168,11 +168,11 @@ describe('SessionContextMenu', () => {
 		});
 		try {
 			const { onClose } = renderMenu();
-			await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
+			await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
 			await tick();
 			await Promise.resolve();
 
-			const input = screen.getByLabelText('Rename session');
+			const input = screen.getByLabelText('Rename chat');
 			expect(document.activeElement).toBe(input);
 			expect(onClose).not.toHaveBeenCalled();
 			expect(mocks.renameSession).not.toHaveBeenCalled();
@@ -183,8 +183,8 @@ describe('SessionContextMenu', () => {
 
 	it('Escape in the title field drops the rename', async () => {
 		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
-		const input = screen.getByLabelText('Rename session') as HTMLInputElement;
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
+		const input = screen.getByLabelText('Rename chat') as HTMLInputElement;
 		await fireEvent.input(input, { target: { value: 'Never saved' } });
 		await fireEvent.keyDown(input, { key: 'Escape' });
 
@@ -197,7 +197,7 @@ describe('SessionContextMenu', () => {
 		const onOpen = (event: Event) => opened.push((event as CustomEvent<{ sessionId: string }>).detail.sessionId);
 		window.addEventListener('open-session', onOpen);
 		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Fork session' }));
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Fork chat' }));
 
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(mocks.forkSession).toHaveBeenCalledExactlyOnceWith('session-b');
@@ -251,8 +251,8 @@ describe('SessionContextMenu', () => {
 
 	it('keeps a typed title when the user clicks elsewhere', async () => {
 		const { onClose } = renderMenu();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
-		const input = screen.getByLabelText('Rename session') as HTMLInputElement;
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
+		const input = screen.getByLabelText('Rename chat') as HTMLInputElement;
 		await fireEvent.input(input, { target: { value: 'Saved on the way out' } });
 		await fireEvent.pointerDown(document.body);
 
@@ -274,7 +274,7 @@ describe('SessionContextMenu', () => {
 
 	it('stays open for a press inside it', async () => {
 		const { onClose } = renderMenu();
-		await fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Fork session' }));
+		await fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Fork chat' }));
 		expect(onClose).not.toHaveBeenCalled();
 	});
 

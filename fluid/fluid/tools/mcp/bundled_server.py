@@ -63,7 +63,9 @@ import logging
 import os
 import re
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -118,6 +120,39 @@ class JsonHttpRoute:
 
     handler: Callable[[Any], Awaitable[dict[str, Any]]]
     max_body_bytes: int
+
+
+class BridgeWork:
+    """The requests a bridge server is answering right now.
+
+    A request counts from its first line until its answer is written (or the
+    caller is found gone), so a tool call, a hook or a compaction POST still
+    running in the parent is visible to whoever decides that the session is
+    idle; the connection the CLI's tool server keeps open between calls does
+    not count. Every entry is removed in a ``finally``: it clears when the
+    request's own work ends, whether the caller is still there or not.
+    """
+
+    def __init__(self) -> None:
+        self._started: dict[int, float] = {}
+        self._next = 0
+
+    @contextmanager
+    def track(self) -> Iterator[None]:
+        key = self._next
+        self._next += 1
+        self._started[key] = time.monotonic()
+        try:
+            yield
+        finally:
+            self._started.pop(key, None)
+
+    def oldest_age(self) -> float | None:
+        """Seconds the oldest request has been running, or None when idle."""
+        if not self._started:
+            return None
+        return time.monotonic() - min(self._started.values())
+
 
 # Largest HTTP body and header block an HTTP route reads, and how long one
 # request may take to arrive.
@@ -175,6 +210,7 @@ async def serve_registry_socket(
     agent_id_for_tool: Callable[[str | None], str | None] | None = None,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
+    work: BridgeWork | None = None,
 ) -> asyncio.AbstractServer:
     """Serve ``list``/``call`` requests against ``registry`` over a socket.
 
@@ -208,6 +244,9 @@ async def serve_registry_socket(
     ``http_routes`` (with ``http_token``, required for them) maps a path to
     the handler of a JSON ``POST`` there; see ``_serve_http``.
 
+    ``work`` records each request while it is being answered (see
+    :class:`BridgeWork`).
+
     Lines on this socket carry whole tool arguments and whole results, so
     both sides read with the same cap as the CLI's stdout.
 
@@ -224,6 +263,8 @@ async def serve_registry_socket(
 
     ctx = ctx or ToolCtx()
     routes = http_routes if http_token else None
+    if work is None:
+        work = BridgeWork()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -232,37 +273,49 @@ async def serve_registry_socket(
                 line = await reader.readline()
                 if not line:
                     return
-                if first and routes and _HTTP_REQUEST_LINE.match(line):
-                    assert http_token is not None
-                    await _serve_http(line, reader, writer, http_token, routes)
-                    return
-                first = False
-                try:
-                    req = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(req, dict):
-                    continue
-                if token is not None and not _token_ok(token, req.get("token")):
-                    writer.write((json.dumps(_UNAUTHORIZED) + "\n").encode())
-                    await writer.drain()
-                    return
-                call_ctx = ctx
-                if req.get("op") == "call" and agent_id_for_tool is not None:
-                    tid = req.get("tool_use_id")
-                    agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
-                    extra = _CallExtra(ctx.extra, {"agent_id": agent_id})
-                    call_ctx = replace(ctx, extra=extra)  # type: ignore[arg-type]
-                resp = await _answer(
-                    registry, call_ctx, req,
-                    tool_filter=tool_filter, permissions=permissions, hooks=hooks,
-                    on_stop=on_stop, deferred=deferred, call_through=call_through,
-                    on_input_required=on_input_required,
-                )
-                writer.write((json.dumps(resp) + "\n").encode())
-                await writer.drain()
+                with work.track():
+                    if first and routes and _HTTP_REQUEST_LINE.match(line):
+                        assert http_token is not None
+                        await _serve_http(line, reader, writer, http_token, routes)
+                        return
+                    first = False
+                    if not await _serve_line(line, writer):
+                        return
         finally:
             writer.close()
+
+    async def _serve_line(line: bytes, writer: asyncio.StreamWriter) -> bool:
+        """Answer one request line; False when the connection is done."""
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            return True
+        if not isinstance(req, dict):
+            return True
+        if token is not None and not _token_ok(token, req.get("token")):
+            if not await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode()):
+                logger.info("bridge client left before its unauthorized reply")
+            return False
+        call_ctx = ctx
+        if req.get("op") == "call" and agent_id_for_tool is not None:
+            tid = req.get("tool_use_id")
+            agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
+            extra = _CallExtra(ctx.extra, {"agent_id": agent_id})
+            call_ctx = replace(ctx, extra=extra)  # type: ignore[arg-type]
+        resp = await _answer(
+            registry, call_ctx, req,
+            tool_filter=tool_filter, permissions=permissions, hooks=hooks,
+            on_stop=on_stop, deferred=deferred, call_through=call_through,
+            on_input_required=on_input_required,
+        )
+        if not await _send(writer, (json.dumps(resp) + "\n").encode()):
+            # The CLI (or its tool server) went while the call ran, e.g.
+            # a stopped session. A call has had its effect: only the
+            # answer is lost, and nothing here runs it again.
+            logger.info("bridge client left before the answer to %s %s",
+                        req.get("op"), req.get("name") or "")
+            return False
+        return True
 
     tcp = _parse_address(socket_path)
     if tcp is not None:
@@ -286,17 +339,42 @@ def _peer_is_local(writer: asyncio.StreamWriter) -> bool:
         return False
 
 
+async def _send(writer: asyncio.StreamWriter, data: bytes) -> bool:
+    """Write ``data`` and drain it; False when the client has already gone.
+
+    A client can close its end at any point (a stopped CLI). The stdlib loop
+    then raises ``ConnectionError`` from ``drain``; uvloop also refuses a write
+    to the transport that closed, with ``RuntimeError``, hence the check first.
+    """
+    if writer.is_closing():
+        return False
+    # With the default high-water mark, drain returns at once for a short
+    # reply, before uvloop learns the write failed: wait for the buffer to
+    # empty instead, so a client that went is always seen here.
+    writer.transport.set_write_buffer_limits(high=0)
+    writer.write(data)
+    try:
+        await writer.drain()
+    except ConnectionError:
+        return False
+    return True
+
+
 async def _respond_http(
-    writer: asyncio.StreamWriter, status: int, body: dict[str, Any] | None = None,
+    writer: asyncio.StreamWriter, status: int, body: bytes | None = None,
 ) -> None:
+    """Answer ``status`` with ``body`` (JSON already encoded), then return.
+
+    A client that has gone gets one INFO line, never an exception.
+    """
     reason = _HTTP_REASONS.get(status, "")
-    raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode() if body is not None else b""
+    raw = body if body is not None else b""
     content_type = "Content-Type: application/json\r\n" if body is not None else ""
-    writer.write(
-        (f"HTTP/1.1 {status} {reason}\r\nContent-Length: {len(raw)}\r\n"
-         f"{content_type}Connection: close\r\n\r\n").encode() + raw
-    )
-    await writer.drain()
+    if not await _send(writer, (
+        f"HTTP/1.1 {status} {reason}\r\nContent-Length: {len(raw)}\r\n"
+        f"{content_type}Connection: close\r\n\r\n"
+    ).encode() + raw):
+        logger.info("bridge client left before its HTTP %d answer", status)
 
 
 async def _serve_http(
@@ -368,12 +446,14 @@ async def _serve_http(
     except (ValueError, UnicodeDecodeError):
         await _respond_http(writer, 400)
         return
+    answer: bytes | None = None
     try:
         if isinstance(handler, JsonHttpRoute):
-            answer = await handler.handler(body)
-            await _respond_http(writer, 200, answer)
-            return
-        await handler(body)
+            answer = json.dumps(
+                await handler.handler(body), ensure_ascii=False, allow_nan=False,
+            ).encode()
+        else:
+            await handler(body)
     except ValueError as exc:
         logger.debug("bridge refused a %s body: %s", target, exc)
         await _respond_http(writer, 400)
@@ -385,6 +465,11 @@ async def _serve_http(
             await _respond_http(writer, 500)
             return
         logger.warning("bridge route %s failed", target, exc_info=True)
+    # Written outside the handler's try: a client that left while the handler
+    # ran is not the handler's failure (no 500 to a closed connection).
+    if answer is not None:
+        await _respond_http(writer, 200, answer)
+        return
     await _respond_http(writer, 204)
 
 
@@ -952,8 +1037,18 @@ def _tool_from_spec(types_mod: Any, spec: dict[str, Any]) -> Any:
     return types_mod.Tool(**fields)
 
 
+_NO_REPLY = ("The tool server closed the connection before it answered. The call may have "
+             "run: check its effect before calling it again.")
+
+
 def _reply_result(types_mod: Any, data: dict[str, Any]) -> Any:
-    """The ``CallToolResult`` for one ``{"op":"call"}`` reply from the parent."""
+    """The ``CallToolResult`` for one ``{"op":"call"}`` reply from the parent.
+
+    No reply at all (the parent closed the socket first) is an error, never
+    an empty success: the call may have had its effect.
+    """
+    if not data:
+        return _call_result(types_mod, _NO_REPLY, True)
     text = data.get("text", "")
     images = data.get("images")
     return _call_result(

@@ -364,7 +364,7 @@ def test_the_postgres_parts_run_every_file_once():
     every = files["safety"] + files["indexing"]
     # Each test file the step names runs in exactly one part.
     named = set(re.findall(r"tests/[\w/]+\.py", step["run"]))
-    assert sorted(every) == sorted(named) and len(named) == 34
+    assert sorted(every) == sorted(named) and len(named) == 35
     assert all((ROOT / path).is_file() for path in every)
     assert files["indexing"] == ["tests/db/test_history_indexing_postgres.py",
                                  "tests/db/test_event_write_lock_timeout_postgres.py",

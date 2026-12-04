@@ -250,15 +250,14 @@ async def test_native_terminal_commit_failure_leaves_no_phantom_terminal(
     store.STREAM_BATCH_SECONDS = 60
     published = await _turn(store, sid, 40)
 
-    # Live subscribers saw the terminal and then the failure that lost it.
-    terminal = next(e for e in published if isinstance(e, TurnComplete))
+    # Saved, then announced: live subscribers never saw the terminal the store
+    # refused, only the failure that ended the turn instead.
+    assert not any(isinstance(e, TurnComplete) for e in published)
     assert isinstance(published[-1], ErrorEvent)
     assert "injected commit failure" in published[-1].message
     replay = await _durable(sid)
     assert not any(isinstance(e, TurnComplete) for e in replay)
-    assert [e.seq for e in replay] == [
-        e.seq for e in published if e.seq != terminal.seq
-    ]
+    assert [e.seq for e in replay] == [e.seq for e in published]
     # The stored assistant node flushed every delta before the terminal ran.
     assert sum(isinstance(e, TextDelta) for e in replay) == 40
     assert sid not in store._events  # No cached copy of the rejected transaction.
@@ -270,7 +269,7 @@ async def test_native_terminal_commit_failure_leaves_no_phantom_terminal(
 async def test_native_batched_tail_commit_failure_keeps_accepted_deltas_for_retry(
     reject_on_commit,
 ):
-    from fluid.events.model import TextDelta, TurnComplete
+    from fluid.events.model import ErrorEvent, TextDelta, TurnComplete
 
     from app.core.provider.fluid_pg_store import PgFluidStore
 
@@ -280,9 +279,12 @@ async def test_native_batched_tail_commit_failure_keeps_accepted_deltas_for_retr
     reject_on_commit(sid, "NEW.event->>'text' = 'w35 '")
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60
-    with pytest.raises(Exception, match="injected commit failure"):
-        await _turn(store, sid, 40)
+    # The turn ends on its failure like any failed turn, without raising.
+    published = await _turn(store, sid, 40)
 
+    assert isinstance(published[-1], ErrorEvent)
+    assert "injected commit failure" in published[-1].message
+    assert not any(isinstance(e, TurnComplete) for e in published)
     committed = await _durable(sid)
     deltas = [e for e in committed if isinstance(e, TextDelta)]
     assert [e.text for e in deltas] == [f"w{i} " for i in range(32)]

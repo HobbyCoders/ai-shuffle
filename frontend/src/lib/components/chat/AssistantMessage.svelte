@@ -797,6 +797,12 @@
 		{#if showFooter}
 			<div class="ameta" class:is-actions-only={!metadata}>
 				{#if metadata && timestamp}<time class="ameta-time" datetime={messageTimeISO(timestamp)} title={formatMessageTimeFull(timestamp)}>{formatMessageTime(timestamp)}</time>{/if}
+				{#if metadata?.stopped}
+					<!-- The user stopped the turn while this reply was being written.
+					     A mark beside the reply, never part of its text, so Copy
+					     takes only what the model wrote. -->
+					<span class="stopped-badge" title="You stopped this reply before it finished" data-testid="reply-stopped">Stopped</span>
+				{/if}
 				{#if metadata?.usage_estimated}
 					<!-- The turn's token counts (and so its cost) were estimated by
 					     the harness: the provider reported no usage, or the reply
@@ -924,6 +930,21 @@
 
 	.ameta-time {
 		white-space: nowrap;
+	}
+
+	/* Same chip as the usage-estimated marker (UsageEstimatedBadge). */
+	.stopped-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 0 5px;
+		border-radius: 4px;
+		border: 1px solid color-mix(in srgb, var(--muted-foreground) 45%, transparent);
+		color: var(--muted-foreground);
+		font-size: 0.85em;
+		font-weight: 600;
+		line-height: 1.5;
+		white-space: nowrap;
+		user-select: none;
 	}
 
 	.assistant-actions.is-visible,

@@ -72,6 +72,21 @@ def test_session_pair_needs_a_database(monkeypatch):
     assert "HistorySearch" not in tools["SessionSearch"].description
 
 
+@pytest.mark.asyncio
+async def test_session_search_timeout_is_a_plain_retry_answer(monkeypatch):
+    from app.core.config import settings
+    from app.core.provider import fluid_pg_store
+
+    async def times_out(self, terms, *, limit=5, exclude_session_id=None):
+        raise fluid_pg_store.SessionSearchTimedOut("SessionSearch timed out because the database is busy.")
+
+    monkeypatch.setattr(type(settings), "managed_database_available", lambda self: True)
+    monkeypatch.setattr(fluid_pg_store.PgFluidStore, "search", times_out)
+    result = await _bridge_tools(session_id=None)["SessionSearch"].handler({"query": "zebrafish"})
+    assert not result.get("isError")
+    assert result["content"][0]["text"] == "SessionSearch timed out because the database is busy."
+
+
 def test_continual_off_keeps_explicit_memory(monkeypatch):
     from app.core.config import settings
 
