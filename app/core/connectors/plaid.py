@@ -1,4 +1,5 @@
 """Personal finance through Plaid. Agent actions are strictly read-only."""
+import logging
 from datetime import date
 
 import httpx
@@ -6,6 +7,7 @@ import httpx
 from app.core.connectors.base import ActionDef, BaseConnector, ConnectorCapabilities, ConnectorStatus
 
 HOSTS = {"sandbox": "https://sandbox.plaid.com", "production": "https://production.plaid.com"}
+logger = logging.getLogger(__name__)
 READ_PATHS = {"accounts": "/accounts/get", "balances": "/accounts/balance/get", "transactions": "/transactions/get"}
 
 
@@ -19,6 +21,10 @@ async def plaid_request(config, path, **payload):
                 **payload, "client_id": config["client_id"], "secret": config["client_secret"],
             })
         if response.is_error:
+            if response.status_code >= 500:
+                # The caller answers 400, which the access log keeps at INFO:
+                # this is the warning for a Plaid outage. Path and status only.
+                logger.warning("Plaid %s answered HTTP %d", path, response.status_code)
             try:
                 code = response.json().get("error_code")
             except ValueError:
@@ -29,8 +35,10 @@ async def plaid_request(config, path, **payload):
                 raise ValueError("Transactions are still being prepared by your bank. Try again later.")
             raise ValueError("Plaid could not complete the request. Check the connection and app configuration.")
         return response.json()
-    except (httpx.HTTPError, KeyError):
+    except (httpx.HTTPError, KeyError) as exc:
         # Never propagate request bodies, access tokens, or provider error text.
+        if isinstance(exc, httpx.HTTPError):
+            logger.warning("Plaid %s unreachable: %s", path, type(exc).__name__)
         raise ValueError("Plaid is unavailable or this connection is not configured") from None
 
 

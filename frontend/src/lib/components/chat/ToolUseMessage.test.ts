@@ -111,6 +111,19 @@ describe('ToolUseMessage — posted AskUserQuestion', () => {
 		expect(container.querySelector('.wl-pane pre.is-error')).toBeNull();
 	});
 
+	it('waits on the reader while the question is still open, then shows it done', async () => {
+		const { container, rerender } = renderTool({ result: posted, awaitingAnswer: true });
+		expect(container.querySelector('[data-testid="tool-status-waiting"]')).not.toBeNull();
+		expect(container.querySelector('[data-testid="tool-status-ok"]')).toBeNull();
+		expect(screen.getByText('Waiting for your answer')).toBeTruthy();
+		expect(screen.getByText('Question')).toBeTruthy();
+		expect(screen.queryByText('AskUserQuestion')).toBeNull();
+
+		await rerender({ name: 'AskUserQuestion', result: posted, status: 'error', awaitingAnswer: false });
+		expect(container.querySelector('[data-testid="tool-status-ok"]')).not.toBeNull();
+		expect(screen.queryByText('Waiting for your answer')).toBeNull();
+	});
+
 	it('still fails a question call denied for another reason', () => {
 		const { container } = renderTool({ result: 'Questions must be a non-empty list' });
 

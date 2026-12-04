@@ -133,6 +133,9 @@ class PromptInputs:
     # skills index needs ``Skill``, the agents index needs ``Task``. The
     # ``include_*`` flags still apply on top — this only ever removes.
     tools: frozenset[str] | None = None
+    # Whether the environment section names Fluid's shell. A host whose agent
+    # runs its own shell tool (AI Shuffle's claude CLI path) turns it off.
+    describe_shell: bool = True
 
 
 # Section kinds a compiled prompt can carry. ``memory`` sections additionally
@@ -161,9 +164,43 @@ class CompiledPrompt:
 
     sections: tuple[PromptSection, ...] = ()
     text: str | None = None
+    # ``(section, reason)`` for each gathering step that failed and was left
+    # out; the other sections still compiled. Bounded (see :func:`degrade`).
+    degraded: tuple[tuple[str, str], ...] = ()
 
     def of_kind(self, *kinds: str) -> tuple[PromptSection, ...]:
         return tuple(s for s in self.sections if s.kind in kinds)
+
+
+# A degraded reason is one line for a log and a status, not a traceback.
+DEGRADED_REASON_CHARS = 160
+DEGRADED_MAX = 8
+
+
+def degrade(degraded: list[tuple[str, str]], section: str, exc: BaseException) -> None:
+    """Record that ``section`` was left out because of ``exc``, bounded.
+
+    The caller logs the list once per compilation; a failing gathering step
+    costs its own section, never the whole prompt.
+    """
+    if len(degraded) >= DEGRADED_MAX:
+        return
+    reason = " ".join(f"{type(exc).__name__}: {exc}".split())
+    if len(reason) > DEGRADED_REASON_CHARS:
+        reason = reason[: DEGRADED_REASON_CHARS - 1] + "…"
+    degraded.append((section, reason))
+
+
+def _fallback_environment(cwd: str | os.PathLike[str], worker: str | None) -> str:
+    """The environment section when gathering it failed: the working
+    directory, the relative-time rule (no other section carries it) and the
+    host's worker lines."""
+    from fluid.context.time_awareness import RELATIVE_TIME_RULE
+
+    lines = ["# Environment", f"Working directory: {cwd}", RELATIVE_TIME_RULE]
+    if worker and worker.strip():
+        lines.append(worker.strip())
+    return "\n".join(lines)
 
 
 def _tool_available(tools: frozenset[str] | None, name: str) -> bool:
@@ -268,8 +305,15 @@ def compile_prompt(inputs: PromptInputs) -> CompiledPrompt:
     The instruction stack contributes ONE section per instruction file (in the
     stack's own order), so per-file attribution survives; every other input is a
     single section. ``text`` is the sections joined with blank lines.
+
+    Each gathering step runs inside its own guard: one that raises (an
+    unreadable instruction file, a malformed skill or plugin, an odd project
+    manifest) is left out and recorded in ``degraded``, and every other
+    section still compiles. A failed environment section falls back to the
+    working directory and the relative-time rule.
     """
     sections: list[PromptSection] = []
+    degraded: list[tuple[str, str]] = []
     # Source gating (setting_sources): "user" turns the ~/.fluid tree and
     # plugins on or off, "project" the git-root→cwd walk. None = no restriction.
     sources = inputs.setting_sources
@@ -282,79 +326,88 @@ def compile_prompt(inputs: PromptInputs) -> CompiledPrompt:
     want_agents = inputs.include_agents and _tool_available(inputs.tools, "Task")
     plugins: list | None = None
     if inputs.include_plugins and user_on and (want_skills or want_agents):
-        from fluid.context.plugins import discover_plugins
+        try:
+            from fluid.context.plugins import discover_plugins
 
-        plugins = discover_plugins(
-            inputs.cwd, sources=sources if sources is not None else ("user", "project", "local")
-        )
+            plugins = discover_plugins(
+                inputs.cwd,
+                sources=sources if sources is not None else ("user", "project", "local"),
+            )
+        except Exception as exc:  # noqa: BLE001 — the indexes compile without plugins
+            degrade(degraded, "plugins", exc)
 
     if inputs.base and inputs.base.strip():
         sections.append(PromptSection(kind="base", text=inputs.base.rstrip()))
     if include_global or include_project:
-        for file, block in build_instruction_blocks(
-            inputs.cwd,
-            include_global=include_global,
-            include_project=include_project,
-        ):
-            if block.strip():
+        try:
+            sections.extend(
+                PromptSection(kind="memory", text=block, path=file.path, scope=file.scope)
+                for file, block in build_instruction_blocks(
+                    inputs.cwd,
+                    include_global=include_global,
+                    include_project=include_project,
+                )
+                if block.strip()
+            )
+        except Exception as exc:  # noqa: BLE001
+            degrade(degraded, "instructions", exc)
+    for kind, wanted, build in (
+        ("skills", want_skills, skills_index), ("agents", want_agents, agents_index),
+    ):
+        if not wanted:
+            continue
+        try:
+            index = build(
+                inputs.cwd,
+                include_global=include_global,
+                include_project=project_on,
+                include_plugins=plugins is not None,
+                plugins=plugins,
+            )
+        except Exception as exc:  # noqa: BLE001
+            degrade(degraded, kind, exc)
+            continue
+        if index:
+            sections.append(PromptSection(kind=kind, text=index))
+    if inputs.memories_dir is not None:
+        try:
+            from fluid.codemode.skills import SkillStore, project_key_for
+
+            store = SkillStore(inputs.memories_dir)
+            # Project-scoped entries render only into their own project's
+            # sessions; global entries render everywhere.
+            section = store.render_memory_section(
+                project_key_for(inputs.cwd), model=inputs.model
+            )
+            if section:
                 sections.append(
                     PromptSection(
-                        kind="memory", text=block, path=file.path, scope=file.scope
+                        kind="memory",
+                        text=section,
+                        path=str(store.memories_path),
+                        scope="global",
                     )
                 )
-    if want_skills:
-        index = skills_index(
-            inputs.cwd,
-            include_global=include_global,
-            include_project=project_on,
-            include_plugins=plugins is not None,
-            plugins=plugins,
-        )
-        if index:
-            sections.append(PromptSection(kind="skills", text=index))
-    if want_agents:
-        index = agents_index(
-            inputs.cwd,
-            include_global=include_global,
-            include_project=project_on,
-            include_plugins=plugins is not None,
-            plugins=plugins,
-        )
-        if index:
-            sections.append(PromptSection(kind="agents", text=index))
-    if inputs.memories_dir is not None:
-        from fluid.codemode.skills import SkillStore, project_key_for
-
-        store = SkillStore(inputs.memories_dir)
-        # Project-scoped entries render only into their own project's
-        # sessions; global entries render everywhere.
-        section = store.render_memory_section(project_key_for(inputs.cwd), model=inputs.model)
-        if section:
-            sections.append(
-                PromptSection(
-                    kind="memory",
-                    text=section,
-                    path=str(store.memories_path),
-                    scope="global",
-                )
-            )
+        except Exception as exc:  # noqa: BLE001
+            degrade(degraded, "learned memory", exc)
     if inputs.include_env:
         # The fixed half only. The date and the git state ride each turn as a
         # system-reminder instead (``NativeLoop._environment_reminder``), so a
         # new day or a commit no longer rewrites the cached prompt prefix.
-        sections.append(
-            PromptSection(
-                kind="environment",
-                text=environment_block(
-                    inputs.cwd, include_volatile=False, worker=inputs.worker
-                ),
+        try:
+            env = environment_block(
+                inputs.cwd, include_volatile=False, worker=inputs.worker,
+                shell=inputs.describe_shell,
             )
-        )
+        except Exception as exc:  # noqa: BLE001
+            degrade(degraded, "environment", exc)
+            env = _fallback_environment(inputs.cwd, inputs.worker)
+        sections.append(PromptSection(kind="environment", text=env))
     for block in inputs.extra_blocks:
         if block and block.strip():
             sections.append(PromptSection(kind="extra", text=block.rstrip()))
     text = "\n\n".join(s.text for s in sections) if sections else None
-    return CompiledPrompt(sections=tuple(sections), text=text)
+    return CompiledPrompt(sections=tuple(sections), text=text, degraded=tuple(degraded))
 
 
 def compile_system_prompt(inputs: PromptInputs) -> str | None:

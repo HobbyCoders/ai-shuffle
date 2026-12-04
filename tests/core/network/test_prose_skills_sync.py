@@ -169,14 +169,16 @@ def test_held_folder_warns_once_per_reason(workers, caplog, monkeypatch):
         memory_records.publish()
         memory_records.publish()
         assert len(held_warnings()) == 1
-        assert "too many files or bytes" in held_warnings()[0].getMessage()
+        assert held_warnings()[0].getMessage() == (
+            "Prose skill many not synced: the folder has 33 text files and the limit is 32. "
+            "It has not synced to other workers yet")
 
         # A different reason is news and logs again, once.
         _write(root / "many" / "SKILL.md", "y" * (prose_skills.MAX_FILE_BYTES + 1))
         memory_records.publish()
         memory_records.publish()
         assert len(held_warnings()) == 2
-        assert "SKILL.md is over the size limit" in held_warnings()[1].getMessage()
+        assert "SKILL.md is 64.1 KiB and the limit per file is 64 KiB" in held_warnings()[1].getMessage()
 
         # Back within the limits it syncs and forgets; holding it again warns again.
         for i in range(1, prose_skills.MAX_FILES + 1):
@@ -189,6 +191,119 @@ def test_held_folder_warns_once_per_reason(workers, caplog, monkeypatch):
         _write(root / "many" / "SKILL.md", "y" * (prose_skills.MAX_FILE_BYTES + 1))
         memory_records.publish()
         assert len(held_warnings()) == 3
+
+
+def _status_of(name):
+    return next((s for s in prose_skills.status()["skills"] if s["name"] == name), None)
+
+
+def test_held_folder_is_reported_with_limit_size_and_since(workers, caplog, monkeypatch):
+    monkeypatch.setattr(prose_skills, "_held_logged", {})
+    caplog.set_level("WARNING", logger=prose_skills.log.name)
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home", device_name="A")
+        skill = _root(a) / "audit"
+        _write(skill / "SKILL.md", SKILL)
+        _write(skill / "references" / "r0.md", "r" * 60000)
+        memory_records.publish()
+        assert _status_of("audit") is None  # syncs whole: nothing to report
+    join(a, b)
+    with b.active():
+        memory_records.apply_to_files(_ids(b))
+    with a.active():
+        # Five 60 000-byte references: every file fits, the folder does not.
+        for i in range(1, 5):
+            _write(skill / "references" / f"r{i}.md", "r" * 60000)
+        assert memory_records.publish() == 0
+        total = len(SKILL.encode()) + 5 * 60000
+        held = _status_of("audit")["held"]
+        assert held["problems"] == [{"limit": "folder_bytes", "measured": total, "max": 256 * 1024}]
+        assert held["synced_before"] is True and held["since"]
+        warning = [r.getMessage() for r in caplog.records if "audit not synced" in r.getMessage()]
+        assert warning == [f"Prose skill audit not synced: the folder is {prose_skills._kib(total)} of text "
+                           "and the limit is 256 KiB. Neither edits nor a deletion are sent to other workers until it fits"]
+        # Growing further updates the size but keeps since; no second warning.
+        _write(skill / "references" / "r5.md", "r" * 100)
+        memory_records.publish()
+        again = _status_of("audit")["held"]
+        assert again["since"] == held["since"] and again["problems"][0]["measured"] == total + 100
+        assert len([r for r in caplog.records if "audit not synced" in r.getMessage()]) == 1
+    converge([a, b])
+    with b.active():
+        # The peer still runs the last published version.
+        memory_records.apply_to_files(_ids(b))
+        assert sorted(p.name for p in (_root(b) / "audit" / "references").iterdir()) == ["r0.md"]
+    with a.active():
+        for i in range(1, 6):
+            (skill / "references" / f"r{i}.md").unlink()
+        _write(skill / "SKILL.md", SKILL + "Trimmed.\n")
+        assert memory_records.publish() == 1
+        assert _status_of("audit") is None
+
+
+def test_skipped_extras_are_reported_but_compiled_python_is_not(workers):
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home", device_name="A")
+        skill = _root(a) / "tools"
+        _write(skill / "SKILL.md", SKILL)
+        for i in range(1, prose_skills.MAX_FILES):
+            _write(skill / f"f{i}.md", "t")
+        _write(skill / "big.md", "x" * (prose_skills.MAX_FILE_BYTES + 1))
+        _write(skill / "assets" / "logo.png", b"\x89PNG\r\n\x1a\n\xff\xfe")
+        # Compiled Python neither counts toward the 32 files nor shows up as a problem.
+        _write(skill / "scripts" / "__pycache__" / "run.cpython-312.pyc", b"\xcb\x0d\r\n\x00\xff")
+        _write(skill / "scripts" / "old.pyc", b"\xcb\x0d\r\n\x00\xff")
+        assert memory_records.publish() == 1
+        assert "prose-skill:tools" in _ids(a)
+        report = _status_of("tools")
+        assert report["held"] is None and report["skipped_total"] == 2
+        assert report["skipped"] == [
+            {"path": "assets/logo.png", "reason": "encoding", "bytes": 10},
+            {"path": "big.md", "reason": "size", "bytes": prose_skills.MAX_FILE_BYTES + 1},
+        ]
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.api import network as network_api
+        from app.api.auth import require_auth
+        app = FastAPI()
+        app.include_router(network_api.router)
+        app.dependency_overrides[require_auth] = lambda: "user"
+        client = TestClient(app)
+        # Skill names and file paths are this worker's own: owners only.
+        app.dependency_overrides[network_api._owner_request] = lambda: False
+        assert "prose_skills" not in client.get("/api/v1/network/status").json()
+        app.dependency_overrides[network_api._owner_request] = lambda: True
+        body = client.get("/api/v1/network/status").json()["prose_skills"]
+        assert body["limits"] == {"file_bytes": 65536, "folder_bytes": 262144, "files": 32, "depth": 3}
+        assert [s["name"] for s in body["skills"]] == ["tools"]
+
+
+def test_folders_below_the_depth_limit_are_reported_as_skipped(workers):
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home", device_name="A")
+        skill = _root(a) / "deep"
+        _write(skill / "SKILL.md", SKILL)
+        _write(skill / "references" / "sub" / "ok.md", "at the deepest level that syncs")
+        _write(skill / "references" / "sub" / "deeper" / "lost.md", "never syncs")
+        # A pruned folder holding only compiled Python is not a problem.
+        _write(skill / "references" / "sub" / "__pycache__" / "x.cpython-312.pyc", b"\xcb")
+        assert memory_records.publish() == 1
+        row = a.sql("SELECT content FROM network_memory_records WHERE id='prose-skill:deep'")[0]
+        files = prose_skills.decode(row["content"])
+        assert "references/sub/ok.md" in files and "references/sub/deeper/lost.md" not in files
+        report = _status_of("deep")
+        assert report["held"] is None
+        assert report["skipped"] == [{"path": "references/sub/deeper/", "reason": "depth", "bytes": 0}]
+
+
+def test_kib_rounds_up_so_a_size_past_the_limit_never_reads_equal():
+    assert prose_skills._kib(256 * 1024) == "256 KiB"
+    assert prose_skills._kib(256 * 1024 + 1) == "256.1 KiB"
+    assert prose_skills._kib(271 * 1024) == "271 KiB"
 
 
 def test_hostile_records_are_rejected():

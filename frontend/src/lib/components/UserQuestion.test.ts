@@ -161,6 +161,51 @@ describe('UserQuestion — nonmodal answer form', () => {
 			answers: { 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' }, skipped: []
 		});
 	});
+	it('picking a single answer moves to the next open question, and the last one stays put', async () => {
+		const onRespond = vi.fn();
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), onRespond });
+		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		expect(onRespond).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
+		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' });
+	});
+	it('arrow keys move the choice without moving on; Space on the choice moves on with focus', async () => {
+		render(UserQuestion, { data: data([question({ options: [...question().options, { label: 'MySQL', description: '' }] }), question({ question: 'Which cache?', header: 'Cache' })]) });
+		const [first, second, third] = screen.getAllByRole('radio') as HTMLInputElement[];
+		// A browser checks the next radio and fires its change during the arrow's keydown.
+		for (const radio of [second, third]) {
+			await fireEvent.keyDown(first, { key: 'ArrowDown' });
+			await fireEvent.click(radio);
+			await fireEvent.keyUp(radio, { key: 'ArrowDown' });
+			expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
+		}
+		expect(third.checked).toBe(true);
+		await fireEvent.keyDown(third, { key: ' ' });
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		await vi.waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('radio')[0]));
+		await fireEvent.click(screen.getByRole('button', { name: /Database/ }));
+		expect((screen.getByLabelText('MySQL', { exact: false }) as HTMLInputElement).checked).toBe(true);
+	});
+	it('clicking the choice the arrows already picked moves on', async () => {
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]) });
+		const [first, second] = screen.getAllByRole('radio') as HTMLInputElement[];
+		await fireEvent.keyDown(first, { key: 'ArrowDown' });
+		await fireEvent.click(second);
+		await fireEvent.keyUp(second, { key: 'ArrowDown' });
+		expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
+		// A checked radio fires no change on a click: the click itself confirms.
+		await fireEvent.pointerDown(second.closest('label')!);
+		await fireEvent.click(second);
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+	});
+	it('a multiple-choice pick stays on its question', async () => {
+		render(UserQuestion, { data: data([question({ multiSelect: true }), question({ question: 'Which cache?', header: 'Cache' })]) });
+		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
+	});
 	it('skipping the last open question sends the batch with the skip out of band', async () => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), onRespond });
 		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));

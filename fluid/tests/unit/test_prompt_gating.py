@@ -79,6 +79,29 @@ def test_effective_builtin_tools_patterns() -> None:
     assert "Bash" not in effective_builtin_tools(None, ["Bash"])
 
 
+def test_tool_patterns_match_case_sensitively_on_every_platform(monkeypatch) -> None:
+    """The prompt's and the descriptions' surface follow the request matcher.
+
+    ``matches_tool_pattern`` (what a tool call is checked against) is
+    case-sensitive everywhere. Plain ``fnmatch`` folds case through
+    ``os.path.normcase`` on Windows; that is simulated here, so the same profile
+    cannot describe tools on Windows that its calls are then refused.
+    """
+    import os
+
+    from fluid.engine.base import matches_tool_pattern
+    from fluid.tools.builtins import effective_surface
+
+    monkeypatch.setattr(os.path, "normcase", lambda s: s.lower())
+    assert not matches_tool_pattern("Bash", ["bash"])
+    assert not matches_tool_pattern("Grep", ["gr*"])
+    assert effective_builtin_tools(["read", "gr*"]) == frozenset()
+    assert "Bash" in effective_builtin_tools(None, ["bash"])
+    assert effective_surface({"Read", "Grep", "Bash"}, ["read", "gr*"]) == frozenset()
+    assert effective_surface({"Read", "Bash"}, None, ["bash"]) == frozenset({"Read", "Bash"})
+    assert effective_surface({"Read", "Grep"}, ["Gr*"]) == frozenset({"Grep"})
+
+
 # ─── identity layer ──────────────────────────────────────────────────────────
 
 

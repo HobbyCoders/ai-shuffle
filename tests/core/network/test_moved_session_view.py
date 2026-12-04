@@ -168,8 +168,9 @@ def test_moved_search_materializes_ownership_once_per_arm(indexed, transcript, t
     assert cur.sql.count("SELECT s.id, s.sdk_session_id FROM sessions s") == 1
     assert cur.sql.count("EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = s.id)") == 1
     assert "mirrored_ids AS MATERIALIZED" in cur.sql
-    assert "NOT EXISTS (SELECT 1 FROM mirrored_ids WHERE mirrored_id = session_id)" in cur.sql
-    assert "NOT IN" not in cur.sql
+    # One hashed probe of the materialized ids per row, never a Python id list.
+    assert "session_id NOT IN (SELECT mirrored_id FROM mirrored_ids)" in cur.sql
+    assert cur.sql.count("NOT IN") == cur.sql.count("NOT IN (SELECT mirrored_id FROM mirrored_ids)")
     assert cur.sql.index("mirrored_sessions AS MATERIALIZED") < cur.sql.index("), m AS (")
 
 

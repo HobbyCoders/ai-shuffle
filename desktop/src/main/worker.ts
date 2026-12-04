@@ -742,10 +742,12 @@ export class WorkerSupervisor extends EventEmitter {
 
 	private async finishStartup(port: number): Promise<void> {
 		this.set({ startupStep: 'syncing' });
+		const started = Date.now();
 		try {
 			const result = await syncBeforeOpen(port, this.listener);
 			if (this.stopping || this._state.phase !== 'starting') return;
-			this.log(`startup sync: ${result.status}`);
+			// The worker's own log names the slow phase ("Startup sync: ... took").
+			this.log(`startup sync: ${result.status} after ${((Date.now() - started) / 1000).toFixed(1)}s`);
 			this.set({ phase: 'ready', startupStep: undefined, syncStatus: result.status });
 		} catch (error) {
 			if (this.stopping || this._state.phase !== 'starting') return;

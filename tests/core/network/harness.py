@@ -8,6 +8,7 @@ engine code runs unmodified for whichever worker is "current".
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 from typing import List, Optional
@@ -178,6 +179,43 @@ def join(inviter: Worker, joiner: Worker, *, name: str = None, legacy_instance_i
             engine.apply_snapshot_chunk(chunk)
         engine.adopt_watermarks(manifest["watermarks"])
         engine.finish_bootstrap()
+
+
+class SettleEffects:
+    """The app's post-apply settle step (``startup._dismiss_settled``), run on the test's loop.
+
+    The app subscribes ``startup._on_applied``, which hands a replicated
+    settle to the app's event loop; the ``workers`` fixture subscribes nothing.
+    Inside :func:`settle_effects` a settle that arrives by replication reaches
+    the owner's dismiss step, as it does in the app. Await :meth:`drain` while
+    the receiving worker is active: the step runs with its database.
+    """
+
+    def __init__(self):
+        self.pending = []
+
+    def __call__(self, touched) -> None:
+        from app.network import startup
+        future = startup._dismiss_settled(touched)
+        if future is not None:
+            self.pending.append(future)
+
+    async def drain(self) -> None:
+        while self.pending:
+            await asyncio.wrap_future(self.pending.pop(0))
+
+
+@contextlib.contextmanager
+def settle_effects():
+    """Subscribe :class:`SettleEffects` with the running loop as the app's loop."""
+    from app.core.global_events import global_events
+    effects = SettleEffects()
+    with patch.object(global_events, "_loop", asyncio.get_running_loop()):
+        unsubscribe = engine.on_applied(effects)
+        try:
+            yield effects
+        finally:
+            unsubscribe()
 
 
 def set_owner_pref(worker, key, value):

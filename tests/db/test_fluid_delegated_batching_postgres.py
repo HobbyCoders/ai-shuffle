@@ -138,12 +138,14 @@ async def test_terminal_commit_failure_surfaces_without_phantom_terminal(reject_
     finally:
         await loop.aclose()
 
-    terminal = next(e for e in published if isinstance(e, TurnComplete))
+    # Saved, then announced: live subscribers never saw the terminal the store
+    # refused, only the failure that ended the turn instead.
+    assert not any(isinstance(e, TurnComplete) for e in published)
     assert isinstance(published[-1], ErrorEvent)
     assert "injected commit failure" in published[-1].message
     replay = await _durable(sid)
     assert not any(isinstance(e, TurnComplete) for e in replay)
-    assert [e.seq for e in replay] == [e.seq for e in published if e.seq != terminal.seq]
+    assert [e.seq for e in replay] == [e.seq for e in published]
     assert not any(isinstance(e, TurnComplete) for e in await store.events_since(sid, 0))
 
 
@@ -161,14 +163,18 @@ async def test_batched_tail_commit_failure_surfaces_without_phantom_events(rejec
     loop = _loop(store, sid)
     try:
         await loop.submit(UserTurn(content="go"))
-        with pytest.raises(Exception, match="injected commit failure"):
-            await asyncio.wait_for(loop.wait_turn(), 60)
+        # The turn ends on its failure like any failed turn, without raising.
+        await asyncio.wait_for(loop.wait_turn(), 60)
         published = loop.bus.log(sid)
     finally:
         await loop.aclose()
 
-    assert isinstance(published[-1], ErrorEvent)  # Live subscribers saw the failure.
+    # Live subscribers saw the failure, and not the BlockStop the store did
+    # not take: an ending is announced even unsaved, the barrier is not.
+    assert isinstance(published[-1], ErrorEvent)
+    assert "injected commit failure" in published[-1].message
     first_delta = next(e.seq for e in published if isinstance(e, TextDelta))
+    assert not any(isinstance(e, BlockStop) and e.seq >= first_delta for e in published)
     committed = await _durable(sid)
     assert [e.seq for e in committed] == list(range(1, first_delta + 32))
     assert not any(isinstance(e, BlockStop) and e.seq >= first_delta for e in committed)

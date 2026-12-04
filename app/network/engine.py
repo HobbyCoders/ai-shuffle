@@ -328,6 +328,7 @@ def reset_for_tests() -> None:
         _context = None
         _listeners.clear()
         _kick = None
+        _parent_waits.clear()
 
 
 def on_applied(listener: Callable[[List[Tuple[str, str, str]]], None]) -> Callable[[], None]:
@@ -1713,7 +1714,7 @@ def redact_stored_conflicts() -> int:
     return rewritten
 
 
-def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]:
+def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope, *, waited: bool = False) -> Optional[str]:
     """An enforced child dependency that was deleted, not merely slow to arrive.
 
     Only CASCADE children are terminal on parent deletion. Optional references
@@ -1726,8 +1727,13 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]
     Their tombstones are terminal even when concurrent child clocks are higher.
     Agent IDs are routinely reused: permission rules always wait for their agent.
     Do not add reusable-ID parents here without a causal/recreation check.
+
+    ``waited``: every shared reference a parent's deletion cascades or clears
+    (``_PARENT_REFERENCES``, scanned collections only, so never an
+    owner-ordered one). The caller asks only once the op has waited
+    ``DELETED_PARENT_WAIT_S`` for a re-creation (#1720).
     """
-    dependencies = {
+    dependencies = _PARENT_REFERENCES.get(env.collection, ()) if waited else {
         "session_tags": (("session_id", "sessions"), ("tag_id", "tags")),
         "note_attachments": (("note_id", "notes"),),
         "api_user_credentials": (("api_user_id", "api_users"),),
@@ -1738,14 +1744,45 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope) -> Optional[str]
         return None
     from app.network.keyring import open_envelope
     row, _key = open_envelope(ctx, env)
-    for field, parent in dependencies:
-        rid = row.get(field)
+    for column, parent in dependencies:
+        rid = row.get(column)
         if not isinstance(rid, str) or not rid:
             continue
         version = store.get_record(cursor, parent, rid)
         if version and version["deleted"] and _read_row(cursor, policy.collection(parent), rid) is None:
             return f"parent deleted: {parent}/{rid}"
     return None
+
+
+# #1720: a child of a parent this worker holds a tombstone for, where the
+# parent's id can be reused (agents) or the reference is optional (SET NULL),
+# may name a re-creation still on its way in another origin's stream, so it
+# waits. Not forever: after this long since its first such refusal here it is
+# kept as a conflict like a terminal parent's child, and the rest of its stream
+# applies. The wait is in memory; a restart starts it again.
+DELETED_PARENT_WAIT_S = 600.0
+# (network, this device, origin, incarnation) -> {seq: first refusal}.
+_parent_waits: Dict[Tuple[str, str, str, int], Dict[int, float]] = {}
+
+
+def _parent_wait_over(ctx: NetworkContext, env: Envelope) -> bool:
+    """Whether this op has waited ``DELETED_PARENT_WAIT_S`` for its deleted parent.
+
+    The entry stays after the wait is over, so a rolled-back apply (the
+    shim's chunk fallback, a redone batch, a failed commit) or a peer that
+    went offline does not start the wait again. The stream's next blocked op
+    does not replace it either: the transaction that rejected it may still
+    roll back. One transaction applies at most ``APPLY_CHUNK`` ops of a
+    stream, so an entry that far behind the op asking is committed and goes.
+    """
+    key = (ctx.network_id, ctx.device_id, env.origin_device_id, env.origin_incarnation)
+    now = time.monotonic()
+    with _lock:
+        waits = _parent_waits.setdefault(key, {})
+        for seq in [seq for seq in waits if seq < env.origin_seq - APPLY_CHUNK]:
+            del waits[seq]
+        first = waits.setdefault(env.origin_seq, now)
+    return now - first >= DELETED_PARENT_WAIT_S
 
 
 def _lock_deleted_session_handoffs(cursor, items: Iterable[Mapping[str, Any]]) -> None:
@@ -1896,9 +1933,11 @@ def _apply_next(cursor, ctx: NetworkContext, env: Envelope, member: Member, resu
                 or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY):
             deleted = _deleted_parent(cursor, ctx, env)
             if deleted is None:
-                # Ordering is per origin, not global. A genuinely missing
-                # parent can still arrive; retain the child and its position.
-                raise TransientApplyError("Referenced record has not arrived yet") from exc
+                deleted = _deleted_parent(cursor, ctx, env, waited=True)
+                if deleted is None or not _parent_wait_over(ctx, env):
+                    # Ordering is per origin, not global. A genuinely missing
+                    # parent can still arrive; retain the child and its position.
+                    raise TransientApplyError("Referenced record has not arrived yet") from exc
             # CASCADE deletion wins over an in-flight child. Keep the refusal
             # as a conflict, then allow its retraction and later lifecycle ops
             # to drain instead of retrying an impossible dependency forever.
@@ -2119,6 +2158,7 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
         if present is not False:
             # Absent when read under lock: a row inserted since is a newer
             # local change, which the scanner publishes over this tombstone.
+            _keep_attachments_before_delete(cursor, ctx, coll, env.record_id, (env.clock, env.origin_device_id))
             _materialize_op(cursor, coll, env.record_id, None, origin_device_id=env.origin_device_id)
         store.put_record(cursor, env.collection, env.record_id, clock=env.clock, origin_device_id=env.origin_device_id,
                          content_hash="", deleted=True, order_seq=env.order_seq)
@@ -2448,6 +2488,12 @@ _CLEARED_REFERENCES: Dict[str, Tuple[Tuple[str, str], ...]] = {}
 for _parent, _set_null in _SET_NULL_CHILDREN.items():
     for _child, _column in _set_null:
         _CLEARED_REFERENCES[_child] = _CLEARED_REFERENCES.get(_child, ()) + ((_column, _parent),)
+# child collection -> (foreign-key column, parent collection), CASCADE and SET
+# NULL alike: what ``_deleted_parent(waited=True)`` checks (#1720).
+_PARENT_REFERENCES: Dict[str, Tuple[Tuple[str, str], ...]] = dict(_CLEARED_REFERENCES)
+for _parent, _cascade in _CASCADE_CHILDREN.items():
+    for _child, _column in _cascade:
+        _PARENT_REFERENCES[_child] = _PARENT_REFERENCES.get(_child, ()) + ((_column, _parent),)
 
 LOCAL_CHANGE_WAITS = "A local change is waiting to be signed"
 
@@ -2921,6 +2967,52 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_record=redact_secrets(losing), winning_clock=int(known["clock"]),
                                winning_device_id=known["origin_device_id"])
     return row is not None
+
+
+def _keep_attachments_before_delete(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
+                                    winner: Tuple[int, str]) -> None:
+    """A peer's winning deletion is about to remove ``record_id`` (#1693).
+
+    Attachment bytes are in no op, so an attachment row this deletion removes
+    (the note's ``ON DELETE CASCADE``, or the attachment's own tombstone) may
+    hold the only copy. Unless the deleter signed the version held here, keep
+    its bytes while a conflict names them (``blobs.keep_attachment_bytes``)
+    and list the loss. Runs whatever the scanner's state: a worker that
+    rejoins applies its first snapshot before it scans, and holds no sync
+    record for the rows it kept while away.
+    """
+    if coll.name == "notes":
+        # Locking the note holds off a new attachment until this commits.
+        if _read_row(cursor, coll, record_id, lock=True) is None:
+            return
+        cursor.execute("SELECT * FROM note_attachments WHERE note_id = %s ORDER BY id", (record_id,))
+        rows = [dict(row) for row in cursor.fetchall()]
+        attachments = policy.collection("note_attachments")
+    elif coll.name == "note_attachments":
+        row = _read_row(cursor, coll, record_id, lock=True)
+        rows = [row] if row is not None else []
+        attachments = coll
+    else:
+        return
+    from app.network import blobs
+    for row in rows:
+        known = store.get_record(cursor, attachments.name, row["id"])
+        signed = known is not None and not bool(known["deleted"])
+        if signed and known["origin_device_id"] == winner[1]:
+            continue  # the deleter had this version in front of it
+        blobs.keep_attachment_bytes(row, ctx.network_id)
+        if coll is attachments and signed:
+            continue  # listed by the caller, as any local loser of a tombstone
+        try:
+            losing = serialize_row(attachments, row, cursor=cursor)
+        except ApplyError:
+            losing = None
+        if losing is not None:
+            store.add_conflict(cursor, collection=attachments.name, record_id=row["id"],
+                               losing_clock=int(known["clock"]) if known else 0,
+                               losing_device_id=known["origin_device_id"] if signed else ctx.device_id,
+                               losing_record=redact_secrets(losing), winning_clock=winner[0],
+                               winning_device_id=winner[1])
 
 
 # Set by ``_apply_batch`` for the whole batch: it carries verified proof that
@@ -3946,6 +4038,8 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
             continue
         if item["deleted"]:
             if present is not False:  # see _apply_in_order
+                _keep_attachments_before_delete(cursor, ctx, coll, item["record_id"],
+                                                (int(item["clock"]), item["origin_device_id"]))
                 _materialize_op(cursor, coll, item["record_id"], None, cached=known,
                                 origin_device_id=item["origin_device_id"])
             local_hash = ""

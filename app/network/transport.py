@@ -749,8 +749,10 @@ class PeerLink:
                 return status, (raw if status == 200 else b"")
         await self.authenticate(client, ctx)
         raw = bytearray()
+        connect = connect_timeout.get()
         async with client.stream("GET", self.base_url + path, headers={"Authorization": "Bearer " + self.token},
-                                 timeout=timeout) as response:
+                                 timeout=httpx.Timeout(timeout, connect=min(timeout, connect))
+                                 if connect else timeout) as response:
             if response.status_code != 200:
                 return response.status_code, b""
             async for piece in response.aiter_bytes():

@@ -2709,7 +2709,8 @@ def _run_column_migrations(cursor: Any) -> None:
     for column, definition in (("handoff_id", "TEXT"), ("wake_token", "TEXT"),
                                ("resume_exported", "BOOLEAN NOT NULL DEFAULT FALSE"),
                                ("wakes_superseded", "BOOLEAN NOT NULL DEFAULT FALSE"),
-                               ("stop_seq", "BIGINT")):
+                               ("stop_seq", "BIGINT"),
+                               ("resume_attempted", "BOOLEAN NOT NULL DEFAULT FALSE")):
         if not column_exists(cursor, "session_moves", column):
             cursor.execute(f"ALTER TABLE session_moves ADD COLUMN {column} {definition}")
             migrations_applied.append(f"session_moves.{column}")
@@ -2885,7 +2886,9 @@ def _run_column_migrations(cursor: Any) -> None:
         cursor.execute("ALTER TABLE background_tasks ADD COLUMN turn_order_incarnation TIMESTAMP WITH TIME ZONE")
         migrations_applied.append("background_tasks_turn_order_incarnation")
     for column, definition in (("remote_stop_scope", "JSONB"), ("turn_order_write_nonce", "TEXT"),
-                               ("turn_order_invalid_through", "BIGINT NOT NULL DEFAULT -1")):
+                               ("turn_order_invalid_through", "BIGINT NOT NULL DEFAULT -1"),
+                               # A shutdown-stopped task owes its parent one note.
+                               ("restart_note_owed", "BOOLEAN NOT NULL DEFAULT FALSE")):
         if not column_exists(cursor, "background_tasks", column):
             cursor.execute(f"ALTER TABLE background_tasks ADD COLUMN {column} {definition}")
             migrations_applied.append(f"background_tasks.{column}")
