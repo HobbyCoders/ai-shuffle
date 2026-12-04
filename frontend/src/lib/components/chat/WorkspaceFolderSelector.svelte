@@ -7,6 +7,7 @@
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import AddProjectModal from '$lib/components/AddProjectModal.svelte';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
+	import { PathText } from '$lib/components/layout/view';
 	import { projectPickerAriaShortcut, projectPickerShortcutHint } from '$lib/services/project-picker';
 
 	interface Props {
@@ -154,7 +155,7 @@
 			<div class="folder-list">
 				<div class="folder-row" title={mainProject?.path ?? projectName}>
 					<FolderClosed size={15} aria-hidden="true" />
-					<div class="folder-details"><span>{projectName}</span>{#if mainProject?.path}<small>{mainProject.path}</small>{/if}</div>
+					<div class="folder-details"><span>{projectName}</span>{#if mainProject?.path}<small><PathText path={mainProject.path} /></small>{/if}</div>
 					<span class="main-label">Main</span>
 					{#if onClear}
 						<button class="remove-folder" type="button" aria-label="Remove {projectName}: start without a project" title="Start without a project" disabled={saving} onclick={() => { closeDropdown(dropdownId); onClear(); }}><X size={14} /></button>
@@ -164,7 +165,7 @@
 					{@const folder = $projects.find(p => p.id === id)}
 					<div class="folder-row" title={folder?.path ?? id}>
 						<FolderClosed size={15} aria-hidden="true" />
-						<div class="folder-details"><span>{folder?.name ?? id}</span><small>{folder?.path ?? 'Project unavailable'}</small></div>
+						<div class="folder-details"><span>{folder?.name ?? id}</span><small>{#if folder?.path}<PathText path={folder.path} />{:else}Project unavailable{/if}</small></div>
 						<button class="remove-folder" type="button" aria-label="Remove {folder?.name ?? id} from workspace" title="Remove from this chat" disabled={saving} onclick={() => save(folderIds.filter(item => item !== id))}><X size={14} /></button>
 					</div>
 				{/each}
@@ -190,7 +191,7 @@
 					{/if}
 					{#each listed as project (project.id)}
 						<button type="button" class="project-option" disabled={saving} onclick={() => save([...folderIds, project.id])}>
-							<FolderClosed size={15} aria-hidden="true" /><div class="folder-details"><span>{project.name}</span><small>{project.path}</small></div><Plus size={14} aria-hidden="true" />
+							<FolderClosed size={15} aria-hidden="true" /><div class="folder-details"><span>{project.name}</span><small><PathText path={project.path} /></small></div><Plus size={14} aria-hidden="true" />
 						</button>
 					{:else}{#if !groupRows.length || searching}<p class="empty-projects">{search ? 'No matching projects.' : 'No more projects to add.'}</p>{/if}{/each}
 				</div>
@@ -223,7 +224,7 @@
 	.folder-row > :global(svg), .project-option > :global(svg) { flex-shrink: 0; color: var(--muted-foreground); }
 	.folder-details { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 0.8125rem; text-align: left; }
 	.folder-details span, .folder-details small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.folder-details small { font-size: 0.6875rem; color: var(--muted-foreground); }
+	.folder-details small { display: flex; min-width: 0; font-size: 0.6875rem; color: var(--muted-foreground); }
 	.main-label { font-size: 0.625rem; color: var(--muted-foreground); }
 	.remove-folder { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; flex-shrink: 0; }
 	button { cursor: pointer; }
