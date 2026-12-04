@@ -69,8 +69,10 @@ def test_options_build_phases_are_recorded_only_inside_the_block():
     with patch.object(qo, "get_security_instructions", return_value=""):
         with qo.time_options_build() as timing:
             qo.build_options_from_profile(profile=query_profile())
+        recorded = dict(timing.phases)
         # Outside the block the build marks nothing and keeps working.
         qo.build_options_from_profile(profile=query_profile())
+    assert timing.phases == recorded
     assert list(timing.phases) == [
         "session_row", "cwd", "lane", "prompt", "model", "limits", "tools",
         "env", "mcp_servers", "assemble", "stamps", "agents",
@@ -104,6 +106,6 @@ async def test_query_producer_splits_the_options_stage(tmp_path, caplog):
     assert len(lines) == 1
     fields = dict(part.split("=", 1) for part in lines[0].split()[1:])
     assert fields["session"] == "timing-session"
-    for key in ("prelude_ms", "checkout_ms", "reread_ms", "queue_ms", "build_ms", "resume_ms"):
+    for key in ("prelude_ms", "checkout_ms", "reread_ms", "dispatch_ms", "build_ms", "resume_ms"):
         assert float(fields[key]) >= 0
     assert "private prompt marker" not in lines[0]

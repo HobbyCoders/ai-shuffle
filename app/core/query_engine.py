@@ -2120,7 +2120,8 @@ async def _stream_to_websocket_turn(
 
     def _timed_build(**kwargs):
         # Runs on the worker thread: the gap from submit to here is the
-        # thread pool's queue wait, then the build's own phases.
+        # dispatch (event-loop scheduling plus the thread pool's queue wait),
+        # then the build's own phases.
         _build_timing["thread_start"] = time.perf_counter()
         with time_options_build() as phases:
             _build_timing["phases"] = phases
@@ -2165,11 +2166,11 @@ async def _stream_to_websocket_turn(
     if "thread_end" in _build_timing:
         # The options_built stage split into its parts, so the slow one can be
         # named from real turns: reads before the checkout wait, the checkout
-        # wait, the session re-read, the thread pool queue, each build phase,
+        # wait, the session re-read, the dispatch to a worker, each build phase,
         # and the hop back onto the event loop.
         logger.info(
             "perf.agent_startup.options session=%s turn=%s prelude_ms=%.1f checkout_ms=%.1f "
-            "reread_ms=%.1f queue_ms=%.1f build_ms=%.1f resume_ms=%.1f phases=%s",
+            "reread_ms=%.1f dispatch_ms=%.1f build_ms=%.1f resume_ms=%.1f phases=%s",
             session_id, (loop_guard_turn or {}).get("id"),
             (_t_checkout - _turn_t0) * 1000, (_t_reread - _t_checkout) * 1000,
             (_t_submit - _t_reread) * 1000,

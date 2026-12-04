@@ -286,9 +286,10 @@ generator and cross-worker delivery are not included.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the
-wait for a pending checkout), `reread_ms` (the session re-read), `queue_ms` (the wait
-for a thread pool worker), `build_ms` (the options build on that worker) and
-`resume_ms` (the hop back onto the event loop). `phases=` breaks `build_ms` down by
+wait for a pending checkout), `reread_ms` (the session re-read), `dispatch_ms` (from
+handing the build off until a worker thread starts it: event-loop scheduling plus the
+thread pool's queue), `build_ms` (the options build on that worker) and `resume_ms`
+(the hop back onto the event loop, which also grows when the loop is busy). `phases=` breaks `build_ms` down by
 the build's own steps (`cwd` includes any git work, `mcp_servers` the MCP server
 setup, `agents` the subagent roster read).
 
