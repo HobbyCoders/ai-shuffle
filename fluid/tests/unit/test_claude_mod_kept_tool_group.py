@@ -25,6 +25,7 @@ import subprocess
 
 import pytest
 
+import fluid.engine.delegated as delegated
 from fluid.engine.delegated import CLAUDE_MOD_SINCE, DelegatedLoop, _version_at_least
 from fluid.events.ops import UserTurn
 from fluid.hooks.bus import HookBus
@@ -131,7 +132,28 @@ def _text(result: dict) -> str:
     return "".join(b.get("text", "") for b in content or [] if isinstance(b, dict))
 
 
-async def test_a_kept_parallel_group_keeps_every_result_after_the_compaction(tmp_path, stock_cli):
+def _cut(rows: list[dict], ids: set[str]) -> list[dict]:
+    """Rows as Fluid sends them when it shortened these calls' old inputs:
+    each such row gives up its handle and is rebuilt from what it says."""
+    out = []
+    for row in rows:
+        if any(u["tool_use_id"] in ids for u in row.get("toolUses", [])):
+            row = {k: v for k, v in row.items() if k != "handle"}
+            row["toolUses"] = [{**u, "input": {**u["input"]}} for u in row["toolUses"]]
+        out.append(row)
+    return out
+
+
+# Which calls of the group Fluid shortens: none (the whole group is Claude
+# Code's own), one (the group is mixed) or all (wholly rebuilt).
+@pytest.mark.parametrize("cut", [(), ("t_group1",), ("t_group0", "t_group1", "t_group2")],
+                         ids=["kept", "one-cut", "all-cut"])
+async def test_a_kept_parallel_group_keeps_every_result_after_the_compaction(
+        tmp_path, stock_cli, monkeypatch, cut):
+    if cut:
+        real = delegated.compact_messages
+        monkeypatch.setattr(delegated, "compact_messages",
+                            lambda *a, **k: _cut(real(*a, **k), set(cut)))
     fixture = tmp_path / "bulk.txt"
     fixture.write_text(BULK, encoding="utf-8")
     marks = []

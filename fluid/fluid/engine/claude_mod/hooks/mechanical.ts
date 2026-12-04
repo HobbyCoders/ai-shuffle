@@ -58,7 +58,31 @@ export function compactionAnswer(
   // one new message: a parallel group's calls then stand apart from their
   // results, and Claude Code shows every result but the last as missing.
   const own = new Map(originals.map((m, i) => [m.handle, engine[i]]))
-  return { messages: compactedRows(body, originals).map((row) => row.handle === undefined ? row : own.get(row.handle) ?? row) }
+  return { messages: oneRowPerGroup(compactedRows(body, originals).map((row) => row.handle === undefined ? row : own.get(row.handle) ?? row)) }
+}
+
+/** A parallel group (consecutive call-only assistant rows) that is not wholly
+ * the engine's own goes back as one row, so Claude Code builds its calls as
+ * one message: Fluid rebuilds a row whose old input it shortened, and a group
+ * split over several messages shows every result but the last as missing. */
+function oneRowPerGroup(rows: Row[]): Row[] {
+  const out: Row[] = []
+  const calls = (row: Row) => row.role === 'assistant' && !row.text && row.toolUses.length > 0 && !row.toolResults?.length
+  for (let i = 0; i < rows.length;) {
+    let end = i
+    while (end < rows.length && calls(rows[end])) end++
+    const group = rows.slice(i, end)
+    if (group.length > 1 && group.some((row) => row.handle === undefined)) {
+      out.push({ role: 'assistant', text: '', toolUses: group.flatMap((row) => row.toolUses.map((u) => ({ tool_use_id: u.tool_use_id, tool: u.tool, input: u.input }))) })
+      i = end
+    } else if (group.length) {
+      out.push(...group)
+      i = end
+    } else {
+      out.push(rows[i++])
+    }
+  }
+  return out
 }
 
 export function compactedRows(body: unknown, originals: readonly Row[]): Row[] {
