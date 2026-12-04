@@ -193,6 +193,25 @@ def test_not_ready_and_advisory_lock_defer_retirement(monkeypatch, ready_project
     assert set(retirement.INDEXES).isdisjoint(names())
 
 
+def test_finished_retirement_does_not_open_and_discard_a_connection(ready_projection):
+    # The background repeats the pass every minute. Its online DDL connection is
+    # closed rather than pooled, so a pass with nothing left must not borrow it.
+    with base.get_db():
+        pass  # fill the pool to its minimum, so only churn is counted below
+    before = base.pressure_stats()
+    for _ in range(3):
+        assert retirement.run_pass()
+    after = base.pressure_stats()
+    assert after["connections_discarded"] == before["connections_discarded"]
+    assert after["connections_opened"] == before["connections_opened"]
+    # An index recreated later (say by an older build on the same database) is still retired.
+    with base.get_db() as conn:
+        conn.cursor().execute("CREATE INDEX idx_fluid_nodes_trgm_h0 ON fluid_session_nodes (session_id)")
+    assert retirement.run_pass(seconds=10)
+    assert "idx_fluid_nodes_trgm_h0" not in names()
+    assert base.pressure_stats()["connections_discarded"] == after["connections_discarded"] + 1
+
+
 def test_waiting_drop_allows_insert_update_and_search(monkeypatch, ready_projection):
     seed_old_indexes()
     started = threading.Event()
@@ -403,7 +422,9 @@ def test_slow_tail_index_build_outlives_drop_budget_and_is_not_restarted(monkeyp
     with base.get_db() as conn:
         assert session_recall.native_tail_index_ready(conn.cursor())
     assert retirement.run_pass(seconds=10)
-    assert len(builds) == 1 and len(drops) > 1
+    # Not rebuilt. The old GINs were already gone, so the finishing pass ends
+    # at the pooled pre-check without taking the online DDL connection again.
+    assert len(builds) == 1 and len(drops) == 1
 
 
 @pytest.mark.parametrize("yield_to_startup", [False, True], ids=["natural-completion", "startup-priority"])
