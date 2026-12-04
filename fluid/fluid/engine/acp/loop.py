@@ -92,6 +92,7 @@ from fluid.store.base import (
     iter_events_of_class,
     new_id,
 )
+from fluid.tools.mcp.bundled_server import BridgeWork
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +500,8 @@ class AcpLoop:
         # held from placement until the prompt is written, not its reply).
         self._steer_order = asyncio.Lock()
         self._socket_server: Any = None
+        # Requests the bridge is answering now (the host's idle check reads it).
+        self.bridge_work = BridgeWork()
         self._socket_path: str | None = None
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._bridge_token = secrets.token_urlsafe(24)
@@ -833,6 +836,7 @@ class AcpLoop:
                 self.registry, self._socket_path, self.ctx, token=self._bridge_token,
                 tool_filter=self._bridge_permitted, permissions=self.permissions, hooks=self.hooks,
                 call_through=self.deferred, on_input_required=self._bridge_input,
+                work=self.bridge_work,
             )
             if not use_unix:
                 port = self._socket_server.sockets[0].getsockname()[1]

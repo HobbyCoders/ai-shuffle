@@ -174,7 +174,7 @@ from fluid.store.base import (
     new_id,
     replay_source,
 )
-from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
+from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT, BridgeWork
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
 from fluid.tools.shell import (
@@ -1525,6 +1525,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._mcp_config_path: str | None = None
         self._socket_path: str | None = None
         self._socket_server: Any | None = None
+        # Requests the bridge is answering now: work done on the session's
+        # behalf while no turn runs (the host's idle check reads it).
+        self.bridge_work = BridgeWork()
         self._init_background_lifecycle()
 
     # ─── session plumbing (mirrors NativeLoop) ───────────────────────────
@@ -2222,6 +2225,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 http_routes=routes or None,
                 deferred=self.bridge_deferred,
                 agent_id_for_tool=self._bridge_agent_id,
+                work=self.bridge_work,
             )
             _OPEN_BRIDGE_SERVERS.add(self._socket_server)
             self._usage_route = usage_route
