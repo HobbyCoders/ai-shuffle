@@ -217,8 +217,13 @@ export interface V2SessionState {
 
 /** The neutral transcript record a user stop leaves when nothing was said since
  *  the last delivered message (the turn's own, or one steered into it), so
- *  there is no reply text below it to mark with "[Stopped]" (#1340). */
+ *  there is no reply text below it to mark as stopped (#1340). */
 export const STOPPED_BEFORE_REPLY = 'Stopped before a reply';
+
+/** What the pre-July-2026 streaming pipeline appended to a stopped reply's
+ *  stored text. Chats from then still carry it, and their history replays it
+ *  as part of a closed reply; the fold lifts it into `metadata.stopped`. */
+const LEGACY_STOPPED_SUFFIX = '\n\n[Stopped]';
 
 /** One failed turn, as the log recorded it: a `turn.aborted` with reason
  *  'error', or a `turn.completed` carrying the provider's failure. */
@@ -1674,8 +1679,9 @@ function reduceInternal(
 								: m
 					),
 				};
-				// Append the "[Stopped]" marker to the truncated assistant text
-				// (mirrors the legacy end_streaming(interrupted=True) append).
+				// Mark the truncated assistant text as stopped. It is metadata,
+				// not text: the reply renders a badge, and Copy takes only what
+				// the model wrote.
 				// Only mark output produced by THIS turn — scan back no further
 				// than the last user message so a stop-before-first-output never
 				// stamps a previous turn's response. A not-sent row is no barrier:
@@ -1694,11 +1700,11 @@ function reduceInternal(
 						break;
 					}
 				}
-				if (target !== -1 && !msgs[target].content.endsWith('[Stopped]')) {
+				if (target !== -1 && !msgs[target].metadata?.stopped) {
 					const marked = [...msgs];
 					marked[target] = {
 						...marked[target],
-						content: marked[target].content + '\n\n[Stopped]',
+						metadata: { ...marked[target].metadata, stopped: true },
 					};
 					next = { ...next, messages: marked };
 				} else if (target === -1 && !recorded) {
@@ -2108,11 +2114,15 @@ function reduceInternal(
 			const next = closeOpen(state);
 			const metadata: Record<string, unknown> = {};
 			if (str(event.model)) metadata.model = str(event.model);
+			// An old chat's stopped reply carries the marker in its text.
+			const legacyStopped = kind === 'text' && content.endsWith(LEGACY_STOPPED_SUFFIX)
+				&& content.slice(0, -LEGACY_STOPPED_SUFFIX.length).trim() !== '';
+			if (legacyStopped) metadata.stopped = true;
 			const msg: ChatMessage = {
 				id: event.id,
 				role: 'assistant',
 				type: kind,
-				content,
+				content: legacyStopped ? content.slice(0, -LEGACY_STOPPED_SUFFIX.length) : content,
 				streaming: false,
 				timestamp: stampTs(event, createdAt) || undefined,
 				...(kind === 'text' ? logPosition(next, event) : {}),
