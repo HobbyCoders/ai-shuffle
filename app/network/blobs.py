@@ -53,21 +53,34 @@ def sha256(data: bytes) -> str:
 # note's ``ON DELETE CASCADE``, or the attachment's own tombstone) and the
 # loss is recorded as a conflict, the bytes are copied here first, so the
 # ``blob_hash`` the conflict names stays readable (and servable to peers).
-# The copy lives as long as a conflict names its hash.
+# The copy lives as long as a conflict names its hash. Copies are filed by
+# network: only the network that kept them can read them, and after a switch
+# the sweep reclaims the old network's copies (its conflicts left with it).
 
-def _kept_path(hash_value: str) -> Optional[Path]:
-    if not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
-        return None
+def _kept_root() -> Path:
     from app.core.config import settings
-    return settings.effective_data_dir / "network-kept-blobs" / hash_value[:2] / hash_value
+    return settings.effective_data_dir / "network-kept-blobs"
 
 
-def _kept_file(hash_value: str) -> Optional[Path]:
-    path = _kept_path(hash_value)
+def _kept_path(hash_value: str, network_id: Optional[str]) -> Optional[Path]:
+    if not network_id or not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
+        return None
+    # The network id is never a path by itself.
+    return _kept_root() / sha256(str(network_id).encode())[:32] / hash_value[:2] / hash_value
+
+
+def _kept_file(hash_value: str, network_id: Optional[str]) -> Optional[Path]:
+    path = _kept_path(hash_value, network_id)
     return path if path is not None and path.is_file() else None
 
 
-def keep_attachment_bytes(row: Mapping[str, Any]) -> None:
+def _network_id(cursor) -> Optional[str]:
+    cursor.execute("SELECT network_id FROM network_state WHERE id = 1")
+    row = cursor.fetchone()
+    return row["network_id"] if row else None
+
+
+def keep_attachment_bytes(row: Mapping[str, Any], network_id: str) -> None:
     """Copy a note attachment row's bytes out of the row before it is removed.
 
     Raises ``engine.TransientApplyError`` when the copy cannot be written:
@@ -77,7 +90,7 @@ def keep_attachment_bytes(row: Mapping[str, Any]) -> None:
     if data is None or not digest:
         return  # no bytes here to lose
     data = data.tobytes() if isinstance(data, memoryview) else bytes(data)
-    path = _kept_path(digest)
+    path = _kept_path(digest, network_id)
     if path is None or sha256(data) != digest:
         logger.warning("Attachment %s does not match its hash; its bytes are not kept", row.get("id"))
         return
@@ -110,13 +123,17 @@ def _named_by_conflict(hash_value: str) -> bool:
 
 
 def sweep_kept(hash_value: Optional[str] = None) -> int:
-    """Remove kept bytes no conflict names any more (all, or one hash's)."""
+    """Remove kept bytes no conflict names any more (all, or one hash's), in
+    every network's folder: a former network's copies are named by none."""
+    root = _kept_root()
+    if not root.is_dir():
+        return 0
     if hash_value is not None:
-        path = _kept_path(hash_value)
-        paths = [path] if path is not None else []
+        if not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
+            return 0
+        paths = sorted(root.glob(f"*/{hash_value[:2]}/{hash_value}"))
     else:
-        root = _kept_path("0" * 64).parent.parent
-        paths = sorted(root.glob("??/*")) if root.is_dir() else []
+        paths = sorted(root.glob("*/??/*"))
     removed = 0
     for path in paths:
         name = path.name.split(".tmp-", 1)[0]
@@ -177,15 +194,18 @@ def read_local(hash_value: str, *, _conn=None) -> Optional[bytes]:
             return path.read_bytes()
     except Exception:  # noqa: BLE001
         pass
+    network_id = None
     with nullcontext(_conn) if _conn is not None else get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT data FROM note_attachments WHERE blob_hash = %s AND data IS NOT NULL LIMIT 1", (hash_value,))
         row = cursor.fetchone()
+        if not (row and row["data"] is not None):
+            network_id = _network_id(cursor)
     if row and row["data"] is not None:
         data = row["data"]
         return data.tobytes() if isinstance(data, memoryview) else bytes(data)
     try:
-        kept = _kept_file(hash_value)
+        kept = _kept_file(hash_value, network_id)
         if kept is not None:
             return kept.read_bytes()
     except OSError:
@@ -200,7 +220,10 @@ def read_local_range(hash_value: str, offset: int, length: int) -> Optional[Tupl
     """
     try:
         from app.core.artifact_store import artifact_path
-        path = artifact_path(hash_value) or _kept_file(hash_value)
+        path = artifact_path(hash_value)
+        if path is None and _HASH_RE.match(hash_value or ""):
+            with get_db() as conn:
+                path = _kept_file(hash_value, _network_id(conn.cursor()))
         if path is not None:
             size = path.stat().st_size
             with open(path, "rb") as fh:
@@ -301,8 +324,14 @@ async def fetch_one(hash_value: str) -> bool:
     ctx = engine.context()
     if ctx is None:
         return False
-    if await run_sync(read_local, hash_value) is not None:
-        return True
+    local = await run_sync(read_local, hash_value)
+    if local is not None:
+        from app.core.artifact_store import artifact_path
+        if artifact_path(hash_value) is not None:
+            return True
+        # Held here under another name (an attachment, kept bytes): write the
+        # artifact file the download serves, as a fetched copy would.
+        return await run_sync(store_fetched, hash_value, local)
     existing = await run_sync(store.get_blob, hash_value)
     holders = list((existing or {}).get("holders") or [])
     online = transport.online_devices()

@@ -2100,8 +2100,6 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
                 local_plain = None
             incoming_hash = content_hash(coll, plaintext) if env.op == OP_UPSERT else ""
             if local_plain is not None and content_hash(coll, local_plain) != incoming_hash:
-                if env.op == OP_DELETE and present is not False:
-                    _keep_deleted_attachment(cursor, coll, local_row)
                 store.add_conflict(cursor, collection=env.collection, record_id=env.record_id,
                                    losing_clock=int(existing["clock"]), losing_device_id=existing["origin_device_id"],
                                    losing_record=redact_secrets(local_plain), winning_clock=env.clock,
@@ -2121,6 +2119,7 @@ def _apply_in_order(cursor, ctx: NetworkContext, env: Envelope, member: Member, 
         if present is not False:
             # Absent when read under lock: a row inserted since is a newer
             # local change, which the scanner publishes over this tombstone.
+            _keep_attachments_before_delete(cursor, ctx, coll, env.record_id, (env.clock, env.origin_device_id))
             _materialize_op(cursor, coll, env.record_id, None, origin_device_id=env.origin_device_id)
         store.put_record(cursor, env.collection, env.record_id, clock=env.clock, origin_device_id=env.origin_device_id,
                          content_hash="", deleted=True, order_seq=env.order_seq)
@@ -2898,9 +2897,6 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
                                losing_clock=int(known["clock"]) if known else 0, losing_device_id=ctx.device_id,
                                losing_record=redact_secrets(losing), winning_clock=winner[0],
                                winning_device_id=winner[1])
-    for target, target_id, target_row, known, _target_hash, _target_deleted in targets[1:]:
-        if target.name == "note_attachments" and target_row is not None:
-            _keep_cascaded_attachment(cursor, ctx, target, target_id, target_row, known, winner)
     kept = []
     for child, child_id, child_row, cleared in cleared_children:
         changed, unsigned_after = _cleared_child_unsigned(cursor, ctx, child, child_id, child_row, cleared)
@@ -2928,38 +2924,50 @@ def _check_local(cursor, ctx: NetworkContext, coll: policy.Collection, record_id
     return row is not None
 
 
-def _keep_cascaded_attachment(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
-                              row: Mapping[str, Any], known: Optional[Mapping[str, Any]],
-                              winner: Tuple[int, str]) -> None:
-    """A winning note deletion cascades away this attachment (#1693).
+def _keep_attachments_before_delete(cursor, ctx: NetworkContext, coll: policy.Collection, record_id: str,
+                                    winner: Tuple[int, str]) -> None:
+    """A peer's winning deletion is about to remove ``record_id`` (#1693).
 
-    Its bytes are in no op, so when the deleter never signed the version held
-    here, keep the row as a conflict and its bytes while the conflict lasts
-    (``blobs.keep_attachment_bytes``). An attachment the deleter signed last
-    was in front of it when it deleted the note.
+    Attachment bytes are in no op, so an attachment row this deletion removes
+    (the note's ``ON DELETE CASCADE``, or the attachment's own tombstone) may
+    hold the only copy. Unless the deleter signed the version held here, keep
+    its bytes while a conflict names them (``blobs.keep_attachment_bytes``)
+    and list the loss. Runs whatever the scanner's state: a worker that
+    rejoins applies its first snapshot before it scans, and holds no sync
+    record for the rows it kept while away.
     """
-    if known is not None and known["origin_device_id"] == winner[1]:
-        return
-    try:
-        losing = serialize_row(coll, row, cursor=cursor)
-    except ApplyError:
-        losing = None
-    if losing is None:
+    if coll.name == "notes":
+        # Locking the note holds off a new attachment until this commits.
+        if _read_row(cursor, coll, record_id, lock=True) is None:
+            return
+        cursor.execute("SELECT * FROM note_attachments WHERE note_id = %s ORDER BY id", (record_id,))
+        rows = [dict(row) for row in cursor.fetchall()]
+        attachments = policy.collection("note_attachments")
+    elif coll.name == "note_attachments":
+        row = _read_row(cursor, coll, record_id, lock=True)
+        rows = [row] if row is not None else []
+        attachments = coll
+    else:
         return
     from app.network import blobs
-    blobs.keep_attachment_bytes(row)
-    store.add_conflict(cursor, collection=coll.name, record_id=record_id,
-                       losing_clock=int(known["clock"]) if known else 0,
-                       losing_device_id=known["origin_device_id"] if known else ctx.device_id,
-                       losing_record=redact_secrets(losing), winning_clock=winner[0], winning_device_id=winner[1])
-
-
-def _keep_deleted_attachment(cursor, coll: policy.Collection, row: Optional[Mapping[str, Any]]) -> None:
-    """A peer's winning tombstone removes this attachment row, and its loss is
-    recorded as a conflict: keep the bytes that conflict names (#1693)."""
-    if coll.name == "note_attachments" and row is not None:
-        from app.network import blobs
-        blobs.keep_attachment_bytes(row)
+    for row in rows:
+        known = store.get_record(cursor, attachments.name, row["id"])
+        signed = known is not None and not bool(known["deleted"])
+        if signed and known["origin_device_id"] == winner[1]:
+            continue  # the deleter had this version in front of it
+        blobs.keep_attachment_bytes(row, ctx.network_id)
+        if coll is attachments and signed:
+            continue  # listed by the caller, as any local loser of a tombstone
+        try:
+            losing = serialize_row(attachments, row, cursor=cursor)
+        except ApplyError:
+            losing = None
+        if losing is not None:
+            store.add_conflict(cursor, collection=attachments.name, record_id=row["id"],
+                               losing_clock=int(known["clock"]) if known else 0,
+                               losing_device_id=known["origin_device_id"] if signed else ctx.device_id,
+                               losing_record=redact_secrets(losing), winning_clock=winner[0],
+                               winning_device_id=winner[1])
 
 
 # Set by ``_apply_batch`` for the whole batch: it carries verified proof that
@@ -3985,8 +3993,8 @@ def apply_snapshot_items(cursor, coll: policy.Collection, items: Sequence[Mappin
             continue
         if item["deleted"]:
             if present is not False:  # see _apply_in_order
-                if conflict and coll.name == "note_attachments":  # the local row lost
-                    _keep_deleted_attachment(cursor, coll, _read_row(cursor, coll, item["record_id"]))
+                _keep_attachments_before_delete(cursor, ctx, coll, item["record_id"],
+                                                (int(item["clock"]), item["origin_device_id"]))
                 _materialize_op(cursor, coll, item["record_id"], None, cached=known,
                                 origin_device_id=item["origin_device_id"])
             local_hash = ""

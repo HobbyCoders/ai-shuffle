@@ -128,11 +128,14 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    removes an attachment this worker holds (the note's deletion cascading, or
    the attachment's own tombstone) and the deleting peer never signed the
    version held here, the attachment is listed in `sync_conflicts` and its
-   bytes are copied to `network-kept-blobs/` in the data directory first. They
-   stay readable by `blob_hash` here, and servable to peers, until no conflict
-   names that hash (dismissed, or expired after 30 days; a day's grace before
-   the file goes). An attachment that names the hash again takes its bytes
-   from that copy.
+   bytes are copied to `network-kept-blobs/` in the data directory first. This
+   holds while the worker is still syncing too (a worker that rejoins keeps
+   rows it held while away). The copy is filed under the network that kept
+   it and stays readable by `blob_hash` here, and servable to that network's
+   peers, until no conflict names that hash (dismissed, or expired after 30
+   days; a day's grace before the file goes; after leaving the network, at
+   the next sweep). An attachment, or an artifact download, that names the
+   hash again takes its bytes from that copy.
 8. **Plugins.** `network_plugins_desired` carries each plugin's id, version,
    enabled flag and config; binaries never travel. A worker's scan publishes a
    row only for a plugin the table does not have yet or when its enabled flag

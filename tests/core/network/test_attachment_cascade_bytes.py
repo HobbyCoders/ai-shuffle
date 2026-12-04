@@ -10,6 +10,7 @@ Now the losing attachment is kept as a conflict, and its bytes stay readable
 by ``blob_hash`` here (and servable to peers) while a conflict names them.
 Dismissing or expiring the last such conflict frees them.
 """
+import asyncio
 import hashlib
 from datetime import datetime, timezone
 
@@ -191,6 +192,58 @@ def test_an_expired_conflict_frees_the_kept_bytes(workers):
                                   (datetime(2000, 1, 1, tzinfo=timezone.utc).isoformat(),))
         assert store.expire_conflicts() == 1
     assert _read(b) is None
+
+
+@pytest.mark.parametrize("deleted", ["note", "attachment"])
+def test_a_rejoining_worker_keeps_the_bytes(workers, deleted):
+    """B leaves (its rows stay, its sync records go), A deletes, B rejoins:
+    the first snapshot applies A's tombstone before B scans anything."""
+    a, b = _pair(workers)
+    _attach(b)
+    converge([a, b])
+    with b.active():
+        engine.leave_network()
+    with a.active():
+        if deleted == "note":
+            notes.delete_note("n1")
+        else:
+            assert notes.delete_note_attachment("att-b")
+        engine.scan_all()
+    join(a, b)
+    with b.active():
+        assert notes.get_note_attachment("att-b") is None
+    assert _read(b) == PAYLOAD
+    [conflict] = _attachment_conflicts(b, "att-b")
+    assert conflict["losing_record"]["blob_hash"] == HASH
+    assert (conflict["losing_device_id"], conflict["winning_device_id"]) == (b.device_id, a.device_id)
+
+
+def test_an_artifact_download_writes_its_file_from_kept_bytes(workers, monkeypatch, tmp_path):
+    """An artifact with the kept bytes arrives: its download needs the file."""
+    from app.core import artifact_store
+    from app.db.artifacts import upsert_artifact
+
+    a, b = _cascaded(workers)
+    monkeypatch.setattr(artifact_store, "ARTIFACTS_DIR", tmp_path / "b-artifacts")
+    with b.active():
+        upsert_artifact(HASH, len(PAYLOAD), "text/plain", "same.txt", None)
+        assert artifact_store.artifact_path(HASH) is None
+        assert asyncio.run(blobs.fetch_one(HASH)) is True
+        assert artifact_store.artifact_path(HASH).read_bytes() == PAYLOAD
+
+
+def test_kept_bytes_stay_with_the_network_that_kept_them(workers):
+    a, b = _cascaded(workers)
+    assert _read(b) == PAYLOAD
+    with b.active():
+        engine.leave_network()
+        assert blobs.read_local(HASH) is None
+        engine.create_network("Elsewhere")
+        assert blobs.read_local(HASH) is None
+        assert blobs.read_local_range(HASH, 0, 4) is None
+        # Its conflicts left with the old network: maintenance reclaims it.
+        assert blobs.sweep_kept() == 1
+        assert list(blobs._kept_root().glob("*/??/*")) == []
 
 
 def test_kept_bytes_fill_an_attachment_that_names_them_again(workers):
