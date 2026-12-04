@@ -272,7 +272,7 @@ export interface ActiveSessionState {
 	/** The open chat's stored legacy project id as `/live` reported it, with the
 	 *  chat and shared id it came with (#1725). Read by `openChatStoredProjectId`
 	 *  only while both still match, for a chat absent from the sidebar list. */
-	liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null };
+	liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null; unconfirmed?: boolean };
 	pendingPermissions: PermissionRequestType[];
 	/** Slice B (SDK 0.1.81): permission requests the user deferred — visible as a
 	 *  "N deferred" pill below the chat. Re-broadcast on `requeue_deferred_permissions`. */

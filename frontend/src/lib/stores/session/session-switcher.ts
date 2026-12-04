@@ -952,7 +952,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	/** The open row-less chat's stored project, read again after its sessions
 	 *  changed (#1725): a move to another worker can keep the shared project
 	 *  under another stored id. Unconfirmed (no answer, or none naming it),
-	 *  the record is dropped: no agents beat another checkout's agents. */
+	 *  the record stops counting (no agents beat another checkout's agents)
+	 *  but stays, so the next sessions change checks it again. */
 	async function revalidateStoredProject(sessionId: string) {
 		if (getState().sessionId !== sessionId || getState().liveStoredProject?.sessionId !== sessionId) return;
 		const generation = _switchGeneration;
@@ -969,7 +970,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		if (generation !== _switchGeneration || getState().sessionId !== sessionId) return;
 		if (read <= _storedProjectApplied) return;
 		_storedProjectApplied = read;
-		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta) : undefined;
+		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta)
+			: { sessionId, projectV2Id: null, projectId: null, unconfirmed: true };
 		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject } : s);
 	}
 

@@ -79,13 +79,14 @@ export function openChatStoredProjectId(
 	state: {
 		sessionId: string | null;
 		projectV2Id: string | null;
-		liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null };
+		liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null; unconfirmed?: boolean };
 	}
 ): string | null | undefined {
 	const row = rows.find((r) => r.id === state.sessionId);
 	if (row) return row.project_id;
 	const live = state.liveStoredProject;
-	if (!live || !state.sessionId || live.sessionId !== state.sessionId) return undefined;
+	// Unconfirmed: a recheck could not read it, so it is not trusted until one can.
+	if (!live || live.unconfirmed || !state.sessionId || live.sessionId !== state.sessionId) return undefined;
 	return live.projectV2Id === state.projectV2Id ? live.projectId : undefined;
 }
 

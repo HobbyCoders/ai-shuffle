@@ -1051,6 +1051,12 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 		vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'));
 		await switcher.revalidateStoredProject('session-B');
 		expect(openChatStoredProjectId([], getState())).toBeUndefined();
+		// The next sessions change checks it again, without reopening the chat.
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
 		switcher.destroy();
 	});
 
