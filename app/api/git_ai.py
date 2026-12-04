@@ -87,12 +87,15 @@ _PRIVATE_WORD_RE = re.compile(
 )
 _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
 _HEX_COLON_RUN_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
-_QUOTE_PAIRS = {"'": "'", '"': '"', '`': '`', '“': '”', '‘': '’'}
+_WORD_RE = re.compile(r'\S+')
+_QUOTES = set("'\"`“”‘’")
 
 
-def _is_word_char(text: str, i: int) -> bool:
-    """A letter or digit at ``i``; outside the text is not."""
-    return 0 <= i < len(text) and text[i].isalnum()
+def _is_ascii_char(text: str, i: int, letters_only: bool = False) -> bool:
+    """An ASCII letter (or digit, unless ``letters_only``) at ``i``; outside the text is not."""
+    if not 0 <= i < len(text) or not text[i].isascii():
+        return False
+    return text[i].isalpha() if letters_only else text[i].isalnum()
 
 
 def _is_private_word(word: str) -> bool:
@@ -103,37 +106,29 @@ def _is_private_word(word: str) -> bool:
     ):
         return True
     # IPv6: a run of hex digits with two or more colons, not touching other
-    # letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
+    # ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
     return any(
         m.group().count(':') >= 2 and any(c != ':' for c in m.group())
-        and not _is_word_char(word, m.start() - 1) and not _is_word_char(word, m.end())
+        and not _is_ascii_char(word, m.start() - 1) and not _is_ascii_char(word, m.end())
         for m in _HEX_COLON_RUN_RE.finditer(word)
     )
 
 
-def _drop_private_quoted_spans(msg: str) -> str:
-    """Remove each quoted span that holds a private word, whole: a quoted path
-    can contain spaces ('C:\\Users\\me\\Secret Plans.txt'). A quote opens a span
-    when no letter or digit comes just before it (so "Don't" opens none), and
-    the span ends at its closing quote with no letter or digit just after it,
-    or at the end of the message. One pass: a scanned span is never rescanned."""
-    parts: list[str] = []
-    kept = i = 0
-    while i < len(msg):
-        close = _QUOTE_PAIRS.get(msg[i])
-        if not close or _is_word_char(msg, i - 1):
-            i += 1
-            continue
-        j = i + 1
-        while j < len(msg) and not (msg[j] == close and not _is_word_char(msg, j + 1)):
-            j += 1
-        end = min(j + 1, len(msg))
-        if any(_is_private_word(w) for w in msg[i:end].split()):
-            parts += [msg[kept:i], ' ']
-            kept = end
-        i = end
-    parts.append(msg[kept:])
-    return ''.join(parts)
+def _before_private_text(msg: str) -> str:
+    """The message before anything private. Branch names are public, so when
+    the message holds a private word, the name comes only from the words before
+    it, and before any quote mark earlier still: a quoted path can hold spaces
+    ('C:\\Users\\me\\Secret Plans.txt'), and where such a quote closes cannot be
+    told reliably. An apostrophe between two letters ("Don't") is not a quote."""
+    first = next((m.start() for m in _WORD_RE.finditer(msg) if _is_private_word(m.group())), None)
+    if first is None:
+        return msg
+    for i in range(first):
+        apostrophe = (msg[i] in "'’" and _is_ascii_char(msg, i - 1, letters_only=True)
+                      and _is_ascii_char(msg, i + 1, letters_only=True))
+        if msg[i] in _QUOTES and not apostrophe:
+            return msg[:i]
+    return msg[:first]
 
 
 def slugify_branch(msg: str, prefix: str) -> str:
@@ -142,10 +137,10 @@ def slugify_branch(msg: str, prefix: str) -> str:
     The web UI names a new chat's branch with a port of this
     (``generateBranchNameLocal`` in frontend/src/lib/api/git.ts); both pass
     ``frontend/src/lib/api/branch-slug-cases.json``. Branch names are public,
-    so words that name something private are dropped first.
+    so only the words before anything private are used.
     """
     import unicodedata
-    msg = ' '.join(w for w in _drop_private_quoted_spans(msg).split() if not _is_private_word(w))
+    msg = _before_private_text(msg)
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()

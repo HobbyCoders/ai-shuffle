@@ -626,64 +626,51 @@ function inferPrefix(message: string): string {
 /**
  * A word that names something private rather than the task: an email, a path or
  * URL, an IPv4 or IPv6 address, or a key/ID (16+ letters and digits unbroken
- * with a digit among them, or a UUID). Branch names are public, so these are
- * dropped before slugging. Same rule as `slugify_branch` in app/api/git_ai.py.
- * Linear on any input: this runs on Send, whatever was pasted.
+ * with a digit among them, or a UUID). Same rule as `slugify_branch` in
+ * app/api/git_ai.py. Linear on any input: this runs on Send, whatever was pasted.
  */
 const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-/** A letter or digit (Python's str.isalnum); '' (outside the text) is not. */
-function isWordChar(ch: string): boolean {
-    return ch !== '' && /[\p{L}\p{N}]/u.test(ch);
-}
+const ASCII_ALNUM = /[A-Za-z0-9]/;
+const ASCII_LETTER = /[A-Za-z]/;
 
 function isPrivateWord(word: string): boolean {
     if (PRIVATE_WORD.test(word)) return true;
     if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
     // IPv6: a run of hex digits with two or more colons, not touching other
-    // letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
+    // ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
     for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
         const start = m.index ?? 0;
         const end = start + m[0].length;
         if (m[0].split(':').length > 2 && /[0-9a-f]/i.test(m[0])
-            && !isWordChar(word[start - 1] ?? '') && !isWordChar(word[end] ?? '')) return true;
+            && !ASCII_ALNUM.test(word[start - 1] ?? '') && !ASCII_ALNUM.test(word[end] ?? '')) return true;
     }
     return false;
 }
 
-const QUOTE_PAIRS: Record<string, string> = { "'": "'", '"': '"', '`': '`', '“': '”', '‘': '’' };
+const QUOTES = new Set(["'", '"', '`', '“', '”', '‘', '’']);
 
 /**
- * Remove each quoted span that holds a private word, whole: a quoted path can
- * contain spaces ('C:\Users\me\Secret Plans.txt'). A quote opens a span when no
- * letter or digit comes just before it (so "Don't" opens none), and the span
- * ends at its closing quote with no letter or digit just after it, or at the end
- * of the message. One pass: a scanned span is never rescanned.
+ * The message before anything private. Branch names are public, so when the
+ * message holds a private word, the name comes only from the words before it,
+ * and before any quote mark earlier still: a quoted path can hold spaces
+ * ('C:\Users\me\Secret Plans.txt'), and where such a quote closes cannot be
+ * told reliably. An apostrophe between two letters ("Don't") is not a quote.
  */
-function dropPrivateQuotedSpans(message: string): string {
-    const parts: string[] = [];
-    let kept = 0;
-    let i = 0;
-    while (i < message.length) {
-        const close = QUOTE_PAIRS[message[i]];
-        if (!close || isWordChar(message[i - 1] ?? '')) { i++; continue; }
-        let j = i + 1;
-        while (j < message.length && !(message[j] === close && !isWordChar(message[j + 1] ?? ''))) j++;
-        const end = Math.min(j + 1, message.length);
-        if (message.slice(i, end).split(/\s+/).some(isPrivateWord)) {
-            parts.push(message.slice(kept, i), ' ');
-            kept = end;
-        }
-        i = end;
+function beforePrivateText(message: string): string {
+    const first = [...message.matchAll(/\S+/g)].find(m => isPrivateWord(m[0]))?.index;
+    if (first === undefined) return message;
+    for (let i = 0; i < first; i++) {
+        const ch = message[i];
+        const apostrophe = (ch === "'" || ch === '’')
+            && ASCII_LETTER.test(message[i - 1] ?? '') && ASCII_LETTER.test(message[i + 1] ?? '');
+        if (QUOTES.has(ch) && !apostrophe) return message.slice(0, i);
     }
-    parts.push(message.slice(kept));
-    return parts.join('');
+    return message.slice(0, first);
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {
     const resolvedPrefix = prefix || inferPrefix(message);
-    const slug = dropPrivateQuotedSpans(message).split(/\s+/).filter(w => w && !isPrivateWord(w))
-        .join(' ')
+    const slug = beforePrivateText(message)
         .normalize('NFKD')
         .toLowerCase()
         .trim()
