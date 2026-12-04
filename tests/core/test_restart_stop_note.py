@@ -117,6 +117,24 @@ async def test_a_retry_after_the_restart_carries_the_note(monkeypatch, tmp_path,
     assert background_tasks.owed_restart_notes(chat) == []
 
 
+@pytest.mark.asyncio
+async def test_a_retry_of_a_refused_turn_does_not_repeat_the_note(
+    monkeypatch, tmp_path, provider, chat
+):
+    """The refused turn stored the note in its user message; the Retry
+    replays it and must not append a second copy."""
+    _stopped_by_shutdown(chat, "build-1")
+    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)], Messages.text("ok"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra["app_session_id"] = chat
+        failed = await run.turn("is the build done?")
+        assert failed[-1].is_error
+        await _resume(run)
+
+    assert str(provider.requests[-1].body["messages"]).count(NOTE) == 1
+    assert background_tasks.owed_restart_notes(chat) == []
+
+
 def test_every_owed_task_is_named_at_once(chat):
     for n in range(64):
         _stopped_by_shutdown(chat, f"worker-{n}")

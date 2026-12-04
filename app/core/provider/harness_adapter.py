@@ -160,7 +160,7 @@ from fluid.codemode.session import CodeModeSession
 from fluid.codemode.subprocess_kernel import KernelConfig
 from fluid.context.compaction import MANUAL_COMPACT_REASON, CompactionConfig
 from fluid.context.peer import PROMPT_BLOCK as PEER_MESSAGE_BLOCK
-from fluid.engine.native import NativeLoop
+from fluid.engine.native import INTERRUPTED_META_KEY, NativeLoop
 from fluid.engine.delegated import (
     ClaudeCliMissingError,
     DelegatedLoop,
@@ -2582,6 +2582,44 @@ class HarnessAdapter(ProviderAdapter):
         self._restart_note_turn = task_ids if note else []
         return note
 
+    async def _restart_note_for_resume(self) -> Optional[str]:
+        """The restart note for a Retry, unless the replayed input already has it.
+
+        A turn refused after the restart stored the note in its user message;
+        Resume replays that message, so the note is not appended again. The
+        task ids stay owed until the replay reaches the model. Never raises.
+        """
+        note = await run_sync(self._restart_note)
+        task_ids = self._restart_note_turn
+        if not note:
+            return None
+        try:
+            replayed = await self._replayed_user_text()
+        except Exception:  # noqa: BLE001 — unknown: send it again
+            replayed = ""
+        from app.core.turn_scheduler import RESTART_STOP_HEADER
+
+        if RESTART_STOP_HEADER in replayed and all(f"id {t})" in replayed for t in task_ids):
+            return None
+        return note
+
+    async def _replayed_user_text(self) -> str:
+        """Text of the trailing user messages a Resume replays (after the
+        last answer; a reply cut off by an error is not an answer)."""
+        store = getattr(self._engine, "store", None)
+        sid = self._sdk_session_id
+        if not sid or store is None or not hasattr(store, "load_path"):
+            return ""
+        texts: list[str] = []
+        for node in reversed(await store.load_path(sid) or []):
+            message = node.message
+            if message.role == "assistant":
+                if texts or not (message.provider_meta or {}).get(INTERRUPTED_META_KEY):
+                    break
+                continue
+            texts.append(message.text())
+        return "\n".join(texts)
+
     async def _clear_restart_note(self, task_ids: list[str]) -> None:
         """Record the restart note as delivered. Never raises: an unrecorded
         delivery only repeats the note on the next turn."""
@@ -3330,7 +3368,7 @@ class HarnessAdapter(ProviderAdapter):
         # external agents get a fresh one after it (the note's header says
         # earlier copies may be stale). None on native, which renders its own.
         env_note = await run_sync(self._env_note)
-        restart_note = await run_sync(self._restart_note)
+        restart_note = await self._restart_note_for_resume()
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),

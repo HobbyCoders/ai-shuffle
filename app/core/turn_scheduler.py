@@ -3268,8 +3268,8 @@ def restart_stop_note(session_id: str) -> tuple[Optional[str], List[str]]:
     the parent learns it here, once, on whatever turn it runs next. The rows
     are the tasks' own ``background_tasks`` records; a user's Stop owes none.
     Returns ``(note, task_ids)``; the caller clears the task ids with
-    ``background_tasks.clear_restart_notes`` once the engine accepted the
-    turn. Blocking; never raises.
+    ``background_tasks.clear_restart_notes`` once the turn reached the model.
+    Blocking; never raises.
     """
     from app.db import background_tasks
 
