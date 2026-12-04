@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Every dialog moves focus in, keeps Tab inside and gives focus back on close.
+// The shared primitives in components/ui/ (ConfirmDialog, UniversalModal's
+// focus trap) already do that; anything else that declares role="dialog" or
+// role="alertdialog" must use the shared trap: `use:focusTrap` or
+// `wrapTabWithin(...)` from components/ui/focus-trap.
+//
+// The allowlist names the dialogs that predate this check. It may only shrink:
+// an entry that gains the trap (or no longer declares a dialog) fails below
+// until it is removed, and MAX_ALLOWLISTED must drop with it.
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+
+const MAX_ALLOWLISTED = 22;
+const ALLOWLIST = new Set([
+	'frontend/src/lib/components/InstallPrompt.svelte',
+	'frontend/src/lib/components/NotificationCenter.svelte',
+	'frontend/src/lib/components/PermissionRequest.svelte',
+	'frontend/src/lib/components/browser/BrowserPicker.svelte',
+	'frontend/src/lib/components/chat/ContextUsageBar.svelte',
+	'frontend/src/lib/components/chat/ControlsDock.svelte',
+	'frontend/src/lib/components/chat/MediaLightbox.svelte',
+	'frontend/src/lib/components/chat/MessageActions.svelte',
+	'frontend/src/lib/components/chat/RunningTasksList.svelte',
+	'frontend/src/lib/components/chat/VaultPanel.svelte',
+	'frontend/src/lib/components/chat/WorkspaceFolderSelector.svelte',
+	'frontend/src/lib/components/git/ChangedFilesPanel.svelte',
+	'frontend/src/lib/components/git/GitHeaderActions.svelte',
+	'frontend/src/lib/components/layout/ExecutionModeBar.svelte',
+	'frontend/src/lib/components/layout/SessionPrList.svelte',
+	'frontend/src/lib/components/layout/WorkspaceSelector.svelte',
+	'frontend/src/lib/components/layout/sidebar/DesktopUpdateButton.svelte',
+	'frontend/src/lib/components/layout/sidebar/SidebarSheet.svelte',
+	'frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte',
+	'frontend/src/lib/components/mcp/McpServerForm.svelte',
+	'frontend/src/lib/components/terminal/TerminalPanel.svelte',
+	'mobile/src/shell/ConnectedWorkerBar.svelte'
+]);
+
+// A role attribute in markup or a role prop, not a `[role="dialog"]` selector.
+const DIALOG_ROLE = /(?<!\[)\brole\s*=\s*(?:"|'|\{[^}]*['"])(?:alert)?dialog\b/;
+const USES_TRAP = /\buse:focusTrap\b|\bwrapTabWithin\s*\(/;
+
+function isCheckedSource(path: string): boolean {
+	return /\.(svelte|ts|js|mjs)$/.test(path) && !/\.(test|spec)\./.test(path);
+}
+
+function isSharedPrimitive(path: string): boolean {
+	return path.startsWith('frontend/src/lib/components/ui/');
+}
+
+function* sourceFiles(dir: string): Generator<string> {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.isDirectory()) yield* sourceFiles(join(dir, entry.name));
+		else if (isCheckedSource(entry.name)) yield join(dir, entry.name);
+	}
+}
+
+/** Files that declare a dialog without the shared focus trap. */
+function untrapped(files: Iterable<[string, string]>): string[] {
+	return Array.from(files)
+		.filter(([path]) => isCheckedSource(path) && !isSharedPrimitive(path))
+		.filter(([, source]) => DIALOG_ROLE.test(source) && !USES_TRAP.test(source))
+		.map(([path]) => path)
+		.sort();
+}
+
+function repoSources(): [string, string][] {
+	const files: [string, string][] = [];
+	for (const root of ['frontend/src', 'mobile/src']) {
+		for (const path of sourceFiles(join(repo, root))) {
+			files.push([relative(repo, path).split('\\').join('/'), readFileSync(path, 'utf8')]);
+		}
+	}
+	return files;
+}
+
+describe('dialog detection', () => {
+	const path = 'frontend/src/lib/components/Example.svelte';
+
+	it.each([
+		'<div role="dialog" aria-modal="true">',
+		"<div role='alertdialog'>",
+		'<div\n\trole="dialog"\n>',
+		"<div role={open ? 'dialog' : undefined}>",
+		'<section role={"alertdialog"}>'
+	])('flags an untrapped dialog: %s', (source) => {
+		expect(untrapped([[path, source]])).toEqual([path]);
+	});
+
+	it.each([
+		'<div role="dialog" use:focusTrap>',
+		"<div role=\"dialog\" use:focusTrap={{ initial: '[data-x]' }}>",
+		'<div role="dialog" onkeydown={(e) => wrapTabWithin(e, panel)}>'
+	])('accepts a dialog that uses the shared trap: %s', (source) => {
+		expect(untrapped([[path, source]])).toEqual([]);
+	});
+
+	it.each([
+		"panel.closest('[role=\"dialog\"]')",
+		'<div role="menu">',
+		'<div role="dialogue">',
+		"import { focusableWithin } from '$lib/components/ui/focus-trap';\n<div role=\"group\">"
+	])('ignores what is not a dialog: %s', (source) => {
+		expect(untrapped([[path, source]])).toEqual([]);
+	});
+
+	it('does not accept a bare import of the trap as using it', () => {
+		const source = "import { focusTrap } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\">";
+		expect(untrapped([[path, source]])).toEqual([path]);
+	});
+
+	it('leaves the shared primitives in components/ui/ to their own tests', () => {
+		const primitive = 'frontend/src/lib/components/ui/Example.svelte';
+		expect(untrapped([[primitive, '<div role="dialog">']])).toEqual([]);
+	});
+
+	it('skips test files', () => {
+		expect(untrapped([['frontend/src/lib/Example.test.ts', '<div role="dialog">']])).toEqual([]);
+	});
+});
+
+describe('dialog focus contract', () => {
+	const offenders = untrapped(repoSources());
+
+	it('every dialog outside components/ui/ uses the shared focus trap', () => {
+		const unlisted = offenders.filter((path) => !ALLOWLIST.has(path));
+		expect(unlisted, 'add use:focusTrap (or use ui/ConfirmDialog) instead of adding to the allowlist').toEqual([]);
+	});
+
+	it('the allowlist only names dialogs that still lack the trap', () => {
+		const stale = [...ALLOWLIST].filter((path) => !offenders.includes(path));
+		expect(stale, 'fixed: remove these from ALLOWLIST and lower MAX_ALLOWLISTED').toEqual([]);
+	});
+
+	it('the allowlist never grows', () => {
+		expect(MAX_ALLOWLISTED, 'lower MAX_ALLOWLISTED to the allowlist size').toBe(ALLOWLIST.size);
+	});
+});
