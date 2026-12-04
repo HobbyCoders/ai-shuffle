@@ -339,13 +339,29 @@ await runJourney({
 				await reason.waitFor({ timeout: 5000 });
 				const said = (await reason.innerText()).trim();
 				expect(said === 'Choose an agent to send', `the agent word says why Send waits (${JSON.stringify(said)})`);
-				// Readable, not just in the DOM: no ellipsis, nothing past the screen.
-				const fit = await reason.evaluate((button) => {
+				// Readable, not just in the DOM: no ellipsis, on screen, clear of
+				// Controls. Then on a line squeezed narrower than any supported
+				// phone (the room a long project name and a picked worker leave).
+				const fitOf = () => reason.evaluate((button) => {
 					const text = button.querySelector('.ccl-part');
 					const r = button.getBoundingClientRect();
-					return { clipped: text.scrollWidth > text.clientWidth + 1, left: r.left, right: r.right, vw: innerWidth };
+					const controls = document.querySelector('.composer-context-line .ccl-controls')?.getBoundingClientRect();
+					return {
+						clipped: text.scrollWidth > text.clientWidth + 1,
+						left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth,
+						controlsLeft: controls ? Math.round(controls.left) : null
+					};
 				});
-				expect(!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1, `the reason is shown whole (${JSON.stringify(fit)})`);
+				const expectWhole = (fit, where) => expect(
+					!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1 && (fit.controlsLeft === null || fit.right <= fit.controlsLeft + 1),
+					`the reason is shown whole ${where} (${JSON.stringify(fit)})`
+				);
+				expectWhole(await fitOf(), 'at this size');
+				const size = page.viewportSize();
+				await page.setViewportSize({ width: 300, height: size.height });
+				await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+				expectWhole(await fitOf(), 'on a 300 px line');
+				await page.setViewportSize(size);
 				expect(await sendButton(page).isDisabled(), 'Send waits for an agent');
 				await waitChat(page, { surface: 'new', messages: '0' });
 

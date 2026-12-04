@@ -85,7 +85,7 @@
 </script>
 
 <section class="composer-context-line" aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
-	<div class="ccl-row" role="group" aria-label={`Chat context: ${label}`}>
+	<div class="ccl-row" class:ccl-has-needed={!!agentNeeded && parts.some((part) => part.row === 'agent')} role="group" aria-label={`Chat context: ${label}`}>
 		{#each parts as part, index (part.row)}
 			{#if index > 0}<span class="ccl-sep" aria-hidden="true">·</span>{/if}
 			<button
@@ -195,9 +195,12 @@
 	}
 	.ccl-btn:active { color: var(--foreground); }
 	/* Send waits for this choice: the same warning tone as the desktop row's
-	   reason, and never cut to an ellipsis. The other names give way first; on
-	   a line too narrow even then, the reason wraps inside its 44px target. */
-	.ccl-btn.ccl-needed { flex: 0 0.01 auto; min-width: min-content; color: var(--warning); }
+	   reason, and never cut to an ellipsis. The other names give way first (a
+	   far larger shrink factor); once they reach their minimum, the reason
+	   wraps inside its 44px target. Its own factor stays 1: flexbox lets items
+	   whose factors sum below 1 take only that fraction of what is left. */
+	.ccl-row.ccl-has-needed .ccl-btn:not(.ccl-needed) { flex-shrink: 1000; }
+	.ccl-btn.ccl-needed { flex: 0 1 auto; min-width: min-content; color: var(--warning); }
 	.ccl-btn.ccl-needed .ccl-part { white-space: normal; overflow: visible; text-overflow: clip; text-align: start; }
 	.ccl-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.ccl-part { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
