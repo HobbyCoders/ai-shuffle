@@ -210,8 +210,9 @@ _QUOTE = re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M)
 # A link destination: ``<...>``, or no spaces with parentheses balanced one
 # level deep (``https://example.com/wiki/URI_(computing)``); then an optional
 # title. An image's may also hold spaces, as it always could.
-_LINK_DEST = r"\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:[ \t]+\"[^\"\n]*\")?\)"
-_IMAGE_DEST = r"\((?:<[^<>\n]*>|(?:[^()\n]|\([^()\n]*\))*)\)"
+_DEST_TITLE = r"(?:[ \t]+\"[^\"\n]*\")?"
+_LINK_DEST = rf"\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*){_DEST_TITLE}\)"
+_IMAGE_DEST = rf"\((?:<[^<>\n]*>{_DEST_TITLE}|(?:[^()\n]|\([^()\n]*\))*)\)"
 _MD_RULES = (
     (re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.M), ""),
     (re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M), r"\1"),
@@ -246,7 +247,12 @@ def plain_title_text(text: str) -> str:
         text = _QUOTE.sub("", text)
     for pattern, repl in _MD_RULES:
         text = pattern.sub(repl, text)
-    return _PARKED.sub(lambda m: parked[int(m.group(1))], text) if parked else text
+    # Parked code can hold an earlier placeholder (a quoted fence that runs
+    # on past an unquoted one), so restore until none is left. Each holds
+    # only lower numbers, so this ends.
+    while parked and _PARKED.search(text):
+        text = _PARKED.sub(lambda m: parked[int(m.group(1))], text)
+    return text
 
 
 def _plain_or_typed(text: str) -> str:

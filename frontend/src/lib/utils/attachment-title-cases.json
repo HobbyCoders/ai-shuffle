@@ -47,5 +47,7 @@
   {"name": "a heading right after a fence is still a heading", "state": "known-empty", "prompt": "```sh\n# literal\n```\n## Plan", "paths": [], "title": "# literal\nPlan", "branchWords": "```sh\n# literal\n```\n## Plan"},
   {"name": "a fence with CRLF line ends", "state": "known-empty", "prompt": "```sh\r\n# literal\r\n```\r\n## Plan", "paths": [], "title": "# literal\r\nPlan", "branchWords": "```sh\r\n# literal\r\n```\r\n## Plan"},
   {"name": "an image address in angle brackets", "state": "known-empty", "prompt": "Review ![diagram](<./Project Plan.png>) before launch", "paths": [], "title": "Review diagram before launch", "branchWords": "Review ![diagram](<./Project Plan.png>) before launch"},
+  {"name": "an image address in angle brackets with a title", "state": "known-empty", "prompt": "Review ![diagram](<./Plan (draft.png> \"Preview\") now", "paths": [], "title": "Review diagram now", "branchWords": "Review ![diagram](<./Plan (draft.png> \"Preview\") now"},
+  {"name": "a quoted fence running past an unquoted one leaks no placeholder", "state": "known-empty", "prompt": "> ```sh\n> echo hi\n> ````\n## Plan\n```\necho ok\n```", "paths": [], "title": "echo hi\n````\n## Plan\necho ok", "branchWords": "> ```sh\n> echo hi\n> ````\n## Plan\n```\necho ok\n```"},
   {"name": "an attachment-only title is never read as Markdown", "state": "known", "prompt": "@/ws/u/report [v2](final).txt", "paths": ["/ws/u/report [v2](final).txt"], "title": "report [v2](final).txt", "branchWords": ""}
 ]

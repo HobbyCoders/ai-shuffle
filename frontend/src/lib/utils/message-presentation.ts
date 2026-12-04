@@ -76,8 +76,9 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
 const FENCED_CODE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\r\n]*(?:\r?\n|(?![\s\S]))(?<code>[\s\S]*?)(?:(?:\r?\n)?^[ \t]*\k<fence>[ \t]*(?=\r?\n|(?![\s\S]))|(?![\s\S]))/gm;
 const INLINE_CODE = /(`+)([^`\n]+?)\1/g;
 const QUOTE = /^[ \t]{0,3}(?:>[ \t]?)+/gm;
-const LINK_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:[ \t]+"[^"\n]*")?\)`;
-const IMAGE_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\n]|\([^()\n]*\))*)\)`;
+const DEST_TITLE = String.raw`(?:[ \t]+"[^"\n]*")?`;
+const LINK_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)${DEST_TITLE}\)`;
+const IMAGE_DEST = String.raw`\((?:<[^<>\n]*>${DEST_TITLE}|(?:[^()\n]|\([^()\n]*\))*)\)`;
 const MD_TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
 	[/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gm, ''],
 	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
@@ -105,7 +106,13 @@ function plainTitleText(text: string): string {
 		out = out.replace(QUOTE, '');
 	}
 	out = MD_TITLE_RULES.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), out);
-	return parked.length ? out.replace(PARKED, (_all, index: string) => parked[Number(index)]) : out;
+	// Parked code can hold an earlier placeholder (a quoted fence that runs on
+	// past an unquoted one), so restore until none is left. Each holds only
+	// lower numbers, so this ends.
+	while (parked.length && out.search(PARKED) !== -1) {
+		out = out.replace(PARKED, (_all, index: string) => parked[Number(index)]);
+	}
+	return out;
 }
 
 /** Plain text, unless the markers were all there was ("```"). */
