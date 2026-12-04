@@ -167,6 +167,11 @@ await runJourney({
       const text = `cancel with lost reply ${uniq()}`;
       await typeAndSend(page, text);
       await page.locator('.pending-messages [data-queue-confirmed="true"]').waitFor();
+      const sizes = await page.evaluate(() => ['.pending-action', '.pending-remove'].map(s => {
+        const r = document.querySelector(s).getBoundingClientRect();
+        return [s, Math.round(r.width * 10) / 10, Math.round(r.height * 10) / 10];
+      }));
+      expect(sizes.every(([, w, h]) => w >= 32 && h >= 32), `queued-row Interrupt and × are 32px mouse targets (${JSON.stringify(sizes)})`);
       // A receipt answers only a row queued before it, compared by server
       // timestamp, so the two must not land on the same instant.
       await page.waitForTimeout(1_100);
@@ -210,27 +215,33 @@ await runJourney({
       const isolated = await page.evaluate(() => {
         const interrupt = document.querySelector('.pending-action');
         const r = interrupt.getBoundingClientRect();
-        const interruptHits = [0.25, r.width / 2, r.width - 0.25].every(x =>
-          [0.25, r.height / 2, r.height - 0.25].every(y =>
-            document.elementFromPoint(r.x + x, r.y + y)?.closest('button') === interrupt));
+        const misses = [0.25, r.width / 2, r.width - 0.25].flatMap(x =>
+          [0.25, r.height / 2, r.height - 0.25].map(y => {
+            const at = document.elementFromPoint(r.x + x, r.y + y);
+            return at?.closest('button') === interrupt ? null : `${Math.round(x)},${Math.round(y)}:${at?.className || at?.tagName}`;
+          })).filter(Boolean);
+        const interruptHits = misses.length === 0;
         const textHits = [...document.querySelectorAll('.pending-messages .bubble-text')].every(el => {
           const t = el.getBoundingClientRect();
           return [0.25, t.width / 2, t.width - 0.25].every(x =>
             [0.25, t.height / 2, t.height - 0.25].every(y =>
               !document.elementFromPoint(t.x + x, t.y + y)?.closest('.hover-remove')));
         });
-        return { interruptHits, textHits };
+        return { interruptHits, misses, box: [r.width, r.height], textHits };
       });
-      expect(isolated.interruptHits, 'the entire Interrupt box hits Interrupt, never Unsend');
+      expect(isolated.interruptHits, `the entire Interrupt box hits Interrupt, never Unsend (${JSON.stringify({ box: isolated.box, misses: isolated.misses })})`);
       expect(isolated.textHits, 'the bubble text is not covered by the hovering Unsend target');
-      for (const [selector, remaining] of [['.hover-remove', 1], ['.pending-remove', 0]]) {
+      const box = await page.locator('.pending-action').evaluate(el => el.getBoundingClientRect().toJSON());
+      expect(box.width >= 44 && box.height >= 44, `Interrupt is a 44px touch target (${box.width}x${box.height})`);
+      // The bubble-corner × reaches 24px through ::before; the row's × is a 44px box of its own.
+      for (const [selector, remaining, size] of [['.hover-remove', 1, 24], ['.pending-remove', 0, 44]]) {
         const target = await page.locator(selector).evaluate(el => {
           const r = el.getBoundingClientRect(), hit = getComputedStyle(el, '::before');
           const x = r.x + r.width / 2 - 11, y = r.y + r.height / 2;
-          return { x, y, width: parseFloat(hit.width), height: parseFloat(hit.height),
+          return { x, y, width: Math.max(r.width, parseFloat(hit.width) || 0), height: Math.max(r.height, parseFloat(hit.height) || 0),
             hits: document.elementFromPoint(x, y)?.closest('button') === el };
         });
-        expect(target.width >= 24 && target.height >= 24 && target.hits, `${selector} has a real 24px touch target`);
+        expect(target.width >= size && target.height >= size && target.hits, `${selector} has a real ${size}px touch target (${target.width}x${target.height})`);
         await mark(`unsend via ${selector} outside its visible glyph`);
         await page.mouse.click(target.x, target.y);
         await page.waitForFunction(n => document.querySelectorAll('.pending-messages .bubble').length === n, remaining);

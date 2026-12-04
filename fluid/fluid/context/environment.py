@@ -237,8 +237,13 @@ def environment_block(
     *,
     include_volatile: bool = True,
     worker: str | None = None,
+    shell: bool = True,
 ) -> str:
     """The compiled prompt's environment section (always renders).
+
+    ``shell=False`` leaves out the ``Shell:`` line, for a host whose agent
+    runs its own shell tool rather than Fluid's (``describe_shell`` names
+    Fluid's resolved shell, which may not be the one that agent runs).
 
     Facts that cannot be gathered are omitted line-by-line; the block itself is
     always non-empty (cwd at minimum).
@@ -259,15 +264,15 @@ def environment_block(
     host.
     """
     cwd_str = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
-    shell = describe_shell()
     lines = [
         "# Environment",
         f"Working directory: {cwd_str}",
         f"Platform: {sys.platform}",
         f"OS: {_os_version()}",
-        f"Shell: {shell}",
-        RELATIVE_TIME_RULE,
     ]
+    if shell:
+        lines.append(f"Shell: {describe_shell()}")
+    lines.append(RELATIVE_TIME_RULE)
     if worker and worker.strip():
         lines.append(worker.strip())
     if include_volatile:

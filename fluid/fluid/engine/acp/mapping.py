@@ -124,6 +124,12 @@ def _jsonable(value: Any) -> Any:
         return str(value)
 
 
+UNFINISHED_TOOL_TEXT = (
+    "Tool did not complete: the turn ended before the agent reported a result "
+    "for this call."
+)
+
+
 @dataclass
 class _ToolState:
     tool_use_id: str
@@ -399,8 +405,20 @@ class TurnMapper:
         return []
 
     def finish(self) -> tuple[list[Event], list[tuple[str, list[Any]]]]:
-        """Close the turn: trailing events and the transcript segments."""
+        """Close the turn: trailing events and the transcript segments. A call
+        the agent never reported finished is answered as not completed (#1770)."""
         out = self._finish_assistant()
+        unfinished = [s for s in self.tools.values() if s.started and not s.finished]
+        for state in unfinished:
+            state.finished = True
+            out.append(self._ev(ToolResult, tool_use_id=state.tool_use_id, name=state.name,
+                                output=UNFINISHED_TOOL_TEXT, is_error=True))
+        if unfinished:
+            self._segments.append(("tool_results", [
+                ToolResultBlock(tool_use_id=s.tool_use_id, content=[Text(text=UNFINISHED_TOOL_TEXT)],
+                                is_error=True)
+                for s in unfinished
+            ]))
         segments, self._segments = self._segments, []
         return out, segments
 

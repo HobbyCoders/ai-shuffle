@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
+from fluid.engine.recorder import EventNotSaved, Outcome, Policy, policy_for
 from fluid.events.model import (
     ErrorEvent,
     Event,
@@ -24,6 +27,8 @@ from fluid.store.base import iter_events_of_class
 from fluid.tools.hardening import defang_harness_markers, fence_shell_output
 from fluid.tools.registry import BackgroundTaskReceipt
 
+log = logging.getLogger(__name__)
+
 _TERMINAL_EVENTS = (TurnComplete, Interrupted, ErrorEvent)
 # How much of a long worker report rides the wake turn when the rest is one
 # Read away. Only applied when there IS a report path to point at.
@@ -36,6 +41,24 @@ _BACKGROUND_SPAWN_SETTLE_TIMEOUT = 5.0
 # later completion for the life of the process.
 _BACKGROUND_WAKE_MAX_ATTEMPTS = 3
 _BACKGROUND_WAKE_RETRY_BASE_SECONDS = 0.5
+# The lifecycle against a failing store (#1769, #1812). A failed read of the
+# lifecycle log, or a task's ending the store did not take, is tried again this
+# many times in all (the next lifecycle step, or a timer backing off from the
+# base delay, whichever comes first) before the engine settles for what memory
+# holds. A store with no event log at all (NotImplementedError) settles at once.
+_BACKGROUND_STORE_MAX_ATTEMPTS = 3
+_BACKGROUND_STORE_RETRY_BASE_SECONDS = 0.5
+
+
+@dataclass
+class _UnsavedEnding:
+    """A task's ending the store did not take. The task stays pending until
+    it is saved; ``unknown_seq`` is the seq of a write that may have landed,
+    read back before writing it again so it is never stored twice."""
+
+    op: BackgroundTaskFinished
+    attempts: int
+    unknown_seq: int | None = None
 
 
 async def await_cancelled_child(task: asyncio.Task[Any]) -> None:
@@ -91,6 +114,11 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self._background_early: dict[str, BackgroundTaskFinished] = {}
         self._background_completions: dict[str, BackgroundTaskFinished] = {}
         self._background_rehydrated = False
+        self._background_replay_failures = 0
+        self._background_unsaved: dict[str, _UnsavedEnding] = {}
+        self._background_store_retry: asyncio.TimerHandle | None = None
+        self._background_store_retry_task: asyncio.Task | None = None
+        self._background_store_retry_owed = False
         self._background_lock = asyncio.Lock()
         self._background_wake_task: asyncio.Task | None = None
         self._background_waiting_on: asyncio.Task | None = None
@@ -105,14 +133,37 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self.ctx.extra["background_spawn_tasks"] = self._background_spawn_tasks
 
     async def _rehydrate_background_lifecycle_unlocked(self) -> None:
-        if self._background_rehydrated:
-            return
+        """Bring the lifecycle up to date with the store before a step: read
+        the log (until one read succeeds or the tries run out), then save any
+        task ending the store did not take before."""
+        if not self._background_rehydrated:
+            await self._replay_background_log_unlocked()
+        if self._background_unsaved:
+            await self._save_unsaved_endings_unlocked()
+
+    async def _replay_background_log_unlocked(self) -> None:
         meta = await self._ensure_session()
         try:
             events = [event async for event in iter_events_of_class(
                 self.store, meta.session_id, 0, (SubagentEvent, SessionWoken))]
-        except Exception:  # noqa: BLE001 — stores without replay degrade in memory
+        except NotImplementedError:
+            # A store with no event log: the lifecycle lives in memory only.
             self._background_rehydrated = True
+            return
+        except Exception:  # noqa: BLE001 — retried; memory carries on meanwhile
+            # Not latched as read (#1812): a wake or result the log owes would
+            # be lost until the next restart. Read again on the next step or
+            # timer; what memory gathered meanwhile merges with the log.
+            self._background_replay_failures += 1
+            if self._background_replay_failures >= _BACKGROUND_STORE_MAX_ATTEMPTS:
+                self._background_rehydrated = True
+                log.warning("could not read the background tasks of %s after %d tries; "
+                            "carrying on with what this engine holds", meta.session_id,
+                            self._background_replay_failures, exc_info=True)
+            else:
+                log.warning("could not read the background tasks of %s; trying again",
+                            meta.session_id, exc_info=True)
+                self._schedule_background_store_retry(self._background_replay_failures)
             return
 
         for event in events:
@@ -126,7 +177,11 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                             serves=event.serves,
                         )
                 elif event.kind == "completion_pending":
-                    if event.task_id not in self._background_terminal:
+                    # One this engine already holds keeps its own op: a read
+                    # retried after a failure (#1812) must not swap the host's
+                    # incarnation fence for a copy rebuilt from the row.
+                    if (event.task_id not in self._background_terminal
+                            and event.task_id not in self._background_early):
                         self._background_early[event.task_id] = BackgroundTaskFinished(
                             task_id=event.task_id,
                             status=event.status or "finished",
@@ -157,8 +212,7 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
 
         for task_id in tuple(self._background_early):
             if task_id in self._background_pending:
-                op = self._background_early.pop(task_id)
-                await self._finalize_background_task_unlocked(op)
+                await self._finalize_early_unlocked(task_id)
 
         recover_host = self.ctx.extra.get("recover_background")
         if recover_host is not None:
@@ -169,7 +223,147 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                     op.task_id in self._background_pending
                     and op.status in _TERMINAL_TASK_KINDS
                 ):
-                    await self._finalize_background_task_unlocked(op)
+                    await self._settle_background_task_unlocked(op)
+
+    async def _settle_background_task_unlocked(self, op: BackgroundTaskFinished) -> None:
+        """Record a pending task's ending, or hold it to save again."""
+        if op.task_id in self._background_unsaved:
+            # Already held, and tried again on this very step: writing a
+            # second copy could store it twice if the first one landed.
+            return
+        try:
+            await self._finalize_background_task_unlocked(op)
+        except EventNotSaved as exc:
+            self._hold_unsaved_ending_unlocked(op, exc, attempts=0)
+
+    def _hold_unsaved_ending_unlocked(
+        self, op: BackgroundTaskFinished, exc: EventNotSaved | None, *, attempts: int,
+    ) -> None:
+        """Keep a task's ending the store did not take (``exc``; None when a
+        read-back could not say), its task still pending, and save it again
+        on a later step or timer (#1769)."""
+        written = exc.written if exc is not None else None
+        held = self._background_unsaved.get(op.task_id)
+        unknown_seq = held.unknown_seq if held is not None and exc is None else None
+        if written is not None and written.outcome is Outcome.UNKNOWN:
+            unknown_seq = written.event.seq
+        attempts += 1
+        self._background_unsaved[op.task_id] = _UnsavedEnding(op, attempts, unknown_seq)
+        if attempts < _BACKGROUND_STORE_MAX_ATTEMPTS:
+            log.warning("could not record that background task %s ended; trying again",
+                        op.task_id)
+            self._schedule_background_store_retry(attempts)
+        else:
+            # Held still: a later lifecycle step tries again, and a restart
+            # finds the task pending in the log, so the host settles it there.
+            log.warning("could not record that background task %s ended after %d tries; "
+                        "it stays pending", op.task_id, attempts)
+
+    async def _save_unsaved_endings_unlocked(self) -> None:
+        sid = (await self._ensure_session()).session_id
+        for task_id, held in tuple(self._background_unsaved.items()):
+            if self._background_unsaved.get(task_id) is not held:
+                continue
+            if task_id not in self._background_pending:
+                # Recorded meanwhile, by a host that sent it again.
+                del self._background_unsaved[task_id]
+                continue
+            if held.unknown_seq is not None:
+                landed = await self._recorder.landed(sid, held.unknown_seq)
+                if landed is Outcome.UNKNOWN:
+                    self._hold_unsaved_ending_unlocked(held.op, None, attempts=held.attempts)
+                    continue
+                if landed is Outcome.COMMITTED:
+                    # Stored after all, never announced: live clients step
+                    # over its seq and a reopened session reads it. After a
+                    # failed sync (WriteNotDurable) this says the store reads
+                    # it, not that it survives a crash: nothing can confirm
+                    # that later (after a failed fsync, the next one may pass
+                    # without writing those pages), and writing it again
+                    # would store it twice. A crash first finds the task
+                    # pending, as for any write that was never synced (the
+                    # JSONL store syncs only when asked to).
+                    del self._background_unsaved[task_id]
+                    self._mark_background_task_finished_unlocked(held.op)
+                    continue
+            try:
+                await self._finalize_background_task_unlocked(held.op)
+            except EventNotSaved as exc:
+                self._hold_unsaved_ending_unlocked(held.op, exc, attempts=held.attempts)
+            else:
+                # Saved, or no longer current for the host that sent it.
+                self._background_unsaved.pop(task_id, None)
+        # Not every step that lands here wakes the parent itself.
+        self._kick_background_wake()
+
+    def _schedule_background_store_retry(self, failures: int) -> None:
+        """Try the store again later, backing off per failure, for an engine
+        with no lifecycle step coming that would try it sooner."""
+        if self._background_closed or self._background_store_retry is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = _BACKGROUND_STORE_RETRY_BASE_SECONDS * 2 ** max(failures - 1, 0)
+        self._background_store_retry = loop.call_later(
+            delay, self._background_store_retry_due
+        )
+
+    def _background_store_retry_due(self) -> None:
+        self._background_store_retry = None
+        self._start_background_store_retry()
+
+    def _start_background_store_retry(self) -> None:
+        if self._background_closed:
+            return
+        running = self._background_store_retry_task
+        if running is not None and not running.done():
+            # Due while the last pass still runs (awaiting another task's
+            # slow write, say): run again once it is done, not never.
+            if not self._background_store_retry_owed:
+                self._background_store_retry_owed = True
+                running.add_done_callback(self._background_store_retry_rerun)
+            return
+        self._background_store_retry_task = asyncio.create_task(self._retry_background_store())
+
+    def _background_store_retry_rerun(self, _done: asyncio.Task) -> None:
+        self._background_store_retry_owed = False
+        self._start_background_store_retry()
+
+    def _background_store_retrying(self) -> bool:
+        """Whether a store retry is still coming: timed, running or owed."""
+        if self._background_closed:
+            return False
+        running = self._background_store_retry_task
+        return (
+            self._background_store_retry is not None
+            or self._background_store_retry_owed
+            or (running is not None and not running.done())
+        )
+
+    def background_store_unsettled(self) -> tuple[bool, tuple[str, ...]]:
+        """For a host about to exit (#1769, #1812): whether a store retry is
+        still coming, and the ids of tasks whose ending is held unsaved. Once
+        no retry is coming, those stay pending in this process and the log."""
+        return self._background_store_retrying(), tuple(sorted(self._background_unsaved))
+
+    async def _retry_background_store(self) -> None:
+        async with self._background_lock:
+            if self._background_closed:
+                return
+            try:
+                await self._rehydrate_background_lifecycle_unlocked()
+            except Exception:  # noqa: BLE001 — nobody awaits a timer's task
+                # The store failed before a read or write could be judged
+                # (opening the session, say). The next lifecycle step tries
+                # again.
+                log.warning("could not bring the background tasks of this session up "
+                            "to date with the store", exc_info=True)
+                return
+            should_wake = bool(self._background_completions)
+        if should_wake:
+            self._kick_background_wake()
 
     def _park_pending_ids(self) -> tuple[str, ...]:
         """The pending task ids a park is actually WAITING on.
@@ -211,9 +405,8 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                     wake_disposition=WAKE_NOT_APPLICABLE,
                     serves=receipt.serves,
                 ))
-                early = self._background_early.pop(receipt.task_id, None)
-                if early is not None:
-                    await self._finalize_background_task_unlocked(early)
+                if receipt.task_id in self._background_early:
+                    await self._finalize_early_unlocked(receipt.task_id)
                 elif self._background_turn_terminal:
                     parked_on = self._park_pending_ids()
                     if parked_on:
@@ -239,41 +432,62 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                 return
             if op.task_id not in self._background_terminal:
                 if op.task_id in self._background_pending:
-                    await self._finalize_background_task_unlocked(op)
+                    await self._settle_background_task_unlocked(op)
                 elif op.task_id not in self._background_early:
                     meta = await self._ensure_session()
                     if op.is_current is not None and not op.is_current():
                         return
+                    try:
+                        await self._emit(SubagentEvent(
+                            session_id=meta.session_id,
+                            turn_id=self._active_turn_id,
+                            task_id=op.task_id,
+                            kind="completion_pending",
+                            summary=op.summary,
+                            worker_session_id=op.worker_session_id,
+                            wake=op.wake,
+                            status=op.status,
+                            # Still a placeholder — the real terminal event carries
+                            # the disposition that counts.
+                            wake_disposition=WAKE_NOT_APPLICABLE,
+                            report_path=op.report_path,
+                        ))
+                    except EventNotSaved:
+                        # Held anyway: the receipt still records the real
+                        # ending. Only a restart before then loses it, as if
+                        # the host had never sent it.
+                        log.warning("could not record the early ending of background "
+                                    "task %s", op.task_id, exc_info=True)
                     self._background_early[op.task_id] = op
-                    await self._emit(SubagentEvent(
-                        session_id=meta.session_id,
-                        turn_id=self._active_turn_id,
-                        task_id=op.task_id,
-                        kind="completion_pending",
-                        summary=op.summary,
-                        worker_session_id=op.worker_session_id,
-                        wake=op.wake,
-                        status=op.status,
-                        # Still a placeholder — the real terminal event carries
-                        # the disposition that counts.
-                        wake_disposition=WAKE_NOT_APPLICABLE,
-                        report_path=op.report_path,
-                    ))
             should_wake = bool(self._background_completions)
         if should_wake:
             self._kick_background_wake()
 
+    async def _finalize_early_unlocked(self, task_id: str) -> None:
+        """Settle a completion that arrived before its receipt, now that the
+        receipt is pending."""
+        await self._settle_background_task_unlocked(self._background_early.pop(task_id))
+
+    def _ending_worker_session_id(self, op: BackgroundTaskFinished) -> str | None:
+        receipt = self._background_pending.get(op.task_id)
+        return op.worker_session_id or (
+            receipt.worker_session_id if receipt is not None else None
+        )
+
     async def _finalize_background_task_unlocked(
         self, op: BackgroundTaskFinished
     ) -> None:
+        """Record a task's terminal event, then count it finished (#1769).
+
+        Nothing changes until the store holds the event: one it does not take
+        raises :class:`EventNotSaved` with the task still pending, here as in
+        the log (callers hold it with :meth:`_hold_unsaved_ending_unlocked`).
+        """
         meta = await self._ensure_session()
         if op.is_current is not None and not op.is_current():
             return
-        receipt = self._background_pending.pop(op.task_id, None)
-        worker_session_id = op.worker_session_id or (
-            receipt.worker_session_id if receipt is not None else None
-        )
-        self._background_terminal.add(op.task_id)
+        receipt = self._background_pending.get(op.task_id)
+        worker_session_id = self._ending_worker_session_id(op)
         await self._emit(SubagentEvent(
             session_id=meta.session_id,
             turn_id=self._active_turn_id,
@@ -289,6 +503,13 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
             wake_disposition=WAKE_AUTO if op.wake else WAKE_SUPPRESSED,
             report_path=op.report_path,
         ))
+        self._mark_background_task_finished_unlocked(op)
+
+    def _mark_background_task_finished_unlocked(self, op: BackgroundTaskFinished) -> None:
+        """Count a task finished whose terminal event the store holds."""
+        worker_session_id = self._ending_worker_session_id(op)
+        self._background_pending.pop(op.task_id, None)
+        self._background_terminal.add(op.task_id)
         if op.wake:
             self._background_completions[op.task_id] = BackgroundTaskFinished(
                 task_id=op.task_id,
@@ -306,13 +527,21 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
             await self._rehydrate_background_lifecycle_unlocked()
             parked_on = self._park_pending_ids()
             if parked_on:
-                await self._emit(SessionParked(
-                    session_id=event.session_id,
-                    node_id=event.node_id,
-                    turn_id=event.turn_id,
-                    pending_task_ids=parked_on,
-                    reason="background_tasks",
-                ))
+                try:
+                    await self._emit(SessionParked(
+                        session_id=event.session_id,
+                        node_id=event.node_id,
+                        turn_id=event.turn_id,
+                        pending_task_ids=parked_on,
+                        reason="background_tasks",
+                    ))
+                except EventNotSaved:
+                    # Never announced. A failing or stopped turn still ends
+                    # where the user can see it; a completed one fails instead.
+                    if policy_for(type(event)) is not Policy.LAST_WORD:
+                        raise
+                    log.warning("could not park %s on its background tasks; ending "
+                                "the turn anyway", event.session_id, exc_info=True)
             emitted = await self._emit(event)
             self._background_turn_terminal = True
             should_wake = bool(self._background_completions)
@@ -510,6 +739,13 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         if self._background_wake_retry is not None:
             self._background_wake_retry.cancel()
             self._background_wake_retry = None
+        if self._background_store_retry is not None:
+            self._background_store_retry.cancel()
+            self._background_store_retry = None
+        store_retry = self._background_store_retry_task
+        if store_retry is not None and not store_retry.done():
+            store_retry.cancel()
+            await await_cancelled_child(store_retry)
         wake = self._background_wake_task
         if wake is not None and not wake.done():
             wake.cancel()
@@ -532,9 +768,15 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                 and not self._background_turn_terminal
                 and self._session is not None
             ):
-                await self._emit(SessionParked(
-                    session_id=self._session.session_id,
-                    turn_id=self._active_turn_id,
-                    pending_task_ids=parked_on,
-                    reason="engine_closed",
-                ))
+                try:
+                    await self._emit(SessionParked(
+                        session_id=self._session.session_id,
+                        turn_id=self._active_turn_id,
+                        pending_task_ids=parked_on,
+                        reason="engine_closed",
+                    ))
+                except EventNotSaved:
+                    # The close goes on: the log's own "started" rows already
+                    # say these tasks are pending after a restart.
+                    log.warning("could not record that %s closed parked", self._session.session_id,
+                                exc_info=True)

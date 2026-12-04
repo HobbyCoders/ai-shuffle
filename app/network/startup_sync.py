@@ -63,6 +63,7 @@ async def synchronize() -> dict:
 
 async def _bounded_sync() -> dict:
     global _last_result
+    started = time.monotonic()
     try:
         async with asyncio.timeout(STARTUP_TIMEOUT):
             result = await _sync()
@@ -72,7 +73,7 @@ async def _bounded_sync() -> dict:
         logger.exception("Desktop startup sync failed")
         result = {"status": "partial", "reason": "Startup sync could not finish. Sync will retry in the background."}
     _last_result = result
-    logger.info("Desktop startup sync: %s", result["status"])
+    logger.info("Desktop startup sync: %s in %.1fs", result["status"], time.monotonic() - started)
     return result
 
 
@@ -105,7 +106,12 @@ async def _sync() -> dict:
     enrollment.resume_enrollment()
     if enrollment._task is not None and not enrollment._task.done():
         # The durable enrollment task owns its resume record; never cancel it.
-        await asyncio.shield(enrollment._task)
+        enrollment_started = time.monotonic()
+        try:
+            await asyncio.shield(enrollment._task)
+        finally:
+            # Also on the launch deadline: this wait can use all of it.
+            logger.info("Startup sync: enrollment wait took %.1fs", time.monotonic() - enrollment_started)
     ctx = engine.context()
     if ctx is not None and ctx.bootstrap_state != engine.BOOTSTRAP_READY:
         # Enrolled, still receiving the first copy. It goes on in the
@@ -115,8 +121,17 @@ async def _sync() -> dict:
         linked = await run_sync(hub._binding)
         return {"status": "partial" if linked else "not_enrolled",
                 "reason": "Waiting for network enrollment." if linked else None}
-    await run_sync(engine.scan_all, strict=True)
-    await transport._refresh_links(ctx)
+    scan_started = time.monotonic()
+    links_started = None
+    try:
+        await run_sync(engine.scan_all, strict=True)
+        links_started = time.monotonic()
+        await transport._refresh_links(ctx)
+    finally:
+        ended = time.monotonic()
+        logger.info("Startup sync: local phase took %.1fs (database scan %.1fs, link refresh %s)",
+                    ended - scan_started, (links_started or ended) - scan_started,
+                    "not reached" if links_started is None else f"{ended - links_started:.1f}s")
     links = list(transport._links.values())
     if not links:
         return {"status": "partial" if account_incomplete else "synced", "peers": 0}
@@ -170,12 +185,16 @@ async def _sync() -> dict:
     # Records can reference note attachments and other managed files. Do not
     # declare the first render current while their bytes are still missing.
     blobs_started = time.monotonic()
-    while await run_sync(store.missing_blobs, 1):
-        if not await blobs.fetch_missing(limit=16):
-            logger.info("Startup sync: file phase gave up after %.1fs", time.monotonic() - blobs_started)
-            return {"status": "partial", "peers": reached,
-                    "reason": "Some files are not available yet. Sync will retry in the background."}
-    logger.info("Startup sync: file phase took %.1fs", time.monotonic() - blobs_started)
+    file_outcome = "interrupted after"  # the launch deadline or an error
+    try:
+        while await run_sync(store.missing_blobs, 1):
+            if not await blobs.fetch_missing(limit=16):
+                file_outcome = "gave up after"
+                return {"status": "partial", "peers": reached,
+                        "reason": "Some files are not available yet. Sync will retry in the background."}
+        file_outcome = "took"
+    finally:
+        logger.info("Startup sync: file phase %s %.1fs", file_outcome, time.monotonic() - blobs_started)
     if reached == len(links) and not account_incomplete:
         return {"status": "synced", "peers": reached}
     if syncing:

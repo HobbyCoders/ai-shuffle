@@ -11,6 +11,8 @@ sibling modules and re-exported for backward compatibility.
 """
 
 import asyncio
+import contextlib
+import contextvars
 import hashlib
 import logging
 import time
@@ -61,6 +63,81 @@ logger = logging.getLogger(__name__)
 
 # ``working_dir_source`` of an owner no-project chat or its projectless worker (#641).
 OWNER_CHAT_SOURCE = "no-project folder"
+
+
+class OptionsBuildTiming:
+    """Wall-clock phases of one ``build_options_from_profile`` call, in ms.
+
+    Measurement only: the build reads it through ``_options_timing`` and marks
+    each phase as it ends; a build with no recorder set marks nothing.
+    """
+
+    def __init__(self, *, clock=time.perf_counter):
+        self._clock = clock
+        self._previous = clock()
+        self.phases: Dict[str, float] = {}
+
+    def mark(self, phase: str) -> None:
+        now = self._clock()
+        self.phases[phase] = self.phases.get(phase, 0.0) + (now - self._previous) * 1000
+        self._previous = now
+
+    def summary(self) -> str:
+        return ",".join(f"{name}:{ms:.1f}" for name, ms in self.phases.items())
+
+
+_options_timing: "contextvars.ContextVar[Optional[OptionsBuildTiming]]" = contextvars.ContextVar(
+    "options_build_timing", default=None
+)
+
+
+@contextlib.contextmanager
+def time_options_build():
+    """Record the phases of the options build run inside this block (same thread)."""
+    timing = OptionsBuildTiming()
+    token = _options_timing.set(timing)
+    try:
+        yield timing
+    finally:
+        _options_timing.reset(token)
+
+
+def _build_phase(phase: str) -> None:
+    timing = _options_timing.get()
+    if timing is not None:
+        timing.mark(phase)
+
+
+# Tool servers the options build imports on first use. Importing them (the
+# ``mcp`` package and its pydantic models, mostly) cost the first turn after a
+# start about 200-450 ms of its tools and mcp_servers phases.
+TURN_WARM_MODULES = (
+    "app.mcp.ai_tools_sdk",
+    "app.mcp.builtin_tools",
+    "app.mcp.app_config_sdk",
+    "app.mcp.vault_sdk",
+)
+
+
+def warm_turn_imports() -> None:
+    """Import ``TURN_WARM_MODULES`` ahead of the first turn. A turn that
+    arrives first waits on Python's import lock for the same import it would
+    have done itself."""
+    import importlib
+
+    for name in TURN_WARM_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 - the build imports it again and reports
+            logger.debug("Turn warm-up could not import %s", name, exc_info=True)
+
+
+async def warm_turn_imports_after_start(delay_seconds: float = 5.0) -> None:
+    """Run ``warm_turn_imports`` on a worker thread once the app is serving.
+    The delay keeps its CPU work (it holds the GIL) out of the start itself:
+    started at once, it put up to 0.5 s on the time to the first answer."""
+    await asyncio.sleep(delay_seconds)
+    await asyncio.to_thread(warm_turn_imports)
 
 
 def computer_use_virtual_size(cfg: Any) -> tuple[int, int]:
@@ -576,7 +653,7 @@ def _session_runtime(
     """``{"execution_mode", "base_branch", "placement_where"}`` for this session.
 
     Worktree mode is a v2 checkout bound to a branch; its base branch comes
-    from the legacy worktree row when there is one, else ``main``.
+    from the legacy worktree row when there is one, else None (unknown).
     ``placement_where`` is an EXPLICIT
     ``sessions.placement["where"]`` only: the implicit ``instance_id`` pin is
     every session, including the local lane, so surfacing it would say "shared
@@ -603,7 +680,9 @@ def _session_runtime(
         placement_where = None
     return {
         "execution_mode": execution_mode,
-        "base_branch": (base_branch or "main") if execution_mode == "worktree" else None,
+        # Unknown stays unknown (#1964): the chat may have forked from a
+        # default branch that is not ``main``, or from a picked branch.
+        "base_branch": (base_branch or None) if execution_mode == "worktree" else None,
         "placement_where": placement_where,
     }
 
@@ -1048,6 +1127,7 @@ def build_options_from_profile(
             session_row = database.get_session(session_id)
         except Exception:
             session_row = None
+    _build_phase("session_row")
 
     # #944: a Task worker that switched its own checkout and lost the folder
     # to cleanup. The pre-turn restore refused, so stop here: no other cwd
@@ -1167,6 +1247,7 @@ def build_options_from_profile(
         working_dir_source = "profile config"
     else:
         working_dir = str(settings.effective_workspace_dir)
+    _build_phase("cwd")
 
     # ── The session's sidepanel lane, resolved BEFORE the cwd is final ───────
     #
@@ -1239,6 +1320,7 @@ def build_options_from_profile(
                 f"The path may belong to a different install or have been moved — "
                 f"update or remove the project/profile path, or pick another project."
             )
+    _build_phase("lane")
 
     # Get AI tools config (used for MCP tool registration + env vars, not system prompt)
     ai_tools_config = config.get("ai_tools")
@@ -1342,6 +1424,7 @@ def build_options_from_profile(
     # the turn's user message instead (app.core.working_record.turn_note);
     # only the stable eligibility flag rides on the options.
     working_record_context = bool((owner_coordinator or owner_chat) and session_id)
+    _build_phase("prompt")
 
     # ── The session's own run binding ───────────────────────────────────────
     #
@@ -1616,6 +1699,7 @@ def build_options_from_profile(
                 context_window = None
         else:
             context_window = None
+    _build_phase("model")
 
     from app.core.owner_services import assert_proactive_allowed
     assistant_proactive = overrides.get("_assistant_proactive")
@@ -1643,6 +1727,7 @@ def build_options_from_profile(
     final_system_prompt = _append_system_block(
         final_system_prompt, assistant_limits_context(session_id),
     )
+    _build_phase("limits")
     # SDK-shaped tool fields. ``tools`` / ``tools_preset`` feed
     # ``AgentOptions.tools``, which the harness adapter ignores.
     tools_config = config.get("tools")  # Explicit list of tools
@@ -1856,6 +1941,7 @@ def build_options_from_profile(
             # An empty allow list reads as "unrestricted" on the runtime legs,
             # so say the denial out loud instead.
             disallowed_tools = [*disallowed_tools, DENY_ALL]
+    _build_phase("tools")
 
     # Build AI tool environment (API keys + provider settings) ONCE, then pass to both:
     # 1. MCP server creation (so Node.js tool subprocesses get the keys)
@@ -1884,6 +1970,7 @@ def build_options_from_profile(
         apply_context_window_override(full_env, context_window)
 
     ai_tool_env = full_env if full_env else None
+    _build_phase("env")
 
     # Build MCP servers dict (pre-compute so we can add app-config server).
     # The ai-tools server rides the PERMITTED set, not ``config.ai_tools``.
@@ -1952,6 +2039,7 @@ def build_options_from_profile(
     # instead of firing on the profile default (which re-primes the prompt
     # cache on the wrong model).
     try:
+        from app.core.usage_sources import is_antigravity_row
         from app.mcp.builtin_tools import create_builtin_tools_server
         builtins_srv = create_builtin_tools_server(
             session_id=session_id,
@@ -1969,6 +2057,9 @@ def build_options_from_profile(
             # delegated (CLI) leg has no engine to publish them (ruling CE6).
             cwd=working_dir,
             workflow_guidance=True,  # aih_automatic_workflows below supplies it
+            # Antigravity resumes keep the first system prompt even when the
+            # tools change, so Monitor/Swarm keep their own park sentence there.
+            park_in_prompt=not is_antigravity_row(main_provider_row),
         )
         if builtins_srv:
             mcp_servers_dict["builtins"] = builtins_srv
@@ -2026,6 +2117,7 @@ def build_options_from_profile(
         mcp_servers_dict = {name: server for name, server in mcp_servers_dict.items()
                             if name in ({"builtins", "chat-access", "app-config"} if owner_coordinator
                                         else {"builtins", "chat-access"})}
+    _build_phase("mcp_servers")
 
     # Build options with all AgentOptions fields
     options = AgentOptions(
@@ -2192,6 +2284,7 @@ def build_options_from_profile(
         merged_add_dirs = []
     if merged_add_dirs:
         options.add_dirs = merged_add_dirs
+    _build_phase("assemble")
 
     # Resume existing session
     if resume_session_id:
@@ -2336,6 +2429,7 @@ def build_options_from_profile(
     options.aih_tool_allowlist, options.disallowed_tools = turn_tool_surface(
         access.allowed, options.disallowed_tools, overrides
     )
+    _build_phase("stamps")
 
     # DB agents in the caller's context use the exact same provider-scoped
     # roster as Task's schema and runtime admission. File/plugin definitions are
@@ -2353,5 +2447,6 @@ def build_options_from_profile(
     except Exception:  # noqa: BLE001 — context declaration is best-effort
         logger.warning("could not resolve declared agents for context", exc_info=True)
         options.aih_declared_agents = None
+    _build_phase("agents")
 
     return options, agents_dict

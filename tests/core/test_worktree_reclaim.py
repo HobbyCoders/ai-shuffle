@@ -588,3 +588,58 @@ def test_ref_moved_during_removal_is_not_deleted(repository, monkeypatch):
     assert result["reclaimed"] == 0 and result["items"][0]["error"] is True
     assert git(repo, "rev-parse", "feature") == late_head
     rc._archive.assert_not_called()
+
+
+def test_dirty_checkout_is_kept_with_its_file_count(repository):
+    path = checkout(repository)
+    (path / "a").write_text("x")
+    (path / "b").write_text("x")
+    row = reclaim(dry_run=False)["items"][0]
+    assert row["decision"] == "keep" and row["reason"] == "uncommitted changes (2 files)"
+    assert path.exists()
+
+
+def test_pass_log_line_reports_planning_time_and_memory(repository, tmp_path, monkeypatch, caplog):
+    checkout(repository)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    caplog.set_level("INFO", logger=rc.logger.name)
+    asyncio.run(rc.automatic_pass())
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Checkout reclaim: projects="))
+    assert "inspected=1" in line
+    for field in ("checkout_s=", "slowest_s=", "took_s=", "rss_mb="):
+        assert field in line
+
+
+def test_checkout_time_includes_its_recheck_and_removal(repository, monkeypatch):
+    repo, _ = repository
+    path = checkout(repository)
+    commit(path)
+    git(repo, "merge", "--ff-only", "feature")
+    original = rc._apply
+
+    def slow_apply(*args, **kwargs):
+        time.sleep(0.3)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rc, "_apply", slow_apply)
+    result = reclaim(dry_run=False)
+    assert result["reclaimed"] == 1
+    assert result["slowest_seconds"] >= 0.3 and result["item_seconds"] >= 0.3
+
+
+def test_pass_time_includes_loading_its_state(repository, tmp_path, monkeypatch, caplog):
+    checkout(repository)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    original = rc._load_state
+
+    def slow_load():
+        time.sleep(0.3)
+        return original()
+
+    monkeypatch.setattr(rc, "_load_state", slow_load)
+    caplog.set_level("INFO", logger=rc.logger.name)
+    asyncio.run(rc.automatic_pass())
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Checkout reclaim: projects="))
+    assert float(line.split("took_s=")[1].split()[0]) >= 0.3

@@ -431,14 +431,10 @@ async def test_real_delegated_engine_crossing_a_takeover():
         new = loop(new_store, sid)
         await new.submit(UserTurn(content="new turn"))
         await asyncio.wait_for(new.wait_turn(), 60)
-        if new._cli_id_writes:
-            await asyncio.wait(set(new._cli_id_writes), timeout=10)
         handle = _session_row(sid)["cli_session_id"]
 
     try:
         events = await _turn_crossing_a_takeover(old, old_store, new_turn, sid)
-        if old._cli_id_writes:
-            await asyncio.wait(set(old._cli_id_writes), timeout=10)
     finally:
         await old.aclose()
         if new is not None:

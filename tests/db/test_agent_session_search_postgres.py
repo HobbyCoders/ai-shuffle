@@ -477,7 +477,7 @@ def test_toasted_cache_selective_plan_and_transaction_local_cost(recall, monkeyp
 
         def execute(self, sql, params=None):
             result = self.cursor.execute(sql, params)
-            if sql.startswith("SELECT set_config"):
+            if sql.startswith("SELECT set_config('cpu_tuple_cost'"):
                 costs.append(float(self.cursor.fetchone()["set_config"]))
             if sql.startswith("WITH m AS"):
                 queries.append((sql, params))

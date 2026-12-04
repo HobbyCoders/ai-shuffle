@@ -124,6 +124,8 @@ async def _merge(watch: Watch, pr: Dict[str, Any]) -> str:
     await persist_pr_state(session_id=watch.session_id, project_id=watch.project_id,
                            branch=pr.get("headRefName"), pr_number=watch.pr_number,
                            pr_url=pr.get("url"), pr_state="merged")
+    from app.api.git_operations import _invalidate_pr_state_cache
+    _invalidate_pr_state_cache()  # the Git panel's next poll shows the merge, not "Merge PR"
     branch = pr.get("headRefName")
     deleted = ""
     if branch:

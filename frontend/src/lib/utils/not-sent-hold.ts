@@ -2,7 +2,7 @@
  * Keep a stopped message in its bubble until the stopped turn has settled.
  *
  * Stop turns queued messages into "Not sent" rows right away, but the turn it
- * stopped settles a moment later and its reply grows (the [Stopped] marker and
+ * stopped settles a moment later and its reply grows (the Stopped badge and
  * the work summary). A row is taller than its bubble and sits below that reply,
  * so showing rows early moves them, and any bubbles under them, while the person
  * is reading. Instead each stays a bubble of the same size until the turn ends,

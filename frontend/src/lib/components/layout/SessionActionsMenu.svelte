@@ -81,7 +81,7 @@
 	class="menu"
 	class:picking={pickingWorker}
 	role="menu"
-	aria-label={pickingWorker ? 'Fork to another worker' : 'Session actions'}
+	aria-label={pickingWorker ? 'Fork to another worker' : 'Chat actions'}
 	use:floatingMenu={{ anchor, align: 'start', gap: 4 }}
 >
 	{#if pickingWorker}
@@ -96,10 +96,10 @@
 		{/each}
 	{:else}
 		<button type="button" class="dropdown-item" role="menuitem" onclick={onRename}>
-			<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename session
+			<Pencil size={16} strokeWidth={1.5} aria-hidden="true" />Rename chat
 		</button>
 		<button type="button" class="dropdown-item" role="menuitem" onclick={() => onFork()}>
-			<GitFork size={16} strokeWidth={1.5} aria-hidden="true" />Fork session
+			<GitFork size={16} strokeWidth={1.5} aria-hidden="true" />Fork chat
 		</button>
 		{#if targets.length}
 			<!-- Keeps the menu open: the click swaps it to the worker list. -->

@@ -37,7 +37,7 @@ from app.api.sessions_helpers import require_session
 from app.core.config import settings
 from app.db.async_database import run_sync
 from app.network import control, tokens
-from app.network.files import forward_download
+from app.network.files import forward_download, owner_project_scope, project_scope_params
 
 __all__ = ["MediaConfig", "build_media_module"]
 
@@ -99,8 +99,7 @@ def build_media_module(
         if not owner:
             return None
         project_id = (get_api_user_from_request(request) or {}).get("project_id")
-        if project_id:
-            params["project_id"] = project_id
+        params.update(await project_scope_params(project_id))
         return await forward_download(
             request, owner, config.prefix + "/peer/" + quote(session_id, safe=""), params,
         )
@@ -109,6 +108,7 @@ def build_media_module(
     async def peer_media(
         session_id: str, request: Request, path: str | None = None,
         filename: str | None = None, project_id: str | None = None,
+        project_v2_id: str | None = None,
         _device: str = Depends(tokens.require_worker_device),
     ):
         try:
@@ -117,8 +117,8 @@ def build_media_module(
             raise HTTPException(404, "Session not found") from None
         except PermissionError:
             raise HTTPException(409, "This worker does not own the session") from None
-        if project_id and session.get("project_id") != project_id:
-            raise HTTPException(403, "Session is outside the requested project")
+        # The viewer's slug may name this project differently here (#1702).
+        project_id = await run_sync(owner_project_scope, session, project_id, project_v2_id)
         if (path is None) == (filename is None):
             raise HTTPException(400, "Supply exactly one media path or filename")
         request.state.api_user = {"project_id": project_id} if project_id else None

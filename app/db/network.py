@@ -791,6 +791,21 @@ def _log_heads(cursor, *, include_applied: bool = False) -> list[dict]:
     return rows
 
 
+def _canonical_incarnation(key: Any) -> Optional[int]:
+    """A peer-advertised incarnation key as an int, or None if it is not one.
+
+    Only the forms the seq lookup in :func:`ops_since` matches count: a plain
+    int or its exact decimal string. ``"02"`` or ``"²"`` must not hide a tail.
+    """
+    if isinstance(key, bool):
+        return None
+    if isinstance(key, int):
+        return key if key >= 0 else None
+    if isinstance(key, str) and key.isascii() and key.isdigit() and str(int(key)) == key:
+        return int(key)
+    return None
+
+
 def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: Optional[str] = None,
               exclude_origin: Optional[str] = None, _conn=None,
               _heads: Optional[Dict[str, Dict[str, int]]] = None) -> List[dict]:
@@ -828,6 +843,15 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
         else:
             streams = sorted((origin, int(inc), int(head))
                              for origin, incarnations in _heads.items() for inc, head in incarnations.items())
+        # Once the caller holds a later incarnation of an origin (it restarted
+        # from a backup), it refuses every earlier one for good ("stale
+        # incarnation" in ``engine.apply_envelope``) and its watermark there
+        # never moves: that tail came back on every exchange. The caller's own
+        # streams keep their own rule below.
+        newest = {origin: max((n for n in map(_canonical_incarnation, held or {}) if n is not None), default=0)
+                  for origin, held in watermarks.items()}
+        streams = [(origin, incarnation, head) for origin, incarnation, head in streams
+                   if origin == exclude_origin or incarnation >= newest.get(origin, 0)]
         lagging = []
         for origin, incarnation, head in streams:
             if origin == exclude_origin:
@@ -1788,13 +1812,32 @@ def list_conflicts(limit: int = 200) -> List[dict]:
 def delete_conflict(conflict_id: int) -> bool:
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM sync_conflicts WHERE id = %s", (conflict_id,))
-        return bool(cursor.rowcount)
+        cursor.execute("DELETE FROM sync_conflicts WHERE id = %s RETURNING collection, losing_record",
+                       (conflict_id,))
+        row = cursor.fetchone()
+    if row is None:
+        return False
+    losing = _load(row["losing_record"]) if row["collection"] == "note_attachments" else None
+    if isinstance(losing, dict) and isinstance(losing.get("blob_hash"), str):
+        _sweep_kept_bytes(losing["blob_hash"])
+    return True
 
 
 def expire_conflicts(*, stop=None) -> int:
     from app.db.retention import mutate_batches
-    return mutate_batches("sync_conflicts", "expires_at <= %s", (_now(),), stop=stop)
+    expired = mutate_batches("sync_conflicts", "expires_at <= %s", (_now(),), stop=stop)
+    if stop is None or not stop.is_set():
+        _sweep_kept_bytes(None)
+    return expired
+
+
+def _sweep_kept_bytes(hash_value: Optional[str]) -> None:
+    """Free attachment bytes a conflict kept (#1693) once none names them."""
+    from app.network import blobs
+    try:
+        blobs.sweep_kept(hash_value)
+    except Exception:  # noqa: BLE001 - the conflict change itself is committed
+        logger.warning("Could not sweep kept attachment bytes", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

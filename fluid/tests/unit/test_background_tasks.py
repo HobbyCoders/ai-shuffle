@@ -401,6 +401,41 @@ async def test_delegated_bundled_task_bridge_registers_and_parks_receipt() -> No
     await loop.aclose()
 
 
+class _RefusesParks(MemoryStore):
+    async def append_event(self, session_id, event):
+        if isinstance(event, SessionParked):
+            raise RuntimeError("store refused the park")
+        await super().append_event(session_id, event)
+
+
+async def test_a_refused_park_still_ends_a_failing_turn_and_fails_a_completed_one() -> None:
+    """A SessionParked the store refuses is never announced. An error or an
+    interrupt still ends the turn where the user can see it; a turn that
+    completed cannot claim it parked, so its ending is not saved either."""
+    from fluid.engine.recorder import EventNotSaved
+
+    async def dispatch(input, ctx):
+        raise AssertionError("not used")
+
+    store = _RefusesParks()
+    loop = _loop(ScriptedProvider([]), store, dispatch)
+    sid = (await loop._ensure_session()).session_id
+    await loop._background_task_started(BackgroundTaskReceipt(task_id="t1"))
+
+    await loop._emit_terminal_with_park(ErrorEvent(session_id=sid, turn_id="turn-1", message="boom"))
+    await loop._emit_terminal_with_park(Interrupted(session_id=sid, turn_id="turn-2"))
+    with pytest.raises(EventNotSaved):
+        await loop._emit_terminal_with_park(TurnComplete(
+            session_id=sid, turn_id="turn-3", stop_reason="end_turn", num_model_calls=1,
+        ))
+
+    ended = (SessionParked, ErrorEvent, Interrupted, TurnComplete)
+    announced = [type(e).__name__ for e in loop.bus.log(sid) if isinstance(e, ended)]
+    stored = [type(e).__name__ for e in await store.events_since(sid, 0) if isinstance(e, ended)]
+    assert announced == stored == ["ErrorEvent", "Interrupted"]
+    await loop.aclose()
+
+
 # ─── serves: a service is tracked, but never parked on ───────────────────────
 
 

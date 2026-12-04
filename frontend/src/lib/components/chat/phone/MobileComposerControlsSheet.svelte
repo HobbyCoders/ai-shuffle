@@ -49,8 +49,7 @@
 	 */
 	import { tick, untrack } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
-	import { pushState } from '$app/navigation';
-	import { ignoreRouterNotReady } from '$lib/utils/shallow-history';
+	import { appHistory, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 	import { page } from '$app/state';
 	import {
 		ChevronDown, ChevronLeft, ChevronRight, FilePen, Globe, Hand, Lightbulb, LoaderCircle, Lock,
@@ -396,7 +395,7 @@
 		if (pageName === 'main') return;
 		if (pageEntry && !closingPanel) {
 			pageEntry = false;
-			if (!fromHistory && page.state?.mobileControlsPage) history.back();
+			if (!fromHistory) void appHistory.back(1, (current) => !!current.mobileControlsPage);
 		}
 		const from = pageName;
 		dismissHostedMenus();
@@ -555,14 +554,16 @@
 	/** A page has its own history entry over the panel's, so Android Back returns to the list. */
 	let pageEntry = false;
 
+	// The panel's entries are its own: a chat entry never copies them.
+	registerOverlayKeys('mobileControls', 'mobileControlsPage');
+
 	function pushPageEntry(target: Page) {
 		if (!historyEntry || pageEntry) return;
-		try {
-			ignoreRouterNotReady(pushState('', { ...(page.state ?? {}), mobileControls: true, mobileControlsPage: target }));
-			pageEntry = true;
-		} catch {
+		pageEntry = true;
+		void appHistory.push((current) => ({ ...current, mobileControls: true, mobileControlsPage: target })).then((ok) => {
 			// Router not ready (tests): Back closes the panel instead.
-		}
+			if (!ok) pageEntry = false;
+		});
 	}
 
 	$effect(() => {
@@ -581,12 +582,11 @@
 				picker = null;
 				void focusPanel();
 				if (!historyEntry) {
-					try {
-						ignoreRouterNotReady(pushState('', { ...(page.state ?? {}), mobileControls: true }));
-						historyEntry = true;
-					} catch {
+					historyEntry = true;
+					void appHistory.push((current) => ({ ...current, mobileControls: true })).then((ok) => {
 						// Router not ready (tests): Back just won't close the panel.
-					}
+						if (!ok) historyEntry = false;
+					});
 				}
 				void tick().then(() => {
 					if (bodyRef && pageName === 'main') bodyRef.scrollTop = 0;
@@ -618,7 +618,11 @@
 				if (historyEntry) {
 					historyEntry = false;
 					// Pop the page's entry too, so no dead Back press is left behind.
-					if (page.state?.mobileControls) history.go(pageEntry && page.state?.mobileControlsPage ? -2 : -1);
+					const hadPage = pageEntry;
+					void appHistory.back(
+						() => (hadPage && page.state?.mobileControlsPage ? 2 : 1),
+						(current) => !!current.mobileControls
+					);
 				}
 				pageEntry = false;
 			}
@@ -634,6 +638,8 @@
 	$effect(() => {
 		const pageInHistory = !!page.state?.mobileControlsPage;
 		untrack(() => {
+			// A step the shared queue is still landing is the app's, not Back.
+			if (appHistory.busy) return;
 			if (!pageInHistory && pageEntry && open) backToMain(true);
 		});
 	});
@@ -642,6 +648,7 @@
 	$effect(() => {
 		const inHistory = !!page.state?.mobileControls;
 		untrack(() => {
+			if (appHistory.busy) return;
 			if (!inHistory && historyEntry && open) {
 				historyEntry = false;
 				closePanel();
