@@ -43,7 +43,7 @@ from fluid.events.ops import (
     AgentMessage, Interrupt, RespondPermission, RespondQuestion, Resume, SetModel, SetPermissionMode, Steer, UserTurn,
 )
 from fluid.messages.content import ToolUseBlock
-from fluid.store.base import MemoryStore, WriteNotDurable
+from fluid.store.base import MemoryStore, WriteNotDurable, iter_events
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 class SerializingStore(MemoryStore):
@@ -973,12 +973,22 @@ async def test_a_reopened_chat_whose_resume_fails_keeps_the_unshown_warning(tmp_
 
 class _UnsyncedHandleStore(MemoryStore):
     """Can write a resume handle and then fail to confirm it (as a JSONL
-    line whose fsync failed), and can fail to read the handle back."""
+    line whose fsync failed), can fail to read the handle back, and can fail
+    one event replay."""
 
     def __init__(self) -> None:
         super().__init__()
         self.unsynced_handles = 0
         self.unreadable = False
+        self.unreadable_events = False
+
+    async def iter_events_of_class(self, session_id, seq, classes):
+        if self.unreadable_events:
+            self.unreadable_events = False
+            raise OSError("events unreadable")
+        async for event in iter_events(self, session_id, seq):
+            if isinstance(event, classes):
+                yield event
 
     async def set_cli_session_id(self, session_id, cli_session_id):
         await super().set_cli_session_id(session_id, cli_session_id)
@@ -1021,7 +1031,15 @@ async def test_a_replacement_whose_handle_write_is_unknown_continues_what_the_st
         assert "could not read which agent conversation" in end.message
         assert d.loop.cli_session_id == acp_sid
 
+        # The store names the replacement, but its saved state (and warning)
+        # cannot be read: no turn runs on it without that warning.
         store.unreadable = False
+        store.unreadable_events = True
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert "could not read the saved state" in end.message
+        assert not _resets(d.events)
+
         assert isinstance(await d.turn("again"), TurnComplete)
         assert d.loop.cli_session_id == replacement
         assert _received(tmp_path, "session/resume")[-1]["params"]["sessionId"] == replacement

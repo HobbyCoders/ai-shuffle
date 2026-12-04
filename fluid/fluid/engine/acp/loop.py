@@ -463,6 +463,9 @@ class AcpLoop:
         self._resume_versions: list[str] = []
         self._resume_extra = 0
         self._resume_state_loaded = False
+        # The resume state must be read before a turn (after settling on the
+        # store's conversation): a failed read fails the setup.
+        self._resume_state_required = False
         # Set when a new agent conversation replaced a saved one: the notice
         # the next turn shows (``_run_turn``).
         self._context_reset: str | None = None
@@ -1195,16 +1198,22 @@ class AcpLoop:
             self._clear_resume_streak()
             self._context_reset = None
             self._resume_state_loaded = False
+            # Its warning lives only in the store now: no turn runs on it
+            # until that state has been read.
+            self._resume_state_required = True
 
     async def _load_resume_state(self) -> None:
         """Carry on from the saved session's recorded resume state, once per
         engine (``RESUME_STATE_KIND``): its failure streak, and a reset warning
-        a replaced engine recorded but never showed."""
+        a replaced engine recorded but never showed. Usually best-effort; after
+        settling on the store's conversation it must be read (a failed read
+        fails the setup and is tried again on the next turn)."""
         if self._resume_state_loaded or self._session is None:
             return
         self._resume_state_loaded = True
         handle = self.cli_session_id
         if not handle:
+            self._resume_state_required = False
             return
         state: Mapping[str, Any] | None = None
         shown = False
@@ -1217,10 +1226,17 @@ class AcpLoop:
                 elif event.kind == CONTEXT_RESET_KIND:
                     shown = True
         except asyncio.CancelledError:
+            if self._resume_state_required:
+                self._resume_state_loaded = False
             raise
-        except Exception:  # noqa: BLE001 — the state only shortens a retry streak
+        except Exception as exc:  # noqa: BLE001 — the state only shortens a retry streak
+            if self._resume_state_required:
+                self._resume_state_loaded = False
+                raise _SetupFailed(AcpError(
+                    -32603, "this chat could not read the saved state of its agent conversation")) from exc
             logger.warning("could not read the ACP session's resume state", exc_info=True)
             return
+        self._resume_state_required = False
         if state is None:
             return
         failures = state.get("failures")
