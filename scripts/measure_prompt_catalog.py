@@ -67,7 +67,8 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
             "app.core.provider.harness_adapter._agent_context": (None, {}),
             "app.core.provider.harness_adapter._learned_guidance_blocks": (),
             "app.core.provider.harness_adapter._recall_backend_available": True,
-            "app.core.provider.harness_adapter._delegated_fluid_context": [],
+            "app.core.provider.harness_adapter._delegated_instructions_block": None,
+            "app.core.provider.harness_adapter._delegated_fluid_skills_block": None,
             "app.core.provider.harness_adapter._cli_ships_search_tools": False,
             "app.core.fal_credential.is_enabled": False,
         }

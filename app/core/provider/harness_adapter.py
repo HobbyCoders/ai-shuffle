@@ -2135,11 +2135,11 @@ class HarnessAdapter(ProviderAdapter):
             # parameters, so a resumed agent keeps whatever it was created
             # with (if agy kept it at all; unverified).
             instructions = "\n\n".join(part for part in (system, append) if part) or None
-        from fluid.context.time_awareness import RELATIVE_TIME_RULE
-
         # The append has no environment section, so the per-turn note carries
-        # the rule (#1764) unless the profile's own text already does.
-        self._time_rule_in_prompt = RELATIVE_TIME_RULE in (instructions or "")
+        # the rule (#1764). Even a profile whose own text has the rule does not
+        # count: a successful session/resume sends no append, so the agent
+        # may never have received it.
+        self._time_rule_in_prompt = False
         blocked = _delegated_disallowed(options, self._registry)
         _install_bridge_tool_filter(options)
         surface = _delegated_allowed(options)
@@ -3256,10 +3256,14 @@ class HarnessAdapter(ProviderAdapter):
         finally:
             self._memory_held_for_turn = None
             self._native_scratch_held_for_turn = None
+        # The saved prompt keeps the clock it was first sent with; the
+        # external agents get a fresh one after it (the note's header says
+        # earlier copies may be stale). None on native, which renders its own.
+        env_note = await run_sync(self._env_note)
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),
-            context_note="\n\n".join(n for n in (memory_note, scratch_note) if n) or None,
+            context_note="\n\n".join(n for n in (env_note, memory_note, scratch_note) if n) or None,
         ))
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
@@ -6130,19 +6134,19 @@ class HarnessAdapter(ProviderAdapter):
                 # .claude/skills, never the app's built-in or .fluid skills
                 # the compiler listed ("Unknown skill", #1793). Name each
                 # SKILL.md file to Read instead.
-                # A failure drops the section: the compiler's list would name
-                # skills this Skill tool cannot load.
+                # Nothing to render (or a failure) drops the section: the
+                # compiler's list would name skills this Skill tool cannot load.
                 delegated_skills = guarded(
-                    "skills", lambda: _delegated_skills_index(options), False,
+                    "skills", lambda: _delegated_skills_index(options), None,
                 )
                 sections = [
                     (
                         replace(section, text=delegated_skills)
-                        if section.kind == "skills" and delegated_skills
+                        if section.kind == "skills"
                         else section
                     )
                     for section in sections
-                    if section.kind != "skills" or delegated_skills is not False
+                    if section.kind != "skills" or delegated_skills
                 ]
             if index:
                 insert_at = len(sections)
@@ -9528,41 +9532,44 @@ DELEGATED_SKILLS_HEADER = (
 DELEGATED_SKILL_SUMMARY_CHARS = 100
 
 
-def _delegated_fluid_context(options: SessionOptions) -> List[str]:
-    """fluid's instruction files and skills, for the delegated leg.
+def _delegated_instructions_block(options: SessionOptions) -> Optional[str]:
+    """fluid's instruction files, for Antigravity's appended text.
 
-    Claude Code reads CLAUDE.md and .claude/skills, never fluid's
-    AGENTS.md family (``~/.fluid/AGENTS.md``, project ``AGENTS.md``,
-    ``.fluid/AGENTS.md``, ``.agents/AGENTS.md``) or the skills under
-    ``.fluid/skills``, ``.agents/skills`` and ``~/.fluid/skills``. On the
-    claude leg the compiled prompt carries them; Antigravity's appended text
-    (:func:`_delegated_append_text`) carries them here, gated by the profile's
-    ``setting_sources`` the way the compiler gates them. Never raises.
+    Antigravity reads neither fluid's AGENTS.md family (``~/.fluid/AGENTS.md``,
+    project ``AGENTS.md``, ``.fluid/AGENTS.md``, ``.agents/AGENTS.md``) nor
+    CLAUDE.md, so :func:`_delegated_append_text` carries them, gated by the
+    profile's ``setting_sources`` the way the compiler gates them. May raise:
+    the caller guards it separately from the skills (one bad import must not
+    cost the skills).
     """
     sources = _fluid_setting_sources(options)
     user_on = sources is None or "user" in sources
     project_on = sources is None or "project" in sources
-    cwd = options.cwd or "."
-    blocks: List[str] = []
-    try:
-        from fluid.context.instructions import build_instruction_blocks, discover_skills
+    if not (user_on or project_on):
+        return None
+    from fluid.context.instructions import build_instruction_blocks
 
-        if user_on or project_on:
-            files = [
-                text for _, text in build_instruction_blocks(
-                    cwd, include_global=user_on, include_project=project_on,
-                )
-                if text.strip()
-            ]
-            if files:
-                blocks.append("\n\n".join([DELEGATED_INSTRUCTIONS_HEADER, *files]))
-            skills = discover_skills(cwd, include_global=user_on, include_project=project_on)
-            skills_block = _delegated_skills_block(skills) if skills else None
-            if skills_block:
-                blocks.append(skills_block)
-    except Exception:  # noqa: BLE001 — a prompt block never fails a connect
-        logger.warning("[HarnessAdapter] fluid instructions for the delegated leg failed", exc_info=True)
-    return blocks
+    files = [
+        text for _, text in build_instruction_blocks(
+            options.cwd or ".", include_global=user_on, include_project=project_on,
+        )
+        if text.strip()
+    ]
+    return "\n\n".join([DELEGATED_INSTRUCTIONS_HEADER, *files]) if files else None
+
+
+def _delegated_fluid_skills_block(options: SessionOptions) -> Optional[str]:
+    """fluid's skills (``.fluid/skills``, ``.agents/skills``, ``~/.fluid/skills``),
+    for Antigravity's appended text, with the same scope gating. May raise."""
+    sources = _fluid_setting_sources(options)
+    user_on = sources is None or "user" in sources
+    project_on = sources is None or "project" in sources
+    if not (user_on or project_on):
+        return None
+    from fluid.context.instructions import discover_skills
+
+    skills = discover_skills(options.cwd or ".", include_global=user_on, include_project=project_on)
+    return _delegated_skills_block(skills) if skills else None
 
 
 def _delegated_skills_block(skills: Any) -> Optional[str]:
@@ -9620,30 +9627,30 @@ def _delegated_skills_index(options: SessionOptions) -> Optional[str]:
     Discovers the same skills the compiler's ``skills_index`` lists (same
     scope gating, plugins included) but renders them with
     :func:`_delegated_skills_block`, which tells the agent which file to
-    Read. None when there are none or discovery fails (the caller keeps the
-    compiler's section). Never raises.
+    Read. A plugin discovery failure lists the other skills, as the compiler
+    does (which already recorded it); a skill discovery failure raises for
+    the caller's guard. None when there are none.
     """
     sources = _fluid_setting_sources(options)
     user_on = sources is None or "user" in sources
     project_on = sources is None or "project" in sources
     cwd = options.cwd or "."
-    try:
-        from fluid.context.instructions import discover_skills
+    from fluid.context.instructions import discover_skills
 
-        plugins = None
-        if user_on:
+    plugins = None
+    if user_on:
+        try:
             from fluid.context.plugins import discover_plugins
 
             plugins = discover_plugins(
                 cwd, sources=sources if sources is not None else ("user", "project", "local"),
             )
-        skills = discover_skills(
-            cwd, include_global=user_on, include_project=project_on,
-            include_plugins=plugins is not None, plugins=plugins,
-        )
-    except Exception:  # noqa: BLE001 — a prompt block never fails a connect
-        logger.warning("[HarnessAdapter] delegated skills index failed", exc_info=True)
-        return None
+        except Exception:  # noqa: BLE001 — the compiler records it as degraded
+            plugins = None
+    skills = discover_skills(
+        cwd, include_global=user_on, include_project=project_on,
+        include_plugins=plugins is not None, plugins=plugins,
+    )
     if not skills:
         return None
     return _delegated_skills_block(sorted(skills, key=lambda skill: skill.name))
@@ -9666,7 +9673,8 @@ def _delegated_append_text(
     profile's append (security and media rules, the profile's instructions,
     app-config text) with the merged agents index, the ``# Worker`` block,
     the workspace card, the peer-message block, the workflow blocks, fluid's
-    AGENTS.md-family files and skills (:func:`_delegated_fluid_context`),
+    AGENTS.md-family files and skills (:func:`_delegated_instructions_block`,
+    :func:`_delegated_fluid_skills_block`),
     then the app's ACP guidance (:func:`_antigravity_guidance_blocks`).
     Every input is fixed at connect, so the
     text is byte-identical across the session's turns.
@@ -9710,7 +9718,12 @@ def _delegated_append_text(
         swarm_available=offered("Swarm"), task_available=task_offered,
         monitor_available=offered("Monitor"),
     ), []))
-    parts.extend(guarded("instructions", lambda: _delegated_fluid_context(options), []))
+    for name, build in (
+        ("instructions", _delegated_instructions_block), ("skills", _delegated_fluid_skills_block),
+    ):
+        block = guarded(name, lambda build=build: build(options), None)
+        if block:
+            parts.append(block)
     parts.extend(guarded("guidance", lambda: _app_guidance_blocks(
         options, leg="antigravity", registry=registry,
         commit_attribution=commit_attribution, host_servers=host_servers,

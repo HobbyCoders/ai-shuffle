@@ -120,17 +120,66 @@ def _adapter(tmp_path, *, kind=None, delegated=False, rule_in_prompt=False, one_
     return adapter
 
 
-@pytest.mark.parametrize("rule_in_prompt", [False, True])
-def test_antigravity_turn_note_carries_the_time_rule(tmp_path, rule_in_prompt):
+def test_antigravity_turn_note_carries_the_time_rule(tmp_path):
     """#1764: the append has no environment section, so the per-turn note
-    carries the clock and the rule unless the profile's text already does."""
-    adapter = _adapter(tmp_path, kind=ha._ANTIGRAVITY_KIND, rule_in_prompt=rule_in_prompt)
+    carries the clock and the rule. Connect never counts the profile's own
+    text as sent: a resumed ACP session got no append."""
+    adapter = _adapter(tmp_path, kind=ha._ANTIGRAVITY_KIND)
     note = adapter._env_note()
     assert "Current time:" in note and "America/New_York" in note
-    assert (RELATIVE_TIME_RULE in note) is not rule_in_prompt
+    assert RELATIVE_TIME_RULE in note
+    ctx = SimpleNamespace(extra={})
+    adapter._with_away_hook(ctx)
+    assert ctx.extra["time_rule_in_prefix"] is False
+
+
+@pytest.mark.parametrize("rule_in_prompt", [False, True])
+def test_claude_turn_note_skips_the_rule_its_prompt_carries(tmp_path, rule_in_prompt):
+    """The CLI is launched with the compiled prompt every time, so a rule in
+    it is in the prefix and the turn note need not repeat it."""
+    adapter = _adapter(tmp_path, delegated=True, rule_in_prompt=rule_in_prompt)
+    assert (RELATIVE_TIME_RULE in adapter._env_note()) is not rule_in_prompt
     ctx = SimpleNamespace(extra={})
     adapter._with_away_hook(ctx)
     assert ctx.extra["time_rule_in_prefix"] is rule_in_prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,expect_clock", [(ha._ANTIGRAVITY_KIND, True), ("native", False)])
+async def test_retry_sends_a_fresh_clock_after_the_saved_one(tmp_path, kind, expect_clock):
+    """Retry resends the saved prompt, whose clock is the one it was first
+    sent with; the external path gets a fresh note after it."""
+    from fluid.events.ops import Resume
+
+    adapter = _adapter(tmp_path, kind=kind)
+    adapter._engine = object()
+    adapter._time_context = lambda source="user": {"zone": "Europe/Paris"}
+    submitted = []
+
+    async def submit(op):
+        submitted.append(op)
+
+    async def nothing(*_a, **_k):
+        return None
+
+    adapter._away_note = lambda: None
+    adapter._check_antigravity_turn = nothing
+    adapter._memory_held = nothing
+    adapter._native_scratch_held = nothing
+    adapter._memory_turn_note = lambda *a: None
+    adapter._scratch_turn_note = lambda: None
+    adapter._native_scratch_note = lambda: None
+    adapter._native_scratch_commit = lambda: None
+    adapter._mark_turn_floor = lambda: None
+    adapter._take_turn_source = lambda: "user"
+    adapter._submit_turn = submit
+    adapter._scratch_turn = None
+    adapter._memory_plan = None
+    await adapter.send_resume()
+    (op,) = submitted
+    assert isinstance(op, Resume)
+    note = op.context_note or ""
+    assert ("Europe/Paris" in note) is expect_clock
 
 
 def test_native_turn_note_is_the_loops_own(tmp_path):
@@ -197,3 +246,56 @@ def test_a_failing_guidance_step_does_not_drop_the_prompt(leg, caplog):
         assert ("guidance", "RuntimeError: guidance broke") in compiled.degraded
     warnings = [r for r in caplog.records if "guidance broke" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_antigravity_skills_survive_a_failing_instruction_import(tmp_path, caplog):
+    """One bad AGENTS.md import costs the instructions, not the skills, and is
+    reported in the append's single degraded line."""
+    options = SessionOptions(cwd=str(tmp_path), model="m")
+    with patch.object(ha, "_delegated_instructions_block", side_effect=RuntimeError("no such user")), \
+            patch.object(ha, "_delegated_fluid_skills_block", return_value="SKILLS-BLOCK"), \
+            caplog.at_level(logging.WARNING, logger=ha.logger.name):
+        text = ha._delegated_append_text(None, options, None)
+    assert "SKILLS-BLOCK" in text
+    warnings = [r.getMessage() for r in caplog.records if "no such user" in r.getMessage()]
+    assert len(warnings) == 1 and "instructions (RuntimeError: no such user)" in warnings[0]
+
+
+def test_claude_skills_index_lists_skills_when_plugin_discovery_fails(tmp_path):
+    """As the compiler does: plugins fail, the other skills are still listed."""
+    from fluid.context import plugins
+
+    skill = tmp_path / ".fluid" / "skills" / "deploy"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: deploy\ndescription: Ship it.\n---\nBody\n")
+    options = SessionOptions(cwd=str(tmp_path), model="m", setting_sources=["project", "user"])
+    with patch.object(plugins, "discover_plugins", side_effect=PermissionError("denied")):
+        text = ha._delegated_skills_index(options)
+    assert text and "deploy" in text
+
+
+@pytest.mark.parametrize("rendered", [None, RuntimeError("discovery broke")])
+def test_claude_path_never_keeps_the_native_skills_section(rendered):
+    """Nothing rendered for Claude Code (or a failure) drops the section: the
+    compiler's list names a Skill call Claude Code cannot serve."""
+    from dataclasses import replace
+
+    from fluid.context import compiler
+
+    real = compiler.compile_prompt
+
+    def with_native_skills(inputs):
+        out = real(inputs)
+        section = compiler.PromptSection(kind="skills", text="# Skills\n- native-only: use Skill")
+        return replace(out, sections=(*out.sections, section))
+
+    side = {"side_effect": rendered} if isinstance(rendered, Exception) else {"return_value": rendered}
+    with patch.object(ha, "_delegated_skills_index", **side), \
+            patch.object(compiler, "compile_prompt", with_native_skills):
+        compiled, _full, _specs = compile_fixture(leg="claude")
+        assert "native-only" not in compiled.text
+    # Control: a rendered list replaces the native one.
+    with patch.object(ha, "_delegated_skills_index", return_value="# Skills\n- deploy: Read it"), \
+            patch.object(compiler, "compile_prompt", with_native_skills):
+        compiled, _full, _specs = compile_fixture(leg="claude")
+    assert "deploy: Read it" in compiled.text and "native-only" not in compiled.text
