@@ -1085,7 +1085,16 @@
 
 	// The way back stays on offer until the session genuinely recovers, or the
 	// user moves on. A resume that fails again re-arms it.
-	const canRetry = $derived(retryExhausted && !retryRecovered && !retrySuperseded);
+	// A spent usage allowance is left to the composer's limit banner (#1831):
+	// it says when the chat resumes, or to send a message once the limit
+	// resets. A Retry here would only meet the limit, and could cancel a
+	// resume already scheduled for the reset.
+	const canRetry = $derived(
+		retryExhausted &&
+			!retryRecovered &&
+			!retrySuperseded &&
+			(message.systemData as Record<string, unknown> | undefined)?.usage_limit !== true
+	);
 
 	// Covers the gap between the click and turn.started arriving; from then on
 	// the reducer's `resuming` drives the disabled state.

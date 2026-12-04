@@ -731,7 +731,7 @@ describe('SystemMessage — provider refusals', () => {
 		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
 	});
 
-	it('keeps Retry on a spent card that ended on a usage limit', () => {
+	it('leaves a spent card that ended on a usage limit to the limit banner, without Retry', () => {
 		render(SystemMessage, {
 			props: {
 				message: makeMessage({
@@ -744,7 +744,7 @@ describe('SystemMessage — provider refusals', () => {
 			}
 		});
 		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
-		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
 	});
 
 	it('drops a wait hint whose time has passed', () => {
