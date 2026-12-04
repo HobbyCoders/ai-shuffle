@@ -514,10 +514,23 @@ describe('stacked (phone) history', () => {
 		const steps = traversals();
 		nav.replaceState.mockClear();
 		settingsNav.clearSelection('hooks');
-		expect(steps()).toEqual([-1]);
-		expect(nav.replaceState).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(steps()).toEqual([-1]));
 		expect(settingsNav.view).toBe('page');
 		expect(settingsNav.selectedItem('hooks')).toBeNull();
+		// The detail's entry, the one Forward returns to, became the list
+		// before Back left it, so Forward cannot reopen the deleted item.
+		const listed = {
+			settingsView: 'page',
+			settingsDepth: 2,
+			settingsCategory: 'hooks',
+			settingsOpen: true
+		};
+		expect(nav.replaceState).toHaveBeenCalledExactlyOnceWith('/?settings=hooks', listed);
+		expect(nav.replaceState.mock.invocationCallOrder[0])
+			.toBeLessThan(vi.mocked(history.back).mock.invocationCallOrder[0]);
+		settingsNav.followHistory(listed);
+		expect(settingsNav.view).toBe('page');
+		expect(settingsNav.address(listed)).toEqual({ settings: 'hooks' });
 	});
 
 	it('closing a detail reached from another page turns its entry into the list, so the address never names the gone item', async () => {
@@ -546,7 +559,7 @@ describe('stacked (phone) history', () => {
 		settingsNav.followHistory(written);
 		const steps = traversals();
 		settingsNav.clearSelection('hooks');
-		expect(steps()).toEqual([-1]);
+		await vi.waitFor(() => expect(steps()).toEqual([-1]));
 	});
 
 	it('steps back without history when nothing was pushed', () => {

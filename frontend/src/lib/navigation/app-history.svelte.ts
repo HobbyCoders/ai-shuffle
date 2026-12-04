@@ -99,6 +99,59 @@ export function addressRule(params: readonly string[], rule: AddressRule): void 
 	addressRules.push({ params, rule });
 }
 
+/**
+ * Where SvelteKit keeps its own record of a history entry. Its `historyIndex`
+ * numbers the entry and, unlike the entry's `page.state`, survives a reload.
+ */
+const KIT_ENTRY_KEY = 'sveltekit:metadata';
+
+/** The number of the entry the browser stands on; null before the router numbered it. */
+export function currentEntryId(): number | null {
+	if (typeof history === 'undefined') return null;
+	const entry = (history.state as Record<string, unknown> | null)?.[KIT_ENTRY_KEY];
+	const id = (entry as { historyIndex?: unknown } | null | undefined)?.historyIndex;
+	return typeof id === 'number' ? id : null;
+}
+
+/** This tab's record of the entries its app gave an address (`addressedHere`). */
+const ADDRESSED_KEY = 'app-history.addressed';
+/** Plenty for one tab's Back stack; the oldest go first. */
+const ADDRESSED_LIMIT = 100;
+
+function readAddressed(): number[] {
+	try {
+		const ids: unknown = JSON.parse(sessionStorage.getItem(ADDRESSED_KEY) ?? '[]');
+		return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === 'number') : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Remember that the current entry got its address from a rule, in this tab. */
+function noteAddressed(state: HistoryState): void {
+	if (!addressRules.some(({ rule }) => Object.keys(rule(state) ?? {}).length > 0)) return;
+	const id = currentEntryId();
+	if (id === null) return;
+	const ids = readAddressed();
+	if (ids.at(-1) === id) return;
+	try {
+		sessionStorage.setItem(ADDRESSED_KEY, JSON.stringify([...ids.filter((known) => known !== id), id].slice(-ADDRESSED_LIMIT)));
+	} catch {
+		// Storage blocked: a reload treats the address as a link.
+	}
+}
+
+/**
+ * True when this tab's app wrote the address of the entry the browser stands
+ * on. A reload cannot tell otherwise: SvelteKit empties the entry's state, and
+ * an address is in the bar just the same when a link put it there and the app
+ * never loaded on it (the first load failed and the reader reloaded).
+ */
+export function addressedHere(): boolean {
+	const id = currentEntryId();
+	return id !== null && readAddressed().includes(id);
+}
+
 /** The address an entry holding `state` gets; '' when it is the current one. */
 export function addressFor(state: HistoryState): string {
 	if (typeof location === 'undefined' || addressRules.length === 0) return '';
@@ -112,12 +165,14 @@ export function addressFor(state: HistoryState): string {
 
 /** Give the current entry the address its state calls for. Only the address changes. */
 function rewriteAddress(): boolean {
-	const url = addressFor({ ...((page.state ?? {}) as HistoryState) });
+	const state = { ...((page.state ?? {}) as HistoryState) };
+	const url = addressFor(state);
 	if (!url) return false;
 	try {
 		// The entry keeps its state, the router's own included, so nothing that
 		// follows entries sees a new one.
 		history.replaceState(history.state, '', url);
+		noteAddressed(state);
 		return true;
 	} catch {
 		return false;
@@ -141,6 +196,7 @@ async function write(kind: 'push' | 'replace', build: BuildState): Promise<boole
 	if (!next) return false;
 	try {
 		await (kind === 'push' ? pushState : replaceState)(addressFor(next), next as App.PageState);
+		noteAddressed(next);
 		return true;
 	} catch {
 		// Router not ready (early boot, tests): there is no entry, the UI still works.
@@ -473,4 +529,9 @@ export function resetAppHistoryForTests(): void {
 	pending = 0;
 	addressWaiters = [];
 	layers.clear();
+	try {
+		sessionStorage.removeItem(ADDRESSED_KEY);
+	} catch {
+		// No storage in this environment.
+	}
 }

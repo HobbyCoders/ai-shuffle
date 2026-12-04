@@ -97,9 +97,10 @@ async function openSettings(page) {
 	await page.waitForTimeout(400);
 }
 
-async function openCategory(page, label) {
+/** `headed: false` when an open item's heading replaces the page's own. */
+async function openCategory(page, label, { headed = true } = {}) {
 	await visible(settingsNav(page).getByRole('button', { name: label, exact: true })).click();
-	await heading(page, label).waitFor({ timeout: 10_000 });
+	if (headed) await heading(page, label).waitFor({ timeout: 10_000 });
 	await page.waitForTimeout(400);
 }
 
@@ -137,7 +138,7 @@ const desktopCases = mobileShell ? [] : [{
 		await openCategory(page, 'General');
 		await expectAddress(page, { settings: 'general' }, 'General');
 		await mark('back to Providers, where the provider is still open');
-		await openCategory(page, 'Providers');
+		await openCategory(page, 'Providers', { headed: false });
 		await providerPage(page).waitFor({ timeout: 5000 })
 			.catch(() => { throw new Error('the provider did not stay open beside the Providers list'); });
 		// A copied link must open what is on screen, the provider included.

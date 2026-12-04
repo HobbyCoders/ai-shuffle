@@ -18,6 +18,7 @@ import {
 	addressRule,
 	appHistory,
 	claimOverlayEntry,
+	currentEntryId,
 	registerOverlayKeys,
 	type HistoryState
 } from '$lib/navigation/app-history.svelte';
@@ -187,19 +188,6 @@ interface OwnEntry {
  */
 function settingsPosition(state: SettingsHistoryState | null | undefined): SettingsHistoryState | null {
 	return state?.settingsView && !isChatEntry(state) ? state : null;
-}
-
-/**
- * Where SvelteKit keeps its own record of a history entry. Its `historyIndex`
- * numbers the entry and, unlike the entry's `page.state`, survives a reload.
- */
-const KIT_ENTRY_KEY = 'sveltekit:metadata';
-
-function currentEntryId(): number | null {
-	if (typeof history === 'undefined') return null;
-	const entry = (history.state as Record<string, unknown> | null)?.[KIT_ENTRY_KEY];
-	const id = (entry as { historyIndex?: unknown } | null | undefined)?.historyIndex;
-	return typeof id === 'number' ? id : null;
 }
 
 /**
@@ -391,10 +379,10 @@ export class SettingsNavigation {
 
 	/**
 	 * Clear a collection's selection (e.g. after deleting the selected item). On
-	 * a phone the open detail closes onto its list, and history says so: Back
-	 * returns to the list's own entry when the detail was opened from it, and
-	 * otherwise the detail's entry becomes the list, so the address never names
-	 * an item that is gone.
+	 * a phone the open detail closes onto its list, and history says so: the
+	 * detail's entry becomes the list, so no address names an item that is gone,
+	 * and Back then returns to the list's own entry when the detail was opened
+	 * from it.
 	 */
 	clearSelection(category: CategoryId = this.category): void {
 		delete this.selected[category];
@@ -406,17 +394,22 @@ export class SettingsNavigation {
 		this.view = 'page';
 		// No entry of its own (router not ready): only the view changes.
 		if (this.depth === 0) return;
-		if (this.overList) {
-			this.stepBack(1);
-			return;
-		}
 		const state: SettingsHistoryState = {
 			settingsView: 'page',
 			settingsDepth: this.depth,
 			settingsCategory: category,
 			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
 		};
-		this.noteEntry(state, landedOrThrow(appHistory.replace((current) => inStack(state, current))));
+		// The item is gone, so its entry becomes the list: neither Back nor
+		// Forward can reopen it.
+		const listed = appHistory.replace((current) => inStack(state, current));
+		if (this.overList) {
+			// Opened from the list: Back returns to the list's own entry, so the
+			// list is not there twice behind the reader.
+			this.stepBack(1);
+			return;
+		}
+		this.noteEntry(state, landedOrThrow(listed));
 	}
 
 	/** Jump to a target: deep links, search results, cross-category links. */

@@ -30,6 +30,7 @@ vi.mock('$app/navigation', async () => {
 });
 
 import {
+	addressedHere,
 	addressFor,
 	addressRule,
 	appHistory,
@@ -455,5 +456,30 @@ describe('addresses', () => {
 		expect(await Promise.all(done)).toEqual([true, true]);
 		expect(replace).toHaveBeenCalledOnce();
 		expect(window.location.search).toBe('?place=usage');
+	});
+
+	it('knows which entries this tab gave an address, by the router’s number for them', async () => {
+		/** The router numbers each entry in `history.state`; a reload keeps it. */
+		const standOn = (id: number | null) =>
+			window.history.replaceState(id === null ? null : { 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		standOn(1);
+		await appHistory.replace(() => ({ chatSession: 'a' }));
+		expect(addressedHere()).toBe(false);
+		await appHistory.replace(() => ({ place: 'usage' }));
+		expect(addressedHere()).toBe(true);
+		// A rewrite of the address counts too (a wide Settings page switched).
+		standOn(2);
+		page.state = { place: 'files' };
+		expect(addressedHere()).toBe(false);
+		expect(await appHistory.readdress()).toBe(true);
+		expect(addressedHere()).toBe(true);
+		// Another entry, such as a link the app never loaded on, was not.
+		standOn(3);
+		expect(addressedHere()).toBe(false);
+		standOn(1);
+		expect(addressedHere()).toBe(true);
+		// Not numbered yet: nothing can be said for it.
+		standOn(null);
+		expect(addressedHere()).toBe(false);
 	});
 });

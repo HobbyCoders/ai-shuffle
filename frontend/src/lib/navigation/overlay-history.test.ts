@@ -254,6 +254,14 @@ describe('openSettingsAddress', () => {
 		store.set({ activeView: { type: 'settings' } });
 		uninstall = installOverlayHistory();
 	}
+	/**
+	 * Earlier, in this tab, the app gave entry `id` a Settings address (the
+	 * router numbers entries in `history.state`, which a reload keeps).
+	 */
+	async function addressedEarlier(id: number) {
+		window.history.replaceState({ 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		await appHistory.replace(() => ({ settingsOpen: true }));
+	}
 	afterEach(() => window.history.replaceState(null, '', '/'));
 
 	it('a link to a Settings page opens it over an entry without the address, so Back closes Settings and stays in the app', async () => {
@@ -275,6 +283,7 @@ describe('openSettingsAddress', () => {
 	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
 		loadedBy('reload');
 		loadOnSettings();
+		await addressedEarlier(41);
 		// The router empties the reloaded entry's state; the chat's entry is still under it.
 		h.stack = [{ chatSession: 'a' }, {}];
 		h.index = 1;
@@ -290,6 +299,7 @@ describe('openSettingsAddress', () => {
 
 	it('a reload onto this tab’s Settings takes over its entry even when another tab left the shared layout on a chat', async () => {
 		loadedBy('reload');
+		await addressedEarlier(42);
 		// The layout restored the chat another tab opened since; this tab's entry names Settings.
 		h.stack = [{ chatSession: 'a' }, {}];
 		h.index = 1;
@@ -299,6 +309,23 @@ describe('openSettingsAddress', () => {
 		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
 		// Shown again, adding no entry; Settings brings back its own place.
 		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload of a link the app never loaded on opens the link’s page, though another tab left the shared layout on a chat', async () => {
+		loadedBy('reload');
+		// Another entry of this tab has a Settings address; this one only has the link's.
+		await addressedEarlier(43);
+		window.history.replaceState({ 'sveltekit:metadata': { historyIndex: 44 } }, '', '/?settings=providers&item=provider%3Aclaude');
+		h.stack = [{}];
+		h.index = 0;
+		page.state = {} as App.PageState;
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings', 'category=providers&item=provider%3Aclaude');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
 
 		browserBack();
 		expect(backToChats).toHaveBeenCalledOnce();

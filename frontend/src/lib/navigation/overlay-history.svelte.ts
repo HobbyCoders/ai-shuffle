@@ -10,7 +10,7 @@
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
 import { backToChats } from '$lib/services/session-navigation';
 import { openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
-import { appHistory, overlayEntry } from './app-history.svelte';
+import { addressedHere, appHistory, overlayEntry } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -100,12 +100,12 @@ function returnVisit(): boolean {
  *
  * - A reload (or Back/Forward into the app) onto Settings: its entry is the one
  *   it loaded on, and the Back steps under it are still there. Settings takes
- *   that entry over and pushes nothing. The entry's address is what says so,
- *   never the layout: the layout is shared by every tab, and another tab may
- *   have opened a chat (or Settings) since, while an entry of this tab names a
- *   Settings page only when this tab's Settings gave it that address.
- * - A link or bookmark to a Settings page: that page opens over an entry
- *   without the address, so Back closes Settings and stays in the app.
+ *   that entry over and pushes nothing. The entry is proved this tab's Settings
+ *   by number (`addressedHere`), never by the layout: the layout is shared by
+ *   every tab, and another tab may have opened a chat (or Settings) since.
+ * - A link or bookmark to a Settings page, including one reloaded after its
+ *   first load failed: that page opens over an entry without the address, so
+ *   Back closes Settings and stays in the app.
  * - The reader moved on during boot (`claimed`): their choice stays and only
  *   the address is put right.
  */
@@ -116,7 +116,7 @@ export function openSettingsAddress(search: string, claimed = false): void {
 		void appHistory.readdress();
 		return;
 	}
-	if (target && returnVisit()) {
+	if (target && returnVisit() && addressedHere()) {
 		// Its rewrite also gives the entry the page's address. Live first, so
 		// opening Settings adds no entry; Settings comes back to the place this
 		// tab left it, which it keeps per tab.
