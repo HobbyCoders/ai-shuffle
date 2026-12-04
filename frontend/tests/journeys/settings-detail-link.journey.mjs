@@ -55,9 +55,11 @@ await runJourney({ name: 'settings-detail-link', allow: DEV_INSTANCE_NOISE, case
    expect(await page.locator('.settings-shell[data-view="detail"]').count()===1,'target detail is not the hidden Settings index');
    expect(await target.isVisible(),'Claude account rows are actually rendered');
    const bar=page.locator('.topbar');
+   await mark(`${visit}: Back reaches Providers`);
    await bar.getByRole('button',{name:'Back to Providers',exact:true}).click();
    await page.getByRole('heading',{name:'Providers',exact:true}).waitFor();
    expect(await bar.getByRole('button',{name:/^(Chats|Open menu)/}).count()===0,'no jumping global menu on the detail');
+   await mark(`${visit}: Back reaches the Settings index`);
    await bar.getByRole('button',{name:'Back to Settings',exact:true}).click();
    await page.getByRole('navigation',{name:'Settings',exact:true}).waitFor();
    expect(await bar.getByRole('button',{name:/^(Chats|Open menu)/}).count()===1,'menu is one Back away at the index');

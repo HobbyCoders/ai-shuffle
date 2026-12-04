@@ -14,8 +14,16 @@
  * through `followHistory`. Every Settings entry carries `settingsOpen`.
  */
 import { get } from 'svelte/store';
-import { appHistory, claimOverlayEntry, registerOverlayKeys, type HistoryState } from '$lib/navigation/app-history.svelte';
+import {
+	addressRule,
+	appHistory,
+	claimOverlayEntry,
+	currentEntryId,
+	registerOverlayKeys,
+	type HistoryState
+} from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
+import { panesStack } from '$lib/stores/view-panel.svelte';
 import { isCategoryId, PAGE_TYPES, type CategoryId, type SettingsTarget, type SettingsView } from './types';
 
 /** What a Settings history entry carries in `page.state`. */
@@ -28,10 +36,15 @@ export interface SettingsHistoryState {
 	settingsStaleBelow?: number;
 	/** The stack stands on the entry Settings' overlay pushed (`SETTINGS_OWNED`). */
 	settingsOwned?: boolean;
+	/** A detail opened from its own list, which is the entry just below it. */
+	settingsOverList?: boolean;
 }
 
 // A Settings position belongs to Settings' entries only: a chat entry never copies one.
-registerOverlayKeys('settingsOpen', 'settingsView', 'settingsDepth', 'settingsCategory', 'settingsItem', 'settingsStaleBelow', 'settingsOwned');
+registerOverlayKeys(
+	'settingsOpen', 'settingsView', 'settingsDepth', 'settingsCategory', 'settingsItem', 'settingsStaleBelow', 'settingsOwned',
+	'settingsOverList'
+);
 
 /** Old `openSettingsTab(tab)` names and where they live now. */
 export const LEGACY_TAB_MAP: Readonly<Record<string, SettingsTarget>> = {
@@ -131,6 +144,25 @@ export function decodeTarget(raw: string | null | undefined): SettingsTarget | n
 	return redirectTarget(target);
 }
 
+/** The search parameters of a Settings address: `?settings=<page>[&item=<id>]`. */
+export const SETTINGS_PARAM = 'settings';
+export const SETTINGS_ITEM_PARAM = 'item';
+
+/**
+ * The Settings page an address names: a target, `index` for an address with
+ * no page it knows (Settings opens where it would anyway), or null when the
+ * address names no Settings page. Legacy tab names are accepted as pages.
+ */
+export function settingsAddressTarget(search: string): SettingsTarget | 'index' | null {
+	const params = new URLSearchParams(search);
+	if (!params.has(SETTINGS_PARAM)) return null;
+	const page = params.get(SETTINGS_PARAM)?.trim() ?? '';
+	const target = page && !page.includes('=') ? decodeTarget(page) : null;
+	if (!target) return 'index';
+	const item = params.get(SETTINGS_ITEM_PARAM);
+	return item && !target.item ? redirectTarget({ ...target, item }) : target;
+}
+
 const STORAGE_KEY = 'settings.nav';
 const DEPTH: Record<SettingsView, number> = { index: 0, page: 1, detail: 2 };
 
@@ -156,19 +188,6 @@ interface OwnEntry {
  */
 function settingsPosition(state: SettingsHistoryState | null | undefined): SettingsHistoryState | null {
 	return state?.settingsView && !isChatEntry(state) ? state : null;
-}
-
-/**
- * Where SvelteKit keeps its own record of a history entry. Its `historyIndex`
- * numbers the entry and, unlike the entry's `page.state`, survives a reload.
- */
-const KIT_ENTRY_KEY = 'sveltekit:metadata';
-
-function currentEntryId(): number | null {
-	if (typeof history === 'undefined') return null;
-	const entry = (history.state as Record<string, unknown> | null)?.[KIT_ENTRY_KEY];
-	const id = (entry as { historyIndex?: unknown } | null | undefined)?.historyIndex;
-	return typeof id === 'number' ? id : null;
 }
 
 /**
@@ -235,6 +254,8 @@ export class SettingsNavigation {
 	 * name are not what the reader is on now. Back skips them to the index.
 	 */
 	private staleBelow = 0;
+	/** The detail on screen was opened from its list, the entry below it (stacked mode only). */
+	private overList = false;
 	/** The reader chose a page here: a reload or a shrink to one pane keeps it (#1043). */
 	private hasPlace = false;
 	private ownEntry: OwnEntry | null = null;
@@ -270,6 +291,32 @@ export class SettingsNavigation {
 		return this.selected[category] ?? null;
 	}
 
+	/**
+	 * The address of the page a Settings entry shows. A phone page's entry names
+	 * its own page, and the entry Settings opened on names the index. Side by
+	 * side, every entry names the page on screen and its open item, whatever a
+	 * phone left on the entry: switching pages there adds no entry, and the
+	 * open item stays beside its list until it is closed.
+	 */
+	address(state: SettingsHistoryState): Record<string, string> {
+		// Settings loads after the app does, so a reload writes this entry's
+		// address before the shell has measured; the shell's own rule says how
+		// it will lay out at this width.
+		const stacked = this.stacked || panesStack(typeof window === 'undefined' ? 0 : window.innerWidth);
+		if (!stacked) {
+			const item = PAGE_TYPES[this.category] === 'collection' ? this.selected[this.category] : undefined;
+			return item ? { [SETTINGS_PARAM]: this.category, [SETTINGS_ITEM_PARAM]: item } : { [SETTINGS_PARAM]: this.category };
+		}
+		// A reload empties the entry before one pane writes its page back onto
+		// it (`startStack`): it names that page at once, not the index for a frame.
+		const own = settingsPosition(state) ?? this.positionLostToReload(state);
+		const category = own?.settingsCategory;
+		if (!own || own.settingsView === 'index' || !category || !isCategoryId(category)) return { [SETTINGS_PARAM]: '' };
+		return own.settingsView === 'detail' && own.settingsItem
+			? { [SETTINGS_PARAM]: category, [SETTINGS_ITEM_PARAM]: own.settingsItem }
+			: { [SETTINGS_PARAM]: category };
+	}
+
 	/** Current tab of an item: the stored one when still offered, else the first. */
 	tabOf(category: CategoryId, item: string | null | undefined, tabs: readonly string[]): string | null {
 		if (!tabs.length) return null;
@@ -296,10 +343,11 @@ export class SettingsNavigation {
 
 	/** List click: select an item in the current (or given) collection. */
 	selectItem(item: string, category: CategoryId = this.category): void {
+		const from = this.category;
 		this.category = category;
 		this.hasPlace = true;
 		this.selected[category] = item;
-		this.moveTo('detail');
+		this.moveTo('detail', from);
 		if (this.stacked) this.requestFocus('detail');
 		this.persist();
 	}
@@ -320,7 +368,8 @@ export class SettingsNavigation {
 			settingsDepth: this.depth,
 			settingsCategory: category,
 			settingsItem: item,
-			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
+			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {}),
+			...(this.overList ? { settingsOverList: true } : {})
 		};
 		// Settings' own entry, the one it is standing on.
 		this.noteEntry(state, landedOrThrow(appHistory.replace((current) => inStack(state, current))));
@@ -328,17 +377,46 @@ export class SettingsNavigation {
 		this.persist();
 	}
 
-	/** Clear a collection's selection (e.g. after deleting the selected item). */
+	/**
+	 * Clear a collection's selection (e.g. after deleting the selected item). On
+	 * a phone the open detail closes onto its list, and history says so: the
+	 * detail's entry becomes the list, so no address names an item that is gone,
+	 * and Back then returns to the list's own entry when the detail was opened
+	 * from it.
+	 */
 	clearSelection(category: CategoryId = this.category): void {
 		delete this.selected[category];
-		if (this.stacked && this.view === 'detail' && category === this.category) this.view = 'page';
+		if (this.stacked && this.view === 'detail' && category === this.category) this.closeDetail(category);
 		this.persist();
+	}
+
+	private closeDetail(category: CategoryId): void {
+		this.view = 'page';
+		// No entry of its own (router not ready): only the view changes.
+		if (this.depth === 0) return;
+		const state: SettingsHistoryState = {
+			settingsView: 'page',
+			settingsDepth: this.depth,
+			settingsCategory: category,
+			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
+		};
+		// The item is gone, so its entry becomes the list: neither Back nor
+		// Forward can reopen it.
+		const listed = appHistory.replace((current) => inStack(state, current));
+		if (this.overList) {
+			// Opened from the list: Back returns to the list's own entry, so the
+			// list is not there twice behind the reader.
+			this.stepBack(1);
+			return;
+		}
+		this.noteEntry(state, landedOrThrow(listed));
 	}
 
 	/** Jump to a target: deep links, search results, cross-category links. */
 	go(requested: SettingsTarget): void {
 		const target = redirectTarget(requested);
 		const { category } = target;
+		let from = this.category;
 		this.category = category;
 		this.hasPlace = true;
 		if (target.item) {
@@ -349,8 +427,11 @@ export class SettingsNavigation {
 		this.pendingItem = !target.anchor && target.item ? target.item : null;
 		this.pendingOpen = target.open ?? null;
 		const view: SettingsView = PAGE_TYPES[category] === 'collection' && target.item ? 'detail' : 'page';
-		if (this.stacked && this.view === 'index' && view === 'detail') this.moveTo('page');
-		this.moveTo(view);
+		if (this.stacked && this.view === 'index' && view === 'detail') {
+			this.moveTo('page');
+			from = category;
+		}
+		this.moveTo(view, from);
 		if (!target.anchor) this.requestFocus(view === 'detail' ? 'detail' : 'page');
 		this.persist();
 	}
@@ -397,6 +478,7 @@ export class SettingsNavigation {
 		if (!onScreen && isChatEntry(state)) {
 			this.depth = 0;
 			this.staleBelow = 0;
+			this.overList = false;
 			this.noteEntry(null);
 			return;
 		}
@@ -404,6 +486,7 @@ export class SettingsNavigation {
 		this.noteEntry(position);
 		const view = position?.settingsView ?? 'index';
 		this.depth = position?.settingsDepth ?? 0;
+		this.overList = position?.settingsOverList === true;
 		if (this.depth === 0) this.staleBelow = 0;
 		if (this.depth > 0 && this.depth < this.staleBelow) {
 			this.view = 'index';
@@ -439,6 +522,7 @@ export class SettingsNavigation {
 		this.view = view;
 		this.depth = retainedDepth(state);
 		this.staleBelow = this.depth ? this.depth + 1 : 0;
+		this.overList = false;
 	}
 
 	/**
@@ -463,17 +547,19 @@ export class SettingsNavigation {
 		this.resetStack('index', position);
 		if (place === 'index') return;
 		this.moveTo('page');
-		if (place === 'detail' && this.selected[this.category]) this.moveTo('detail');
+		if (place === 'detail' && this.selected[this.category]) this.moveTo('detail', this.category);
 	}
 
 	/**
 	 * SvelteKit empties the current entry's state when a document loads, so a
 	 * reloaded entry cannot say what it was. Its number can: only an entry
 	 * Settings itself pushed or stood on is ever remembered here, which is why a
-	 * chat entry carrying copied markers can never be mistaken for one.
+	 * chat entry carrying copied markers can never be mistaken for one. The
+	 * reloaded entry may already carry Settings' marker: a reload onto Settings
+	 * takes its entry back (`openSettingsAddress`), and that can come first.
 	 */
 	private positionLostToReload(state: SettingsHistoryState | null | undefined): SettingsHistoryState | null {
-		if (state && Object.keys(state).length > 0) return null;
+		if (state && Object.keys(state).some((key) => key !== 'settingsOpen')) return null;
 		const id = currentEntryId();
 		return id !== null && this.ownEntry?.id === id ? this.ownEntry.state : null;
 	}
@@ -563,23 +649,27 @@ export class SettingsNavigation {
 		this.focusRequest = { pane, n: (this.focusRequest?.n ?? 0) + 1 };
 	}
 
-	private moveTo(view: SettingsView): void {
+	/** `from`: the category on screen before this move, when a detail opens. */
+	private moveTo(view: SettingsView, from?: CategoryId): void {
 		let pushed: SettingsHistoryState | null = null;
 		let landed: Promise<void> | void = undefined;
 		if (this.stacked && view !== 'index') {
 			// Every step into a page or detail is its own Back step, even
 			// sideways (detail to another detail via a link).
 			const depth = this.depth + 1;
+			const overList = view === 'detail' && this.view === 'page' && this.depth > 0 && from === this.category;
 			const state: SettingsHistoryState = {
 				settingsView: view,
 				settingsDepth: depth,
 				settingsCategory: this.category,
 				...(view === 'detail' && this.selected[this.category] ? { settingsItem: this.selected[this.category] } : {}),
-				...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
+				...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {}),
+				...(overList ? { settingsOverList: true } : {})
 			};
 			// Router not ready (tests, early boot): the in-UI back still works.
 			landed = landedOrThrow(appHistory.push((current) => inStack(state, current)));
 			this.depth = depth;
+			this.overList = overList;
 			pushed = state;
 		}
 		this.view = view;
@@ -631,6 +721,12 @@ export class SettingsNavigation {
 }
 
 export const settingsNav = new SettingsNavigation();
+
+// Settings' entries carry the page they show in the address bar; every other
+// entry carries none, so closing Settings clears it.
+addressRule([SETTINGS_PARAM, SETTINGS_ITEM_PARAM], (state) =>
+	state.settingsOpen ? settingsNav.address(state as SettingsHistoryState) : null
+);
 
 /**
  * Open Settings at a target from anywhere in the app. When Settings is already

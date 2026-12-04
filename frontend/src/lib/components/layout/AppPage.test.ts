@@ -11,6 +11,7 @@ type ActiveView = { type: ViewType; sessionId?: string | null };
 const mocks = vi.hoisted(() => ({
  init: vi.fn(), newChat: vi.fn(), resolveComposerDefaultsAfterCatalog: vi.fn(), destroy: vi.fn(), reconcileSessionMode: vi.fn(), validateSelectedProfile: vi.fn(),
  load: vi.fn(), openFeaturePage: vi.fn(), openChat: vi.fn(), openSession: vi.fn(), initGlobalStt: vi.fn(),
+ openSettingsAddress: vi.fn(),
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
  const { writable } = await import('svelte/store');
@@ -35,7 +36,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 });
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'code', set: vi.fn() } }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSession, openSessionFromList: mocks.openSession, followChatHistory: vi.fn() }));
-vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {} }));
+vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: mocks.openSettingsAddress }));
 vi.mock('$lib/services/keyboard', () => ({ NOT_HANDLED: Symbol('not-handled'), registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));
@@ -61,8 +62,13 @@ const views = activeView as unknown as Writable<ActiveView | null>;
 const collapsed = sidebarCollapsed as unknown as Writable<boolean>;
 const overlay = sidebarOverlay as unknown as Writable<boolean>;
 const shell = createRawSnippet<[AppShellProps]>(props => ({
- render: () => '<div><button>New conversation</button></div>',
- setup: element => { (element.querySelector('button') as HTMLButtonElement).onclick = () => props().onNewSession(); },
+ render: () => '<div><button>New conversation</button><button>Open chat B</button></div>',
+ setup: element => {
+  const [fresh, pick] = element.querySelectorAll('button');
+  fresh.onclick = () => props().onNewSession();
+  // A pick from the sidebar or the phone drawer.
+  pick.onclick = () => props().onOpenSession('chat-b');
+ },
 }));
 const boot = async () => { render(AppPage, { shell }); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce()); };
 const emptyView: ActiveView = { type: 'session', sessionId: null };
@@ -277,6 +283,33 @@ describe('AppPage initial landing', () => {
   expect(mocks.openFeaturePage).not.toHaveBeenCalled();
   expect(get(activeView)).toEqual({ type: 'session', sessionId: 'notification-task' });
   expect(window.location.search).toBe('');
+  // A chat link outranks a Settings address: Settings opens on nothing.
+  await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('', false));
+ });
+ it('hands a Settings address to Settings once boot has settled the page', async () => {
+  window.history.replaceState({}, '', '/?settings=providers&item=provider%3Aclaude'); await boot();
+  await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=providers&item=provider%3Aclaude', false));
+  expect(mocks.openSettingsAddress).toHaveBeenCalledOnce();
+ });
+ it('tells Settings the reader moved on while the app loaded', async () => {
+  let release!: () => void;
+  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+  window.history.replaceState({}, '', '/?settings=memory');
+  const view = render(AppPage, { shell });
+  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  await fireEvent.click(view.getByRole('button', { name: 'New conversation' }));
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
+ });
+ it('a chat picked from the sidebar while the app loaded outranks the Settings address', async () => {
+  let release!: () => void;
+  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+  window.history.replaceState({}, '', '/?settings=memory');
+  const view = render(AppPage, { shell });
+  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  await fireEvent.click(view.getByRole('button', { name: 'Open chat B' }));
+  expect(mocks.openSession).toHaveBeenCalledWith('chat-b');
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
+  expect(mocks.openSettingsAddress).not.toHaveBeenCalledWith('?settings=memory', false);
  });
  it('shows the linked chat from the first frame, never the chat the tab had open (#1923)', async () => {
   // The tab was last on chat A; the link names chat B.

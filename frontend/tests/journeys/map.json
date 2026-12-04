@@ -274,6 +274,16 @@
 			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "mobile/src/shell/AppTopBar.svelte"]
 		},
 		{
+			"why": "every Settings page has an address (?settings=<page>): it follows the page, a reload or a link opens that page again, Back after a reload or a link stays in the app, and ?session= links still open their chat",
+			"journeys": ["settings-address"],
+			"globs": ["frontend/tests/journeys/settings-address.journey.mjs", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/stores/view-panel.svelte.ts"]
+		},
+		{
+			"why": "the Settings address follows every page and item switch with no stale address in between: shell-geometry switches pages from the overlay sidebar at medium width, claude-api-models reopens Settings on an open item and walks back to it",
+			"journeys": ["shell-geometry", "claude-api-models"],
+			"globs": ["frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/SettingsIndex.svelte", "frontend/src/lib/components/layout/view/ViewPanel.svelte", "frontend/src/lib/stores/view-panel.svelte.ts"]
+		},
+		{
 			"why": "Docs: \"On this page\" on every open with unique heading anchors, a reload reopens the document, Docs adds no history entry, every search result opened marks its phrase, and a phrase match ranks first in the Docs panel and in Spotlight",
 			"journeys": ["docs-viewer"],
 			"globs": ["app/core/docs_content.py", "frontend/src/lib/components/docs/DocsCard.svelte", "frontend/src/lib/components/docs/DocsContent.svelte", "frontend/src/lib/components/docs/DocsSearch.svelte", "frontend/src/lib/docs/markdown.ts", "frontend/src/lib/docs/search.ts"]
