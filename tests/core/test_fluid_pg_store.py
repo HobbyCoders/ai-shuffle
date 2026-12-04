@@ -992,6 +992,35 @@ async def test_search_skips_meta_and_sidechain_transcript_rows(mock_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("indexed", "message", "expected"), [
+    (False, "canceling statement due to statement timeout", "search index is still being built"),
+    (True, "canceling statement due to statement timeout", "database is busy"),
+    (None, "canceling statement due to statement timeout", "database is busy"),
+    (True, "canceling statement due to user request", "cancelled before it finished"),
+], ids=["rebuilding", "busy", "before-readiness", "cancelled"])
+async def test_search_statement_timeout_says_why_and_what_to_do(
+    mock_db, monkeypatch, indexed, message, expected
+):
+    import psycopg2.errors
+    from app.core.provider import fluid_pg_store as recall
+
+    def cut_off(_terms, _limit, _exclude, path):
+        if indexed is not None:
+            path["indexed"] = indexed
+        raise psycopg2.errors.QueryCanceled(message)
+
+    def no_second_read(_cur):
+        raise AssertionError("the wording must not query a database that just timed out")
+
+    monkeypatch.setattr(recall, "_run_search", cut_off)
+    monkeypatch.setattr(recall.session_recall, "ready", no_second_read)
+    with pytest.raises(recall.SessionSearchTimedOut) as raised:
+        await PgFluidStore().search(["zebrafish"])
+    assert expected in str(raised.value)
+    assert isinstance(raised.value.__cause__, psycopg2.errors.QueryCanceled)
+
+
+@pytest.mark.asyncio
 async def test_search_unknown_term_returns_nothing(mock_db):
     store = await _seed_searchable(mock_db)
     assert await store.search(["capybara"]) == []

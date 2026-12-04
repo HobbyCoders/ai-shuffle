@@ -92,7 +92,7 @@ describe('installOverlayHistory', () => {
 		await appHistory.settled();
 		store.set({ sidebarCollapsed: false });
 		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
 
 		// A feature page opened from the drawer: Settings and the drawer close together.
 		store.set({ activeView: { type: 'automations' }, sidebarCollapsed: true });
@@ -119,7 +119,7 @@ describe('installOverlayHistory', () => {
 		store.set({ activeView: { type: 'automations' } });
 		store.set({ activeView: { type: 'settings' } });
 		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }]);
 
 		browserBack();
 		expect(store.openFeaturePage).toHaveBeenCalledWith('automations');
@@ -157,7 +157,7 @@ describe('installOverlayHistory', () => {
 		expect(store.openFeaturePage).toHaveBeenCalledWith('settings');
 		expect(store.current.activeView?.type).toBe('settings');
 		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }]);
 		expect(h.index).toBe(1);
 
 		browserBack();
@@ -184,7 +184,7 @@ describe('installOverlayHistory', () => {
 		await appHistory.settled();
 		store.set({ sidebarCollapsed: false });
 		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
 
 		// The panel's Chats button: Settings closes, the panel stays open.
 		store.set({ activeView: { type: 'session' } });
@@ -204,6 +204,6 @@ describe('installOverlayHistory', () => {
 		store.set({ activeView: { type: 'settings' } });
 		await Promise.resolve();
 		await appHistory.settled();
-		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
 	});
 });

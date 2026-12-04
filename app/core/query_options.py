@@ -108,6 +108,38 @@ def _build_phase(phase: str) -> None:
         timing.mark(phase)
 
 
+# Tool servers the options build imports on first use. Importing them (the
+# ``mcp`` package and its pydantic models, mostly) cost the first turn after a
+# start about 200-450 ms of its tools and mcp_servers phases.
+TURN_WARM_MODULES = (
+    "app.mcp.ai_tools_sdk",
+    "app.mcp.builtin_tools",
+    "app.mcp.app_config_sdk",
+    "app.mcp.vault_sdk",
+)
+
+
+def warm_turn_imports() -> None:
+    """Import ``TURN_WARM_MODULES`` ahead of the first turn. A turn that
+    arrives first waits on Python's import lock for the same import it would
+    have done itself."""
+    import importlib
+
+    for name in TURN_WARM_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 - the build imports it again and reports
+            logger.debug("Turn warm-up could not import %s", name, exc_info=True)
+
+
+async def warm_turn_imports_after_start(delay_seconds: float = 5.0) -> None:
+    """Run ``warm_turn_imports`` on a worker thread once the app is serving.
+    The delay keeps its CPU work (it holds the GIL) out of the start itself:
+    started at once, it put up to 0.5 s on the time to the first answer."""
+    await asyncio.sleep(delay_seconds)
+    await asyncio.to_thread(warm_turn_imports)
+
+
 def computer_use_virtual_size(cfg: Any) -> tuple[int, int]:
     """The computer-use screenshot target, inside what reaches the model
     unscaled (1568 px long edge, ~1.15 MP; see ``scaling.fit_virtual_size``,

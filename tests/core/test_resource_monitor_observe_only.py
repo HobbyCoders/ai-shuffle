@@ -44,6 +44,7 @@ async def test_metrics_survive_session_pool_import_failure(monkeypatch):
     metrics = await rm._collect_metrics()
     assert "harness_adapters" in metrics
     assert "harness_stored_adapters_outside_pool" not in metrics
+    assert "harness_adapters_outside_pool" not in metrics
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────

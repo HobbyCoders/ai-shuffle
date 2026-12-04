@@ -87,7 +87,10 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    received, so any member can forward any other's operations unchanged) and a
    watermark per (origin, incarnation). A pass with a peer is one `exchange`
    (send my watermarks, get what I lack, learn theirs) followed by pushes of
-   what the peer lacks. The same operation arriving over two peer routes (for
+   what the peer lacks. Neither sends an origin's earlier incarnation once the
+   peer advertises a later one: the peer refuses that stream for good (the
+   origin restarted from a backup), so it would come back on every pass.
+   The same operation arriving over two peer routes (for
    example LAN and tunnel, or forwarded by a third member) applies once. Idle
    cadence is 10 s; after a local write the pass runs at once, so two workers on
    a LAN converge within about two seconds.

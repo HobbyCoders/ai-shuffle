@@ -63,6 +63,7 @@ Remember reach the model through the bundled bridge like any other builtin.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import enum
 import glob
 import hashlib
@@ -162,7 +163,7 @@ from fluid.hooks.bus import (
     TURN_START,
 )
 from fluid.messages import Image, Message, Text
-from fluid.messages.content import SteerDelivery, ToolResultBlock
+from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
 from fluid.providers._retry import is_cli_usage_limit_text, is_usage_limit_text
 from fluid.store.base import (
     SessionMeta,
@@ -174,7 +175,7 @@ from fluid.store.base import (
     new_id,
     replay_source,
 )
-from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
+from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT, BridgeWork
 from fluid.tools.job_object import assign_kill_on_close_job, close_job
 from fluid.tools.registry import ToolCtx, ToolRegistry
 from fluid.tools.shell import (
@@ -337,6 +338,69 @@ def _spawn_failure_message(exc: BaseException) -> str:
     if isinstance(exc, (ClaudeCliMissingError, ClaudeProjectGateError)):
         return str(exc)
     return f"spawn failed: {exc!r}"
+
+
+def _engine_failure_message(exc: BaseException, *, prompt_saved: bool = True) -> tuple[str, bool]:
+    """A turn-ending loop exception in the native loop's words (a transient
+    storage failure says so and that resuming works), and whether it was
+    transient. Never ``repr(exc)``: that reached the owner and a Task's
+    outcome as ``LockNotAvailable('canceling statement …')``.
+
+    A failure before the turn's prompt was stored (its own insert rolled
+    back) says to send it again: nothing holds it to resume from."""
+    from fluid.engine.native import _describe_engine_failure, _is_transient_error
+
+    transient = _is_transient_error(exc)
+    if prompt_saved:
+        return _describe_engine_failure(exc, transient=transient), transient
+    cause = ("a transient storage or transport failure" if transient
+             else "an unexpected harness error")
+    detail = str(exc).strip() or repr(exc)
+    return (
+        f"the turn stopped on {cause} before its prompt was saved "
+        f"({type(exc).__name__}: {detail}). The prompt was not sent — send it again.",
+        transient,
+    )
+
+
+#: ``SessionMeta.cli_resume_recovery`` key: the CLI turn on that handle was cut
+#: off by a loop failure, not by the user ("storage" or "internal").
+ENGINE_STOP_KEY = "engine_stop"
+
+
+def _engine_stop_note(kind: str) -> str:
+    """What the next prompt tells the model about a turn a loop failure cut
+    off. Stopping the CLI mid-tool makes Claude Code record "The user doesn't
+    want to take this action right now. STOP …" as that call's result, which
+    the model otherwise takes for a stop by the user."""
+    cause = "storage error" if kind == "storage" else "error"
+    tag = "system" + "-" + "reminder"
+    return (
+        f"<{tag}>\nYour previous turn was cut off by an internal AI Shuffle {cause}; "
+        "the user did not stop it. Any cancelled tool call or \"the user doesn't want "
+        f"to take this action\" message in that turn came from the error.\n</{tag}>"
+    )
+
+
+def _insert_note(
+    content: list[Any], note: str, context_pin: tuple[int, int] | None,
+) -> tuple[list[Any], tuple[int, int] | None]:
+    """``note`` as its own text block: at the end, or just before a host-pinned
+    context snapshot (which stays at the tail), the pin moved past it."""
+    if context_pin is not None:
+        offset = 0
+        for i, block in enumerate(content):
+            if isinstance(block, Text):
+                if offset <= context_pin[0] <= offset + len(block.text):
+                    at = context_pin[0] - offset
+                    added = note + "\n\n"
+                    return (
+                        [*content[:i], Text(block.text[:at]), Text(added),
+                         Text(block.text[at:]), *content[i + 1:]],
+                        (context_pin[0] + len(added), context_pin[1] + len(added)),
+                    )
+                offset += len(block.text)
+    return [*content, Text(note)], context_pin
 
 
 # How long a control_request may wait for its control_response before the
@@ -801,6 +865,47 @@ def _entry_epoch(entry: dict[str, Any]) -> float | None:
         return None
 
 
+# A ToolSearch result as stored: Claude Code's tool_reference blocks, each
+# flattened to its JSON (``flatten_tool_content``).
+_TOOL_REFERENCE = re.compile(r'\{[^{}]*"tool_reference"[^{}]*\}')
+UNLOADED_TOOLS_NOTE = (
+    "Tools you loaded with ToolSearch before this compaction may be unloaded again: "
+    "{names}. A call to one that is not in your tool list fails, so if one is "
+    'missing and ToolSearch is available, first call ToolSearch with query "select:{select}".'
+)
+
+
+def tools_loaded_by_search(
+    nodes: Sequence[SessionNode], since: str | None = None,
+) -> dict[str, set[str]]:
+    """Per ToolSearch call id on ``nodes``, the tool names its result loaded.
+    With ``since`` (a node id on ``nodes``), only results stored after it."""
+    searches = {
+        block.id for node in nodes for block in node.message.content
+        if isinstance(block, ToolUseBlock) and block.name == "ToolSearch"
+    }
+    ids = [node.node_id for node in nodes]
+    start = ids.index(since) + 1 if since in ids else 0
+    loaded: dict[str, set[str]] = {}
+    for node in nodes[start:]:
+        for block in node.message.content:
+            if not isinstance(block, ToolResultBlock) or block.tool_use_id not in searches:
+                continue
+            names: set[str] = set()
+            for inner in block.content or ():
+                for found in _TOOL_REFERENCE.findall(inner.text if isinstance(inner, Text) else ""):
+                    try:
+                        ref = json.loads(found)
+                    except ValueError:
+                        continue
+                    name = ref.get("tool_name")
+                    if ref.get("type") == "tool_reference" and isinstance(name, str) and name:
+                        names.add(name)
+            if names:
+                loaded[block.tool_use_id] = names
+    return loaded
+
+
 def _summary_text(entry: dict[str, Any]) -> str:
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, str):
@@ -1213,6 +1318,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # from the stored meta on the first turn, so it outlives the adapter.
         self._resume_recovery: dict[str, Any] | None = None
         self._resume_recovery_loaded = False
+        # The running turn's frame reached the CLI (it is working on it).
+        self._turn_frame_sent = False
+        # The running turn's prompt is stored (a failure after it can resume).
+        self._turn_prompt_saved = False
+        # The running turn carries the note about a turn a loop failure cut
+        # off (``ENGINE_STOP_KEY``); cleared once its frame is written.
+        self._turn_engine_stop_note = False
         # A key of the running turn's prompt as submitted (``submitted_prompt``
         # when the host added a note or expanded a command, before any note
         # this loop adds), to tell a retry of an owed prompt from a new one.
@@ -1424,6 +1536,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # ones a boundary applied whose checkpoint is still to be written,
         # by transaction id.
         self._compaction_txns: list[_CompactionTxn] = []
+        # The stored node the last "tools" put-back was made at: ToolSearch
+        # loads before it were already named (``_unloaded_tools_section``).
+        self._tools_note_through: str | None = None
         self._applied_txns: dict[str, _CompactionTxn] = {}
         # What the last SessionStart(compact) put back (#755), for audits.
         self.last_restoration: dict[str, Any] | None = None
@@ -1481,6 +1596,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._mcp_config_path: str | None = None
         self._socket_path: str | None = None
         self._socket_server: Any | None = None
+        # Requests the bridge is answering now: work done on the session's
+        # behalf while no turn runs (the host's idle check reads it).
+        self.bridge_work = BridgeWork()
         self._init_background_lifecycle()
 
     # ─── session plumbing (mirrors NativeLoop) ───────────────────────────
@@ -2178,6 +2296,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 http_routes=routes or None,
                 deferred=self.bridge_deferred,
                 agent_id_for_tool=self._bridge_agent_id,
+                work=self.bridge_work,
             )
             _OPEN_BRIDGE_SERVERS.add(self._socket_server)
             self._usage_route = usage_route
@@ -3051,6 +3170,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._background_turn_terminal = False
         self._active_turn_id = turn_id
         self._stop_continuations = 0
+        self._turn_frame_sent = False
+        self._turn_prompt_saved = False
+        self._turn_engine_stop_note = False
         # Everything from here to the result sits under one guard: a failure
         # anywhere in it must still end the turn with a terminal event, or
         # ``events()`` waits forever for one.
@@ -3116,6 +3238,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if context_pin:
                 added = len(Message(role="user", content=content).text()) - before
                 context_pin = (context_pin[0] + added, context_pin[1] + added)
+            content, context_pin = self._with_engine_stop_note(content, context_pin)
             content, context_pin = await self._fresh_turn_content(content, context_pin)
             user_node = SessionNode(
                 node_id=new_id("node"),
@@ -3124,6 +3247,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 **({"ts": op.accepted_at} if op.accepted_at is not None else {}),
             )
             await self.store.append(sid, user_node)
+            self._turn_prompt_saved = True
             await self._mark_questions_delivered(question_ids)
             await self._mark_background_woken(op, sid, user_node.node_id, turn_id)
             # TurnStarted is emitted here (not from the init frame): a
@@ -3145,8 +3269,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            message, transient = _engine_failure_message(exc, prompt_saved=self._turn_prompt_saved)
+            if self._turn_frame_sent:
+                # A turn the user stopped stays theirs: the CLI is still
+                # stopped, but no "not the user" note follows it.
+                await self._end_cut_off_cli_turn(
+                    sid, "storage" if transient else "internal",
+                    mark=not self._interrupted.is_set(),
+                )
             await self._emit_terminal_with_park(
-                ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc))
+                ErrorEvent(session_id=sid, turn_id=turn_id, message=message)
             )
         finally:
             self._reject_note()  # a turn that ended before its frame was written
@@ -3291,11 +3423,24 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     failure = f"claude stdin closed before the turn was sent: {exc!r}"
                     crashed = True
                 else:
+                    self._turn_frame_sent = True
                     await self._acknowledge_note()
+                    await self._acknowledge_engine_stop_note(sid)
                     self._peer_admission_open = not self._interrupted.is_set()
                     self._stdin_lane_closed = False  # a retried attempt reopens it
-                    async with self._stdout_lock:
-                        failure = await self._read_until_result(sid, turn_id, mapper, user_node)
+                    try:
+                        async with self._stdout_lock:
+                            failure = await self._read_until_result(sid, turn_id, mapper, user_node)
+                    except Exception:
+                        # A loop failure (a store write cut off) after the CLI
+                        # answered this prompt: it has the prompt, so an owed
+                        # replay is paid. Left owed, the next turn would write
+                        # the host's history back over the CLI's transcript,
+                        # dropping what this turn ran but could not save.
+                        if mapper.answered:
+                            with contextlib.suppress(Exception):
+                                await self._settle_owed_replay(sid)
+                        raise
                     crashed = failure == _STREAM_CLOSED
             finally:
                 self._live_mapper = None
@@ -3472,7 +3617,67 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     def _reseeded_handle(self, handle: str | None) -> bool:
         recovery = self._resume_recovery
-        return bool(handle) and recovery is not None and recovery.get("handle") == handle
+        return (bool(handle) and recovery is not None and recovery.get("handle") == handle
+                # A marker kept only for a cut-off turn (_end_cut_off_cli_turn)
+                # says nothing about how the handle was made.
+                and recovery.get("reseed") is not False)
+
+    async def _end_cut_off_cli_turn(self, sid: str, kind: str, *, mark: bool = True) -> None:
+        """A loop failure ended a turn the CLI is still running. Stop it now,
+        as for a desynced stream: its tools must not run on with nobody
+        reading. Then, unless ``mark`` is false (the user had stopped the
+        turn), mark the handle, so the next prompt (on this loop or a
+        recreated one) says the user did not stop that turn.
+
+        The marker lives with the handle (``SessionMeta.cli_resume_recovery``),
+        because the transcript that holds the CLI's cancel marker is the
+        handle's: a new handle (a re-seed, a fresh conversation) replaces it
+        and owes no note.
+        """
+        try:
+            await self._stop_process(grace=1.0)
+        except Exception:  # noqa: BLE001 — the turn must still end
+            logger.warning("could not stop the claude CLI after a failed turn", exc_info=True)
+        handle = self.cli_session_id
+        if not handle or not mark:
+            return
+        recovery = self._resume_recovery
+        if recovery is not None and recovery.get("handle") == handle:
+            marked = {**recovery, ENGINE_STOP_KEY: kind}
+        else:
+            marked = {"handle": handle, "reseed": False, ENGINE_STOP_KEY: kind}
+        await self._save_resume_recovery(sid, marked)
+
+    def _with_engine_stop_note(
+        self, content: list[Any], context_pin: tuple[int, int] | None,
+    ) -> tuple[list[Any], tuple[int, int] | None]:
+        """Add the cut-off turn's note (:func:`_engine_stop_note`) to this
+        prompt when the handle it resumes carries the marker. A slash command
+        stays verbatim; the note waits for the next prompt the model reads."""
+        recovery = self._resume_recovery
+        handle = self.cli_session_id
+        kind = recovery.get(ENGINE_STOP_KEY) if recovery is not None else None
+        if not kind or not handle or recovery.get("handle") != handle:
+            return content, context_pin
+        if _is_slash_command(content):
+            return content, context_pin
+        self._turn_engine_stop_note = True
+        return _insert_note(content, _engine_stop_note(str(kind)), context_pin)
+
+    async def _acknowledge_engine_stop_note(self, sid: str) -> None:
+        """The note reached the CLI: it is said once."""
+        if not self._turn_engine_stop_note:
+            return
+        self._turn_engine_stop_note = False
+        recovery = self._resume_recovery
+        if recovery is None or ENGINE_STOP_KEY not in recovery:
+            return
+        if recovery.get("reseed") is False:
+            await self._save_resume_recovery(sid, None)
+        else:
+            await self._save_resume_recovery(
+                sid, {k: v for k, v in recovery.items() if k != ENGINE_STOP_KEY},
+            )
 
     async def _restore_owed_replay(self, sid: str, user_node: SessionNode) -> bool:
         """Before a turn on a re-seeded handle whose replay the CLI never
@@ -3535,7 +3740,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return
         await self._save_resume_recovery(sid, {**recovery, "pending": None, "prompt": None})
 
-    async def _save_resume_recovery(self, sid: str, recovery: dict[str, Any]) -> None:
+    async def _save_resume_recovery(self, sid: str, recovery: dict[str, Any] | None) -> None:
         """Keep ``recovery`` here and in the session's stored meta (a store
         without ``set_cli_resume_recovery`` keeps it for this loop only)."""
         self._resume_recovery = recovery
@@ -6104,9 +6309,15 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._restoration_late = None
         queue = RestorationQueue(compaction_id, COMPACT_CONTEXT_MAX_CHARS)
         self._restoration = queue
-        instructions = await self._instructions_section(txns[-1] if txns else None)
-        if instructions is not None:
-            queue.add([instructions])
+        nodes = await self._path_nodes()
+        # The short tools note first: a long instructions section of the same
+        # rank must not push it past the first answer.
+        own = [
+            self._unloaded_tools_section(nodes) if txns else None,
+            await self._instructions_section(txns[-1] if txns else None, nodes),
+        ]
+        if any(own):
+            queue.add([section for section in own if section is not None])
         late = False
         provider = self.compact_context
         if provider is not None:
@@ -6146,7 +6357,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if staged is None or staged.queue is None:
             return
         staged.queue.acknowledge()
-        complete = await self._report_restoration(staged.queue, staged.text, late=staged.late)
+        complete = await self._report_restoration(
+            staged.queue, staged.text, late=staged.late, final=staged.turn is not None,
+        )
         if staged.session_start:
             self._compaction_context_restored = complete
         if staged.turn is not None and self._restoration is staged.queue:
@@ -6194,10 +6407,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             logger.warning("the compaction note failed; skipped", exc_info=True)
 
     async def _report_restoration(
-        self, queue: RestorationQueue, text: str, *, late: bool = False,
+        self, queue: RestorationQueue, text: str, *, late: bool = False, final: bool = False,
     ) -> bool:
         """Record where each section stands; True, and the put-back is over,
-        when the last of them went out whole."""
+        when the last of them went out whole. ``final``: this was the turn's
+        tail, the last write that carries any of it.
+
+        A put-back larger than one hook answer goes out in parts by design
+        (memory alone is often bigger than ``HOOK_CONTEXT_INLINE_CHARS``), so a
+        part with more queued, or with a late note still to come, is logged at
+        info. It is a warning only when nothing more follows (a section cut at
+        the bound, or the tail itself left some): what did not go out is not
+        put back."""
         receipts = queue.receipts()
         complete = queue.complete and not late
         record = {
@@ -6210,10 +6431,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         summary = ", ".join(f"{r.name}={r.status}" for r in receipts)
         if complete:
             logger.info("put back after the compaction (%d units): %s", utf16_len(text), summary)
+        elif final or not (queue.waiting or late):
+            logger.warning("put back after the compaction incomplete, nothing more follows "
+                           "(%d units): %s", utf16_len(text), summary)
         else:
-            logger.warning("put back after the compaction only in part (%d units this time, "
-                           "%d limit): %s; the rest follows", utf16_len(text),
-                           HOOK_CONTEXT_INLINE_CHARS, summary)
+            logger.info("put back after the compaction only in part (%d units this time, "
+                        "%d limit): %s; the rest follows", utf16_len(text),
+                        HOOK_CONTEXT_INLINE_CHARS, summary)
         await self._record_restoration(record)
         queue.settled = not queue.waiting and not late
         if complete:
@@ -6289,8 +6513,54 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._staged_note = _StagedNote(queue, text)
         return text
 
+    async def _path_nodes(self) -> list[SessionNode]:
+        """The session's stored path, or [] when it cannot be read. Never raises."""
+        if self._session is None:
+            return []
+        try:
+            return await self.store.load_path(self._session.session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.warning("could not read the path for the put-back", exc_info=True)
+            return []
+
+    def _unloaded_tools_section(self, nodes: list[SessionNode]) -> RestorationSection | None:
+        """The deferred tools a Fluid answer leaves unloaded, as a section.
+
+        Claude Code keeps a deferred tool's schema loaded while a ToolSearch
+        result that loaded it is in the conversation. Its own summarizer carries
+        the list across the boundary (``pre_compact_discovered_tools``); a
+        compaction the mod answered does not, and the rows it replays carry
+        text only, so even a ToolSearch row kept with its handle comes back
+        empty (CLI 2.1.335, ``test_delegated_post_compaction_tools``). So every
+        tool loaded since the previous Fluid answer is named, with the one call
+        that loads them again. Tools the bridge always loads are left out. The
+        mark moves past these loads only once the note went out whole, so a
+        note a later compaction replaces names them again.
+        """
+        since = self.__dict__.get("_tools_note_through")
+        through = nodes[-1].node_id if nodes else since
+
+        def delivered() -> None:
+            self._tools_note_through = through
+
+        deferred = self.bridge_deferred
+        names = sorted({
+            name for found in tools_loaded_by_search(nodes, since).values() for name in found
+            if not (name.startswith(_BUNDLED_PREFIX)
+                    and (deferred is None or not deferred(name[len(_BUNDLED_PREFIX):])))
+        })
+        if not names:
+            delivered()  # nothing to name: no load before here can be missed
+            return None
+        return RestorationSection(
+            name="tools", priority=0, on_delivered=delivered,
+            text=UNLOADED_TOOLS_NOTE.format(names=", ".join(names), select=",".join(names)),
+        )
+
     async def _instructions_section(
-        self, answer: _CompactionTxn | None,
+        self, answer: _CompactionTxn | None, nodes: list[SessionNode] | None = None,
     ) -> RestorationSection | None:
         """What the agent was told that the compacted conversation may not show
         (#996), as a section, or None when it all still shows.
@@ -6301,16 +6571,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         that keeps its handle. Claude Code's summarizer may paraphrase anything,
         so with no answer it all repeats. It is the same bounded text each time,
         so it never accumulates. Never raises: a put-back never fails a hook.
+        ``nodes`` is the stored path, read here when not given.
         """
         if self._session is None:
             return None
-        try:
-            nodes = await self.store.load_path(self._session.session_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.warning("could not read the path for the put-back", exc_info=True)
-            nodes = []
+        if nodes is None:
+            nodes = await self._path_nodes()
         shown, kept = answer.shows() if answer is not None else ("", set())
 
         brief, told = told_on_path(nodes)

@@ -435,6 +435,23 @@ if ALLOW_REAL_PG:
     _test_connection.update(hostaddr="127.0.0.1", options="", connect_timeout=5, sslmode="disable")
     # Instance-only injection is outside application runtime configuration.
     object.__setattr__(_test_settings, "get_database_connection", lambda: dict(_test_connection))
+    # The injection reaches only modules that bind the REBUILT settings. An app
+    # module imported before this file (a ``-p`` plugin, say) still holds the
+    # launching worker's settings, so its pool opens the worker's own database
+    # and the suite's schema set-up and DDL run there. Refuse before any test.
+    _stale_settings = sorted(
+        name for name, module in list(sys.modules.items())
+        if name.startswith("app.")
+        and isinstance(getattr(module, "settings", None), type(_test_settings))
+        and getattr(module, "settings") is not _test_settings
+    )
+    if _stale_settings:
+        raise RuntimeError(
+            "ALLOW_REAL_PG: these modules were imported before tests/conftest.py and "
+            "still point at the launching worker's database, not TEST_POSTGRES_DSN: "
+            + ", ".join(_stale_settings)
+            + ". Import app modules from tests or fixtures, not from a plugin loaded first."
+        )
 if not ALLOW_REAL_PG:
     from app.db import base as _db_base
 

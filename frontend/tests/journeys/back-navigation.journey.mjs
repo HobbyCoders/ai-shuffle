@@ -335,4 +335,28 @@ await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [.
 		await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 });
 		expect(!(await settingsShown(page)), 'without reopening Settings');
 	}
+}, {
+	// The app opens on New chat. Back from the first chat picked there used to
+	// leave the app (the phone app closed); it returns to New chat.
+	name: 'first-pick-back-returns-to-new-chat',
+	viewports: mobileShell ? ['phone'] : undefined,
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const start = (await chatState(page)).session;
+		log(`on load: ${JSON.stringify(await chatState(page))}`);
+		expect(!/^s:/.test(start ?? ''), `the app opens on New chat (got ${start})`);
+		await mark('pick the first chat');
+		const chatA = await pick(page, SEEDED.no_project);
+		await mark('Back returns to New chat');
+		await back(page, origin, log, 'the first chat');
+		await waitChat(page, { session: start, loading: 'false' }, { timeout: 10_000 })
+			.catch(async () => { throw new Error(`Back from the first chat left ${JSON.stringify(await chatState(page))} on screen instead of New chat`); });
+		await mark('Forward opens the chat again');
+		await page.goForward();
+		await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 });
+	}
 }] });

@@ -7,7 +7,7 @@
 import { runJourney } from './runner.mjs';
 import {
 	PROJECT, SEEDED, chatState, composer, countUserRows, expect, gotoApp, isPhone,
-	openFromSidebar, openNewChat, seededChatId, sendButton, showSidebar, uniq, waitChat, waitChatOpen,
+	openFromSidebar, openNewChat, openRailPlace, seededChatId, sendButton, showSidebar, uniq, waitChat, waitChatOpen,
 	waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
@@ -506,6 +506,99 @@ await runJourney({
 			expect(new URL(page.url()).origin === origin, 'Back stays in the app');
 			await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 });
 			if (isPhone(variant)) expect(!(await page.getByRole('complementary', { name: 'Chats' }).isVisible()), 'on a phone the drawer stays closed after Back');
+		}
+	}, {
+		// The first Tab stop skips the rail and every sidebar row: it lands in
+		// the message editor, or at the main panel on a page with no composer.
+		name: 'skip-link-jumps-past-the-sidebar',
+		throttles: ['fast'],
+		async setup({ page, status }) {
+			await gotoApp(page, status);
+			await openFromSidebar(page, SEEDED.no_project);
+			await waitChatOpen(page);
+		},
+		async act({ page, variant, mark, log }) {
+			const skip = page.getByRole('link', { name: 'Skip to main content' });
+			// Reload so the next Tab starts at the top of the page (after a blur,
+			// Chromium keeps Tab's starting point where focus was).
+			const fromTop = async (ready) => {
+				await mark('reload, so Tab starts from the top');
+				await page.reload({ waitUntil: 'domcontentloaded' });
+				// The marks either side keep the reload's own reset of chat state
+				// out of the reversal check, which is judged per step.
+				await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+				await mark('page reloaded');
+				await ready.waitFor({ timeout: 60_000 });
+				await page.waitForTimeout(800);
+				await mark('first Tab');
+				await page.evaluate(() => (document.activeElement instanceof HTMLElement) && document.activeElement.blur());
+				await page.keyboard.press('Tab');
+			};
+			// It slides in and out with the app's 150ms transition: allow it to finish.
+			const onScreen = async () => {
+				await page.waitForTimeout(400);
+				return skip.evaluate((el) => {
+					const r = el.getBoundingClientRect();
+					return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.width > 0;
+				});
+			};
+
+			// Off screen means nothing of it paints: its drop shadow reaches
+			// further than its box, and a shadow left hanging into the window
+			// draws a faint band across the top of every page.
+			const paintBottom = () => skip.evaluate((el) => {
+				const shadow = getComputedStyle(el).boxShadow;
+				let reach = 0;
+				if (shadow && shadow !== 'none') {
+					// Each shadow: [color] x y blur spread [inset]; split on commas outside color functions.
+					for (const part of shadow.split(/,(?![^(]*\))/)) {
+						if (/\binset\b/.test(part)) continue;
+						const lengths = [...part.replace(/[a-z]+\([^)]*\)/gi, '').matchAll(/-?[\d.]+px/g)].map(m => parseFloat(m[0]));
+						const [, y = 0, blur = 0, spread = 0] = lengths;
+						reach = Math.max(reach, y + blur + spread);
+					}
+				}
+				return el.getBoundingClientRect().bottom + reach;
+			});
+			const hiddenPaint = async () => { await page.waitForTimeout(400); return paintBottom(); };
+
+			expect(!(await onScreen()), 'the skip link is off screen until it has focus');
+			const before = await hiddenPaint();
+			expect(before <= 0, `nothing of the hidden skip link paints in the window, shadow included (lowest painted pixel at y=${before.toFixed(1)})`);
+			await fromTop(page.getByRole('button', { name: /^Model: / }).first());
+			expect(await skip.evaluate((el) => el === document.activeElement), `the first Tab focuses the skip link (focus: ${await focused(page)})`);
+			expect(await onScreen(), 'the focused skip link is on screen');
+			await mark('Enter on the skip link');
+			await page.keyboard.press('Enter');
+			log(`after Enter: ${await focused(page)}`);
+			expect((await focused(page)).includes('Message'), 'Enter puts the caret in the message editor');
+			expect(!(await onScreen()), 'the skip link hides again once focus leaves it');
+			const after = await hiddenPaint();
+			expect(after <= 0, `and leaves no shadow in the window (lowest painted pixel at y=${after.toFixed(1)})`);
+
+			if (isPhone(variant)) {
+				// From the open Chats drawer (Shift+Tab back to the link), Enter
+				// closes the drawer rather than typing behind it.
+				const drawer = await showSidebar(page);
+				await skip.focus();
+				await mark('Enter on the skip link over the open drawer');
+				await page.keyboard.press('Enter');
+				await drawer.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+				expect(!(await drawer.isVisible()), 'Enter closes the floating Chats drawer');
+				expect((await focused(page)).includes('Message'), `and puts the caret in the message editor (focus: ${await focused(page)})`);
+			}
+
+			await mark('open Settings');
+			await showSidebar(page);
+			await openRailPlace(page, 'Settings');
+			const settings = page.locator('.feature-panel:not(.is-inactive)').first();
+			await settings.waitFor();
+			await fromTop(settings);
+			expect(await skip.evaluate((el) => el === document.activeElement), `Tab from the top focuses the skip link on Settings (focus: ${await focused(page)})`);
+			await page.keyboard.press('Enter');
+			const inMain = await page.evaluate(() => !!document.activeElement?.closest('.main-panel'));
+			log(`after Enter on Settings: ${await focused(page)}`);
+			expect(inMain, 'Enter moves focus into the main panel');
 		}
 	}]
 });

@@ -210,6 +210,23 @@ export function holdEntry(leave: () => void): () => void {
 /** Overlays that can show again on their own entry, in the order they were made. */
 const reopeners: OverlayEntry[] = [];
 
+/** A navigation overlay's claim on the entry under it, by marker (`claimOverlayEntry`). */
+const claims = new Map<string, () => void>();
+
+/**
+ * A reload onto an overlay's entry. SvelteKit empties a reloaded entry's
+ * state, so the overlay shown on the loaded page cannot tell the entry is its
+ * own until its owner writes it back (Settings, proved by the entry's number).
+ * Then the overlay owns it again, as before the reload: closing the overlay in
+ * the app pops its entries, so the next visit does not start on top of them.
+ * Only an owner whose entries say the overlay pushed the first of them claims
+ * it (its `carries`): an overlay shown on the page as loaded never pushed the
+ * entry under its pages, and popping them would leave the app.
+ */
+export function claimOverlayEntry(marker: string): void {
+	claims.get(marker)?.();
+}
+
 /**
  * `page.state` changed. Back or Forward left an overlay's entry: that overlay
  * closes. Forward onto the entry of an overlay that is closed shows it again,
@@ -258,6 +275,7 @@ export interface OverlayEntry {
  * page (the drawer, a sheet) and its entry keeps the page's state. `reopen`
  * shows the overlay again without touching history and says whether it could;
  * a cover that could not, and opens later on that same entry, adopts it.
+ * `carries`: more state the entry it pushes holds besides its marker.
  */
 export function overlayEntry(
 	marker: string,
@@ -265,8 +283,9 @@ export function overlayEntry(
 	{
 		depth = () => 0,
 		navigation = false,
-		reopen
-	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean } = {}
+		reopen,
+		carries = {}
+	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean; carries?: HistoryState } = {}
 ): OverlayEntry {
 	registerOverlayKeys(marker);
 	overlayMarkers.add(marker);
@@ -289,7 +308,7 @@ export function overlayEntry(
 			let adopted = false;
 			const build = (current: HistoryState) => {
 				adopted = !navigation && !!current[marker];
-				return adopted ? null : { ...below(current), [marker]: true };
+				return adopted ? null : { ...below(current), ...carries, [marker]: true };
 			};
 			void appHistory.push(build).then((ok) => {
 				if (!live) return;
@@ -341,12 +360,22 @@ export function overlayEntry(
 			layers.delete(self);
 			const at = reopeners.indexOf(self);
 			if (at >= 0) reopeners.splice(at, 1);
+			if (claims.get(marker) === claim) claims.delete(marker);
 		},
 		get live() {
 			return live;
 		}
 	};
+	// Its own entry, already in history: owned without adding one.
+	const claim = () => {
+		if (live) return;
+		live = true;
+		landed = true;
+		layers.add(self);
+	};
 	if (reopen) reopeners.push(self);
+	// Only a navigation's entry is its own page; two drawers share one cover marker.
+	if (navigation) claims.set(marker, claim);
 	return self;
 }
 

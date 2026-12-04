@@ -92,6 +92,7 @@ from fluid.store.base import (
     iter_events_of_class,
     new_id,
 )
+from fluid.tools.mcp.bundled_server import BridgeWork
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +500,8 @@ class AcpLoop:
         # held from placement until the prompt is written, not its reply).
         self._steer_order = asyncio.Lock()
         self._socket_server: Any = None
+        # Requests the bridge is answering now (the host's idle check reads it).
+        self.bridge_work = BridgeWork()
         self._socket_path: str | None = None
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._bridge_token = secrets.token_urlsafe(24)
@@ -833,6 +836,7 @@ class AcpLoop:
                 self.registry, self._socket_path, self.ctx, token=self._bridge_token,
                 tool_filter=self._bridge_permitted, permissions=self.permissions, hooks=self.hooks,
                 call_through=self.deferred, on_input_required=self._bridge_input,
+                work=self.bridge_work,
             )
             if not use_unix:
                 port = self._socket_server.sockets[0].getsockname()[1]
@@ -1468,6 +1472,9 @@ class AcpLoop:
         meta = await self._ensure_session()
         sid = meta.session_id
         turn_id = new_id("turn")
+        # The turn's prompt is stored (resumable): a retry's prompt already is,
+        # even when reading it back fails.
+        prompt_saved = isinstance(op, Resume)
         try:
             try:
                 await self._ensure_process()
@@ -1502,6 +1509,7 @@ class AcpLoop:
                     **({"ts": op.accepted_at} if op.accepted_at is not None else {}),
                 )
                 await self.store.append(sid, user_node)
+                prompt_saved = True
             await self._emit(TurnStarted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                                          model=self.model or self._current_config("model") or "",
                                          provider=self.provider, source=op.source))
@@ -1529,7 +1537,13 @@ class AcpLoop:
             raise
         except Exception as exc:  # noqa: BLE001 — every turn ends on a terminal event
             logger.warning("ACP turn failed", exc_info=True)
-            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc)))
+            # The native loop's words, never repr(exc): the owner reads this,
+            # and a Task stores it as the worker's outcome. A prompt whose own
+            # insert failed is not resumable: the words say to send it again.
+            from fluid.engine.delegated import _engine_failure_message
+
+            message, _transient = _engine_failure_message(exc, prompt_saved=prompt_saved)
+            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=message))
         finally:
             self._steering_open = False
             self._mapper = None
