@@ -260,22 +260,25 @@ class _KwargsLoop:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fallback", [False, True])
-async def test_time_rule_arrives_exactly_once(monkeypatch, tmp_path, fallback):
+@pytest.mark.parametrize("failure", [None, "environment", "compiler"])
+async def test_time_rule_arrives_exactly_once(monkeypatch, tmp_path, failure):
     """The relative-time rule reaches the model once per session: in the
-    compiled prompt's environment section, or, when the compile fell back to
-    the raw profile text (a compile step that raised), in the host turn note
-    and the internal wake note instead."""
+    compiled prompt's environment section (its fallback text too, when the
+    environment probe raised), or, when the whole compile fell back to the
+    raw profile text, in the host turn note and the internal wake note."""
     from fluid.context.time_awareness import RELATIVE_TIME_RULE
     from fluid.messages import Text
     from fluid.tools.time_context import delegated_wake_time
 
-    if fallback:
-        # A malformed manifest no longer raises (#1763); fail the probe itself.
-        def broken_probe(*_args, **_kwargs):
-            raise RuntimeError("environment probe failed")
+    def broken(*_args, **_kwargs):
+        raise RuntimeError(f"{failure} failed")
 
-        monkeypatch.setattr("fluid.context.compiler.environment_block", broken_probe)
+    if failure == "environment":
+        # One section degrades; the rest of the prompt still compiles.
+        monkeypatch.setattr("fluid.context.compiler.environment_block", broken)
+    elif failure == "compiler":
+        monkeypatch.setattr("fluid.context.compiler.compile_prompt", broken)
+    fallback = failure == "compiler"
     monkeypatch.setattr(ha, "_resolve_claude_cmd", lambda: [sys.executable, str(FAKE)])
     clock = {"zone": "UTC"}
     adapter = ha.HarnessAdapter()
@@ -1061,8 +1064,8 @@ async def test_custom_profile_github_block_needs_bash_past_the_deny_list(
     (["Bash(git push:*)"], False),
     (["*"], False),
 ])
-def test_claude_bash_callable_reads_the_deny_list_conservatively(deny, callable_):
+def test_delegated_shell_callable_reads_the_deny_list_conservatively(deny, callable_):
     """Any deny entry whose tool part could match Bash counts, a scoped
     ``Bash(...)`` rule included."""
     options = SessionOptions(model="fable", disallowed_tools=deny, extra={"session_mode": "code"})
-    assert ha._claude_bash_callable(options, None) is callable_
+    assert ha._delegated_shell_callable(options, None) is callable_
