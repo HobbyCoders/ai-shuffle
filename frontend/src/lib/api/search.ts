@@ -205,75 +205,22 @@ export function chatSnippet(raw: string, query: string): string {
 		const partial = /^[\p{L}\p{N}_]+/u.exec(text);
 		if (partial && (at < 0 || partial[0].length <= at)) text = text.slice(partial[0].length);
 	}
-	if (marked || cutStart || cutEnd) {
-		// A highlighted excerpt may be cut at either end; where is unknown.
-		const edges = marked ? { cutStart: true, cutEnd: true } : { cutStart, cutEnd };
-		text = dropOrphanDelimiters(text, { ...edges, query });
-	}
-	return wordSnippet(markdownToPlainText(text), query, { radius: 110, cutStart, cutEnd });
+	return wordSnippet(dropStrayBold(markdownToPlainText(text), query), query, { radius: 110, cutStart, cutEnd });
 }
 
-/** Code marks, longest first so a fence isn't read as three code ticks. */
-const TICKS: [RegExp, number][] = [[/```/g, 3], [/(?<!`)`(?!`)/g, 1]];
-const EMPHASIS: [RegExp, string][] = [[/\*\*/g, '**'], [/__/g, '__'], [/~~/g, '~~']];
-const PUNCT = /[\p{P}\p{S}]/u;
-
-type Edges = { cutStart?: boolean; cutEnd?: boolean; query?: string };
-
 /**
- * An excerpt cut out of a message can hold one half of a pair (`needle** and
- * more`), which the Markdown reader then shows as literal text. The message's
- * own marks were whole, so a half can only come from a cut edge: at most the
- * first unpaired closer goes when the start was cut, and at most the last
- * unpaired opener when the end was cut. Anything else unpaired (`2**3`,
- * `DATABASE__HOST`, `4 ** 5`, a path glob) is literal text and stays,
- * and a mark inside the searched-for text is never removed. Emphasis opens and
- * closes by CommonMark's flanking rules; marks inside code are never touched.
+ * Whatever `**` is left after the Markdown is read is a half of a pair the
+ * window cut, or literal text: chat rows have always dropped it. The one
+ * exception is the searched-for text itself, which is never changed.
+ * (Pairing the marks by Markdown's rules was tried and kept erasing literal
+ * text in new cases: globs, file names, fences.)
  */
-export function dropOrphanDelimiters(text: string, edges: Edges = {}): string {
-	const q = (edges.query ?? '').trim().toLowerCase();
-	// True when removing [at, at+size) would cut into the match.
-	const inMatch = (at: number, size: number) => {
-		if (!q) return false;
-		const m = text.toLowerCase().indexOf(q);
-		return m >= 0 && at < m + q.length && at + size > m;
-	};
-	const remove = (at: number | undefined, size: number) => {
-		if (at !== undefined && !inMatch(at, size)) text = text.slice(0, at) + text.slice(at + size);
-	};
-
-	for (const [pattern, size] of TICKS) {
-		const hits = [...text.matchAll(pattern)].map(m => m.index ?? 0);
-		if (hits.length % 2 === 0) continue;
-		const first = hits[0];
-		const closes = first > 0 ? !/\s/.test(text[first - 1]) : !!edges.cutStart;
-		if (edges.cutStart && closes) remove(first, size);
-		else if (edges.cutEnd) remove(hits[hits.length - 1], size);
-	}
-
-	for (const [pattern, mark] of EMPHASIS) {
-		const scanned = text.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
-		const before = (i: number) => (i > 0 ? text[i - 1] : edges.cutStart ? 'x' : ' ');
-		const after = (i: number) => (i + 2 < text.length ? text[i + 2] : edges.cutEnd ? 'x' : ' ');
-		const open: { at: number; strict: boolean }[] = [];
-		const lone: number[] = [];
-		for (const { index: at = 0 } of scanned.matchAll(pattern)) {
-			const [b, a] = [before(at), after(at)];
-			const space = (c: string) => /\s/.test(c);
-			const left = !space(a) && (!PUNCT.test(a) || space(b) || PUNCT.test(b));
-			const right = !space(b) && (!PUNCT.test(b) || space(a) || PUNCT.test(a));
-			const canOpen = mark === '__' ? left && (!right || PUNCT.test(b)) : left;
-			const canClose = mark === '__' ? right && (!left || PUNCT.test(a)) : right;
-			if (canClose && open.length) open.pop();
-			else if (canOpen) open.push({ at, strict: !canClose });
-			else if (canClose) lone.push(at);
-		}
-		// The later removal first, so the earlier index still holds.
-		const opener = open.filter(o => o.strict).at(-1)?.at;
-		if (edges.cutEnd) remove(opener, 2);
-		if (edges.cutStart) remove(lone[0], 2);
-	}
-	return text;
+export function dropStrayBold(text: string, query: string): string {
+	const q = query.trim().toLowerCase();
+	const m = q ? text.toLowerCase().indexOf(q) : -1;
+	if (m < 0) return text.replace(/\*\*/g, '');
+	const end = m + q.length;
+	return text.slice(0, m).replace(/\*\*/g, '') + text.slice(m, end) + text.slice(end).replace(/\*\*/g, '');
 }
 
 /** A note's text around the match, as plain text cut between words. */

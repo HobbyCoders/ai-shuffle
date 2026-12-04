@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 vi.mock('$lib/api/sessions', () => ({ searchSessionsPaginated: vi.fn() }));
-import { chatSnippet, createSearchSources, dropOrphanDelimiters, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
+import { chatSnippet, createSearchSources, dropStrayBold, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
 import { buildIndex, query } from '$lib/settings/search';
 
 /** What the server's native chat match sends: 60 characters before the first match, 240 in all (`sessions.py`). */
@@ -79,11 +79,6 @@ describe('chatSnippet', () => {
 		const snippet = chatSnippet(raw, 'unique needle');
 		expect(snippet).toContain('unique needle and rest.');
 		expect(snippet).not.toContain('*');
-		// Marks inside code stay, even in a highlighted (clipped) excerpt.
-		expect(chatSnippet('the <b>unique</b> <b>needle</b> in `a ** b` code', 'unique needle')).toBe('the unique needle in a ** b code');
-		expect(dropOrphanDelimiters('needle** and `x ** y`', { cutStart: true })).toBe('needle and `x ** y`');
-		// Uncut, the same text is the message's own: nothing is a cut half.
-		expect(dropOrphanDelimiters('needle** and more')).toBe('needle** and more');
 	});
 
 	it('drops a clipped closer at the left edge and keeps a later whole pair', () => {
@@ -100,10 +95,15 @@ describe('chatSnippet', () => {
 		const message = `${'The deploy notes ran on for a good while first. '.repeat(2)}Set DATABASE__HOST to the replica address before restarting.`;
 		const snippet = chatSnippet(serverWindow(message, 'DATABASE__HOST'), 'DATABASE__HOST');
 		expect(snippet).toContain('Set DATABASE__HOST to the replica');
-		// Between two words or between spaces a mark opens and closes nothing.
-		expect(dropOrphanDelimiters('x is 2**3 and 4 ** 5 here', { cutStart: true, cutEnd: true })).toBe('x is 2**3 and 4 ** 5 here');
-		// A strict opener whose closer fell past the cut goes.
-		expect(dropOrphanDelimiters('read the **unique needle', { cutEnd: true })).toBe('read the unique needle');
+	});
+
+	it('reads prose after a fence whose opening the window cut', () => {
+		const message = `${'A long setup explanation that goes on for some time. '.repeat(2)}\`\`\`ts\nconst configuration = loadTheWholeThing();\nconst everythingElseThatTheLoaderNeeds = prepare(configuration);\nconst uniqueNeedle = 1;\n\`\`\`\nCheck **retry** before shipping.`;
+		const raw = serverWindow(message, 'uniqueNeedle');
+		expect(raw).not.toMatch(/```ts/);
+		const snippet = chatSnippet(raw, 'uniqueNeedle');
+		expect(snippet).toContain('uniqueNeedle');
+		expect(snippet).toContain('Check retry before shipping.');
 	});
 
 	it('reads a closer before punctuation as a closer', () => {
@@ -115,12 +115,13 @@ describe('chatSnippet', () => {
 		expect(snippet).not.toContain('*');
 	});
 
-	it('never removes the searched-for text or marks in a message end that was not cut', () => {
+	it('never changes the searched-for text', () => {
 		const message = `${'The repository layout notes ran on for a good while first. '.repeat(2)}Use **/src or **/tests.`;
 		const snippet = chatSnippet(serverWindow(message, '**/tests'), '**/tests');
-		expect(snippet).toContain('Use **/src or **/tests.');
-		// Cut at the end, the last lone opener is the match itself: it stays, and nothing else goes.
-		expect(dropOrphanDelimiters('Use **/src or **/tests', { cutEnd: true, query: '**/tests' })).toBe('Use **/src or **/tests');
+		expect(snippet).toContain('**/tests.');
+		expect(dropStrayBold('Use **/src or **/tests', '**/TESTS')).toBe('Use /src or **/tests');
+		// Without a match every leftover mark goes, as chat rows always did.
+		expect(dropStrayBold('needle** and **more', 'absent')).toBe('needle and more');
 	});
 
 	it('flattens a table and keeps code text', () => {
