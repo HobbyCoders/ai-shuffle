@@ -35,21 +35,29 @@ export function byStart(a: LaneRow, b: LaneRow): number {
 /** The lanes a row may be held in while the user is on it. */
 const HOLDABLE: ReadonlySet<Lane> = new Set(['needs', 'active']);
 
+/** Whether a row in a lane is on screen (its lane and project are open). */
+export type Visible = (id: string, lane: Lane) => boolean;
+const ALWAYS: Visible = () => true;
+
 /**
- * The lane each row is shown in. `computed` is where each row belongs now;
- * `shown` is where each was shown last time; `held` names the rows the user is
+ * The lane each row is placed in. `computed` is where each row belongs now;
+ * `shown` is where each was last on screen; `held` names the rows the user is
  * on. A held row whose last lane and new lane are both Needs you or Active
- * stays where it was shown. Every other row goes where it belongs.
+ * stays where it was shown, if that lane is still on screen: a row in a
+ * folded lane holds nothing the user can see, so it goes where it belongs.
+ * Every other row goes where it belongs.
  */
 export function holdLanes(
 	computed: ReadonlyMap<string, Lane>,
 	held: ReadonlySet<string>,
-	shown: ReadonlyMap<string, Lane>
+	shown: ReadonlyMap<string, Lane>,
+	visible: Visible = ALWAYS
 ): Map<string, Lane> {
 	const out = new Map<string, Lane>();
 	for (const [id, lane] of computed) {
 		const before = shown.get(id);
-		const keep = before !== undefined && before !== lane && held.has(id) && HOLDABLE.has(before) && HOLDABLE.has(lane);
+		const keep = before !== undefined && before !== lane && held.has(id)
+			&& HOLDABLE.has(before) && HOLDABLE.has(lane) && visible(id, before);
 		out.set(id, keep ? before : lane);
 	}
 	return out;
@@ -60,14 +68,15 @@ export interface PlacedLanes<R> {
 	active: R[];
 	snoozed: R[];
 	settled: R[];
-	/** Each row's shown lane: pass it back as `shown` next time. */
+	/** The lane of each row that is on screen: pass it back as `shown` next
+	 *  time. A row in a folded lane is left out, so it is never held there. */
 	shown: Map<string, Lane>;
 }
 
 /**
- * Split `rows` into their shown lanes and order each one.
+ * Split `rows` into their lanes and order each one.
  * `laneOf` says where a row belongs now; `snoozeUntil` gives a snoozed row's
- * wake time. `held` and `shown` are as for `holdLanes`.
+ * wake time. `held`, `shown` and `visible` are as for `holdLanes`.
  */
 export function placeRows<R extends LaneRow>(
 	rows: readonly R[],
@@ -76,13 +85,17 @@ export function placeRows<R extends LaneRow>(
 		snoozeUntil: (row: R) => number | null;
 		held?: ReadonlySet<string>;
 		shown?: ReadonlyMap<string, Lane>;
+		visible?: Visible;
 	}
 ): PlacedLanes<R> {
+	const visible = opts.visible ?? ALWAYS;
 	const computed = new Map<string, Lane>();
 	for (const row of rows) computed.set(row.session.id, opts.laneOf(row));
-	const shown = holdLanes(computed, opts.held ?? new Set(), opts.shown ?? new Map());
+	const placed = holdLanes(computed, opts.held ?? new Set(), opts.shown ?? new Map(), visible);
+	const shown = new Map<string, Lane>();
+	for (const [id, lane] of placed) if (visible(id, lane)) shown.set(id, lane);
 	const out: PlacedLanes<R> = { needs: [], active: [], snoozed: [], settled: [], shown };
-	for (const row of rows) out[shown.get(row.session.id)!].push(row);
+	for (const row of rows) out[placed.get(row.session.id)!].push(row);
 	out.needs.sort(byStart);
 	out.active.sort(byStart);
 	out.snoozed.sort((a, b) => (opts.snoozeUntil(a) ?? 0) - (opts.snoozeUntil(b) ?? 0));

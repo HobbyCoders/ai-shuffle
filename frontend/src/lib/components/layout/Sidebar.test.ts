@@ -1666,6 +1666,32 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('needs-you')).toEqual(['two']);
 	});
 
+	it('lets the open chat go once the user is on another page', async () => {
+		// A page like Notes keeps the chat's id, but the user has left the chat.
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+
+		mocks.activeView.set({ type: 'notes' });
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
+	it('does not hold the open chat in a folded lane it was never shown in', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, active: true });
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
 	it('moves the open chat to Settled at once when it is settled', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1732,6 +1758,51 @@ describe('Sidebar chat list keyboard', () => {
 		expect(document.activeElement).toBe(row);
 	});
 
+	it('keeps focus in the list when Settle from the keyboard moves the row out of sight', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1), chat('two', 2), chat('three', 3)];
+		mocks.sessions.set(rows);
+		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-card="${id}"] > .scard`);
+		row('two')!.focus();
+		await fireEvent.focusIn(row('two')!);
+		await fireEvent.keyDown(row('two')!, { key: 'ArrowRight' });
+		const settle = document.activeElement as HTMLElement;
+		expect(settle.getAttribute('aria-label')).toBe('Settle session');
+		await fireEvent.click(settle);
+		await vi.waitFor(() => expect(row('two')).toBeNull());
+		// Two is in the folded Settled lane: focus goes to the list's tab stop,
+		// the open chat, and the arrows still work from there.
+		await vi.waitFor(() => expect(document.activeElement).toBe(row('one')));
+		await fireEvent.keyDown(row('one')!, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(row('three'));
+	});
+
+	it('puts focus back on the row a keyboard Snooze moved', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean, until?: string) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive, snoozed_until: until ?? null } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const frame = () => document.querySelector<HTMLElement>('[data-session-card="two"]');
+		const row = frame()!.querySelector<HTMLElement>(':scope > .scard')!;
+		row.focus();
+		await fireEvent.focusIn(row);
+		await fireEvent.keyDown(row, { key: 'ArrowRight' });
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Snooze session');
+		await fireEvent.click(document.activeElement!);
+		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
+		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
+		await vi.waitFor(() => expect(frame()?.closest('[data-group]')?.getAttribute('data-group')).toBe('snoozed'));
+		await vi.waitFor(() => expect(document.activeElement).toBe(frame()!.querySelector(':scope > .scard')));
+	});
+
 	it('leaves modified arrows alone', async () => {
 		render(Sidebar, { props: sidebarProps });
 		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
@@ -1758,6 +1829,27 @@ describe('Sidebar chat list keyboard', () => {
 			expect(document.activeElement).toBe(editor);
 		} finally {
 			shell.remove();
+		}
+	});
+
+	it('closes a floating sidebar before Skip to chat moves focus behind it', async () => {
+		layout.setSidebarCollapsed(false);
+		const slot = document.createElement('div');
+		slot.className = 'sidebar-slot floating';
+		document.body.append(slot);
+		const editor = document.createElement('div');
+		editor.setAttribute('data-message-editor', '');
+		editor.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
+		document.body.append(editor);
+		try {
+			render(Sidebar, { props: sidebarProps, target: slot });
+			await fireEvent.click(screen.getByRole('link', { name: 'Skip to chat' }));
+			await vi.waitFor(() => expect(document.activeElement).toBe(editor.firstElementChild));
+			expect(layout.current.sidebarCollapsed).toBe(true);
+		} finally {
+			layout.setSidebarCollapsed(false);
+			editor.remove();
+			slot.remove();
 		}
 	});
 });

@@ -69,6 +69,27 @@ describe('placeRows', () => {
 		expect(ids(next.active)).toEqual(['c', 'd']);
 	});
 
+	it('does not hold a row in a lane it was never on screen in', () => {
+		// The open chat loads while Active is folded, then its turn fails.
+		const folded = (_id: string, lane: Lane) => lane !== 'active';
+		const first = placeRows([row('a', 1, 'active')], { laneOf: (r) => r.lane, snoozeUntil: () => null, held: new Set(['a']), visible: folded });
+		expect(first.shown.has('a')).toBe(false);
+		const failed = placeRows([row('a', 1, 'needs')], { laneOf: (r) => r.lane, snoozeUntil: () => null, held: new Set(['a']), shown: first.shown, visible: folded });
+		expect(ids(failed.needs)).toEqual(['a']);
+	});
+
+	it('lets a held row go once its lane is folded', () => {
+		const first = place([row('a', 1, 'active')]);
+		const out = placeRows([row('a', 1, 'needs')], {
+			laneOf: (r) => r.lane,
+			snoozeUntil: () => null,
+			held: new Set(['a']),
+			shown: first.shown,
+			visible: (_id, lane) => lane !== 'active'
+		});
+		expect(ids(out.needs)).toEqual(['a']);
+	});
+
 	it('forgets rows that are gone', () => {
 		const first = place([row('a', 1, 'active'), row('b', 2, 'active')]);
 		const next = place([row('b', 2, 'active')], [], first.shown);
