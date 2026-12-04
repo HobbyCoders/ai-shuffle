@@ -998,6 +998,8 @@ async def peer_lan_call(request: Request) -> Response:
             logger.debug("LAN call refused: %s", exc)
             raise HTTPException(401, "LAN session refused") from exc
     endpoint = _lan_metric_endpoint(call)
+    # The access log names the call this envelope carried (a route shape, never a raw path).
+    request.state.access_log_inner = endpoint
     started, status_code = time.monotonic(), 500
     try:
         status_code, media_type, raw = await _dispatch_lan(call, session.device_id)

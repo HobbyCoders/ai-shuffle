@@ -112,6 +112,13 @@ if os.environ.get("TESTING") != "1" and not any(
 
 logger = logging.getLogger(__name__)
 
+# httpx logs every outbound request at INFO: about two thirds of all app.log
+# lines on an always-on worker (mostly LAN sync calls and tunnel auth probes).
+# A failed request raises, and its caller logs the failure. LOG_LEVEL=DEBUG
+# keeps the request lines for debugging.
+if log_level > logging.DEBUG:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
 # Filter out noisy WebSocket connection logs from uvicorn
 # (e.g., "('127.0.0.1', 55839) - "WebSocket /api/v1/ws/chat..." [accepted]")
 class _UvicornWebSocketFilter(logging.Filter):
@@ -522,6 +529,11 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.api_docs_enabled else None,
 )
 
+# Set on the request scope by AccessLogMiddleware when a request ended with no
+# response because its client had already disconnected.
+CLIENT_GONE_SCOPE_KEY = "ai_shuffle.client_gone"
+
+
 # Global exception handler — surface actual error details instead of generic
 # "Internal Server Error" for unhandled exceptions.  The detail is already
 # logged by the AccessLogMiddleware; this just ensures the *client* sees it too.
@@ -533,6 +545,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         # traceback: formatting one stats every frame file on the event loop,
         # which stalled the loop under disk pressure (#2112).
         logger.info("Client disconnected during %s %s", request.method, request.url.path)
+        return Response(status_code=400)
+    if isinstance(exc, RuntimeError) and request.scope.get(CLIENT_GONE_SCOPE_KEY):
+        # BaseHTTPMiddleware raises "No response returned." when the app below
+        # it ended without answering. AccessLogMiddleware found the client
+        # already gone (this request has no receive channel to ask), so it is
+        # a disconnect, not a server fault. Same no-traceback rule as above.
+        route = getattr(request.scope.get("route"), "path", None) or request.url.path
+        logger.info("Client disconnected before %s %s answered (%s)", request.method, route, exc)
         return Response(status_code=400)
     logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
     return JSONResponse(
@@ -601,6 +621,10 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
 
     Replaces uvicorn's default access log (disabled via access_log=False)
     to eliminate noise from frequent successful polling requests.
+
+    5xx is a WARNING. 4xx is INFO: an expired token, a missing artifact, a
+    refused or not-ready action are answers the client handles, and a handler
+    that fails behind a 4xx logs its own warning.
     """
 
     # Lowered from 5000ms so 2-4s "sluggish" actions become visible in the
@@ -610,10 +634,31 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
 
     SKIP_PATHS = frozenset({"/health", "/api/v1/health", "/favicon.ico", "/favicon.svg"})
     SKIP_PREFIXES = ("/_app/", "/static/")
+    # Successful POSTs here are slow by design, never a SLOW line: the panel
+    # poll waits for commands (20s), and rpc runs the agent's own browser tool
+    # calls (a page load, a wait). Their failures still log.
+    SLOW_BY_DESIGN = frozenset({
+        "/api/v1/browser/panel/control/poll",
+        "/api/v1/browser/panel/rpc",
+    })
+    # How long to listen for the client's disconnect after a request ended
+    # with no response (see dispatch). Only that rare path pays it.
+    DISCONNECT_PROBE_SECONDS = 0.1
 
     async def dispatch(self, request: Request, call_next):
         start = time.monotonic()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except RuntimeError as exc:
+            # "No response returned.": the app below ended without answering.
+            # Mark it when the client is gone so the exception handler logs a
+            # disconnect, not a server fault. request.is_disconnected() cannot
+            # tell here: its zero-wait read is cancelled inside the
+            # BaseHTTPMiddleware receive above us before the disconnect
+            # arrives, and the handler's request has no receive at all.
+            if str(exc) == "No response returned." and await self._client_gone(request):
+                request.scope[CLIENT_GONE_SCOPE_KEY] = True
+            raise
         duration_ms = (time.monotonic() - start) * 1000
 
         path = request.url.path
@@ -625,32 +670,52 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         # Both lines share one template per call site, so the error log would
         # put every route in one row; group them by route pattern and status.
         route = getattr(request.scope.get("route"), "path", None) or path
+        # An envelope route (the LAN peer call) names the call it carried, so
+        # a slow line says which call was slow and groups per inner call.
+        inner = getattr(request.state, "access_log_inner", None)
+        if inner:
+            route = f"{route} [{inner}]"
+            path = f"{path} [{inner}]"
         group = {"error_log_group": f"{request.method} {route} {status_code}"}
-        if status_code >= 400:
-            logger.warning(
-                '%s - "%s %s" %d (%.0fms)',
-                request.client.host if request.client else "-",
-                request.method, path, status_code, duration_ms,
-                extra=group,
-            )
-        elif (
-            duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS
-            and not (
-                request.method == "POST"
-                and path == "/api/v1/browser/panel/control/poll"
-                and 200 <= status_code < 300
-            )
-        ):
-            # A successful panel poll deliberately waits for commands (20s).
-            # Failures above and slow requests on other routes stay visible.
+        slow = duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS and not (
+            request.method == "POST"
+            and request.url.path in self.SLOW_BY_DESIGN
+            and 200 <= status_code < 300
+        )
+        # A slow request warns whatever its status (a slow 4xx is still a
+        # stall); a fast one warns only for 5xx.
+        if slow:
             logger.warning(
                 'SLOW %s - "%s %s" %d (%.0fms)',
                 request.client.host if request.client else "-",
                 request.method, path, status_code, duration_ms,
                 extra=group,
             )
+        elif status_code >= 400:
+            logger.log(
+                logging.WARNING if status_code >= 500 else logging.INFO,
+                '%s - "%s %s" %d (%.0fms)',
+                request.client.host if request.client else "-",
+                request.method, path, status_code, duration_ms,
+                extra=group,
+            )
 
         return response
+
+    @classmethod
+    async def _client_gone(cls, request: Request) -> bool:
+        """True when the client has disconnected. The server answers a gone
+        client's read at once; a connected client's read waits, so a short
+        bounded wait tells the two apart. The app below has finished, so
+        nothing else reads this request any more."""
+        import anyio
+
+        with anyio.move_on_after(cls.DISCONNECT_PROBE_SECONDS):
+            try:
+                return (await request.receive()).get("type") == "http.disconnect"
+            except Exception:  # noqa: BLE001 - unknown is "not gone": keep the ERROR
+                return False
+        return False
 
 app.add_middleware(AccessLogMiddleware)
 

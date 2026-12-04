@@ -141,23 +141,26 @@ def test_access_log_lines_group_per_route_and_status_not_per_path(mock_db, caplo
     app = FastAPI()
     app.add_middleware(AccessLogMiddleware)
 
+    statuses = {"broken": 500, "denied": 401}
+
     @app.get("/api/v1/artifacts/{artifact_id}")
     async def artifact(artifact_id: str):
-        return JSONResponse({"detail": "no"}, status_code=401 if artifact_id != "broken" else 500)
+        return JSONResponse({"detail": "no"}, status_code=statuses.get(artifact_id, 503))
 
     client = TestClient(app)
     with caplog.at_level(logging.WARNING, logger="app.main"):
-        for path in ("a1", "b2", "c3", "broken"):
+        for path in ("a1", "b2", "c3", "broken", "denied"):
             client.get(f"/api/v1/artifacts/{path}")
     records = [r for r in caplog.records
                if r.name == "app.main" and "/api/v1/artifacts/" in r.getMessage()]
+    # The 401 is an INFO line now (an answer the client handles), not a warning.
     assert len(records) == 4
     _persist(*records)
 
     by_count = sorted((row["occurrence_count"], row["message"]) for row in _rows())
     assert [count for count, _ in by_count] == [1, 3], by_count
     assert "/api/v1/artifacts/broken\" 500" in by_count[0][1]
-    assert "/api/v1/artifacts/c3\" 401" in by_count[1][1]
+    assert "/api/v1/artifacts/c3\" 503" in by_count[1][1]
 
 
 async def _monitor_warnings(monkeypatch, caplog, metrics_per_tick):
@@ -199,8 +202,10 @@ async def test_resource_monitor_warnings_keep_one_template_across_ticks(monkeypa
     """Each monitor tick formats live numbers into its warnings; the template
     must stay the same so the ticks group."""
     warnings = await _monitor_warnings(monkeypatch, caplog, [
-        {"pool_max_streaming_seconds": 700.0, "asyncio_tasks": 140},
-        {"pool_max_streaming_seconds": 1000.0, "asyncio_tasks": 150},
+        {"pool_max_streaming_seconds": 700.0, "pool_stalled_streaming": 1,
+         "asyncio_tasks": 140, "event_loop_lag_ms": 150},
+        {"pool_max_streaming_seconds": 1000.0, "pool_stalled_streaming": 2,
+         "asyncio_tasks": 150, "event_loop_lag_ms": 420},
     ])
     streaming = [r for r in warnings if "Longest streaming session" in r.getMessage()]
     tasks = [r for r in warnings if "asyncio tasks active" in r.getMessage()]
@@ -210,7 +215,8 @@ async def test_resource_monitor_warnings_keep_one_template_across_ticks(monkeypa
     assert tasks[0].msg == tasks[1].msg
 
     _persist(*warnings)
-    assert sorted(row["occurrence_count"] for row in _rows()) == [2, 2]
+    # Longest streaming, asyncio tasks, and the event loop lag line.
+    assert sorted(row["occurrence_count"] for row in _rows()) == [2, 2, 2]
 
 
 # --- Different causes and different faults keep their own rows ---------------
