@@ -22,7 +22,7 @@
 	import UserQuestion from '$lib/components/UserQuestion.svelte';
 	import type { QuestionDraft, QuestionResponse, UserQuestionData } from '$lib/components/UserQuestion.svelte';
 	import type { PermissionRequestData } from '$lib/components/PermissionRequest.svelte';
-	import { approvalSummary } from '$lib/components/permission-summary';
+	import { approvalSummary, revealHidden } from '$lib/components/permission-summary';
 	import { vaultSummary, type PendingAccessItem } from '$lib/stores/vault';
 	import { notify } from '$lib/stores/notifications';
 	import { sentQuestions } from '$lib/stores/session/sent-questions';
@@ -176,12 +176,6 @@
 		return (tag.worker_name ?? '').trim() || 'another worker';
 	}
 
-	/** A caller's own title (a worker's tag), kept when it says more than the headline. */
-	function context(request: PermissionRequestData, headline: string): string | null {
-		const title = request.title?.trim();
-		return title && title !== headline ? title : null;
-	}
-
 	function answerPermission(request: PermissionRequestData, decision: 'allow' | 'deny') {
 		if (answered) return;
 		answered = true;
@@ -316,9 +310,13 @@
 						<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
 					{/if}
 				</div>
-				<p class="p-tool" title={plain.toolId}>{plain.toolLabel}{#if context(request, plain.headline)} · {context(request, plain.headline)}{/if}</p>
+				<p class="p-tool" title={plain.toolId}>{plain.toolLabel}{#if plain.context}{` · ${plain.context}`}{/if}</p>
 				{#if plain.caution}<p class="p-caution">{plain.caution} Read it before approving.</p>{/if}
 				{#if plain.note}<p class="p-note">{plain.note}</p>{/if}
+				{#if !plain.usesDescription && request.description?.trim()}
+					<!-- The request's own explanation (computer control: which apps and why). -->
+					<p class="p-note p-desc">{revealHidden(request.description.trim())}</p>
+				{/if}
 				{#if plain.body !== null}
 					{#if plain.bodyOpen}
 						<pre class="cmd" aria-label={plain.bodyLabel}>{#if plain.bodyLabel === 'Command'}<span class="p">$ </span>{/if}{plain.body}</pre>
@@ -465,6 +463,7 @@
 	.p-head strong.p-headline { flex: 1 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
 	.p-tool { margin: 0 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
 	.p-caution { margin: 6px 2px 0; font-size: 12.5px; font-weight: 600; color: var(--warning); }
+	.p-desc { white-space: pre-line; overflow-wrap: anywhere; }
 	.p-fold { margin-top: 6px; }
 	.p-fold > summary { display: flex; align-items: center; min-height: 44px; padding: 0 2px; font-size: 12.5px; color: var(--muted-foreground); cursor: pointer; }
 	.p-fold > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }

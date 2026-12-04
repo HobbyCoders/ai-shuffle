@@ -51,7 +51,7 @@ describe('PermissionRequest — approve/deny + how long the answer lasts', () =>
 		const { container } = render(PermissionRequest, { props: { request: makeRequest({ tool_input: { command } }) } });
 
 		expect(screen.getByRole('heading', { name: /Run a shell command: read it in full below/ })).toBeTruthy();
-		expect(container.querySelector('.permission-caution')?.textContent).toMatch(/several commands together/);
+		expect(container.querySelector('.permission-caution')?.textContent).toMatch(/more than one command/);
 		expect(screen.getByLabelText('Command').textContent).toBe(command);
 		expect(container.querySelector('details.permission-fold')).toBeNull();
 	});

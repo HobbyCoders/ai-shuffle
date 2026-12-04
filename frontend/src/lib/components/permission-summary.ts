@@ -6,16 +6,21 @@
  * a headline that hides or softens what runs is worse than the raw input. The
  * rules:
  *
- * - The headline is built only from the input the call actually executes
- *   (the command, the code, the path), never from a label the model wrote
- *   about it (a Bash `description`, a subagent's `description`).
+ * - The headline is built only from the tool and the input the call actually
+ *   executes (the command, the code, the path), never from a label someone
+ *   wrote about it (a Bash `description`, a subagent's `description`, a
+ *   request title). Those are shown as context, not as the action.
  * - When the headline holds the whole input verbatim (a short one-line shell
- *   command, a file path), the exact input is folded underneath.
+ *   command with no other settings, a file path), the input is folded
+ *   underneath.
  * - When it cannot say everything faithfully (a long, multi-line or chained
- *   command, code, a subagent's instructions, an unknown tool's arguments,
- *   characters that display differently from what runs), it says so and the
- *   full input is shown open.
- * - The input is never cut: the prompt scrolls instead.
+ *   command, unusual spacing, settings such as a working directory, code, a
+ *   subagent's instructions, an unknown tool's arguments, characters that
+ *   display differently from what runs), it says so and the full input is
+ *   shown open.
+ * - The input is never cut: the prompt scrolls instead. A request relayed
+ *   from another worker carries only a shortened, redacted copy; the prompt
+ *   says so, shows it open and never calls it exact.
  */
 import { displayToolName } from '$lib/utils/tool-icons';
 
@@ -25,6 +30,7 @@ export interface ApprovalSummaryInput {
 	title?: string;
 	display_name?: string;
 	description?: string;
+	provider_agent?: { worker_name?: string | null; remote_approval_id?: string | null } | null;
 }
 
 export interface ApprovalSummary {
@@ -36,7 +42,7 @@ export interface ApprovalSummary {
 	toolId: string;
 	/** Why the headline does not say everything, when it does not. */
 	caution: string | null;
-	/** The exact input, in full; null when the tool has none worth showing. */
+	/** The input, in full (or the relayed copy); null when the tool has none worth showing. */
 	body: string | null;
 	/** What the body is ("Command", "Code to run", "Instructions", ...). */
 	bodyLabel: string;
@@ -46,21 +52,31 @@ export interface ApprovalSummary {
 	shell: boolean;
 	/** A safety note the producer attached (a Python cell's), shown outside the code. */
 	note: string | null;
+	/** The request's own title, when it says something the headline does not. */
+	context: string | null;
 	/** True when the prompt's `description` was used here, so it is not shown again as a subhead. */
 	usesDescription: boolean;
+	/** True when the input is a shortened, redacted copy relayed from another worker. */
+	relayed: boolean;
 }
 
-/** MCP servers that are the app's own; any other server is named in the label. */
-const APP_SERVERS = new Set(['fluid_bundled', 'builtins']);
+/**
+ * MCP servers that are the app's own (the bundled servers, and `fluid`, the
+ * harness's own tools as Claude Code sees them); any other server is named in
+ * the label and gets only the generic arguments view.
+ */
+const APP_SERVERS = new Set(['fluid_bundled', 'builtins', 'fluid']);
 /** The longest command or path the headline repeats verbatim. */
 const HEADLINE_MAX = 100;
 /**
  * Characters that make text display differently from what runs: control
- * characters, bidirectional overrides and isolates, zero-width characters.
+ * characters, bidirectional marks, overrides and isolates, zero-width and
+ * other invisible characters, line separators and tag characters.
  */
-// eslint-disable-next-line no-control-regex
-const DECEPTIVE = /\r(?!\n)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿]/;
-const DECEPTIVE_ALL = new RegExp(DECEPTIVE.source, 'g');
+const DECEPTIVE =
+	// eslint-disable-next-line no-control-regex
+	/\r(?!\n)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/u;
+const DECEPTIVE_ALL = new RegExp(DECEPTIVE.source, 'gu');
 const HIDDEN_CAUTION = 'It contains hidden or control characters, shown below as <U+…>.';
 
 /**
@@ -86,20 +102,28 @@ function str(value: unknown): string {
 
 /**
  * Why a command or path cannot be repeated verbatim in one line, or null when
- * it can. `chained` also flags shell composition (`;`, `&&`, `|`, `$(…)`,
- * backticks, a trailing `&`).
+ * it can. `shell` also flags anything that may compose commands (`;`, `&&`,
+ * `|`, `$(…)`, backticks, a trailing `&`), quoted or not.
  */
 function unsummarisable(text: string, { shell = false } = {}): string | null {
 	if (DECEPTIVE.test(text)) return HIDDEN_CAUTION;
 	const lines = text.trim().split('\n').length;
 	if (lines > 1) return `It is ${lines} lines long.`;
+	// A headline collapses runs of spaces and drops edge spaces; the input
+	// keeps them, so it must be read as it is.
+	if (/^\s|\s$|\t| {2}/.test(text)) return 'Its spacing would not show in one line.';
 	if (shell) {
 		// File-descriptor redirections (2>&1, &>out) are not composition.
 		const bare = text.replace(/[0-9]*[<>]&[0-9-]*|&>>?/g, ' ');
-		if (/[;&|`]|\$\(|[<>]\(/.test(bare)) return 'It runs several commands together.';
+		if (/[;&|`]|\$\(|[<>]\(/.test(bare)) return 'It may run more than one command.';
 	}
-	if (text.trim().length > HEADLINE_MAX) return 'It is too long to repeat here.';
+	if (text.length > HEADLINE_MAX) return 'It is too long to repeat here.';
 	return null;
+}
+
+/** Input fields other than `known`: settings the headline does not mention. */
+function extraFields(input: Record<string, unknown>, known: string[]): string[] {
+	return Object.keys(input).filter((key) => !known.includes(key) && input[key] !== undefined && input[key] !== null && input[key] !== false);
 }
 
 /** The note and the code of a Python cell prompt, split apart. */
@@ -108,84 +132,110 @@ function pythonCell(input: Record<string, unknown>, description: string | undefi
 	const desc = (description ?? '').replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
 	if (!code.trim()) {
 		// No code in the input: the description is all there is (the old shape).
-		return { code: desc || null, note: null };
+		return { code: desc || null, note: null, usesDescription: Boolean(desc) };
 	}
-	// The producer leads with a safety paragraph, then a preview of the code.
-	// The full code from the input replaces the preview; the paragraph before
-	// it is the note. Only split when the rest really is this code's preview.
+	// The producer leads with a safety paragraph, then a preview of the code
+	// (cut at 20 lines / 1,500 characters). The full code from the input
+	// replaces the preview; the paragraph before it is the note. Only split
+	// when the rest really starts like this code; otherwise the description is
+	// left to show as it is.
 	let note: string | null = null;
 	const gap = desc.search(/\r?\n[ \t]*\r?\n/);
 	if (gap > 0) {
 		const head = desc.slice(0, gap).trim();
-		const rest = desc.slice(gap).trim();
-		const firstCodeLine = code.trim().split(/\r?\n/)[0].trim();
-		if (rest && firstCodeLine && rest.split(/\r?\n/)[0].trim() === firstCodeLine) note = head;
+		const restFirst = desc.slice(gap).trim().split(/\r?\n/)[0].trim();
+		const codeFirst = code.trim().split(/\r?\n/)[0].trim();
+		const n = Math.min(80, codeFirst.length);
+		if (head && n > 0 && restFirst.slice(0, n) === codeFirst.slice(0, n)) note = head;
 	}
-	return { code, note };
+	return { code, note, usesDescription: note !== null || !desc };
 }
 
 export function approvalSummary(request: ApprovalSummaryInput): ApprovalSummary {
+	const relayedId = request.provider_agent?.remote_approval_id;
+	const relayed = Boolean(relayedId);
 	const summary = summarise(request);
+	const title = request.title?.trim() ?? '';
 	// Wherever it came from, nothing on the prompt may display differently
 	// from what runs: hidden characters are written out, and a body that had
 	// any is shown open with the reason.
 	const hidden = summary.body !== null && DECEPTIVE.test(summary.body);
+	let caution = hidden ? summary.caution ?? HIDDEN_CAUTION : summary.caution;
+	let headline = summary.headline;
+	if (relayed && summary.body !== null) {
+		// remote_task_approvals.summarize_input: secrets replaced, long values
+		// and extra fields cut. What runs on the other worker is the original.
+		const worker = request.provider_agent?.worker_name?.trim() || 'another worker';
+		const copy = `This is a shortened copy sent from ${worker}: secrets are hidden and long values cut, so what runs there may be longer.`;
+		caution = caution ? `${copy} ${caution}` : copy;
+		headline = headline.replace(/: read it in full below$/, ': read the copy below');
+	}
+	const context = title && title !== summary.headline ? revealHidden(title) : null;
 	return {
 		...summary,
-		headline: revealHidden(summary.headline),
+		headline: revealHidden(headline),
 		toolLabel: revealHidden(summary.toolLabel),
 		note: summary.note === null ? null : revealHidden(summary.note),
 		body: summary.body === null ? null : revealHidden(summary.body),
-		caution: hidden ? summary.caution ?? HIDDEN_CAUTION : summary.caution,
-		bodyOpen: summary.bodyOpen || hidden
+		caution,
+		bodyOpen: summary.body !== null && (summary.bodyOpen || hidden || relayed),
+		context,
+		relayed
 	};
 }
 
-function summarise(request: ApprovalSummaryInput): ApprovalSummary {
+type Summary = Omit<ApprovalSummary, 'context' | 'relayed'>;
+
+function summarise(request: ApprovalSummaryInput): Summary {
 	const toolId = request.tool_name ?? '';
 	const bare = displayToolName(toolId);
 	const server = foreignServer(toolId);
 	// A code-mode cell has no tool card of its own; the work log calls it Python.
-	const friendly = bare === 'run_python' ? 'Python' : bare;
+	const friendly = bare === 'run_python' && !server ? 'Python' : bare;
 	const toolLabel = server ? `${friendly} · ${server}` : friendly;
 	const fromServer = server ? ` (from the ${server} tool server)` : '';
 	const input = (request.tool_input ?? {}) as Record<string, unknown>;
 	const base = { toolLabel, toolId, caution: null, note: null, usesDescription: false, shell: false };
-
-	// A shell command, in the foreground or as a background watch.
-	if ((bare === 'Bash' || bare === 'Monitor') && !server && str(input.command)) {
-		const command = str(input.command);
-		const background = bare === 'Monitor' || input.run_in_background === true;
-		const what = background ? 'Run a shell command in the background' : 'Run a shell command';
-		const why = unsummarisable(command, { shell: true });
-		return {
-			...base,
-			headline: why ? `${what}: read it in full below` : `${what}: ${command.trim()}`,
-			caution: why,
-			body: command,
-			bodyLabel: 'Command',
-			bodyOpen: Boolean(why),
-			shell: true
-		};
-	}
-
-	// A code-mode Python cell: the code is what runs, so it is always open.
-	if (bare === 'run_python') {
-		const cell = pythonCell(input, request.description);
-		return {
-			...base,
-			headline: `Run Python code${fromServer}`,
-			caution: cell.code ? null : 'The code was not sent with this request.',
-			body: cell.code,
-			bodyLabel: 'Code to run',
-			bodyOpen: true,
-			shell: true,
-			note: cell.note,
-			usesDescription: true
-		};
-	}
+	const allArgs = JSON.stringify(input, null, 2);
 
 	if (!server) {
+		// A shell command, in the foreground or as a background watch.
+		if ((bare === 'Bash' || bare === 'Monitor') && str(input.command)) {
+			const command = str(input.command);
+			const background = bare === 'Monitor' || input.run_in_background === true || input.serves === true;
+			const what = background ? 'Run a shell command in the background' : 'Run a shell command';
+			const why = unsummarisable(command, { shell: true });
+			// Settings such as a working directory change what the command does.
+			const extra = extraFields(input, ['command', 'description', 'timeout', 'run_in_background', 'wait_seconds', 'serves']);
+			const also = extra.length ? `It also sets ${extra.join(', ')}.` : null;
+			return {
+				...base,
+				headline: why ? `${what}: read it in full below` : `${what}: ${command}`,
+				caution: [why, also].filter(Boolean).join(' ') || null,
+				body: also ? allArgs : command,
+				bodyLabel: also ? 'Arguments' : 'Command',
+				bodyOpen: Boolean(why || also),
+				shell: true
+			};
+		}
+
+		// A code-mode Python cell: the code is what runs, so it is always open.
+		if (bare === 'run_python') {
+			const cell = pythonCell(input, request.description);
+			const extra = extraFields(input, ['code']);
+			return {
+				...base,
+				headline: 'Run Python code',
+				caution: !cell.code ? 'The code was not sent with this request.' : extra.length ? `It also sets ${extra.join(', ')}.` : null,
+				body: extra.length ? allArgs : cell.code,
+				bodyLabel: extra.length ? 'Arguments' : 'Code to run',
+				bodyOpen: true,
+				shell: true,
+				note: cell.note,
+				usesDescription: cell.usesDescription
+			};
+		}
+
 		const path = str(input.file_path) || str(input.notebook_path) || str(input.path);
 		const fileVerb: Record<string, string> = {
 			Read: 'Read file',
@@ -196,21 +246,30 @@ function summarise(request: ApprovalSummaryInput): ApprovalSummary {
 		};
 		if (fileVerb[bare] && path) {
 			const why = unsummarisable(path);
+			// The fields each folded body accounts for; anything else (Edit's
+			// replace_all, say) is shown open with every argument.
+			const known: Record<string, string[]> = {
+				Read: ['file_path', 'offset', 'limit'],
+				Write: ['file_path', 'content'],
+				Edit: ['file_path', 'old_string', 'new_string']
+			};
+			const extra = known[bare] ? extraFields(input, known[bare]) : [];
 			const content =
-				bare === 'Write'
-					? str(input.content)
-					: bare === 'Edit'
-						? `Replace:\n${str(input.old_string)}\n\nWith:\n${str(input.new_string)}`
-						: bare === 'Read'
-							? ''
-							: JSON.stringify(input, null, 2);
+				!known[bare] || extra.length
+					? allArgs
+					: bare === 'Write'
+						? str(input.content)
+						: bare === 'Edit'
+							? `Replace:\n${str(input.old_string)}\n\nWith:\n${str(input.new_string)}`
+							: '';
+			const also = extra.length ? `It also sets ${extra.join(', ')}.` : null;
 			return {
 				...base,
-				headline: why ? `${fileVerb[bare]}: read the path below` : `${fileVerb[bare]} ${path.trim()}`,
-				caution: why,
+				headline: why ? `${fileVerb[bare]}: read the path below` : `${fileVerb[bare]} ${path}`,
+				caution: [why, also].filter(Boolean).join(' ') || null,
 				body: why ? `${path}${content ? `\n\n${content}` : ''}` : content || null,
-				bodyLabel: bare === 'Write' ? 'New contents' : bare === 'Read' ? 'Path' : 'Change',
-				bodyOpen: Boolean(why),
+				bodyLabel: !known[bare] || extra.length ? 'Arguments' : bare === 'Write' ? 'New contents' : bare === 'Read' ? 'Path' : 'Change',
+				bodyOpen: Boolean(why || also),
 				shell: true
 			};
 		}
@@ -224,36 +283,32 @@ function summarise(request: ApprovalSummaryInput): ApprovalSummary {
 			const [verb, value] = oneLine[bare];
 			const folder = bare === 'Glob' || bare === 'Grep' ? str(input.path) : '';
 			const why = unsummarisable(value) || (folder ? unsummarisable(folder) : null);
-			const where = folder ? ` in ${folder.trim()}` : '';
-			const headline = why ? `${verb.replace(/:$/, '')}: read it in full below` : `${verb} ${value.trim()}${where}`;
-			return {
-				...base,
-				headline,
-				caution: why,
-				body: JSON.stringify(input, null, 2),
-				bodyLabel: 'Request',
-				bodyOpen: Boolean(why),
-				shell: true
-			};
+			const where = folder ? ` in ${folder}` : '';
+			const headline = why ? `${verb.replace(/:$/, '')}: read it in full below` : `${verb} ${value}${where}`;
+			// The folded body is every argument, so nothing is left unseen.
+			return { ...base, headline, caution: why, body: allArgs, bodyLabel: 'Request', bodyOpen: Boolean(why), shell: true };
 		}
 		// Starting a subagent: its instructions are what it will act on, and a
-		// model-written description of them is not shown as the headline.
-		if (['Task', 'Agent', 'StartSession', 'Swarm'].includes(bare)) {
+		// model-written description of them is not shown as the headline. A
+		// Swarm call that does not start one (status, cancel) is left to the
+		// generic arguments view below.
+		if (['Task', 'Agent', 'StartSession'].includes(bare) || (bare === 'Swarm' && input.action === 'start')) {
 			const agent = str(input.agent) || str(input.subagent_type);
 			const worker = str(input.worker);
 			const headline = bare === 'Swarm' ? 'Start a group of subagents' : `Start a subagent${agent ? ` (${agent})` : ''}${worker ? ` on ${worker}` : ''}`;
 			const instructions = str(input.prompt);
+			const extra = extraFields(input, ['prompt', 'agent', 'subagent_type', 'worker', 'description', 'label']);
+			const plainPrompt = instructions && !extra.length;
 			return {
 				...base,
 				headline,
-				caution: null,
-				body: instructions || JSON.stringify(input, null, 2),
-				bodyLabel: instructions ? 'Instructions' : 'Request',
+				body: plainPrompt ? instructions : allArgs,
+				bodyLabel: plainPrompt ? 'Instructions' : 'Request',
 				bodyOpen: true,
 				shell: false
 			};
 		}
-		// A model switch asks its own question.
+		// A model switch asks its own question (app/core/model_override.py).
 		if (bare === 'ModelSwitch') {
 			const question = request.title?.trim() || request.description?.trim() || 'Switch model';
 			return { ...base, headline: question, body: null, bodyLabel: 'Request', bodyOpen: false, usesDescription: question === request.description?.trim() };
@@ -261,14 +316,13 @@ function summarise(request: ApprovalSummaryInput): ApprovalSummary {
 	}
 
 	// Anything else (an MCP tool, a tool this table does not know): the
-	// headline names it, and its full arguments are shown open.
-	const named = request.title?.trim() || request.display_name?.trim();
+	// headline names it, and its full arguments are shown open. The request's
+	// title and description stay as context, never as the action.
 	const hasInput = Object.keys(input).length > 0;
 	return {
 		...base,
-		headline: named && !server ? named : `Use ${bare || 'a tool'}${fromServer}`,
-		caution: null,
-		body: hasInput ? JSON.stringify(input, null, 2) : null,
+		headline: `Use ${friendly || 'a tool'}${fromServer}`,
+		body: hasInput ? allArgs : null,
 		bodyLabel: 'Arguments',
 		bodyOpen: true,
 		shell: true

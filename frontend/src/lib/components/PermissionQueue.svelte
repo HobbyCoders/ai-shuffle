@@ -191,7 +191,8 @@
 				}
 			case 'Task':
 			case 'Agent':
-				return String(input.description || '').substring(0, 20);
+				// The agent it starts, not the model's own description of the task.
+				return String(input.agent || input.subagent_type || '').substring(0, 20);
 			default:
 				return '';
 		}

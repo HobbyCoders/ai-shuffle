@@ -211,7 +211,7 @@ describe('permission prompt', () => {
 		renderDock();
 		const dock = screen.getByRole('region', { name: 'Waiting on you' });
 		expect(dock.querySelector('.p-headline')?.textContent).toBe('Run a shell command: read it in full below');
-		expect(within(dock).getByText(/runs several commands together/)).toBeTruthy();
+		expect(within(dock).getByText(/may run more than one command/)).toBeTruthy();
 		expect(dock.querySelector('details')).toBeNull();
 		expect(dock.querySelector('.cmd')?.textContent).toBe('$ cd desktop && npm run dist:linux');
 	});
@@ -234,6 +234,24 @@ describe('permission prompt', () => {
 		expect(dock.querySelector('.p-headline')?.textContent).toBe('Start a subagent');
 		expect(dock.querySelector('.cmd')?.textContent).toBe('Delete every file under docs/');
 		expect(dock.textContent).not.toContain('Tidy the docs');
+	});
+
+	it('keeps the request\'s own explanation of a computer-control request beside its arguments', () => {
+		renderDock({ permissions: [{ request_id: 'p7', tool_name: 'mcp__computer-use__request_access', tool_input: { apps: ['Finder'], reason: 'tidy' }, title: 'Computer control access', description: 'Claude wants to control: Finder\nReason: tidy' }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe('Use request_access (from the computer-use tool server)');
+		expect(dock.querySelector('.p-tool')?.textContent).toBe('request_access · computer-use · Computer control access');
+		expect(dock.querySelector('.p-desc')?.textContent).toBe('Claude wants to control: Finder\nReason: tidy');
+		expect(dock.querySelector('.cmd')?.textContent).toContain('"Finder"');
+	});
+
+	it('says a relayed request is a shortened copy and never folds it', () => {
+		renderDock({ permissions: [{ ...bash, tool_input: { command: 'ls -la' }, provider_agent: { worker_name: 'Build box', remote_approval_id: 'r1' } }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('details')).toBeNull();
+		expect(dock.textContent).not.toContain('exact');
+		expect(within(dock).getByText(/shortened copy sent from Build box/)).toBeTruthy();
+		expect(dock.querySelector('.cmd')?.textContent).toBe('$ ls -la');
 	});
 
 	it('cycles several waiting requests with "1 of N"', async () => {

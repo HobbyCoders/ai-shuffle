@@ -347,10 +347,7 @@
 	const plain = $derived(approvalSummary(request));
 	// A caller's own title (a worker's tag on a subagent's prompt) is kept as
 	// a line of context when it says more than the headline.
-	const context = $derived.by(() => {
-		const title = request.title?.trim();
-		return title && title !== plain.headline ? title : null;
-	});
+	const context = $derived(plain.context);
 	const hasEnrichmentDetails = $derived(
 		Boolean(request.decision_reason || request.blocked_path)
 	);
