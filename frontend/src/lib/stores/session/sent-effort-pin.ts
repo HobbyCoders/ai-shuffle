@@ -25,10 +25,19 @@ export function noteSentEffortPin(commandId: string, pin: SentEffortPin): void {
 	while (sent.size > LIMIT) sent.delete(sent.keys().next().value as string);
 }
 
-/** The pin move of a refused send, once (undefined: it moved none). */
+/** The pin move of a refused send, once (undefined: it moved none). A later
+ *  send that moved the pin on from this one's level now moves it on from the
+ *  level before it, so refusing that one too gives back the saved level. */
 export function takeSentEffortPin(commandId: string): SentEffortPin | undefined {
 	const pin = sent.get(commandId);
 	sent.delete(commandId);
+	if (pin) {
+		for (const [key, later] of sent) {
+			if (later.sessionId === pin.sessionId && later.before === pin.after) {
+				sent.set(key, { ...later, before: pin.before });
+			}
+		}
+	}
 	return pin;
 }
 

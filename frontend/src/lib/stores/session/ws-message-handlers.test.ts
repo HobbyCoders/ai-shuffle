@@ -2366,6 +2366,20 @@ describe('ws-message-handlers', () => {
 			expect(b.state.effortPin).toBe('high');
 		});
 
+		it('gives back the saved pin when two sends in a row are both refused (#1609)', () => {
+			const b = openAtMedium();
+			// Low went out, then High before Low's refusal came back.
+			noteSentEffortPin('client-a', { sessionId: 'session-1', before: 'medium', after: 'low' });
+			noteSentEffortPin('client-b', { sessionId: 'session-1', before: 'low', after: 'high' });
+			b.state.effortPin = 'high';
+			const refuse = (id: string) => handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: id, message: 'Worker unreachable' });
+			refuse('client-a');
+			expect(b.state.effortPin).toBe('high');
+			refuse('client-b');
+			// Neither was saved: the retry states Medium, which the worker still has.
+			expect(b.state.effortPin).toBe('medium');
+		});
+
 		it('adopts a speed picked elsewhere, in the open chat, its cache and its row', () => {
 			const b = openAtMedium();
 			const speed = (sessionId: string, fast: boolean, value: string) => handlers.handleMessage(
