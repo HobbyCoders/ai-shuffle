@@ -1533,7 +1533,13 @@ class AcpLoop:
             raise
         except Exception as exc:  # noqa: BLE001 — every turn ends on a terminal event
             logger.warning("ACP turn failed", exc_info=True)
-            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc)))
+            # The native loop's words, never repr(exc): the owner reads this,
+            # and a Task stores it as the worker's outcome.
+            from fluid.engine.native import _describe_engine_failure, _is_transient_error
+
+            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=_describe_engine_failure(
+                exc, transient=_is_transient_error(exc),
+            )))
         finally:
             self._steering_open = False
             self._mapper = None

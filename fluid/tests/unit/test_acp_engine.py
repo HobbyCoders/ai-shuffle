@@ -347,6 +347,47 @@ async def test_a_turn_whose_tool_result_was_not_saved_ends_on_an_error(tmp_path:
         await d.close()
 
 
+class OperationalError(Exception):
+    """Stands in for the database driver's base class (matched by name)."""
+
+
+class LockNotAvailable(OperationalError):
+    """PostgreSQL 55P03, as psycopg raises it."""
+
+
+class _LockedReplyStore(SerializingStore):
+    """Times out writing the first reply node, as a held row lock does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def append(self, session_id, node):
+        if node.message.role == "assistant" and not self.failed:
+            self.failed = True
+            raise LockNotAvailable("canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes")
+        await super().append(session_id, node)
+
+
+async def test_a_turn_a_storage_timeout_ended_says_so_in_plain_words(tmp_path: Path) -> None:
+    """Not ``repr(exc)`` (``LockNotAvailable('canceling statement …')``),
+    which the owner read and a Task stored as the worker's outcome: the
+    native loop's words, which say it was transient and how to go on."""
+    store = _LockedReplyStore()
+    d = await _driver(tmp_path, store=store)
+    try:
+        end = await d.turn("hello")
+        assert isinstance(end, ErrorEvent), end
+        assert store.failed
+        assert end.message.startswith(
+            "the turn stopped on a transient storage or transport failure (LockNotAvailable: "
+        ), end.message
+        assert "resume the turn" in end.message
+        assert "LockNotAvailable('" not in end.message
+    finally:
+        await d.close()
+
+
 async def test_host_tools_reach_the_agent_over_the_bundled_bridge(tmp_path: Path) -> None:
     seen: list[dict] = []
     registry = ToolRegistry()

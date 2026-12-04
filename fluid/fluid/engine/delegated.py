@@ -339,6 +339,57 @@ def _spawn_failure_message(exc: BaseException) -> str:
     return f"spawn failed: {exc!r}"
 
 
+def _engine_failure_message(exc: BaseException) -> tuple[str, bool]:
+    """A turn-ending loop exception in the native loop's words (a transient
+    storage failure says so and that resuming works), and whether it was
+    transient. Never ``repr(exc)``: that reached the owner and a Task's
+    outcome as ``LockNotAvailable('canceling statement …')``."""
+    from fluid.engine.native import _describe_engine_failure, _is_transient_error
+
+    transient = _is_transient_error(exc)
+    return _describe_engine_failure(exc, transient=transient), transient
+
+
+#: ``SessionMeta.cli_resume_recovery`` key: the CLI turn on that handle was cut
+#: off by a loop failure, not by the user ("storage" or "internal").
+ENGINE_STOP_KEY = "engine_stop"
+
+
+def _engine_stop_note(kind: str) -> str:
+    """What the next prompt tells the model about a turn a loop failure cut
+    off. Stopping the CLI mid-tool makes Claude Code record "The user doesn't
+    want to take this action right now. STOP …" as that call's result, which
+    the model otherwise takes for a stop by the user."""
+    cause = "storage error" if kind == "storage" else "error"
+    tag = "system" + "-" + "reminder"
+    return (
+        f"<{tag}>\nYour previous turn was cut off by an internal AI Shuffle {cause}; "
+        "the user did not stop it. Any cancelled tool call or \"the user doesn't want "
+        f"to take this action\" message in that turn came from the error.\n</{tag}>"
+    )
+
+
+def _insert_note(
+    content: list[Any], note: str, context_pin: tuple[int, int] | None,
+) -> tuple[list[Any], tuple[int, int] | None]:
+    """``note`` as its own text block: at the end, or just before a host-pinned
+    context snapshot (which stays at the tail), the pin moved past it."""
+    if context_pin is not None:
+        offset = 0
+        for i, block in enumerate(content):
+            if isinstance(block, Text):
+                if offset <= context_pin[0] <= offset + len(block.text):
+                    at = context_pin[0] - offset
+                    added = note + "\n\n"
+                    return (
+                        [*content[:i], Text(block.text[:at]), Text(added),
+                         Text(block.text[at:]), *content[i + 1:]],
+                        (context_pin[0] + len(added), context_pin[1] + len(added)),
+                    )
+                offset += len(block.text)
+    return [*content, Text(note)], context_pin
+
+
 # How long a control_request may wait for its control_response before the
 # caller gives up and reports "unavailable". Short on purpose: these are
 # snapshot queries a UI polls between turns, never something worth stalling on.
@@ -1254,6 +1305,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # from the stored meta on the first turn, so it outlives the adapter.
         self._resume_recovery: dict[str, Any] | None = None
         self._resume_recovery_loaded = False
+        # The running turn's frame reached the CLI (it is working on it).
+        self._turn_frame_sent = False
+        # The running turn carries the note about a turn a loop failure cut
+        # off (``ENGINE_STOP_KEY``); cleared once its frame is written.
+        self._turn_engine_stop_note = False
         # A key of the running turn's prompt as submitted (``submitted_prompt``
         # when the host added a note or expanded a command, before any note
         # this loop adds), to tell a retry of an owed prompt from a new one.
@@ -3099,6 +3155,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._background_turn_terminal = False
         self._active_turn_id = turn_id
         self._stop_continuations = 0
+        self._turn_frame_sent = False
+        self._turn_engine_stop_note = False
         # Everything from here to the result sits under one guard: a failure
         # anywhere in it must still end the turn with a terminal event, or
         # ``events()`` waits forever for one.
@@ -3164,6 +3222,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if context_pin:
                 added = len(Message(role="user", content=content).text()) - before
                 context_pin = (context_pin[0] + added, context_pin[1] + added)
+            content, context_pin = self._with_engine_stop_note(content, context_pin)
             content, context_pin = await self._fresh_turn_content(content, context_pin)
             user_node = SessionNode(
                 node_id=new_id("node"),
@@ -3193,8 +3252,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            message, transient = _engine_failure_message(exc)
+            if self._turn_frame_sent:
+                await self._end_cut_off_cli_turn(sid, "storage" if transient else "internal")
             await self._emit_terminal_with_park(
-                ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc))
+                ErrorEvent(session_id=sid, turn_id=turn_id, message=message)
             )
         finally:
             self._reject_note()  # a turn that ended before its frame was written
@@ -3339,7 +3401,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     failure = f"claude stdin closed before the turn was sent: {exc!r}"
                     crashed = True
                 else:
+                    self._turn_frame_sent = True
                     await self._acknowledge_note()
+                    await self._acknowledge_engine_stop_note(sid)
                     self._peer_admission_open = not self._interrupted.is_set()
                     self._stdin_lane_closed = False  # a retried attempt reopens it
                     async with self._stdout_lock:
@@ -3520,7 +3584,66 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     def _reseeded_handle(self, handle: str | None) -> bool:
         recovery = self._resume_recovery
-        return bool(handle) and recovery is not None and recovery.get("handle") == handle
+        return (bool(handle) and recovery is not None and recovery.get("handle") == handle
+                # A marker kept only for a cut-off turn (_end_cut_off_cli_turn)
+                # says nothing about how the handle was made.
+                and recovery.get("reseed") is not False)
+
+    async def _end_cut_off_cli_turn(self, sid: str, kind: str) -> None:
+        """A loop failure ended a turn the CLI is still running. Stop it now,
+        as for a desynced stream: its tools must not run on with nobody
+        reading. Then mark the handle, so the next prompt (on this loop or a
+        recreated one) says the user did not stop that turn.
+
+        The marker lives with the handle (``SessionMeta.cli_resume_recovery``),
+        because the transcript that holds the CLI's cancel marker is the
+        handle's: a new handle (a re-seed, a fresh conversation) replaces it
+        and owes no note.
+        """
+        try:
+            await self._stop_process(grace=1.0)
+        except Exception:  # noqa: BLE001 — the turn must still end
+            logger.warning("could not stop the claude CLI after a failed turn", exc_info=True)
+        handle = self.cli_session_id
+        if not handle:
+            return
+        recovery = self._resume_recovery
+        if recovery is not None and recovery.get("handle") == handle:
+            marked = {**recovery, ENGINE_STOP_KEY: kind}
+        else:
+            marked = {"handle": handle, "reseed": False, ENGINE_STOP_KEY: kind}
+        await self._save_resume_recovery(sid, marked)
+
+    def _with_engine_stop_note(
+        self, content: list[Any], context_pin: tuple[int, int] | None,
+    ) -> tuple[list[Any], tuple[int, int] | None]:
+        """Add the cut-off turn's note (:func:`_engine_stop_note`) to this
+        prompt when the handle it resumes carries the marker. A slash command
+        stays verbatim; the note waits for the next prompt the model reads."""
+        recovery = self._resume_recovery
+        handle = self.cli_session_id
+        kind = recovery.get(ENGINE_STOP_KEY) if recovery is not None else None
+        if not kind or not handle or recovery.get("handle") != handle:
+            return content, context_pin
+        if _is_slash_command(content):
+            return content, context_pin
+        self._turn_engine_stop_note = True
+        return _insert_note(content, _engine_stop_note(str(kind)), context_pin)
+
+    async def _acknowledge_engine_stop_note(self, sid: str) -> None:
+        """The note reached the CLI: it is said once."""
+        if not self._turn_engine_stop_note:
+            return
+        self._turn_engine_stop_note = False
+        recovery = self._resume_recovery
+        if recovery is None or ENGINE_STOP_KEY not in recovery:
+            return
+        if recovery.get("reseed") is False:
+            await self._save_resume_recovery(sid, None)
+        else:
+            await self._save_resume_recovery(
+                sid, {k: v for k, v in recovery.items() if k != ENGINE_STOP_KEY},
+            )
 
     async def _restore_owed_replay(self, sid: str, user_node: SessionNode) -> bool:
         """Before a turn on a re-seeded handle whose replay the CLI never
@@ -3583,7 +3706,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return
         await self._save_resume_recovery(sid, {**recovery, "pending": None, "prompt": None})
 
-    async def _save_resume_recovery(self, sid: str, recovery: dict[str, Any]) -> None:
+    async def _save_resume_recovery(self, sid: str, recovery: dict[str, Any] | None) -> None:
         """Keep ``recovery`` here and in the session's stored meta (a store
         without ``set_cli_resume_recovery`` keeps it for this loop only)."""
         self._resume_recovery = recovery
