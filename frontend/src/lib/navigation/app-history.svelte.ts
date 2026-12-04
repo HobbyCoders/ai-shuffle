@@ -219,20 +219,12 @@ const claims = new Map<string, () => void>();
  * own until its owner writes it back (Settings, proved by the entry's number).
  * Then the overlay owns it again, as before the reload: closing the overlay in
  * the app pops its entries, so the next visit does not start on top of them.
- * Only an owner whose stack the overlay opened claims it: an overlay shown on
- * the page as loaded never pushed the entry under its pages, and popping them
- * would leave the app.
+ * Only an owner whose entries say the overlay pushed the first of them claims
+ * it (its `carries`): an overlay shown on the page as loaded never pushed the
+ * entry under its pages, and popping them would leave the app.
  */
 export function claimOverlayEntry(marker: string): void {
 	claims.get(marker)?.();
-}
-
-/**
- * The overlay marked `marker` is live: it pushed or claimed its entry, or
- * Forward showed it again on one, and it has not left that entry since.
- */
-export function ownsOverlayEntry(marker: string): boolean {
-	return [...layers].some((layer) => layer.marker === marker && layer.live);
 }
 
 /**
@@ -283,6 +275,7 @@ export interface OverlayEntry {
  * page (the drawer, a sheet) and its entry keeps the page's state. `reopen`
  * shows the overlay again without touching history and says whether it could;
  * a cover that could not, and opens later on that same entry, adopts it.
+ * `carries`: more state the entry it pushes holds besides its marker.
  */
 export function overlayEntry(
 	marker: string,
@@ -290,8 +283,9 @@ export function overlayEntry(
 	{
 		depth = () => 0,
 		navigation = false,
-		reopen
-	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean } = {}
+		reopen,
+		carries = {}
+	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean; carries?: HistoryState } = {}
 ): OverlayEntry {
 	registerOverlayKeys(marker);
 	overlayMarkers.add(marker);
@@ -314,7 +308,7 @@ export function overlayEntry(
 			let adopted = false;
 			const build = (current: HistoryState) => {
 				adopted = !navigation && !!current[marker];
-				return adopted ? null : { ...below(current), [marker]: true };
+				return adopted ? null : { ...below(current), ...carries, [marker]: true };
 			};
 			void appHistory.push(build).then((ok) => {
 				if (!live) return;

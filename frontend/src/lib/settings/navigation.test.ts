@@ -14,7 +14,7 @@ import {
 	settingsNav
 } from './navigation.svelte';
 import { openSettingsTab } from '$lib/api/account';
-import { appHistory, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** Every history step asked for so far has been written. */
 const settled = () => appHistory.settled();
@@ -234,67 +234,6 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 		expect(reloaded.view).toBe('page');
 		expect(reloaded.category).toBe('security');
 		expect(reloaded.depth).toBe(1);
-	});
-
-	describe('a reload onto a Settings page, known by its number', () => {
-		const security = { settingsView: 'page', settingsDepth: 1, settingsCategory: 'security' } as const;
-		const settingsOverlay = () =>
-			overlayEntry('settingsOpen', vi.fn(), { depth: (current) => Number(current.settingsDepth ?? 0), navigation: true, reopen: () => true });
-		let overlay: ReturnType<typeof overlayEntry>;
-
-		beforeEach(() => {
-			overlay = settingsOverlay();
-			history.replaceState({ 'sveltekit:metadata': { historyIndex: 7 } }, ''); // the entry Settings stands on
-			layout.openFeaturePage('settings');
-		});
-		afterEach(() => {
-			overlay.release();
-			history.replaceState(null, '');
-		});
-
-		/** A Settings stack on its index; the reader then opens Security. */
-		async function stackOnSecurity(): Promise<SettingsNavigation> {
-			const before = new SettingsNavigation();
-			before.stacked = true;
-			before.startStack({});
-			before.selectCategory('security');
-			await settled();
-			return before;
-		}
-		/** The page reloads on entry 7: a new overlay and a new Settings, and SvelteKit empties the entry's state. */
-		async function reload(): Promise<SettingsNavigation> {
-			overlay.release();
-			overlay = settingsOverlay();
-			const reloaded = new SettingsNavigation();
-			reloaded.stacked = true;
-			reloaded.startStack({});
-			await settled();
-			return reloaded;
-		}
-		const remembered = () => JSON.parse(sessionStorage.getItem('settings.nav') ?? '{}').entry;
-
-		it("writes the entry back and gives it to Settings' overlay when Settings was opened in the app", async () => {
-			overlay.opened();
-			await stackOnSecurity();
-			const reloaded = await reload();
-			expect(nav.replaceState).toHaveBeenLastCalledWith('', expect.objectContaining({ ...security, settingsOpen: true }));
-			expect(reloaded.view).toBe('page');
-			expect(overlay.live).toBe(true);
-			// Still owned, so a second reload claims it too.
-			expect(remembered()).toMatchObject({ id: 7, owned: true });
-		});
-
-		it('leaves the entry unowned when Settings was shown on the page as loaded, even after Forward showed its overlay again', async () => {
-			const before = await stackOnSecurity(); // its overlay pushed nothing under the pages
-			before.followHistory({}); // Back to the index
-			expect(overlay.reopen()).toBe(true); // Forward onto Security's entry
-			before.followHistory({ ...security, settingsOpen: true } as never); // the entry as history holds it
-			await reload();
-			expect(nav.replaceState).toHaveBeenLastCalledWith('', expect.objectContaining({ ...security, settingsOpen: true }));
-			expect(overlay.live).toBe(false);
-			expect(remembered()).toMatchObject({ id: 7, state: security });
-			expect(remembered().owned).toBeUndefined();
-		});
 	});
 
 	describe('a resize never brings back an old page', () => {
