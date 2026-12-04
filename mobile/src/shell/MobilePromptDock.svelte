@@ -22,6 +22,7 @@
 	import UserQuestion from '$lib/components/UserQuestion.svelte';
 	import type { QuestionDraft, QuestionResponse, UserQuestionData } from '$lib/components/UserQuestion.svelte';
 	import type { PermissionRequestData } from '$lib/components/PermissionRequest.svelte';
+	import { approvalSummary } from '$lib/components/permission-summary';
 	import { vaultSummary, type PendingAccessItem } from '$lib/stores/vault';
 	import { notify } from '$lib/stores/notifications';
 	import { sentQuestions } from '$lib/stores/session/sent-questions';
@@ -175,24 +176,10 @@
 		return (tag.worker_name ?? '').trim() || 'another worker';
 	}
 
-	function preview(request: PermissionRequestData): string {
-		const input = request.tool_input ?? {};
-		switch (request.tool_name) {
-			case 'Bash': return String(input.command ?? '');
-			case 'Read': case 'Write': case 'Edit': return String(input.file_path ?? '');
-			case 'Glob': case 'Grep': return String(input.pattern ?? input.path ?? '');
-			case 'WebFetch': return String(input.url ?? '');
-			case 'WebSearch': return String(input.query ?? '');
-			case 'Task': case 'Agent': return String(input.description ?? input.prompt ?? '');
-			default: return request.description?.trim() || JSON.stringify(input);
-		}
-	}
-
-	function verb(request: PermissionRequestData): string {
-		if (request.tool_name === 'Bash') return 'wants to run';
-		if (['Write', 'Edit', 'NotebookEdit'].includes(request.tool_name)) return 'wants to edit';
-		if (request.tool_name === 'Read') return 'wants to read';
-		return 'wants to use';
+	/** A caller's own title (a worker's tag), kept when it says more than the headline. */
+	function context(request: PermissionRequestData, headline: string): string | null {
+		const title = request.title?.trim();
+		return title && title !== headline ? title : null;
 	}
 
 	function answerPermission(request: PermissionRequestData, decision: 'allow' | 'deny') {
@@ -317,19 +304,31 @@
 						onApprove={() => answerPermission(request, 'allow')}
 						onDeny={() => answerPermission(request, 'deny')} />
 				{:else}
-				{@const command = preview(request)}
+				<!-- What will happen in one plain line, the exact input under it
+				     (permission-summary.ts, shared with the desktop prompt). -->
+				{@const plain = approvalSummary(request)}
 				{@const labels = decisionLabels(rememberFor(scope, request))}
 				{#if request.answer_error && !answered}<p class="p-error" role="alert">{request.answer_error}</p>{/if}
 				<div class="p-head">
 					<Terminal size={17} class="t-ico" aria-hidden="true" />
-					<strong>{request.display_name?.trim() || request.tool_name}</strong>
-					<span class="what">{verb(request)}</span>
-					<code class="inline-cmd">{command}</code>
+					<strong class="p-headline">{plain.headline}</strong>
 					{#if queue.length > 1}
 						<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
 					{/if}
 				</div>
-				{#if command}<pre class="cmd">{#if request.tool_name === 'Bash'}<span class="p">$ </span>{/if}{command}</pre>{/if}
+				<p class="p-tool" title={plain.toolId}>{plain.toolLabel}{#if context(request, plain.headline)} · {context(request, plain.headline)}{/if}</p>
+				{#if plain.caution}<p class="p-caution">{plain.caution} Read it before approving.</p>{/if}
+				{#if plain.note}<p class="p-note">{plain.note}</p>{/if}
+				{#if plain.body !== null}
+					{#if plain.bodyOpen}
+						<pre class="cmd" aria-label={plain.bodyLabel}>{#if plain.bodyLabel === 'Command'}<span class="p">$ </span>{/if}{plain.body}</pre>
+					{:else}
+						<details class="p-fold">
+							<summary>Show the exact {plain.bodyLabel.toLowerCase()}</summary>
+							<pre class="cmd" aria-label={plain.bodyLabel}>{#if plain.bodyLabel === 'Command'}<span class="p">$ </span>{/if}{plain.body}</pre>
+						</details>
+					{/if}
+				{/if}
 				{#if request.tool_name === 'ModelSwitch'}
 					<!-- A relayed switch still says which worker's subagent asks (#1881). -->
 					{#if relayedFrom(request)}<p class="p-from">From <strong>{relayedFrom(request)}</strong></p>{/if}
@@ -462,8 +461,14 @@
 	.p-head :global(.t-ico.keyc) { color: var(--warning); }
 	.p-head :global(.t-ico.q) { color: var(--primary); }
 	.p-head strong { flex-shrink: 0; font-weight: 650; }
-	.what { flex: none; white-space: nowrap; color: var(--muted-foreground); }
-	.inline-cmd { display: none; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+	/* The headline wraps instead of being cut: it is what the person approves. */
+	.p-head strong.p-headline { flex: 1 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+	.p-tool { margin: 0 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+	.p-caution { margin: 6px 2px 0; font-size: 12.5px; font-weight: 600; color: var(--warning); }
+	.p-fold { margin-top: 6px; }
+	.p-fold > summary { display: flex; align-items: center; min-height: 44px; padding: 0 2px; font-size: 12.5px; color: var(--muted-foreground); cursor: pointer; }
+	.p-fold > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.p-fold > .cmd { margin-top: 0; }
 	.count {
 		display: flex;
 		align-items: center;
@@ -597,14 +602,14 @@
 	.count:focus-visible, .fold:focus-visible, .scope-chip:focus-visible, .review-btn:focus-visible, .q-opt:focus-visible, .q-send:focus-visible, .q-skip:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 	/* Typing with the keyboard up: keep the decision, drop to one line of context. */
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .cmd,
+	:global(.input-slot:has(.ProseMirror-focused)) .prompt .p-fold,
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .scope-row,
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .scope-hint,
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .p-note,
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .q-opts,
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .q-foot { display: none; }
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .inline-cmd { display: block; }
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .what { display: none; }
+	/* An input the headline could not say whole stays in view, two lines high. */
+	:global(.input-slot:has(.ProseMirror-focused)) .prompt .cmd { max-height: 2.9em; }
 
 	@media (prefers-reduced-motion: reduce) {
 		.prompt { animation: none; }

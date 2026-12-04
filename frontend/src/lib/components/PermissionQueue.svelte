@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
+	import { approvalSummary } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -294,7 +295,7 @@
 							{#each requests.slice(1) as req, idx}
 								<div class="queue-item inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs border {getToolColor(req.tool_name)}">
 									<span class="font-mono text-[10px] opacity-60">{idx + 2}</span>
-									<span class="font-medium">{isGuardrailRequest(req) ? 'Safety check' : req.tool_name}</span>
+									<span class="font-medium" title={req.tool_name}>{isGuardrailRequest(req) ? 'Safety check' : approvalSummary(req).toolLabel}</span>
 									{#if getShortSummary(req)}
 										<span class="truncate max-w-[80px] sm:max-w-[120px] opacity-75" title={getShortSummary(req)}>
 											{getShortSummary(req)}

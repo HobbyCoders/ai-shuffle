@@ -79,7 +79,7 @@ describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 		await fireEvent.keyDown(panel(), { key: 'Enter' });
 		await settle();
 		expect(onRespond.mock.calls.map(([r]) => r.request_id)).toEqual(['req-1']);
-		expect(screen.getByText(/rm -rf build/)).toBeTruthy();
+		expect(screen.getByRole('heading', { name: /rm -rf build/ })).toBeTruthy();
 
 		// The key stays down: auto-repeat keeps firing for well past the window.
 		for (let i = 0; i < 30; i++) {
@@ -125,7 +125,7 @@ describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 		await fireEvent.click(approve);
 		await settle();
 
-		expect(screen.getByText(/rm -rf build/)).toBeTruthy();
+		expect(screen.getByRole('heading', { name: /rm -rf build/ })).toBeTruthy();
 		expect(document.activeElement).toBe(screen.getByRole('dialog', { name: /Bash|Permission/ }));
 	});
 

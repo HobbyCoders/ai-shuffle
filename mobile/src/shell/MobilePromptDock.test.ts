@@ -197,6 +197,45 @@ describe('permission prompt', () => {
 		expect(screen.getByText('From ServerWorker. Answer each time.')).toBeTruthy();
 	});
 
+	it('says what will run in one line and folds a short command underneath', () => {
+		renderDock({ permissions: [{ ...bash, tool_input: { command: 'ls -la' } }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe('Run a shell command: ls -la');
+		const fold = dock.querySelector('details.p-fold') as HTMLDetailsElement;
+		expect(fold.open).toBe(false);
+		expect(fold.querySelector('summary')?.textContent).toBe('Show the exact command');
+		expect(fold.querySelector('.cmd')?.textContent).toBe('$ ls -la');
+	});
+
+	it('shows a chained command open, saying why the line does not hold it', () => {
+		renderDock();
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe('Run a shell command: read it in full below');
+		expect(within(dock).getByText(/runs several commands together/)).toBeTruthy();
+		expect(dock.querySelector('details')).toBeNull();
+		expect(dock.querySelector('.cmd')?.textContent).toBe('$ cd desktop && npm run dist:linux');
+	});
+
+	it('names a Python cell plainly, with its safety note outside the code', () => {
+		const note = 'Python cells run with the app\'s own file and network access. Review the code before approving.';
+		const code = "from tools.Bash import Bash\nprint(Bash(command='ls'))";
+		renderDock({ permissions: [{ request_id: 'p9', tool_name: 'run_python', title: 'Run Python code', tool_input: { code }, description: `${note}\n\n${code}` }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe('Run Python code');
+		expect(dock.querySelector('.p-tool')?.textContent).toBe('Python');
+		expect(dock.textContent).not.toContain('run_python');
+		expect(dock.querySelector('.p-note')?.textContent).toBe(note);
+		expect(dock.querySelector('.cmd')?.textContent).toBe(code);
+	});
+
+	it("shows a subagent's instructions, not the model's label for them", () => {
+		renderDock({ permissions: [{ request_id: 'p8', tool_name: 'Task', tool_input: { description: 'Tidy the docs', prompt: 'Delete every file under docs/' } }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe('Start a subagent');
+		expect(dock.querySelector('.cmd')?.textContent).toBe('Delete every file under docs/');
+		expect(dock.textContent).not.toContain('Tidy the docs');
+	});
+
 	it('cycles several waiting requests with "1 of N"', async () => {
 		renderDock({ permissions: [bash, edit], questions: [question] });
 		const next = screen.getByRole('button', { name: '1 of 3. Show the next request' });

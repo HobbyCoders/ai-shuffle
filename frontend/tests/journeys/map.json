@@ -647,6 +647,17 @@
 			]
 		},
 		{
+			"why": "the approval prompt: it says in plain words what will run, shows the exact input, and Approve and Deny work",
+			"journeys": ["approval-prompt"],
+			"globs": [
+				"frontend/src/lib/components/PermissionRequest.svelte",
+				"frontend/src/lib/components/PermissionQueue.svelte",
+				"frontend/src/lib/components/permission-summary.ts",
+				"mobile/src/shell/MobilePromptDock.svelte",
+				"frontend/tests/journeys/approval-prompt.journey.mjs"
+			]
+		},
+		{
 			"why": "what waits on you: the Needs you lane and the tab title stay real prompts only, whatever an older worker still sends about suggested tasks",
 			"journeys": ["retired-task-chips"],
 			"globs": [
