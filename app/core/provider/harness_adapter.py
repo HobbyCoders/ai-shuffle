@@ -6364,6 +6364,9 @@ class HarnessAdapter(ProviderAdapter):
                     # The same number the ctx declares (see connect): the
                     # description then names the bound to stay under.
                     monitor_budget_seconds=_monitor_budget_seconds(),
+                    # The "# Background work" block (_workflow_prompt_blocks,
+                    # same gate) states the park sentence once.
+                    park_in_prompt=bool((options.extra or {}).get("automatic_workflows")),
                 )
             except ImportError:
                 pass  # older vendored fluid without the refinement seam

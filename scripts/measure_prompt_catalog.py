@@ -85,7 +85,9 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
                             "task_worker_max_per_provider": 0}.items():
             stack.enter_context(patch.object(settings, name, value))
         servers = {
-            "builtins": create_builtin_tools_server(is_admin=True, cwd="/fixture", workflow_guidance=True),
+            # Antigravity keeps the park sentence on Monitor/Swarm (query_options).
+            "builtins": create_builtin_tools_server(is_admin=True, cwd="/fixture", workflow_guidance=True,
+                                                    park_in_prompt=leg != "antigravity"),
             "app-config": create_app_config_server(is_admin=True),
             "chat-access": create_vault_server("fixture"),
             "ai-tools": create_ai_tools_server(dict.fromkeys((
