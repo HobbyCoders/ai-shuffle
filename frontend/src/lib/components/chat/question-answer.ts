@@ -53,46 +53,62 @@ export function askedQuestionTexts(message: ChatMessage | undefined): string[] {
 }
 
 /**
- * The pairs in an answer message, or null when `content` is not one.
+ * The pairs in an answer to `questions`, or null when `content` is not one.
  *
- * With the asked questions known, a line that is one of them starts a pair and
- * every other line belongs to the answer above it, so a written answer may
- * span lines. Without them (the question is outside the loaded transcript) the
- * lines pair up two by two, and an odd count is left as plain text.
+ * A line that is one of the asked questions starts a pair and every other line
+ * belongs to the answer above it, so a written answer may span lines. The
+ * split has to be unambiguous: the first line is a question, each question
+ * starts at most one pair, in the order asked, and every answer has text. A
+ * written answer that repeats a question as a line of its own fails that, and
+ * the message stays plain text: still correct, only less tidy.
  */
-export function parseQuestionAnswers(content: string, questions: readonly string[] = []): QuestionAnswerMessage | null {
+export function parseQuestionAnswers(content: string, questions: readonly string[]): QuestionAnswerMessage | null {
+	if (!questions.length) return null;
 	const marker = `${QUESTION_ANSWER_HEADER}\n`;
-	let at = content.startsWith(marker) ? 0 : content.lastIndexOf(`\n${marker}`);
+	// The hand-off note comes first, so the first header is the real one.
+	let at = content.startsWith(marker) ? 0 : content.indexOf(`\n${marker}`);
 	if (at === -1) return null;
 	if (at > 0) at += 1;
 	const lead = content.slice(0, at).trim();
 	const lines = content.slice(at + marker.length).split('\n');
+	const order = new Map<string, number>();
+	questions.forEach((question, i) => { if (!order.has(question)) order.set(question, i); });
 	const pairs: QuestionAnswerPair[] = [];
-	const known = new Set(questions);
-	if (known.size) {
-		for (const line of lines) {
-			if (known.has(line)) pairs.push({ question: line, answer: '' });
-			else if (!pairs.length) return null;
-			else pairs[pairs.length - 1].answer += `${pairs[pairs.length - 1].answer ? '\n' : ''}${line}`;
-		}
-	} else {
-		if (lines.length % 2) return null;
-		for (let i = 0; i < lines.length; i += 2) pairs.push({ question: lines[i], answer: lines[i + 1] });
+	let last = -1;
+	for (const line of lines) {
+		const position = order.get(line);
+		if (position !== undefined) {
+			if (position <= last) return null;
+			last = position;
+			pairs.push({ question: line, answer: '' });
+		} else if (!pairs.length) return null;
+		else pairs[pairs.length - 1].answer += `${pairs[pairs.length - 1].answer ? '\n' : ''}${line}`;
 	}
-	if (!pairs.length || pairs.some((pair) => !pair.question.trim())) return null;
+	if (!pairs.length || pairs.some((pair) => !pair.question.trim() || !pair.answer.trim())) return null;
 	return { lead, pairs: pairs.map((pair) => ({ question: pair.question, answer: pair.answer.trim() })) };
 }
 
 /**
- * The pairs for the user message at `index`, read against the nearest
- * question tool call above it, or null when the message is not an answer.
+ * The pairs for an answer text, read against the question calls in `messages`
+ * before `before`, nearest first: an answer to an older tray tab skips the
+ * newer calls whose questions it does not match. Null when no loaded question
+ * call reads it cleanly, so the message stays plain text.
  */
+export function questionAnswersFor(
+	content: string | undefined, messages: readonly ChatMessage[], before = messages.length
+): QuestionAnswerMessage | null {
+	if (!content?.includes(QUESTION_ANSWER_HEADER)) return null;
+	for (let i = Math.min(before, messages.length) - 1; i >= 0; i--) {
+		const asked = askedQuestionTexts(messages[i]);
+		const parsed = asked.length ? parseQuestionAnswers(content, asked) : null;
+		if (parsed) return parsed;
+	}
+	return null;
+}
+
+/** The pairs for the user message at `index`, or null when it is not an answer. */
 export function questionAnswersAt(messages: readonly ChatMessage[], index: number): QuestionAnswerMessage | null {
 	const message = messages[index];
-	if (message?.role !== 'user' || !message.content?.includes(QUESTION_ANSWER_HEADER)) return null;
-	for (let i = index - 1; i >= 0; i--) {
-		const asked = askedQuestionTexts(messages[i]);
-		if (asked.length) return parseQuestionAnswers(message.content, asked) ?? parseQuestionAnswers(message.content);
-	}
-	return parseQuestionAnswers(message.content);
+	if (message?.role !== 'user') return null;
+	return questionAnswersFor(message.content, messages, index);
 }

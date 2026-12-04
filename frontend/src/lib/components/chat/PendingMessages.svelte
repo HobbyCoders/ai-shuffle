@@ -42,6 +42,8 @@
 	import type { QueuedMessage } from '$lib/stores/types';
 	import { shouldCollapseUserMessage, userBubbleParts } from '$lib/utils/message-presentation';
 	import AttachmentChip from './AttachmentChip.svelte';
+	import QuestionAnswerPairs from './QuestionAnswerPairs.svelte';
+	import type { QuestionAnswerMessage } from './question-answer';
 
 	interface Props {
 		messages: QueuedMessage[];
@@ -53,9 +55,11 @@
 		stale?: boolean;
 		/** Who could not be reached, for the stale hint's tooltip. */
 		ownerName?: string | null;
+		/** Reads a queued answer to the question tray as pairs, like the delivered message. */
+		questionAnswersFor?: (content: string) => QuestionAnswerMessage | null;
 	}
 
-	let { messages, onRemove, onInterrupt, stale = false, ownerName = null }: Props = $props();
+	let { messages, onRemove, onInterrupt, stale = false, ownerName = null, questionAnswersFor }: Props = $props();
 
 	const staleTitle = $derived(
 		`${ownerName ? `Can't reach ${ownerName}` : "Can't reach the worker running this chat"} to confirm ` +
@@ -86,10 +90,15 @@
 	<div class="pending-messages" class:is-stale={stale}>
 		{#each messages as msg, i (msg.id)}
 			{@const isAnchor = i === anchor}
+			{@const answers = questionAnswersFor?.(msg.content) ?? null}
 			<div class="userrow" role="article" data-queue-confirmed={msg.id !== msg.clientMessageId} data-queue-status={msg.status}>
 				<div class="usercol">
 					<div class="bubble" class:is-cancelling={msg.status === 'cancelling'}>
-						<div class="bubble-text" class:is-clamped={shouldCollapseUserMessage(msg.content)}>{#each userBubbleParts(msg.content, msg.uploadPaths ?? []) as part}{#if typeof part === 'string'}{part}{:else}<AttachmentChip path={part.path} />{/if}{/each}</div>
+						{#if answers}
+							<div class="qa-body" class:is-clamped={shouldCollapseUserMessage(msg.content)}><QuestionAnswerPairs value={answers} /></div>
+						{:else}
+							<div class="bubble-text" class:is-clamped={shouldCollapseUserMessage(msg.content)}>{#each userBubbleParts(msg.content, msg.uploadPaths ?? []) as part}{#if typeof part === 'string'}{part}{:else}<AttachmentChip path={part.path} />{/if}{/each}</div>
+						{/if}
 						{#if !isAnchor && msg.status !== 'delivered' && msg.status !== 'stopped'}
 							<button
 								type="button"
@@ -184,7 +193,8 @@
 	/* Long prompts are clamped rather than given disclosure chrome — a pending
 	   bubble is transient, and the full text is still in the transcript once it
 	   lands. */
-	.bubble-text.is-clamped {
+	.bubble-text.is-clamped,
+	.qa-body.is-clamped {
 		max-height: calc(1.58em * 8);
 		overflow: hidden;
 		-webkit-mask-image: linear-gradient(to bottom, black 78%, transparent 100%);

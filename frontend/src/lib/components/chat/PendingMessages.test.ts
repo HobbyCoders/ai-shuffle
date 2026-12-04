@@ -30,6 +30,23 @@ afterEach(() => {
 });
 
 describe('PendingMessages', () => {
+	it('shows a queued answer to the question tray as question and answer pairs', () => {
+		const content = 'Answer to your question:\nColour?\nTeal';
+		const questionAnswersFor = vi.fn((text: string) => text === content
+			? { lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }] } : null);
+		const { container } = render(PendingMessages, { props: {
+			messages: [makeMessage({ content }), makeMessage({ id: 'q-2', content: 'plain follow-up' })],
+			onRemove: vi.fn(), onInterrupt: vi.fn(), questionAnswersFor
+		} });
+		const pairs = [...container.querySelectorAll('.qa-pair')].map((pair) => [
+			pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent
+		]);
+		expect(pairs).toEqual([['Colour?', 'Teal']]);
+		expect(container.textContent).not.toContain('Answer to your question:');
+		expect(screen.getByText('plain follow-up')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Interrupt' })).toBeTruthy();
+	});
+
 	it('renders nothing when there is nothing pending', () => {
 		const { container } = renderPending([]);
 		expect(container.querySelector('.pending-messages')).toBeNull();

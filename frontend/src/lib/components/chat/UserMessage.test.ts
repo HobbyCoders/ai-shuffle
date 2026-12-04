@@ -16,6 +16,17 @@ describe('UserMessage question answers', () => {
 		expect(pairs).toEqual([['Colour?', 'Teal'], ['Position?', 'Skipped']]);
 		expect(container.textContent).not.toContain('Answer to your question:');
 	});
+
+	it('folds a long answer behind the same disclosure as a long prompt', async () => {
+		const trace = Array.from({ length: 40 }, (_, i) => `at frame ${i}`).join('\n');
+		const content = `Answer to your question:\nWhat failed?\n${trace}`;
+		const { container } = render(UserMessage, { props: { content, questionAnswers: {
+			lead: '', pairs: [{ question: 'What failed?', answer: trace }]
+		} } });
+		expect(container.querySelector('.qa-body')?.classList.contains('is-collapsed')).toBe(true);
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand full user message' }));
+		expect(container.querySelector('.qa-body')?.classList.contains('is-collapsed')).toBe(false);
+	});
 });
 
 describe('UserMessage disclosure', () => {

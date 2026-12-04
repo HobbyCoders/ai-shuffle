@@ -50,7 +50,7 @@
 	import { swarms } from '$lib/stores/swarms';
 	import type { SwarmSnapshot } from '$lib/utils/swarm';
 	import { forkOfferedSessionHere } from './fork-here';
-	import { questionAnswersAt } from './question-answer';
+	import { questionAnswersAt, questionAnswersFor } from './question-answer';
 	import { profiles, sessions } from '$lib/stores/app-data.svelte';
 	import type { ChatMessage, TodoItem } from '$lib/stores/types';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
@@ -3131,6 +3131,7 @@
 							ownerName={$activeSession.isRemote ? $activeSession.ownerDeviceName : null}
 							onRemove={(id) => liveActiveSession.unsendQueuedMessage(id)}
 							onInterrupt={() => liveActiveSession.interruptForQueuedMessages()}
+							questionAnswersFor={(content) => questionAnswersFor(content, projectedMessages)}
 						/>
 					{/if}
 				</div>

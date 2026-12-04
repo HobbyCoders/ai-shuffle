@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
-import { askedQuestionTexts, parseQuestionAnswers, questionAnswersAt } from './question-answer';
+import { askedQuestionTexts, parseQuestionAnswers, questionAnswersAt, questionAnswersFor } from './question-answer';
 
 const COLOUR = 'Which colour should the banner use?';
 const POSITION = 'Where should the banner go?';
@@ -33,19 +33,31 @@ describe('parseQuestionAnswers', () => {
 		});
 	});
 
-	it('pairs lines two by two when the questions are not known', () => {
-		const content = `Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`;
-		expect(parseQuestionAnswers(content)?.pairs).toEqual([
-			{ question: COLOUR, answer: 'Teal' },
-			{ question: POSITION, answer: 'Top' }
+	it('stays plain text when the questions are not known', () => {
+		expect(parseQuestionAnswers(`Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`, [])).toBeNull();
+	});
+
+	it('stays plain text when a written answer repeats a question as a line', () => {
+		const asked = 'What changed?';
+		const content = `Answer to your question:\n${asked}\nUse this heading verbatim:\n${asked}\nThen list the fixes.`;
+		expect(parseQuestionAnswers(content, [asked])).toBeNull();
+		// Another question's text inside an answer: that question then starts twice.
+		const crossed = `Answer to your question:\n${COLOUR}\nTeal, as in\n${POSITION}\n${POSITION}\nTop`;
+		expect(parseQuestionAnswers(crossed, [COLOUR, POSITION])).toBeNull();
+		expect(parseQuestionAnswers(`Answer to your question:\n${POSITION}\nTop\n${COLOUR}\nTeal`, [COLOUR, POSITION])).toBeNull();
+	});
+
+	it('reads the first header, so an answer that quotes the header stays inside its pair', () => {
+		const content = `Answer to your question:\n${COLOUR}\nThe line\nAnswer to your question:\nis what you sent`;
+		expect(parseQuestionAnswers(content, [COLOUR])?.pairs).toEqual([
+			{ question: COLOUR, answer: 'The line\nAnswer to your question:\nis what you sent' }
 		]);
-		expect(parseQuestionAnswers(`Answer to your question:\n${COLOUR}\nAmber\nbut softer`)).toBeNull();
 	});
 
 	it('leaves anything else as plain text', () => {
-		expect(parseQuestionAnswers('Please answer to your question: soon')).toBeNull();
+		expect(parseQuestionAnswers('Please answer to your question: soon', [COLOUR])).toBeNull();
 		expect(parseQuestionAnswers(`Answer to your question:\nSomething else\nTeal`, [COLOUR])).toBeNull();
-		expect(parseQuestionAnswers('Answer to your question:')).toBeNull();
+		expect(parseQuestionAnswers('Answer to your question:', [COLOUR])).toBeNull();
 	});
 });
 
@@ -71,6 +83,21 @@ describe('questionAnswersAt', () => {
 			{ question: COLOUR, answer: 'Amber\nsoft' },
 			{ question: POSITION, answer: 'Top' }
 		]);
+	});
+
+	it('reads an answer to an older tray tab against its own call, past a newer one', () => {
+		const newer = { ...ask(['Which theme?']), id: 't2', toolId: 'tool-2' } as ChatMessage;
+		const messages = [ask([COLOUR]), newer, user(`Answer to your question:\n${COLOUR}\nTeal`)];
+		expect(questionAnswersAt(messages, 2)?.pairs).toEqual([{ question: COLOUR, answer: 'Teal' }]);
+	});
+
+	it('stays plain text when the question call is not loaded', () => {
+		expect(questionAnswersAt([user(`Answer to your question:\n${COLOUR}\nTeal`)], 0)).toBeNull();
+	});
+
+	it('reads a queued answer against the whole transcript', () => {
+		expect(questionAnswersFor(`Answer to your question:\n${COLOUR}\nTeal`, [ask([COLOUR]), user('go on')])?.pairs)
+			.toEqual([{ question: COLOUR, answer: 'Teal' }]);
 	});
 
 	it('leaves an ordinary prompt alone', () => {

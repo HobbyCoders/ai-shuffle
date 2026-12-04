@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { ArrowUpRight, Check, SkipForward } from 'lucide-svelte';
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
 	import { buildModelPickerCatalog } from '$lib/constants/model-picker';
@@ -52,6 +52,10 @@
 	let written = $state<Record<number, string>>({});
 	let skipped = $state<Record<number, boolean>>({});
 	let requestId = $state<string | null>(null);
+	let form: HTMLFormElement | undefined = $state();
+	// Arrow keys walk a radio group and fire `change` on every step: that moves
+	// the choice, not the tray. A click or Space picks and moves on.
+	let arrowStep = false;
 
 	// Hydration can replace an object without replacing the question. Keep drafts.
 	$effect(() => {
@@ -81,7 +85,7 @@
 	function answer(index: number): string {
 		return written[index]?.trim() || (selections[index] ?? []).join(', ');
 	}
-	function select(index: number, label: string) {
+	function select(index: number, label: string, advance = true) {
 		// The most recent input is the answer; never show two competing sources.
 		written[index] = '';
 		skipped[index] = false;
@@ -93,9 +97,21 @@
 		selections[index] = [label];
 		// One choice answers the question: move on to the next open one. The last
 		// one stays put so the answers can be checked before they are sent.
-		if (index === active) {
+		if (advance && index === active) {
 			const next = nextOpen(index);
-			if (next !== -1) active = next;
+			if (next === -1) return;
+			active = next;
+			// The picked radio goes with its question; keep focus in the tray.
+			void tick().then(() => form?.querySelector<HTMLElement>('fieldset input, textarea')?.focus());
+		}
+	}
+	// After choosing with the arrows, Space on the chosen option moves on (it
+	// fires no `change` of its own once the radio is already checked).
+	function radioKey(event: KeyboardEvent & { currentTarget: HTMLInputElement }, label: string) {
+		if (event.key.startsWith('Arrow')) arrowStep = true;
+		else if (event.key === ' ' && event.currentTarget.checked) {
+			event.preventDefault();
+			select(active, label);
 		}
 	}
 	/** The first unanswered, unskipped question after `from`, wrapping round; -1 when none. */
@@ -162,7 +178,7 @@
 	</button>
 {/snippet}
 
-<form class="question-form" class:touch onsubmit={submit} aria-label="Answer questions">
+<form bind:this={form} class="question-form" class:touch onsubmit={submit} aria-label="Answer questions">
 	{#if questions.length > 1}
 		<div class="question-tabs" role="group" aria-label="Questions in this request">
 			{#each questions as question, index}
@@ -204,7 +220,9 @@
 						{#if current.multiSelect}
 							<input type="checkbox" checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label)} {disabled} />
 						{:else}
-							<input type="radio" name={`${id}-${active}`} checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label)} {disabled} />
+							<input type="radio" name={`${id}-${active}`} checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label, !arrowStep)}
+								onkeydown={(event) => radioKey(event, option.label)}
+								onkeyup={() => { arrowStep = false; }} {disabled} />
 						{/if}
 						<span>{option.label}{#if option.description}<small>{option.description}</small>{/if}</span>
 					</label>
