@@ -90,3 +90,9 @@ jobs:
         env:
           FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
         run: python -m pytest fluid/tests/unit/test_claude_mod_hooks.py -q -p no:cacheprovider -rs
+      - name: Keep deferred tools callable across a Fluid-answered compaction
+        # History tools load without ToolSearch; the put-back names what the
+        # compaction unloaded. Skipped on a CLI older than the mod.
+        env:
+          FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
+        run: python -m pytest fluid/tests/unit/test_delegated_post_compaction_tools.py -q -p no:cacheprovider -rs
