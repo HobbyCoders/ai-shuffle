@@ -226,13 +226,15 @@ class _FirstTwiceSecondOnce:
         return True
 
 
+@pytest.mark.parametrize("failing", ["A", "B"], ids=["wake-a-fails", "wake-b-fails"])
 async def test_one_shot_run_keeps_reading_while_store_retries_settle(
-    tmp_path, monkeypatch, quick_store_retry,
+    tmp_path, monkeypatch, quick_store_retry, failing,
 ) -> None:
     # Worker A's ending is refused twice; B's ending, later, saves A but is
-    # refused itself; wake A's turn end saves B, and wake B starts and fails,
-    # all before A's retry timer fires. The run must read on through wake B
-    # and exit 1 with its error, not stop after wake A's reply.
+    # refused itself; wake A's turn end saves B, and wake B starts, all
+    # before A's retry timer fires. The run must read on through wake B, and
+    # either wake failing makes it exit 1 with that error: wake A's failure
+    # is not undone by wake B succeeding after it.
     monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 2.0)
     store = FaultyStore(tmp_path / "sessions")
     refusals = _FirstTwiceSecondOnce()
@@ -241,12 +243,15 @@ async def test_one_shot_run_keeps_reading_while_store_retries_settle(
     b_command = (f'"{PY}" -c "import os, time; '
                  f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
                  f'print(\'b done\')"')
+    wakes = {
+        "A": [_error("wake A blew up", {"input_tokens": 10}), _text("Noted B.")],
+        "B": [_text("Noted A."), _error("wake B blew up", {"input_tokens": 10})],
+    }[failing]
     provider = _ReplyAfter([
         _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
         _monitor_call(b_command, tuid="call-b"),
         _text("Started both; waiting."),
-        _text("Noted A."),
-        _error("wake B blew up", {"input_tokens": 10}),
+        *wakes,
     ], ready=lambda: bool(refusals.order), at=2)
 
     async def release_b() -> None:
@@ -267,8 +272,8 @@ async def test_one_shot_run_keeps_reading_while_store_retries_settle(
         releaser.cancel()
     text = out.getvalue()
     assert len(refusals.order) == 2, text
-    assert "Noted A." in text
-    assert "wake B blew up" in text
+    assert f"wake {failing} blew up" in text
+    assert ("Noted B." if failing == "A" else "Noted A.") in text
     assert rc == 1
     assert provider.calls == 5
 

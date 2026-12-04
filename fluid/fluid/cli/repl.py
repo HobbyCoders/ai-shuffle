@@ -534,6 +534,10 @@ async def stream_turn(
     result = "end_turn"
     seen = start_seq  # the last seq read
     waiting = False  # past a terminal event, waiting on background work
+    # Turns whose last word so far is an error. A wake turn that succeeds
+    # later does not make an earlier one's failure a success; the same turn
+    # completing does (the error was not the one that ended it).
+    failed_turns: set[str | None] = set()
 
     def watching() -> list[asyncio.Task] | None:
         return host.engine_tasks() if waiting else None
@@ -575,10 +579,12 @@ async def stream_turn(
                 continue
             if isinstance(event, TurnComplete):
                 result = event.stop_reason
+                failed_turns.discard(event.turn_id)
             elif isinstance(event, Interrupted):
                 result = "interrupted"
             elif isinstance(event, ErrorEvent):
                 result = "error"
+                failed_turns.add(event.turn_id)
             else:
                 continue
             if watch and not finished():
@@ -591,6 +597,8 @@ async def stream_turn(
             break
     if host is None or not host.busy():
         await engine.wait_turn()
+    if failed_turns:
+        result = "error"
     if watch:
         unsaved = host.unsaved_endings()
         if unsaved:
