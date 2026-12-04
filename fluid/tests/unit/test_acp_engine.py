@@ -1957,6 +1957,35 @@ async def test_resume_op_resends_an_unanswered_prompt(tmp_path: Path) -> None:
         await d.close()
 
 
+class _LockedReadStore(SerializingStore):
+    """Times out reading a node back while ``self.fail`` is set."""
+
+    fail = False
+
+    async def get_node(self, session_id, node_id):
+        if self.fail:
+            self.fail = False
+            raise LockNotAvailable("canceling statement due to lock timeout")
+        return await super().get_node(session_id, node_id)
+
+
+async def test_a_retry_whose_prompt_read_timed_out_still_says_resume(tmp_path: Path) -> None:
+    """The retried prompt is stored already: a failed read of it must not
+    tell the user to send it again (that would add a second copy)."""
+    store = _LockedReadStore()
+    d = await _driver(tmp_path, session_id="s-1", store=store)
+    try:
+        assert isinstance(await d.turn("hello"), TurnComplete)
+        store.fail = True
+        await d.loop.submit(Resume())
+        end = await d.until(TERMINAL)
+        assert isinstance(end, ErrorEvent), end
+        assert "resume the turn" in end.message, end.message
+        assert "send it again" not in end.message
+    finally:
+        await d.close()
+
+
 async def test_auth_required_is_a_clear_error(tmp_path: Path) -> None:
     d = await _driver(tmp_path, signed_in=False)
     try:

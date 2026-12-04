@@ -1472,7 +1472,9 @@ class AcpLoop:
         meta = await self._ensure_session()
         sid = meta.session_id
         turn_id = new_id("turn")
-        prompt_saved = False  # the turn's prompt is stored (resumable)
+        # The turn's prompt is stored (resumable): a retry's prompt already is,
+        # even when reading it back fails.
+        prompt_saved = isinstance(op, Resume)
         try:
             try:
                 await self._ensure_process()
@@ -1496,7 +1498,6 @@ class AcpLoop:
                                                 message="Nothing to resume: the last message was answered."))
                     return
                 user_node = head
-                prompt_saved = True
                 content = [b for b in head.message.content if isinstance(b, (Text, Image))]
                 if op.context_note:
                     content.append(Text(op.context_note))
