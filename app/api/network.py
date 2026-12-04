@@ -184,7 +184,9 @@ class LanSettings(BaseModel):
 # Status and administration
 # ---------------------------------------------------------------------------
 
-def _status() -> dict:
+def _status(owner: bool = False) -> dict:
+    """Network status. ``owner`` adds this worker's local skill sync report
+    (skill names and file paths that never leave this machine)."""
     ctx = engine.context()
     ident = identity_mod.load()
     base = {"device": ident.public_summary(), "enrolled": ctx is not None,
@@ -210,7 +212,18 @@ def _status() -> dict:
         "startup_sync": _startup_sync_status(),
         "blobs": _blob_status(),
     })
+    if owner:
+        base["prose_skills"] = _prose_skill_status()
     return base
+
+
+def _prose_skill_status() -> dict | None:
+    try:
+        from app.network import prose_skills
+        return prose_skills.status()
+    except Exception:  # noqa: BLE001 - a status read must not fail the page
+        logger.warning("Prose skill sync status unreadable", exc_info=True)
+        return None
 
 
 def _blob_status() -> dict:
@@ -261,9 +274,18 @@ def _fingerprint(row: dict) -> Optional[str]:
         return None
 
 
+def _owner_request(request: Request) -> bool:
+    """Whether the caller holds an owner credential; status stays open to any user."""
+    try:
+        require_admin(request)
+        return True
+    except HTTPException:
+        return False
+
+
 @router.get("/status")
-async def network_status(_: str = Depends(require_auth)) -> dict:
-    return await run_sync(_status)
+async def network_status(_: str = Depends(require_auth), owner: bool = Depends(_owner_request)) -> dict:
+    return await run_sync(_status, owner)
 
 
 class AbandonTransfer(BaseModel):

@@ -224,6 +224,39 @@ export interface NetworkStatus {
 		pending: HandoffTransferRecovery[];
 		history: { session_id: string; title: string | null; reason: string }[];
 	};
+	/** User skills (~/.fluid/skills) this worker is not syncing whole; null when unreadable. */
+	prose_skills?: ProseSkillSyncStatus | null;
+}
+
+/** Which sync limit a held skill folder broke. */
+export type ProseSkillLimit = 'folder_bytes' | 'files' | 'skill_file_bytes' | 'skill_file_encoding' | 'unreadable';
+
+export interface ProseSkillProblem {
+	limit: ProseSkillLimit;
+	/** Bytes or file count measured at the last refresh (absent for encoding/unreadable). */
+	measured?: number;
+	max?: number;
+}
+
+export interface ProseSkillSkip {
+	path: string;
+	/** depth: a folder below the level limit (path ends in /, bytes 0). */
+	reason: 'size' | 'encoding' | 'depth';
+	bytes: number;
+}
+
+export interface ProseSkillReport {
+	name: string;
+	/** Past a limit: neither published nor deleted. */
+	held: { problems: ProseSkillProblem[]; since: string; synced_before?: boolean } | null;
+	/** Extras left out of the synced copy (first few; `skipped_total` counts all). */
+	skipped: ProseSkillSkip[];
+	skipped_total: number;
+}
+
+export interface ProseSkillSyncStatus {
+	limits: { file_bytes: number; folder_bytes: number; files: number; depth: number };
+	skills: ProseSkillReport[];
 }
 
 export async function getNetworkStatus(): Promise<NetworkStatus> {
