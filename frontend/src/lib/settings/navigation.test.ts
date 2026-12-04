@@ -139,6 +139,24 @@ describe('settings addresses', () => {
 		expect(addressFor({ settingsOpen: true })).toBe('/?settings=general');
 	});
 
+	it('keeps the open item in the address when the reader comes back to its page side by side', () => {
+		// The item stays open beside its list, so a copied link must open it too.
+		settingsNav.selectItem('provider:claude', 'providers');
+		settingsNav.selectCategory('general');
+		settingsNav.selectCategory('providers');
+		expect(settingsNav.selectedItem('providers')).toBe('provider:claude');
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=providers&item=provider%3Aclaude');
+	});
+
+	it('names the page on screen side by side, whatever a phone page left on the entry', () => {
+		// Widened from a phone detail: the entry still holds that detail's position.
+		const phoneDetail = { settingsOpen: true, settingsView: 'detail', settingsDepth: 2, settingsCategory: 'devices', settingsItem: 'w-1' };
+		settingsNav.selectCategory('general');
+		expect(addressFor(phoneDetail)).toBe('/?settings=general');
+		settingsNav.selectItem('hk1', 'hooks');
+		expect(addressFor(phoneDetail)).toBe('/?settings=hooks&item=hk1');
+	});
+
 	it('names each phone step by its own entry, the index included', () => {
 		settingsNav.selectCategory('providers');
 		settingsNav.stacked = true;
@@ -428,6 +446,8 @@ describe('stacked (phone) history', () => {
 			settingsDepth: 2,
 			settingsCategory: 'devices',
 			settingsItem: 'w-1',
+			// Opened from its list, the entry just below.
+			settingsOverList: true,
 			settingsOpen: true
 		});
 		expect(settingsNav.view).toBe('detail');
@@ -469,6 +489,7 @@ describe('stacked (phone) history', () => {
 			settingsDepth: 2,
 			settingsCategory: 'vault',
 			settingsItem: 'saved-1',
+			settingsOverList: true,
 			settingsOpen: true
 		});
 		expect(settingsNav.selectedItem('vault')).toBe('saved-1');
@@ -484,6 +505,48 @@ describe('stacked (phone) history', () => {
 		expect(nav.pushState).not.toHaveBeenCalled();
 		expect(settingsNav.selectedItem('vault')).toBe('saved-1');
 		expect(settingsNav.view).toBe('detail');
+	});
+
+	it('closing a detail opened from its list (a delete) goes back to the list’s own entry', async () => {
+		settingsNav.selectCategory('hooks');
+		settingsNav.selectItem('hk1');
+		await settled();
+		const steps = traversals();
+		nav.replaceState.mockClear();
+		settingsNav.clearSelection('hooks');
+		expect(steps()).toEqual([-1]);
+		expect(nav.replaceState).not.toHaveBeenCalled();
+		expect(settingsNav.view).toBe('page');
+		expect(settingsNav.selectedItem('hooks')).toBeNull();
+	});
+
+	it('closing a detail reached from another page turns its entry into the list, so the address never names the gone item', async () => {
+		const steps = traversals();
+		settingsNav.selectCategory('devices');
+		settingsNav.go({ category: 'hooks', item: 'hk1' });
+		await settled();
+		settingsNav.clearSelection('hooks');
+		await settled();
+		expect(steps()).toEqual([]);
+		expect(nav.replaceState).toHaveBeenLastCalledWith('/?settings=hooks', {
+			settingsView: 'page',
+			settingsDepth: 2,
+			settingsCategory: 'hooks',
+			settingsOpen: true
+		});
+		expect(settingsNav.view).toBe('page');
+		expect(settingsNav.depth).toBe(2);
+	});
+
+	it('a reload keeps knowing a detail was opened from its list', async () => {
+		settingsNav.selectCategory('hooks');
+		settingsNav.selectItem('hk1');
+		await settled();
+		const [, written] = nav.pushState.mock.lastCall!;
+		settingsNav.followHistory(written);
+		const steps = traversals();
+		settingsNav.clearSelection('hooks');
+		expect(steps()).toEqual([-1]);
 	});
 
 	it('steps back without history when nothing was pushed', () => {
@@ -515,6 +578,7 @@ describe('stacked (phone) history', () => {
 			settingsDepth: 2,
 			settingsCategory: 'mcp',
 			settingsItem: 'github',
+			settingsOverList: true,
 			settingsOpen: true
 		});
 		expect(settingsNav.selectedItem('mcp')).toBe('github');

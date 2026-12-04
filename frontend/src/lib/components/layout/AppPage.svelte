@@ -141,6 +141,12 @@
 		}
 	}
 
+	/** A chat picked from the sidebar or the phone drawer: one Back step (#953), and during boot it outranks the address the app loaded on. */
+	function handlePickSession(sessionId: string) {
+		navigationClaimed = true;
+		openSessionFromList(sessionId);
+	}
+
 	/**
 	 * Open a session in response to the in-app notification bell's
 	 * `open-session` event. Skip the switch when the session is already on screen so
@@ -527,6 +533,7 @@
 	// Spotlight Search Handlers
 	// ============================================
 	function handleSpotlightSelectSession(session: { id: string }) {
+		navigationClaimed = true;
 		handleOpenSession(session.id);
 		showSpotlight = false;
 	}
@@ -626,8 +633,7 @@
 		isAdmin: $isAdmin,
 		onNewSession: handleNewSession,
 		onSettledOpenSession: handleNewSession,
-		// Picks from the sidebar and phone drawer are one Back step (#953).
-		onOpenSession: openSessionFromList,
+		onOpenSession: handlePickSession,
 		onOpenFeature: handleOpenFeature,
 		onOpenSpotlight: () => { showSpotlight = true; }
 	})}

@@ -98,9 +98,12 @@ function returnVisit(): boolean {
  * Boot has settled the page: make Settings agree with the address the app
  * loaded on (`search`).
  *
- * - A reload (or Back/Forward into the app) with Settings showing again: its
- *   entry is the one it loaded on, and the Back steps under it are still
- *   there. Settings takes that entry over and pushes nothing.
+ * - A reload (or Back/Forward into the app) onto Settings: its entry is the one
+ *   it loaded on, and the Back steps under it are still there. Settings takes
+ *   that entry over and pushes nothing. The entry's address is what says so,
+ *   never the layout: the layout is shared by every tab, and another tab may
+ *   have opened a chat (or Settings) since, while an entry of this tab names a
+ *   Settings page only when this tab's Settings gave it that address.
  * - A link or bookmark to a Settings page: that page opens over an entry
  *   without the address, so Back closes Settings and stays in the app.
  * - The reader moved on during boot (`claimed`): their choice stays and only
@@ -113,9 +116,12 @@ export function openSettingsAddress(search: string, claimed = false): void {
 		void appHistory.readdress();
 		return;
 	}
-	if (restored && returnVisit()) {
-		// Its rewrite also gives the entry the page's address.
+	if (target && returnVisit()) {
+		// Its rewrite also gives the entry the page's address. Live first, so
+		// opening Settings adds no entry; Settings comes back to the place this
+		// tab left it, which it keeps per tab.
 		settingsEntry.adopt();
+		if (!restored) layout.openFeaturePage('settings');
 		return;
 	}
 	void appHistory.replace(() => ({}));

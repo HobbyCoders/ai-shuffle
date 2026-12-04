@@ -57,14 +57,18 @@ function address(page) {
 	return { path: url.pathname, settings: url.searchParams.get('settings'), item: url.searchParams.get('item') };
 }
 
-/** Wait until the address says `want` (null: no Settings address). */
-async function expectAddress(page, want, what) {
+/**
+ * Wait until the address says `want` (null: no Settings address). `anyItem`:
+ * only the page is checked (side by side a page may open with an item already
+ * beside its list).
+ */
+async function expectAddress(page, want, what, { anyItem = false } = {}) {
 	const ok = await page
-		.waitForFunction((w) => {
+		.waitForFunction(([w, any]) => {
 			const p = new URLSearchParams(location.search);
 			if (w === null) return !p.has('settings') && !p.has('item');
-			return p.get('settings') === w.settings && (p.get('item') ?? null) === (w.item ?? null);
-		}, want, { timeout: 5000 })
+			return p.get('settings') === w.settings && (any || (p.get('item') ?? null) === (w.item ?? null));
+		}, [want, anyItem], { timeout: 5000 })
 		.then(() => true, () => false);
 	const now = address(page);
 	expect(ok, `${what}: the address is ${want === null ? 'without a Settings page' : `settings=${want.settings}${want.item ? `&item=${want.item}` : ''}`} (now ${now.path}?settings=${now.settings}&item=${now.item})`);
@@ -126,10 +130,19 @@ const desktopCases = mobileShell ? [] : [{
 		await mark('open Settings, then Providers and a provider');
 		await openSettings(page);
 		await openCategory(page, 'Providers');
-		await expectAddress(page, { settings: 'providers', item: (await address(page)).item }, 'Providers');
+		await expectAddress(page, { settings: 'providers' }, 'Providers', { anyItem: true });
 		await openProvider(page);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'a provider open');
 		await mark('another page');
+		await openCategory(page, 'General');
+		await expectAddress(page, { settings: 'general' }, 'General');
+		await mark('back to Providers, where the provider is still open');
+		await openCategory(page, 'Providers');
+		await providerPage(page).waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('the provider did not stay open beside the Providers list'); });
+		// A copied link must open what is on screen, the provider included.
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'back on Providers');
+		await mark('General again');
 		await openCategory(page, 'General');
 		await expectAddress(page, { settings: 'general' }, 'General');
 		await mark('reload');

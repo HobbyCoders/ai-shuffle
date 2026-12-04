@@ -62,8 +62,13 @@ const views = activeView as unknown as Writable<ActiveView | null>;
 const collapsed = sidebarCollapsed as unknown as Writable<boolean>;
 const overlay = sidebarOverlay as unknown as Writable<boolean>;
 const shell = createRawSnippet<[AppShellProps]>(props => ({
- render: () => '<div><button>New conversation</button></div>',
- setup: element => { (element.querySelector('button') as HTMLButtonElement).onclick = () => props().onNewSession(); },
+ render: () => '<div><button>New conversation</button><button>Open chat B</button></div>',
+ setup: element => {
+  const [fresh, pick] = element.querySelectorAll('button');
+  fresh.onclick = () => props().onNewSession();
+  // A pick from the sidebar or the phone drawer.
+  pick.onclick = () => props().onOpenSession('chat-b');
+ },
 }));
 const boot = async () => { render(AppPage, { shell }); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce()); };
 const emptyView: ActiveView = { type: 'session', sessionId: null };
@@ -294,6 +299,17 @@ describe('AppPage initial landing', () => {
   await waitFor(() => expect(mocks.init).toHaveBeenCalled());
   await fireEvent.click(view.getByRole('button', { name: 'New conversation' }));
   release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
+ });
+ it('a chat picked from the sidebar while the app loaded outranks the Settings address', async () => {
+  let release!: () => void;
+  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+  window.history.replaceState({}, '', '/?settings=memory');
+  const view = render(AppPage, { shell });
+  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
+  await fireEvent.click(view.getByRole('button', { name: 'Open chat B' }));
+  expect(mocks.openSession).toHaveBeenCalledWith('chat-b');
+  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
+  expect(mocks.openSettingsAddress).not.toHaveBeenCalledWith('?settings=memory', false);
  });
  it('shows the linked chat from the first frame, never the chat the tab had open (#1923)', async () => {
   // The tab was last on chat A; the link names chat B.

@@ -83,10 +83,8 @@
 
 	async function remove() {
 		if (!(await model.remove(id))) return;
-		// On a phone the detail is its own Back step; pop it so Back can't reopen a deleted memory.
-		const pop = settingsNav.stacked && settingsNav.view === 'detail' && settingsNav.depth >= 2;
+		// On a phone this also takes the detail's Back step back, so Back can't reopen a deleted memory.
 		settingsNav.clearSelection(CATEGORY);
-		if (pop) settingsNav.back();
 	}
 </script>
 

@@ -288,6 +288,34 @@ describe('openSettingsAddress', () => {
 		expect(backToChats).toHaveBeenCalledOnce();
 	});
 
+	it('a reload onto this tab’s Settings takes over its entry even when another tab left the shared layout on a chat', async () => {
+		loadedBy('reload');
+		// The layout restored the chat another tab opened since; this tab's entry names Settings.
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('?settings=providers&item=provider%3Aclaude');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		// Shown again, adding no entry; Settings brings back its own place.
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload onto an entry of this tab outside Settings never takes it over, though another tab left the shared layout on Settings', async () => {
+		loadedBy('reload');
+		loadOnSettings();
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		// Settings gets its own entry over the reader's, so Back returns to it, not to chat a.
+		expect(h.stack).toEqual([{ chatSession: 'a' }, {}, { settingsOpen: true, settingsOwned: true }]);
+	});
+
 	it('Settings restored on a fresh visit gets an entry of its own, so Back closes it without leaving the app', async () => {
 		loadedBy('navigate');
 		loadOnSettings();
