@@ -198,7 +198,8 @@ class GitBranchMixin:
         if "*" not in pattern:
             return "" if pattern == ref else None
         prefix, suffix = pattern.split("*", 1)
-        if len(ref) > len(prefix) + len(suffix) and ref.startswith(prefix) and ref.endswith(suffix):
+        # Git lets ``*`` match nothing: refs/heads/release* fetches "release".
+        if len(ref) >= len(prefix) + len(suffix) and ref.startswith(prefix) and ref.endswith(suffix):
             return ref[len(prefix):len(ref) - len(suffix)]
         return None
 
@@ -225,8 +226,13 @@ class GitBranchMixin:
                 else:
                     branch = source  # "main" in a refspec means refs/heads/main
                 owners.add((remote, branch or None))
-        if len(owners) != 1:
+        if len({remote for remote, _ in owners}) != 1:
             return None, None
+        # One remote, but two of its refspecs could have sourced the ref (its
+        # heads mapping and a pull-request ref, say): the remote is known, the
+        # branch is not.
+        if len(owners) != 1:
+            return next(iter(owners))[0], None
         return next(iter(owners))
 
     def _list_branches_cli(

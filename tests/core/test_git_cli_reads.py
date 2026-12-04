@@ -605,6 +605,31 @@ def test_list_branches_remote_refspec_shapes(svc, tmp_path, repo):
     assert owner["wide/feature"] == ("wide", "feature")
 
 
+def test_list_branches_remote_refspec_empty_capture_and_ambiguous_source(svc, tmp_path, repo):
+    """#1920 review: ``*`` may match nothing (git fetches "release" through
+    refs/heads/release*), and a ref one remote could source two ways keeps
+    that remote while its branch stays unnamed."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "remote", "add", "seed", str(src))
+    # No branch "pr/7": git refuses a fetch that writes one ref from two sources.
+    for ref in ("refs/heads/release", "refs/pull/7/head"):
+        git(repo, "push", "-q", "seed", f"main:{ref}")
+    git(repo, "remote", "remove", "seed")
+
+    git(repo, "remote", "add", "up", str(src))
+    git(repo, "config", "--replace-all", "remote.up.fetch", "+refs/heads/release*:refs/remotes/up/release*")
+    git(repo, "remote", "add", "origin", str(src))
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+    for remote in ("up", "origin"):
+        git(repo, "fetch", "-q", remote)
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["up/release"] == ("up", "release")
+    assert owner["origin/pr/7"] == ("origin", None)
+
+
 def test_commit_graph_refs_filter_and_limit(svc, repo):
     first = git(repo, "rev-parse", "HEAD")
     git(repo, "tag", "v1")
