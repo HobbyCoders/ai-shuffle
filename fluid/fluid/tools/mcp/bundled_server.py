@@ -244,7 +244,8 @@ async def serve_registry_socket(
                 if not isinstance(req, dict):
                     continue
                 if token is not None and not _token_ok(token, req.get("token")):
-                    await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode())
+                    if not await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode()):
+                        logger.info("bridge client left before its unauthorized reply")
                     return
                 call_ctx = ctx
                 if req.get("op") == "call" and agent_id_for_tool is not None:
@@ -299,6 +300,10 @@ async def _send(writer: asyncio.StreamWriter, data: bytes) -> bool:
     """
     if writer.is_closing():
         return False
+    # With the default high-water mark, drain returns at once for a short
+    # reply, before uvloop learns the write failed: wait for the buffer to
+    # empty instead, so a client that went is always seen here.
+    writer.transport.set_write_buffer_limits(high=0)
     writer.write(data)
     try:
         await writer.drain()

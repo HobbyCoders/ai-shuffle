@@ -133,7 +133,8 @@ def test_http_client_gone_mid_answer_is_one_quiet_line(run, sock_dir, caplog):
     run(scenario())
 
 
-def test_tool_call_client_gone_runs_once_and_logs_one_line(run, sock_dir, caplog):
+@pytest.mark.parametrize("reply", ["y" * 200_000, "Done"], ids=["long", "short"])
+def test_tool_call_client_gone_runs_once_and_logs_one_line(run, sock_dir, caplog, reply):
     caplog.set_level(logging.DEBUG, logger="fluid.tools.mcp.bundled_server")
     async def scenario() -> None:
         release = asyncio.Event()
@@ -143,7 +144,7 @@ def test_tool_call_client_gone_runs_once_and_logs_one_line(run, sock_dir, caplog
         async def effect(args: dict, ctx: ToolCtx) -> ToolOutcome:
             await release.wait()
             runs.append("ran")
-            return ToolOutcome(text="y" * 200_000)
+            return ToolOutcome(text=reply)
 
         reg.register_builtin(
             ToolSpec(name="Effect", description="d", input_schema={"type": "object", "properties": {}}),
