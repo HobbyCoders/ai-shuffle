@@ -365,9 +365,9 @@
 	.queue-item:nth-child(5) { animation-delay: 120ms; }
 	.queue-item:nth-child(n+6) { animation-delay: 150ms; }
 
-	/* Same colour as the prompt's caution line. */
+	/* Readable text, like the prompt's caution line (warning on light falls below 4.5:1). */
 	.queue-hidden {
-		color: var(--warning);
+		color: var(--foreground);
 		white-space: nowrap;
 	}
 

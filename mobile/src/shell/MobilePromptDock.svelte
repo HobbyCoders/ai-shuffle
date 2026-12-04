@@ -462,7 +462,8 @@
 	/* The headline wraps instead of being cut: it is what the person approves. */
 	.p-head strong.p-headline { flex: 1 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
 	.p-tool { margin: 0 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
-	.p-caution { margin: 6px 2px 0; font-size: 12.5px; font-weight: 600; color: var(--warning); }
+	/* Readable text (warning on light falls below 4.5:1); the bar marks it. */
+	.p-caution { margin: 6px 2px 0; padding-left: 8px; border-left: 3px solid var(--warning); font-size: 12.5px; font-weight: 600; color: var(--foreground); }
 	.p-desc { white-space: pre-line; overflow-wrap: anywhere; }
 	.p-fold { margin-top: 6px; }
 	.p-fold > summary { display: flex; align-items: center; min-height: 44px; padding: 0 2px; font-size: 12.5px; color: var(--muted-foreground); cursor: pointer; }

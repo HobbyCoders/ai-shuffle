@@ -939,7 +939,10 @@
 		font-size: 0.75rem;
 		line-height: 1.5;
 		font-weight: 600;
-		color: var(--warning);
+		/* Readable text (warning on light falls below 4.5:1); the bar marks it. */
+		color: var(--foreground);
+		border-left: 3px solid var(--warning);
+		padding-left: 0.5rem;
 	}
 
 	.permission-fold > summary {
