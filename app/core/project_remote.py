@@ -388,6 +388,11 @@ def _apply_to_folder(folder: str, url: str, keep_upstream: bool) -> Dict[str, An
             failure = classify_clone_failure(fetch_error, url)
             out.update(status="fetch_failed", error=str(failure), error_code=failure.error_code)
             return out
+        if changed:
+            # The switch now sticks: the same path and branch name another
+            # repository's PRs, even if the bookkeeping below fails.
+            from app.api.git_operations import _invalidate_pr_state_cache
+            _invalidate_pr_state_cache()
         _git(folder, ["remote", "set-head", "origin", "--auto"], timeout=30)
         default = git_service.get_default_branch(folder)
         status = git_service.get_status(folder)
@@ -409,10 +414,6 @@ def _apply_to_folder(folder: str, url: str, keep_upstream: bool) -> Dict[str, An
                                    "behind" if not ahead else "ahead" if not behind else "diverged")
                 out["ahead"], out["behind"] = ahead, behind
         git_service.invalidate_status_cache(folder)
-        if changed:
-            # The same path and branch now name another repository's PRs.
-            from app.api.git_operations import _invalidate_pr_state_cache
-            _invalidate_pr_state_cache()
     except Exception as exc:  # noqa: BLE001 - reported per worker, never raised
         logger.warning("project remote: applying to %s failed", folder, exc_info=True)
         out.update(status="error", error=f"Couldn't update this copy: {type(exc).__name__}")
