@@ -156,6 +156,19 @@ def test_a_long_final_line_arrives_whole_when_it_fits(ending: str) -> None:
     assert "\nFAILED: " + "d" * 4_900 in payload
 
 
+def test_a_wide_first_line_arrives_whole_when_both_ends_fit() -> None:
+    # A header wider than the head's share still fits beside the last line:
+    # both arrive whole, and the rows between them share what is left.
+    header = "HEADER " + "h" * 3_806 + " END-OF-HEADER\n"
+    rows = [f"row {i:04d} {'r' * 30}\n" for i in range(1_200)]
+    segments = [header, *rows, "DONE\n"]
+    payload = fair_share_stdout(segments, 8_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 8_000
+    assert payload.startswith(header)
+    assert payload.endswith("\nDONE")
+    assert len(_CUT_MARKER.findall(payload)) == 1
+
+
 @pytest.mark.parametrize("cap", [300, 4_000])
 def test_the_tail_never_snaps_onto_blank_lines_alone(cap: int) -> None:
     segments = [f"row {i} {'r' * 20}\n" for i in range(1_000)]

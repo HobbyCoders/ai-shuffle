@@ -420,8 +420,13 @@ def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
     # line is longer than that: a verdict line must not lose its start.
     first_len = (text.find("\n") + 1) or len(text)
     last_start = text.rfind("\n", 0, len(text.rstrip())) + 1
-    if len(text) - last_start <= room - min(first_len, head_share):
+    last_len = len(text) - last_start
+    if last_len <= room - min(first_len, head_share):
         tail_start = min(tail_start, last_start)
+    # When both lines fit, the first one arrives whole too: the tail's extra
+    # context gives way to it (and stays at or before the last line).
+    if first_len + last_len <= room:
+        tail_start = max(tail_start, len(text) - (room - first_len))
     # The first line that starts inside the tail window; earlier when the
     # window already starts on a line. Never onto blank lines alone.
     newline = text.find("\n", tail_start - 1, len(text) - 1)
