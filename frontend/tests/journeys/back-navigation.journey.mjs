@@ -175,6 +175,7 @@ const webCases = mobileShell ? [] : [{
 		await page.waitForTimeout(400);
 		await back(page, origin, log, 'drawer open');
 		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await drawer(page).isVisible()), 'Back closes the drawer');
 		await mark('widen to desktop, where the sidebar docks, then Forward onto the drawer’s entry');
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.waitForTimeout(800);
@@ -206,6 +207,7 @@ const webCases = mobileShell ? [] : [{
 		await page.waitForTimeout(400);
 		await back(page, origin, log, 'drawer open');
 		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await drawer(page).isVisible()), 'Back closes the drawer');
 		await mark('widen to desktop, where the sidebar docks, then Forward onto the drawer’s entry');
 		await page.setViewportSize({ width: 1440, height: 900 });
 		await page.waitForTimeout(800);
@@ -236,6 +238,7 @@ const webCases = mobileShell ? [] : [{
 		await page.locator('.sidebar-scrim').click({ position: { x: 375, y: 420 } });
 		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 		await page.waitForTimeout(800);
+		expect(!(await drawer(page).isVisible()), 'the scrim closes the drawer');
 		expect(await detail.isVisible(), 'closing the drawer keeps the agent’s detail on screen');
 	}
 }];
