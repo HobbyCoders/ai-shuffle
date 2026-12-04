@@ -196,7 +196,7 @@ describe('SessionCard archive and undo', () => {
 
 	it('settles without an Undo banner', async () => {
 		renderCard({ is_active: true });
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 		await vi.waitFor(() => expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false));
 		expect(mocks.banner).not.toHaveBeenCalled();
 	});
@@ -225,15 +225,15 @@ describe('SessionCard snooze', () => {
 		const onSnooze = vi.fn();
 		renderCard({ is_active: true }, { onSnooze });
 		const buttons = Array.from(document.querySelectorAll('.hover-acts button')).map((b) => b.getAttribute('title'));
-		expect(buttons).toEqual(['Settle session', 'Snooze session']);
-		await fireEvent.click(screen.getByTitle('Snooze session'));
+		expect(buttons).toEqual(['Settle chat', 'Snooze chat']);
+		await fireEvent.click(screen.getByTitle('Snooze chat'));
 		expect(onSnooze).toHaveBeenCalledWith('session-a');
 		expect(mocks.setSessionActive).not.toHaveBeenCalled();
 	});
 
 	it('offers no Snooze without a picker to open', () => {
 		renderCard({ is_active: true });
-		expect(screen.queryByTitle('Snooze session')).toBeNull();
+		expect(screen.queryByTitle('Snooze chat')).toBeNull();
 	});
 
 	it('shows the wake time on a snoozed row and offers Unsnooze, Snooze and Settle', async () => {
@@ -243,14 +243,14 @@ describe('SessionCard snooze', () => {
 		expect(label).toMatch(/^until /);
 		expect(document.querySelector('.details')?.textContent).toContain(`Snoozed ${label}`);
 		const buttons = Array.from(document.querySelectorAll('.hover-acts button')).map((b) => b.getAttribute('title'));
-		expect(buttons).toEqual(['Unsnooze: move to Active', 'Snooze session', 'Settle session']);
+		expect(buttons).toEqual(['Unsnooze: move to Active', 'Snooze chat', 'Settle chat']);
 		// Snooze on a snoozed row picks a new wake time.
-		await fireEvent.click(screen.getByTitle('Snooze session'));
+		await fireEvent.click(screen.getByTitle('Snooze chat'));
 		expect(onSnooze).toHaveBeenCalledWith('session-a');
 		expect(mocks.setSessionActive).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByTitle('Unsnooze: move to Active'));
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true);
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 		expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', false);
 	});
 
@@ -258,16 +258,16 @@ describe('SessionCard snooze', () => {
 		const onSnooze = vi.fn();
 		renderCard({ is_active: false }, { onSnooze, compact: true });
 		const buttons = Array.from(document.querySelectorAll('.hover-acts button')).map((b) => b.getAttribute('title'));
-		expect(buttons).toEqual(['Move to Active', 'Snooze session']);
-		await fireEvent.click(screen.getByTitle('Snooze session'));
+		expect(buttons).toEqual(['Move to Active', 'Snooze chat']);
+		await fireEvent.click(screen.getByTitle('Snooze chat'));
 		expect(onSnooze).toHaveBeenCalledWith('session-a');
 	});
 
 	it('drops the label and offers the Active actions once the time has passed', () => {
 		renderCard({ is_active: false, snoozed_until: until }, { onSnooze: vi.fn(), now: NOW + 3 * 3_600_000 });
 		expect(document.querySelector('.snooze-until')).toBeNull();
-		expect(screen.getByTitle('Settle session')).toBeTruthy();
-		expect(screen.getByTitle('Snooze session')).toBeTruthy();
+		expect(screen.getByTitle('Settle chat')).toBeTruthy();
+		expect(screen.getByTitle('Snooze chat')).toBeTruthy();
 	});
 });
 
@@ -334,7 +334,7 @@ describe('SessionCard actions', () => {
 	it('keeps settle and omits rename, fork, and delete controls', () => {
 		renderCard();
 
-		expect(screen.getByTitle('Settle session')).toBeTruthy();
+		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 		expect(screen.queryByTitle('Rename session')).toBeNull();
 		expect(screen.queryByTitle('Fork session')).toBeNull();
 		expect(screen.queryByTitle('Delete session')).toBeNull();
@@ -389,7 +389,7 @@ describe('SessionCard actions', () => {
 	it('settles an active session without opening it', async () => {
 		const { onOpen } = renderCard();
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		expect(onOpen).not.toHaveBeenCalled();
@@ -398,7 +398,7 @@ describe('SessionCard actions', () => {
 	it('fires onSettled when the OPEN session is settled', async () => {
 		const { onSettled } = renderCard({ is_active: true }, { active: true });
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		expect(onSettled).toHaveBeenCalledOnce();
@@ -408,7 +408,7 @@ describe('SessionCard actions', () => {
 		platform.set('mobile');
 		const { onSettled, onOpen } = renderCard({ is_active: true }, { active });
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		// The mobile shell's onSettled callback creates a new chat AND closes
@@ -421,7 +421,7 @@ describe('SessionCard actions', () => {
 		mocks.setSessionActive.mockRejectedValueOnce(new Error('offline'));
 		const { onSettled, onOpen } = renderCard({ is_active: true }, { active: true });
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(onSettled).not.toHaveBeenCalled();
 		expect(onOpen).not.toHaveBeenCalled();
@@ -435,7 +435,7 @@ describe('SessionCard actions', () => {
 		});
 		renderCard({ is_active: true }, { active: true });
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(mocks.toastPush).toHaveBeenCalledWith(
 			"Failed to update session: DesktopWorker, the worker that runs this session, can't be reached right now. Try again once it is back online.",
@@ -446,7 +446,7 @@ describe('SessionCard actions', () => {
 	it("doesn't fire onSettled when a background session is settled", async () => {
 		const { onSettled } = renderCard({ is_active: true }, { active: false });
 
-		await fireEvent.click(screen.getByTitle('Settle session'));
+		await fireEvent.click(screen.getByTitle('Settle chat'));
 
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
 		expect(onSettled).not.toHaveBeenCalled();
@@ -1096,7 +1096,7 @@ describe('SessionCard swipe gestures', () => {
 		await up(frame, { x: 260, type: 'mouse' });
 		await vi.advanceTimersByTimeAsync(450);
 		expect(mocks.setSessionActive).not.toHaveBeenCalled();
-		expect(screen.getByTitle('Settle session')).toBeTruthy();
+		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 	});
 
 	it('does not swipe an archived row right, even where the list can snooze', async () => {

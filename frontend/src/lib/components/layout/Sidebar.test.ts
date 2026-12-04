@@ -1785,7 +1785,7 @@ describe('Sidebar chat list keyboard', () => {
 		const row = frame.querySelector<HTMLElement>(':scope > .scard')!;
 		row.focus();
 		await fireEvent.keyDown(row, { key: 'ArrowRight' });
-		expect(document.activeElement?.getAttribute('aria-label')).toBe('Settle session');
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Settle chat');
 		expect((document.activeElement as HTMLElement).tabIndex).toBe(-1);
 		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
 		expect(document.activeElement).toBe(row);
@@ -1805,7 +1805,7 @@ describe('Sidebar chat list keyboard', () => {
 		await fireEvent.focusIn(row('two')!);
 		await fireEvent.keyDown(row('two')!, { key: 'ArrowRight' });
 		const settle = document.activeElement as HTMLElement;
-		expect(settle.getAttribute('aria-label')).toBe('Settle session');
+		expect(settle.getAttribute('aria-label')).toBe('Settle chat');
 		await fireEvent.click(settle);
 		await vi.waitFor(() => expect(row('two')).toBeNull());
 		// Two is in the folded Settled lane: focus goes to the list's tab stop,
@@ -1832,6 +1832,60 @@ describe('Sidebar chat list keyboard', () => {
 		await vi.waitFor(() => expect(document.activeElement?.matches('.list button.sect')).toBe(true));
 	});
 
+	it.each([
+		['keyboard', true],
+		['pointer', false]
+	])('settling the open chat as the overlay closes: %s focus goes to the new chat only from the keyboard', async (_how, fromKeyboard) => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1)];
+		mocks.sessions.set(rows);
+		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		// The rail's panel overlay; the shell hides it when it opens the new chat.
+		const slot = document.createElement('div');
+		slot.className = 'sidebar-slot panel-overlay';
+		document.body.append(slot);
+		const shell = document.createElement('div');
+		shell.setAttribute('data-message-editor', '');
+		shell.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
+		document.body.append(shell);
+		// jsdom lays nothing out: an element shows unless the overlay is hidden.
+		const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+			return (slot.hidden && slot.contains(this) ? [] : [{}]) as unknown as DOMRectList;
+		});
+		// Nor does it know how focus arrived: say whether it came from the keyboard.
+		const matches = Element.prototype.matches;
+		const modality = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+			return selector === ':focus-visible' ? fromKeyboard && this === document.activeElement : matches.call(this, selector);
+		});
+		const onSettledOpenSession = vi.fn(() => {
+			slot.hidden = true;
+			(document.activeElement as HTMLElement | null)?.blur();
+		});
+		try {
+			render(Sidebar, { props: { ...sidebarProps, onSettledOpenSession }, target: slot });
+			const row = slot.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
+			row.focus();
+			await fireEvent.focusIn(row);
+			await fireEvent.keyDown(row, { key: 'ArrowRight' });
+			await fireEvent.click(document.activeElement!);
+			await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
+			if (fromKeyboard) {
+				await vi.waitFor(() => expect(document.activeElement).toBe(shell.firstElementChild));
+			} else {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				expect(document.activeElement).toBe(document.body);
+			}
+		} finally {
+			modality.mockRestore();
+			rects.mockRestore();
+			shell.remove();
+			slot.remove();
+		}
+	});
+
 	it('puts focus back on the row a keyboard Snooze moved', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1845,7 +1899,7 @@ describe('Sidebar chat list keyboard', () => {
 		await fireEvent.focusIn(row);
 		await fireEvent.keyDown(row, { key: 'ArrowRight' });
 		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
-		expect(document.activeElement?.getAttribute('aria-label')).toBe('Snooze session');
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Snooze chat');
 		await fireEvent.click(document.activeElement!);
 		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
 		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
@@ -1861,47 +1915,6 @@ describe('Sidebar chat list keyboard', () => {
 		expect(document.activeElement).toBe(row);
 	});
 
-	it('offers Skip to chat as the first link, and it focuses the message box', async () => {
-		render(Sidebar, { props: sidebarProps });
-		// As in TiptapEditor: the marked shell holds the editable box.
-		const shell = document.createElement('div');
-		shell.setAttribute('data-message-editor', '');
-		const editor = document.createElement('div');
-		editor.setAttribute('contenteditable', 'true');
-		editor.tabIndex = 0;
-		shell.append(editor);
-		document.body.append(shell);
-		try {
-			const skip = screen.getByRole('link', { name: 'Skip to chat' });
-			const aside = skip.closest('aside')!;
-			expect(aside.querySelector('a[href], button')).toBe(skip);
-			await fireEvent.click(skip);
-			expect(document.activeElement).toBe(editor);
-		} finally {
-			shell.remove();
-		}
-	});
-
-	it.each(['floating', 'panel-overlay'])('closes a narrow sidebar (%s) before Skip to chat moves focus behind it', async (kind) => {
-		layout.setSidebarCollapsed(false);
-		const slot = document.createElement('div');
-		slot.className = `sidebar-slot ${kind}`;
-		document.body.append(slot);
-		const editor = document.createElement('div');
-		editor.setAttribute('data-message-editor', '');
-		editor.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
-		document.body.append(editor);
-		try {
-			render(Sidebar, { props: sidebarProps, target: slot });
-			await fireEvent.click(screen.getByRole('link', { name: 'Skip to chat' }));
-			await vi.waitFor(() => expect(document.activeElement).toBe(editor.firstElementChild));
-			expect(layout.current.sidebarCollapsed).toBe(true);
-		} finally {
-			layout.setSidebarCollapsed(false);
-			editor.remove();
-			slot.remove();
-		}
-	});
 });
 
 describe('Settling the open chat, then picking another before the settle finishes', () => {
@@ -1929,7 +1942,7 @@ describe('Settling the open chat, then picking another before the settle finishe
 		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
 		const finish = deferredSettle();
 
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle session'));
+		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
 		await tick();
 		await fireEvent.click(screen.getByText('Chat B'));
 		finish();
@@ -1946,7 +1959,7 @@ describe('Settling the open chat, then picking another before the settle finishe
 		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
 		const finish = deferredSettle();
 
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle session'));
+		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
 		finish();
 
 		await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
@@ -2386,7 +2399,7 @@ describe('Sidebar Snoozed lane', () => {
 	it('snoozes a row from its Snooze button through the picker', async () => {
 		vi.useFakeTimers({ toFake: ['Date'], now: NOW });
 		render(Sidebar, sidebarProps);
-		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze session'));
+		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze chat'));
 		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
 		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
 		const tomorrow = new Date(NOW);
@@ -2398,7 +2411,7 @@ describe('Sidebar Snoozed lane', () => {
 
 	it('closes the picker on Escape without snoozing', async () => {
 		render(Sidebar, sidebarProps);
-		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze session'));
+		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze chat'));
 		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(screen.queryByRole('dialog', { name: 'Snooze chat' })).toBeNull();

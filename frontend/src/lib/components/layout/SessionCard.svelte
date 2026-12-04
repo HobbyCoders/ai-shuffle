@@ -402,10 +402,10 @@
 	const leftAction = $derived<CardAction>(swipe.left);
 
 	const ACTION_META: Record<CardAction, { title: string; aria: string; label: string }> = {
-		settle: { title: 'Settle session', aria: 'Settle session', label: 'Settle' },
-		activate: { title: 'Move to Active', aria: 'Move session to Active', label: 'Move to Active' },
-		snooze: { title: 'Snooze session', aria: 'Snooze session', label: 'Snooze' },
-		unsnooze: { title: 'Unsnooze: move to Active', aria: 'Unsnooze session and move it to Active', label: 'Move to Active' }
+		settle: { title: 'Settle chat', aria: 'Settle chat', label: 'Settle' },
+		activate: { title: 'Move to Active', aria: 'Move chat to Active', label: 'Move to Active' },
+		snooze: { title: 'Snooze chat', aria: 'Snooze chat', label: 'Snooze' },
+		unsnooze: { title: 'Unsnooze: move to Active', aria: 'Unsnooze chat and move it to Active', label: 'Move to Active' }
 	};
 
 	function reportFailure(err: unknown) {

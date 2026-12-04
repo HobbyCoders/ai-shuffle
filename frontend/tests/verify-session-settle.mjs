@@ -46,7 +46,7 @@ async function run(viewport, touch) {
 			await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 		} else {
 			await card.hover();
-			await page.getByTitle(/Settle session|Move to Active/).first().click();
+			await page.getByTitle(/Settle chat|Move to Active/).first().click();
 		}
 		// The commit waits out the slide and fold before it calls the API.
 		await page.waitForTimeout(800);

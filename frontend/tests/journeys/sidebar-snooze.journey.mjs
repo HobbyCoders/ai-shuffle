@@ -396,7 +396,7 @@ await runJourney({
 		{
 			// Settle and Snooze from the keyboard and the mouse. The list is one
 			// Tab stop: arrows move between rows and Right steps into a row's
-			// actions. "Skip to chat" is the page's first Tab stop. On a pointer
+			// actions. "Skip to main content" is the page's first Tab stop. On a pointer
 			// that hovers, the actions are 32px targets inside the row. Guards: a
 			// row and each of its actions are Tab stops again (the composer
 			// hundreds of Tabs away), an action takes focus while unseen, or the
@@ -417,7 +417,7 @@ await runJourney({
 				const [first, second] = page.__keyChats;
 				const chats = await showSidebar(page);
 
-				await mark('the first Tab stop is Skip to chat, and it lands in the message box');
+				await mark('the first Tab stop is Skip to main content, and it lands in the message box');
 				await page.evaluate(() => { document.activeElement?.blur?.(); window.scrollTo(0, 0); });
 				await page.locator('body').focus().catch(() => {});
 				await page.keyboard.press('Tab');
@@ -426,7 +426,7 @@ await runJourney({
 					const box = el?.getBoundingClientRect();
 					return { text: el?.textContent?.trim(), width: box?.width ?? 0 };
 				});
-				expect(skip.text === 'Skip to chat', `the first Tab stop is Skip to chat (got ${JSON.stringify(skip.text)})`);
+				expect(skip.text === 'Skip to main content', `the first Tab stop is Skip to main content (got ${JSON.stringify(skip.text)})`);
 				expect(skip.width > 40, `the focused skip link is visible (${skip.width}px wide)`);
 				await page.keyboard.press('Enter');
 				await page.waitForFunction(() => !!document.activeElement?.closest('[data-message-editor]'), null, { timeout: 5000 });
@@ -443,7 +443,7 @@ await runJourney({
 				expect(onSecond, 'Down moves focus to the next row');
 				await page.keyboard.press('ArrowRight');
 				const settleLabel = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
-				expect(settleLabel === 'Settle session', `Right reaches Settle (got ${settleLabel})`);
+				expect(settleLabel === 'Settle chat', `Right reaches Settle (got ${settleLabel})`);
 				// The actions fade in over 120 ms once one holds focus.
 				const shown = await page.waitForFunction(() => {
 					const el = document.activeElement;
@@ -539,7 +539,7 @@ await runJourney({
 					page.on('requestfailed', ended);
 					try {
 						const patched = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(`/sessions/${first}/active`), { timeout: 30_000 });
-						await rowAction(page, first, 'Settle session');
+						await rowAction(page, first, 'Settle chat');
 						await waitLane(page, first, 'settled');
 						await open(second);
 						await patched;
@@ -580,7 +580,7 @@ await runJourney({
 				await waitLane(page, id, 'active');
 
 				await mark('snooze with a quick choice');
-				await rowAction(page, id, 'Snooze session');
+				await rowAction(page, id, 'Snooze chat');
 				const picker = page.getByRole('dialog', { name: 'Snooze chat' });
 				await picker.waitFor({ timeout: 10_000 });
 				await picker.getByRole('heading', { name: 'Snooze until' }).waitFor();
@@ -596,7 +596,7 @@ await runJourney({
 				await waitSaved(page, id, (row) => !row.is_active && !!row.snoozed_until, 'the snooze never reached the server');
 
 				await mark('snooze the snoozed row again: the picker opens beside it, then dismiss');
-				await rowAction(page, id, 'Snooze session');
+				await rowAction(page, id, 'Snooze chat');
 				await picker.waitFor({ timeout: 10_000 });
 				// Its scale-in transition ends before the box is measured.
 				await page.waitForFunction(() => {
@@ -609,7 +609,7 @@ await runJourney({
 				await waitLane(page, id, 'snoozed');
 
 				await mark('unsnooze');
-				await rowAction(page, id, 'Unsnooze session and move it to Active');
+				await rowAction(page, id, 'Unsnooze chat and move it to Active');
 				await waitLane(page, id, 'active');
 				expect((await page.locator(`${CARD(id)} .snooze-until`).count()) === 0, 'an active row shows no wake time');
 				await waitSaved(page, id, (row) => row.is_active && !row.snoozed_until, 'unsnooze never cleared the wake time');

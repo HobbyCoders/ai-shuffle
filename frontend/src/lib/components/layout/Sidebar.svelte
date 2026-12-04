@@ -643,6 +643,8 @@
 		(spansProjects || key !== UNGROUPED_PROJECT) && !!collapsedGroups[projectFold(lane, key)];
 	let hoveredRowId = $state<string | null>(null);
 	let focusedRowId = $state<string | null>(null);
+	/** Whether the focus that entered a row came from the keyboard. */
+	let rowFocusVisible = false;
 	// The open chat holds its row only while the chat is what the user sees:
 	// another page keeps the chat's id but the user has left it.
 	const openChatId = $derived(viewOwnsPanel($activeView?.type) ? null : activeId);
@@ -687,6 +689,7 @@
 	}
 	function trackFocus(event: FocusEvent) {
 		focusedRowId = rowIdOf(event.target);
+		rowFocusVisible = event.target instanceof Element && event.target.matches(':focus-visible');
 		if (focusedRowId) rovingRowId = focusedRowId;
 	}
 	function dropFocus(event: FocusEvent) {
@@ -1020,26 +1023,6 @@
 		next.scrollIntoView?.({ block: 'nearest' });
 	}
 
-	/** The skip link: straight to the message box, or the first control of the
-	 *  page beside the sidebar when no chat is open. */
-	async function skipToChat(event: MouseEvent) {
-		event.preventDefault();
-		const aside = (event.currentTarget as HTMLElement).closest('aside');
-		// The marked shell holds the editable box; focus the box itself.
-		const target = document.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]')
-			?? [...document.querySelectorAll<HTMLElement>(
-				'a[href], button:not(:disabled), input:not(:disabled), textarea, select, [contenteditable="true"], [tabindex="0"]'
-			)].find((el) => aside && !aside.contains(el) && !!(aside.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && el.getClientRects().length > 0);
-		// A narrow window's sidebar lies over the chat (the app layout marks its
-		// slot: a drawer, or the rail's panel overlay): close it first, or focus
-		// lands behind it. A docked sidebar stays open.
-		if (aside?.closest('.sidebar-slot.floating, .sidebar-slot.panel-overlay')) {
-			layout.setSidebarCollapsed(true);
-			await tick();
-		}
-		if (target?.isConnected) target.focus();
-	}
-
 	// --- multi-select --------------------------------------------------------
 	// A long press on a row starts selecting; tapping rows adds or removes
 	// them; clearing the last one ends it.
@@ -1123,7 +1106,40 @@
 	/** A row's settle finished. Move on only if that chat is still the open one:
 	 *  the user may have picked another chat while the settle was in flight. */
 	function leaveSettledRow(id: string) {
-		if (id === activeId) onSettledOpenSession();
+		if (id === activeId) void leaveOpenChat();
+	}
+
+	/**
+	 * The open chat left Active from this list, so the shell opens a new chat.
+	 * A sidebar laid over the chat (the drawer, or the rail's panel overlay)
+	 * closes with it, taking the keyboard focus it held to the page body. Carry
+	 * that focus to the new chat's message box instead, as the skip link does.
+	 * Only keyboard focus moves: a tap or click leaves the page as it was.
+	 */
+	async function leaveOpenChat() {
+		const held = document.activeElement;
+		const overlaid = !!listRef?.closest('.sidebar-slot.floating, .sidebar-slot.panel-overlay');
+		// Focus is still in the list, or its control just went away with the
+		// row and the list has not put it back yet.
+		const keyboard = held instanceof HTMLElement && listRef?.contains(held)
+			? held.matches(':focus-visible')
+			: (!held || held === document.body) && focusedRowId !== null && rowFocusVisible;
+		onSettledOpenSession();		if (!overlaid || !keyboard) return;
+		const lost = () => {
+			const now = document.activeElement;
+			return !now || now === document.body || (!!listRef?.contains(now) && now.getClientRects().length === 0);
+		};
+		// The new chat's box can mount a frame or two after the overlay closes.
+		for (let frame = 0; frame < 30; frame++) {
+			await new Promise((resolve) => requestAnimationFrame(resolve));
+			const current = document.activeElement;
+			if (current !== held && !lost()) return; // the user, or the shell, put focus somewhere
+			const box = document.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]');
+			if (lost() && box && box.getClientRects().length > 0) {
+				box.focus();
+				return;
+			}
+		}
 	}
 
 	// --- snooze --------------------------------------------------------------
@@ -1184,7 +1200,7 @@
 			else reportBulkFailure(failed, ids.length);
 		}
 		// Like Settle, the open chat leaves Active; on desktop the shell moves on.
-		if (activeId && done.includes(activeId) && !phone) onSettledOpenSession();
+		if (activeId && done.includes(activeId) && !phone) void leaveOpenChat();
 	}
 
 	// --- keyboard ------------------------------------------------------------
@@ -1328,10 +1344,6 @@
 {/snippet}
 
 <aside class="sidebar" class:phone aria-label="Chats">
-	{#if !phone}
-		<!-- The first Tab stop on the page: past the rail and every chat row. -->
-		<a class="skip-link" href="#chat" onclick={skipToChat}>Skip to chat</a>
-	{/if}
 	<SidebarRail
 		items={railItems}
 		settings={phone ? null : settingsItem}
@@ -1629,34 +1641,6 @@
 	}
 
 	.sidebar.phone { flex-direction: column-reverse; }
-
-	/* Out of sight until it holds keyboard focus. */
-	.skip-link {
-		position: absolute;
-		top: 8px;
-		left: 8px;
-		z-index: 60;
-		padding: 8px 12px;
-		border-radius: var(--radius-control);
-		background: var(--background);
-		color: var(--foreground);
-		font-size: 13px;
-		font-weight: 600;
-		text-decoration: none;
-		box-shadow: var(--shadow-m);
-		outline: 2px solid var(--ring);
-		outline-offset: 0;
-	}
-	.skip-link:not(:focus) {
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		margin: -1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
-		white-space: nowrap;
-		outline: 0;
-	}
 
 	/* Matches the old column's bounds, including the phone drawer's tab row. */
 	.panel-plane { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }

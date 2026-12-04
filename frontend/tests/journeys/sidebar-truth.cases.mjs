@@ -261,7 +261,7 @@ const ROLLBACK_SETTLE = {
 		const { page, status, mark, log, a } = ctx;
 		await mark('settle the first chat; the server holds on to it');
 		await armHold(page, 'PATCH', `/sessions/${a.id}/active`);
-		await rowAction(page, a.id, 'Settle session');
+		await rowAction(page, a.id, 'Settle chat');
 		await waitLane(page, a.id, 'settled');
 
 		const newTitle = `renamed elsewhere ${uniq()}`;
@@ -289,7 +289,7 @@ const ROLLBACK_REACTIVATE = {
 		await waitLane(page, a.id, 'settled');
 		await mark('reactivate the first chat; the server holds on to it');
 		await armHold(page, 'PATCH', `/sessions/${a.id}/active`);
-		await rowAction(page, a.id, 'Move session to Active');
+		await rowAction(page, a.id, 'Move chat to Active');
 		await waitLane(page, a.id, 'active');
 
 		const check = await refuseAfterOtherDevice(ctx);
@@ -518,7 +518,7 @@ const FAILED_SETTLED = {
 		await typeAndSend(page, `fail ${scriptTag(variant, 'error-500')}`);
 		await waitStatus(page, chat.id, 'Failed');
 		await mark('settle it: not now, but still what happened');
-		await rowAction(page, chat.id, 'Settle session');
+		await rowAction(page, chat.id, 'Settle chat');
 		// In the shared UI settling the open chat leaves it (on a phone that closes
 		// the drawer too), so read the row once that has happened, not while it is
 		// going. The /mobile/ shell stays on the chat.
