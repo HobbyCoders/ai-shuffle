@@ -621,7 +621,7 @@ def _session_runtime(
     """``{"execution_mode", "base_branch", "placement_where"}`` for this session.
 
     Worktree mode is a v2 checkout bound to a branch; its base branch comes
-    from the legacy worktree row when there is one, else ``main``.
+    from the legacy worktree row when there is one, else None (unknown).
     ``placement_where`` is an EXPLICIT
     ``sessions.placement["where"]`` only: the implicit ``instance_id`` pin is
     every session, including the local lane, so surfacing it would say "shared
@@ -648,7 +648,9 @@ def _session_runtime(
         placement_where = None
     return {
         "execution_mode": execution_mode,
-        "base_branch": (base_branch or "main") if execution_mode == "worktree" else None,
+        # Unknown stays unknown (#1964): the chat may have forked from a
+        # default branch that is not ``main``, or from a picked branch.
+        "base_branch": (base_branch or None) if execution_mode == "worktree" else None,
         "placement_where": placement_where,
     }
 
