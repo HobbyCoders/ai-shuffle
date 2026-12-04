@@ -33,7 +33,7 @@
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
-	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
+	import { installOverlayHistory } from '$lib/navigation/overlay-history.svelte';
 	import { appData, profiles, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
@@ -141,12 +141,6 @@
 		}
 	}
 
-	/** A chat picked from the sidebar or the phone drawer: one Back step (#953), and during boot it outranks the address the app loaded on. */
-	function handlePickSession(sessionId: string) {
-		navigationClaimed = true;
-		openSessionFromList(sessionId);
-	}
-
 	/**
 	 * Open a session in response to the in-app notification bell's
 	 * `open-session` event. Skip the switch when the session is already on screen so
@@ -230,8 +224,7 @@
 		// Read a deep link before anything awaits: the chat surface shows its
 		// loading state until the linked session opens below, instead of the
 		// New Chat hero for the length of init and the first loads.
-		const bootSearch = window.location.search;
-		const deepLinkSessionId = deepLinkSessionIdFrom(bootSearch);
+		const deepLinkSessionId = deepLinkSessionIdFrom(window.location.search);
 		const note = pendingOpening();
 		const opening = !deepLinkSessionId && note?.generation === getInitGeneration() ? note : null;
 		if (!opening) recoveringOpening.set(null);
@@ -376,9 +369,6 @@
 			// sidebar overlay closes first); its own loading state takes over.
 			requestAnimationFrame(() => pendingDeepLink.set(null));
 		}
-		// A Settings address (`?settings=<page>`) opens that page; a chat link
-		// outranks it and only clears it from the address bar.
-		openSettingsAddress(deepLinkSessionId ? '' : bootSearch, navigationClaimed);
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
 
@@ -533,7 +523,6 @@
 	// Spotlight Search Handlers
 	// ============================================
 	function handleSpotlightSelectSession(session: { id: string }) {
-		navigationClaimed = true;
 		handleOpenSession(session.id);
 		showSpotlight = false;
 	}
@@ -633,7 +622,8 @@
 		isAdmin: $isAdmin,
 		onNewSession: handleNewSession,
 		onSettledOpenSession: handleNewSession,
-		onOpenSession: handlePickSession,
+		// Picks from the sidebar and phone drawer are one Back step (#953).
+		onOpenSession: openSessionFromList,
 		onOpenFeature: handleOpenFeature,
 		onOpenSpotlight: () => { showSpotlight = true; }
 	})}

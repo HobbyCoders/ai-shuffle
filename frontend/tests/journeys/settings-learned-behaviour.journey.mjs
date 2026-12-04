@@ -117,15 +117,10 @@ await runJourney({
 				const [on] = await Promise.all([responseTo(page, 'PUT', POLICY), toggle.click()]);
 				expect(on.ok() && (await on.json()).learner_enabled === true, 'the switch must save learner_enabled=true');
 
-				// Its own step: the address names the open rule, and deleting it
-				// returns to the list's address.
-				await mark('open the rule');
+				await mark('delete the rule');
 				// A phone shows Setup as its own page: back to the list first.
 				if (variant.viewport === 'phone') await button(page.locator('.topbar'), 'Back to Learned behaviour').click();
 				await page.getByRole('button', { name: new RegExp(`copper lantern ${token}`) }).filter({ visible: true }).first().click();
-				await page.waitForFunction(() => new URLSearchParams(location.search).has('item'));
-
-				await mark('delete the rule');
 				await button(page, 'Delete').click();
 				const [removed] = await Promise.all([responseTo(page, 'DELETE', `${ROUTE}/rules`), button(page, 'Delete').last().click()]);
 				expect(removed.status() === 204, `the real DELETE must remove the rule (HTTP ${removed.status()})`);

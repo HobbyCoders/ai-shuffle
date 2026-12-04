@@ -38,7 +38,7 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	import { appHistory, holdEntry } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
-	import { panelDocks, panesStack, viewPanel } from '$lib/stores/view-panel.svelte';
+	import { viewPanel } from '$lib/stores/view-panel.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '../feature-panel-context';
 	import PanelContext from './PanelContext.svelte';
 	import '../../settings/shell/settings.css';
@@ -80,14 +80,14 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 		lastKey = key;
 		keyed = true;
 	});
-	const docked = $derived(panelDocks(width));
+	const docked = $derived(viewPanel.hostMounted && !platform.isMobile && (!layout.current?.sidebarOverlay || width >= 768));
 	onMount(() => {
 		const measure = () => { width = window.innerWidth; };
 		measure();
 		window.addEventListener('resize', measure);
 		return () => window.removeEventListener('resize', measure);
 	});
-	$effect(() => { stacked = panesStack(width, docked); });
+	$effect(() => { stacked = !docked && (platform.isMobile || (width > 0 && width <= 600)); });
 
 	$effect(() => {
 		if (!active || !docked) return;
