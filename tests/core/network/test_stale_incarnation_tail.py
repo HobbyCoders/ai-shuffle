@@ -75,13 +75,13 @@ def test_a_malformed_advertised_incarnation_is_ignored(workers):
     a, b, c = _three_with_stale_tail(workers)
     with b.active():
         marks = store.local_watermarks()
-    marks[a.device_id] = {**marks[a.device_id], "x": 9, "-3": 1}
+    marks[a.device_id] = {**marks[a.device_id], "x": 9, "-3": 1, "²": 4, True: 1}
     with c.active():
         ops = store.ops_since(marks, exclude_origin=b.device_id)
     assert not _a_inc1_ops(ops, a)
 
 
-def test_a_receiver_without_the_new_incarnation_still_gets_the_tail(workers):
+def _receiver_without_new_incarnation(workers):
     a, b, c = workers("a"), workers("b"), workers("c")
     with a.active():
         engine.create_network("Home")
@@ -94,6 +94,11 @@ def test_a_receiver_without_the_new_incarnation_still_gets_the_tail(workers):
         identity_mod.bump_incarnation()
         engine.load_context()
     set_owner_pref(a, "after_restore", "new")
+    return a, b, c
+
+
+def test_a_receiver_without_the_new_incarnation_still_gets_the_tail(workers):
+    a, b, c = _receiver_without_new_incarnation(workers)
     # B has not seen incarnation 2 yet, so the incarnation-1 tail still applies there.
     with b.active():
         marks = store.local_watermarks()
@@ -102,3 +107,14 @@ def test_a_receiver_without_the_new_incarnation_still_gets_the_tail(workers):
     assert _a_inc1_ops(ops, a)
     result = exchange(c, b)
     assert result.applied >= 1 and result.rejected == 0, result.reasons
+
+
+def test_a_non_canonical_incarnation_key_does_not_hide_the_tail(workers):
+    a, b, c = _receiver_without_new_incarnation(workers)
+    with b.active():
+        marks = store.local_watermarks()
+    # The seq lookup ignores "02", so it must not count as incarnation 2 either.
+    marks[a.device_id] = {**marks.get(a.device_id, {}), "02": 1, "²": 1}
+    with c.active():
+        ops = store.ops_since(marks, exclude_origin=b.device_id)
+    assert _a_inc1_ops(ops, a)
