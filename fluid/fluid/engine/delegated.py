@@ -63,6 +63,7 @@ Remember reach the model through the bundled bridge like any other builtin.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import enum
 import glob
 import hashlib
@@ -3406,8 +3407,19 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     await self._acknowledge_engine_stop_note(sid)
                     self._peer_admission_open = not self._interrupted.is_set()
                     self._stdin_lane_closed = False  # a retried attempt reopens it
-                    async with self._stdout_lock:
-                        failure = await self._read_until_result(sid, turn_id, mapper, user_node)
+                    try:
+                        async with self._stdout_lock:
+                            failure = await self._read_until_result(sid, turn_id, mapper, user_node)
+                    except Exception:
+                        # A loop failure (a store write cut off) after the CLI
+                        # answered this prompt: it has the prompt, so an owed
+                        # replay is paid. Left owed, the next turn would write
+                        # the host's history back over the CLI's transcript,
+                        # dropping what this turn ran but could not save.
+                        if mapper.produced_nodes:
+                            with contextlib.suppress(Exception):
+                                await self._settle_owed_replay(sid)
+                        raise
                     crashed = failure == _STREAM_CLOSED
             finally:
                 self._live_mapper = None

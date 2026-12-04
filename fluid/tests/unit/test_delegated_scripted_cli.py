@@ -1620,3 +1620,32 @@ async def test_the_turn_after_a_storage_cut_off_says_the_user_did_not_stop_it(
     finally:
         await run.aclose()
 
+
+
+async def test_a_storage_cut_off_after_the_cli_took_an_owed_replay_pays_it(tmp_path) -> None:
+    """The retried owed prompt reaches the CLI, which answers; saving that
+    answer is cut off. The CLI has the prompt, so nothing is owed: left owed,
+    the next (different) prompt would write the host's history, which lacks
+    what this turn ran, back over the CLI's transcript."""
+    run, host = await _replay_never_recorded(tmp_path)
+    try:
+        run.script_path.write_text(json.dumps({
+            "turns": [[{"op": "text", "text": "Working on it."}, {"op": "hang"}]],
+        }), encoding="utf-8")
+        append = run.store.append
+
+        async def cut_off(session_id: str, node: Any) -> None:
+            if node.message.role == "assistant":
+                raise LockNotAvailable(_LOCK_TIMEOUT)
+            await append(session_id, node)
+
+        run.store.append = cut_off  # type: ignore[method-assign]
+        error = (await run.turn("three"))[-1]
+        assert isinstance(error, ErrorEvent), error
+        assert "transient storage" in error.message
+        meta = await run.store.get_session(run.sid)
+        assert meta.cli_resume_recovery["handle"] == "cli-new"
+        assert not meta.cli_resume_recovery["pending"]
+        assert [c["restore"] for c in host.calls] == [False]
+    finally:
+        await run.aclose()
