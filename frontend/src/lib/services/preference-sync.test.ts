@@ -356,6 +356,30 @@ describe('saving only what changed', () => {
   const next = s.tab(true, { layout: owner.state.layout }); await next.sync.hydrate();
   expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: false, width: 320 } });
  });
+ it('two preview tabs editing different keys each keep their own mark', async () => {
+  const s = versionedServer();
+  // Both keys are absent on the server and this browser has never uploaded them.
+  const a = s.tab(false), b = s.tab(false);
+  await Promise.all([a.sync.hydrate(), b.sync.hydrate()]);
+  a.edit('theme', 'dark'); b.edit('layout', { collapsed: true, width: 400 }); await settle();
+  a.sync.stop(false); b.sync.stop(false);
+  const owner = s.tab(true, { theme: a.state.theme, layout: b.state.layout }); await owner.sync.hydrate();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  expect(owner.state).toEqual({ theme: 'system', layout: { collapsed: false, width: 320 } });
+ });
+ it('a preview edit cached across a reload is reset on leaving the preview even if the re-read fails', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const preview = s.tab(false); await preview.sync.hydrate();
+  preview.edit('layout', { collapsed: false, width: 400 }); await settle();
+  preview.sync.stop(false);
+  const reloaded = s.tab(false, { layout: preview.state.layout }); await reloaded.sync.hydrate();
+  s.transport.allWithVersions = async () => { throw new TypeError('offline'); };
+  reloaded.sync.setWritable(true); await settle();
+  expect(reloaded.state.layout).toEqual({ collapsed: false, width: 320 });
+  // The owner's next one-field edit carries none of the preview's width.
+  reloaded.edit('layout', { ...(reloaded.state.layout as object), collapsed: true }); await settle();
+  expect(s.server.layout).toEqual({ collapsed: true, width: 320 });
+ });
  it('leaving a preview puts an edited store back to the server value even if the re-read fails', async () => {
   const s = versionedServer({ layout: { collapsed: true, width: 377 } });
   const preview = s.tab(false); await preview.sync.hydrate();

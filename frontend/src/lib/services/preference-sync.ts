@@ -68,19 +68,23 @@ export class PreferenceSync {
  // edits stay local and nothing is uploaded, instead of a refused PUT per key
  // on every snapshot.
  private writable = true;
- // Keys edited while not writable, kept per owner across reloads: the store's
- // local cache may still hold the preview's value after its pending edit is
- // gone, and a first-boot upload must not save that value to the account.
- private previewEdits = new Set<string>();
+ // A key edited while not writable is marked per owner and key, in browser
+ // storage so the mark outlives a reload and is shared by every tab: the
+ // store's local cache may still hold the preview's value after its pending
+ // edit is gone, and that value must never be uploaded to the account.
+ private previewEdits = new Set<string>(); // this tab's copy, if storage fails
  private markPreviewEdit(key: string, edited: boolean) {
-  if (edited === this.previewEdits.has(key)) return;
   if (edited) this.previewEdits.add(key); else this.previewEdits.delete(key);
   if (!this.owner) return;
-  try {
-   const name = `ai-shuffle-preference-preview-edits:${this.owner}`;
-   if (this.previewEdits.size) localStorage.setItem(name, JSON.stringify([...this.previewEdits]));
-   else localStorage.removeItem(name);
-  } catch { /* best effort when browser storage is unavailable */ }
+  const name = `ai-shuffle-preference-preview-edit:${this.owner}:${key}`;
+  try { if (edited) localStorage.setItem(name, '1'); else localStorage.removeItem(name); }
+  catch { /* best effort when browser storage is unavailable */ }
+ }
+ private previewEdited(key: string): boolean {
+  if (this.previewEdits.has(key)) return true;
+  if (!this.owner) return false;
+  try { return localStorage.getItem(`ai-shuffle-preference-preview-edit:${this.owner}:${key}`) !== null; }
+  catch { return false; }
  }
  constructor(private transport: PreferenceTransport) {}
  register(key: string, adapter: PreferenceAdapter) {
@@ -99,10 +103,6 @@ export class PreferenceSync {
    try {
     const keys = JSON.parse(localStorage.getItem(`ai-shuffle-preference-history:${owner}`) ?? '[]');
     if (Array.isArray(keys)) this.initializedKeys = new Set(keys.filter(key => typeof key === 'string'));
-   } catch { /* unavailable or malformed cache */ }
-   try {
-    const keys = JSON.parse(localStorage.getItem(`ai-shuffle-preference-preview-edits:${owner}`) ?? '[]');
-    if (Array.isArray(keys)) this.previewEdits = new Set(keys.filter(key => typeof key === 'string'));
    } catch { /* unavailable or malformed cache */ }
   }
   for (const [key, entry] of this.entries) entry.initialized = this.initializedKeys.has(key);
@@ -128,13 +128,14 @@ export class PreferenceSync {
  /** Writes became allowed or refused without an owner change. Edits made while
   * refused were local-only: drop them, put those stores back to the last value
   * known on the server (else their defaults), so no part of a preview's choice
-  * is uploaded or carried into a later edit, and take the server's values again. */
+  * is uploaded or carried into a later edit, and take the server's values again.
+  * A store edited before a reload has no pending edit left, only its mark. */
  setWritable(writable: boolean) {
   if (writable === this.writable) return;
   this.writable = writable;
   if (!writable || !this.active) return;
-  for (const e of this.entries.values()) {
-   if (e.pending) e.adapter.apply(e.saved === undefined ? undefined : JSON.parse(e.saved));
+  for (const [key, e] of this.entries) {
+   if (e.pending || this.previewEdited(key)) e.adapter.apply(e.saved === undefined ? undefined : JSON.parse(e.saved));
    e.pending = undefined; e.inDoubt = undefined; e.refused = false;
   }
   void this.reconnect();
@@ -208,7 +209,7 @@ export class PreferenceSync {
     if (!this.writable || e.refused) return;
     // The local value is a preview's choice, not this browser's own: put the
     // store back to its default and upload nothing now.
-    if (this.previewEdits.has(key)) { e.adapter.apply(undefined); this.markPreviewEdit(key, false); return; }
+    if (this.previewEdited(key)) { e.adapter.apply(undefined); this.markPreviewEdit(key, false); return; }
     e.initialized = true;
     e.running = true;
     try {
