@@ -22,6 +22,20 @@ def _delete_own_rows(cur):
     cur.execute("DELETE FROM sessions WHERE id LIKE 'retire-%%'")
 
 
+def _drop_legacy_shapes(cur):
+    # The legacy shapes seed_old_indexes models, left behind by a failed or
+    # killed run. Only explicit maintenance builds them; no other suite sharing
+    # the database expects them.
+    for table, _column, _predicate, raw, cached in SHAPES:
+        for name in (raw, cached):
+            for suffix in ("", "_h0", "_h2"):
+                cur.execute(f"DROP INDEX IF EXISTS {name}{suffix}")
+        cur.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS recall_text")
+    cur.execute("SELECT to_regclass('history_index_migrations') IS NOT NULL AS present")
+    if cur.fetchone()["present"]:  # the stale saved definition the first test plants
+        cur.execute("DELETE FROM history_index_migrations WHERE name='idx_fluid_nodes_trgm'")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def clean_retirement_state(pg_schema):  # noqa: F811
     # Other real-PG suites share this disposable DB, and CI runs them all in one
@@ -31,6 +45,7 @@ def clean_retirement_state(pg_schema):  # noqa: F811
     with base.get_db() as conn:
         cur = conn.cursor()
         _delete_own_rows(cur)
+        _drop_legacy_shapes(cur)
         cur.execute("DELETE FROM session_recall_backfill")
         cur.execute("SELECT value FROM system_settings WHERE key=%s", (history_indexing.KEY,))
         previous = cur.fetchone()
@@ -39,21 +54,12 @@ def clean_retirement_state(pg_schema):  # noqa: F811
     with base.get_db() as conn:
         cur = conn.cursor()
         _delete_own_rows(cur)
-        # The legacy shapes seed_old_indexes models (a failed test can leave them
-        # before retirement ran). Only explicit maintenance builds them; no other
-        # suite sharing the database expects them.
-        for table, _column, _predicate, raw, cached in SHAPES:
-            for name in (raw, cached):
-                for suffix in ("", "_h0", "_h2"):
-                    cur.execute(f"DROP INDEX IF EXISTS {name}{suffix}")
-            cur.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS recall_text")
-        cur.execute("SELECT to_regclass('history_index_migrations') IS NOT NULL AS present")
-        if cur.fetchone()["present"]:  # the stale saved definition the first test plants
-            cur.execute("DELETE FROM history_index_migrations WHERE name='idx_fluid_nodes_trgm'")
+        _drop_legacy_shapes(cur)
         cur.execute("DELETE FROM session_recall_backfill")
         if previous:
-            cur.execute("UPDATE system_settings SET value=%s WHERE key=%s",
-                        (previous["value"], history_indexing.KEY))
+            cur.execute("INSERT INTO system_settings(key, value) VALUES (%s, %s) "
+                        "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+                        (history_indexing.KEY, previous["value"]))
         else:
             cur.execute("DELETE FROM system_settings WHERE key=%s", (history_indexing.KEY,))
 
