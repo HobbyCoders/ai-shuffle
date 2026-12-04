@@ -1968,6 +1968,7 @@ def _settle_owner_row(
     report_path: Optional[str] = None,
     report_chars: Optional[int] = None,
     notify: bool = True,
+    wake_owner: bool = True,
 ) -> None:
     """Terminate the OWNER's copy of a nested worker's registry row.
 
@@ -1975,6 +1976,21 @@ def _settle_owner_row(
     "running" would park the dispatching worker forever on a child that is
     already gone. Never raises: this is bookkeeping beside an outcome that is
     already decided.
+
+    The owner's launch id is what lets the failure WAKE the owner: both
+    terminal lanes (the registry chip and ``turn_scheduler.on_task_terminal``)
+    admit a task only through ``is_own_background_task``, and the scheduler
+    lane runs later, off this call. So a failed worker keeps its launch id
+    whenever its owner row exists, exactly like a completed one: that row is
+    now terminal and carries the same key, which already resolves the launch
+    for the park gate. Discarding it here (as this used to on every failure)
+    turned each failed nested worker's wake into "not the parent's background
+    work" and left its owner parked with no news.
+
+    The id is still dropped when no owner row exists (registry cleared
+    mid-flight: nothing would ever resolve it) and when ``wake_owner`` is
+    False, the deliberate teardowns (stop-all, parent turn end) whose wakes
+    stay suppressed.
     """
     from app.core.task_registry import task_registry
 
@@ -1993,19 +2009,19 @@ def _settle_owner_row(
             "ProviderAgent: owner registry completion failed for worker %s",
             worker_session_id,
         )
-    if status in _REGISTRY_FAILURE_STATUSES:
-        # A failed/killed worker must not keep the owner's park gate armed. The
-        # gate counts UNRESOLVED launches and ``complete_task`` above resolves
-        # this one, but a row that never existed (registry cleared mid-flight)
-        # would leave the launch id behind — so discard it outright, exactly as
-        # the supervisor does for the routing parent.
-        try:
-            task_registry.discard_background_launch(owner_session_id, launch_key)
-        except Exception:  # noqa: BLE001
-            logger.debug(
-                "ProviderAgent: owner park-gate purge failed for worker %s",
-                worker_session_id, exc_info=True,
-            )
+    if status not in _REGISTRY_FAILURE_STATUSES:
+        return
+    if wake_owner and task_registry.get_task_tool_use_id(
+        owner_session_id, worker_session_id
+    ) == launch_key:
+        return  # terminal row resolves the launch; the wake still needs it
+    try:
+        task_registry.discard_background_launch(owner_session_id, launch_key)
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "ProviderAgent: owner park-gate purge failed for worker %s",
+            worker_session_id, exc_info=True,
+        )
 
 
 def _torn_down_error(reason: Optional[str], worker_session_id: str) -> str:
@@ -2493,7 +2509,9 @@ async def _notify_caller_terminal(
     BACKGROUND dispatch, and only on the non-teardown path — a synchronous
     dispatch has no detached caller to wake (its report is the tool result of a
     turn that is still running), and supervisor teardown coalesces its kills
-    into one system note and must not also spawn N wakes.
+    into one system note and must not also spawn N wakes. The one teardown
+    exception is a circuit-breaker kill of a NESTED worker: the coalesced note
+    goes to the root, so the dispatching worker is woken here with the failure.
 
     ``task_id`` is MANDATORY on the frame (the contentless-frame choke drops a
     frame carrying nothing renderable) and is the worker's session id — the same
@@ -2568,6 +2586,28 @@ async def _pause_for_usage_limit(
             worker_session_id, exc_info=True,
         )
         return None
+
+
+def retire_superseded_attempt(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop a failed nested attempt's launch id once its retry is admitted.
+
+    :func:`_settle_owner_row` keeps a failed child's launch id so the owner's
+    wake passes its ownership gate. An attempt that is being retried sends no
+    wake, and once the retry is admitted its own launch is what the owner
+    waits on; the old id would otherwise count as finished work still owing a
+    report. Never raises.
+    """
+    from app.core.task_registry import task_registry
+
+    try:
+        key = task_registry.get_task_tool_use_id(owner_session_id, worker_session_id)
+        if key:
+            task_registry.discard_background_launch(owner_session_id, key)
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "ProviderAgent: superseded attempt purge failed for %s",
+            worker_session_id, exc_info=True,
+        )
 
 
 async def announce_abandoned_retry(
@@ -3628,12 +3668,26 @@ async def _dispatch_worker(
                 # park-gate residue; it knows nothing about the owner's copy.
                 # Settle it here or the dispatching worker keeps an unresolved
                 # launch and a "running" row for a worker that is already dead.
+                # A provider circuit breaker is a failure the owner must hear
+                # about; stop-all and turn-end teardowns stay quiet.
+                breaker = (
+                    supervised.torn_down_reason
+                    == provider_agent_supervisor.RATE_LIMITED_REASON
+                )
+                torn_down_summary = _torn_down_error(
+                    supervised.torn_down_reason, worker_session_id
+                )
                 _settle_owner_row(
                     owner_session_id, worker_session_id, launch_key, "killed",
-                    _torn_down_error(
-                        supervised.torn_down_reason, worker_session_id
-                    ),
+                    torn_down_summary, wake_owner=breaker,
                 )
+                if breaker and background:
+                    # The direct wake a normal terminal sends, rather than
+                    # waiting on the chip callback's transcript write.
+                    await emit_shielded(_notify_caller_terminal(
+                        owner_session_id, worker_session_id, launch_key,
+                        "killed", torn_down_summary,
+                    ))
             if provider_agent_supervisor.get_worker(parent_session_id, worker_session_id) is supervised:
                 provider_agent_supervisor.unregister_worker(
                     parent_session_id, worker_session_id
