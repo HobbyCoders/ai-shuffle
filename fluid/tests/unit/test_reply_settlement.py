@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -33,7 +34,7 @@ from fluid.events.model import (
     TurnComplete,
 )
 from fluid.hooks.bus import POST_TOOL_USE, HookBus
-from fluid.messages import Message, ToolResultBlock, ToolUseBlock
+from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import SessionNode, new_id
@@ -219,6 +220,124 @@ async def test_a_finished_call_keeps_its_real_result_when_the_next_is_cut(tmp_pa
     assert not stored["c1"].is_error
     assert "quick result" in stored["c1"].content[0].text
     assert stored["c2"].is_error
+
+
+@pytest.mark.parametrize("how", ["stop", "close"])
+async def test_a_call_cut_after_its_result_went_out_keeps_that_result(
+    tmp_path, monkeypatch, how,
+) -> None:
+    """The result (with its image) is published, then the reply ends while the
+    image is conditioned: the call keeps that one result, image included."""
+    from fluid.engine import native
+
+    release = threading.Event()
+    conditioning = asyncio.Event()
+    running = asyncio.get_running_loop()
+
+    def slow_condition(media_type: str, data: str) -> tuple[str, str]:
+        running.call_soon_threadsafe(conditioning.set)
+        release.wait(5)
+        return media_type, data
+
+    monkeypatch.setattr(native, "condition_image", slow_condition)
+
+    @tool("shot", "Screenshot", {"type": "object"})
+    async def shot(args: dict) -> dict:
+        return {"content": [{"type": "text", "text": "a screenshot"},
+                            {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}]}
+
+    provider = Provider([_tools(("c1", "mcp__t__shot", "{}")), _text("never")])
+    loop = _loop(_store(tmp_path), provider, tools=[shot])
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(conditioning.wait(), 5)
+    try:
+        await _end(loop, how)
+    finally:
+        release.set()
+    [stored] = await _assert_settled(loop, tmp_path)
+    assert not stored.is_error
+    assert stored.content[0].text == "a screenshot"
+    assert [type(b) for b in stored.content] == [Text, Image]
+
+
+class _SlowResultStore(JsonlStore):
+    """A real result's write waits on ``gate`` and lands even when the caller
+    is cancelled meanwhile, as an off-loop database transaction does."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.gate = asyncio.Event()
+        self.writing = asyncio.Event()
+
+    async def append_event(self, session_id: str, event: Any) -> None:
+        if isinstance(event, ToolResult) and not event.is_error:
+            self.writing.set()
+            await asyncio.shield(asyncio.ensure_future(self._land(session_id, event)))
+            return
+        await super().append_event(session_id, event)
+
+    async def _land(self, session_id: str, event: Any) -> None:
+        await self.gate.wait()
+        await JsonlStore.append_event(self, session_id, event)
+
+
+@pytest.mark.parametrize("how", ["stop", "close"])
+async def test_reply_ended_while_a_result_is_being_written(tmp_path, how) -> None:
+    store = _SlowResultStore(tmp_path)
+    provider = Provider([_tools(("c1", "mcp__t__quick", "{}")), _text("never")])
+    loop = _loop(store, provider, tools=[_quick_tool()])
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(store.writing.wait(), 5)
+    ending = asyncio.ensure_future(_end(loop, how))
+    await asyncio.sleep(0.05)
+    store.gate.set()
+    await ending
+    [stored] = await _assert_settled(loop, tmp_path)
+    assert not stored.is_error
+
+
+class _RefusingResultsStore(JsonlStore):
+    """Refuses to store a tool-results node ``refusals`` times."""
+
+    def __init__(self, root: Path, refusals: int) -> None:
+        super().__init__(root)
+        self.refusals = refusals
+
+    async def append(self, session_id: str, node: SessionNode) -> Any:
+        holds_results = any(isinstance(b, ToolResultBlock) for b in node.message.content)
+        if holds_results and self.refusals > 0:
+            self.refusals -= 1
+            raise RuntimeError("store unavailable")
+        return await super().append(session_id, node)
+
+
+@pytest.mark.parametrize("refusals", [1, 99])
+async def test_a_refused_results_node_is_retried_or_its_reads_revoked(tmp_path, refusals) -> None:
+    """A Read finished and the next call was cut; the store refuses the
+    results node. Settlement retries it; if it never lands, the Read (whose
+    result the model will never see) authorizes nothing."""
+    work = tmp_path / "work"
+    work.mkdir()
+    target = work / "mod.py"
+    target.write_text("value = 1\n", encoding="utf-8")
+    started = asyncio.Event()
+    store = _RefusingResultsStore(tmp_path / "store", refusals)
+    sid = (await store.create_session()).session_id
+    provider = Provider([
+        _tools(("r1", "Read", json.dumps({"file_path": str(target)})), ("c2", "mcp__t__hang", "{}")),
+        _text("never"),
+    ])
+    loop = _loop(store, provider, tools=[_hang_tool(started)], builtins=True, cwd=work, sid=sid)
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(started.wait(), 5)
+    await _end(loop, "close")
+    _paired(loop.bus.log(sid))
+    if refusals == 1:
+        stored = {b.tool_use_id: b for b in await _assert_settled(loop, tmp_path / "store")}
+        assert not stored["r1"].is_error and stored["c2"].is_error
+        assert str(target.resolve()) in loop.ctx.read_files
+    else:
+        assert str(target.resolve()) not in loop.ctx.read_files
 
 
 # ─── during the PostToolUse hook ─────────────────────────────────────────────

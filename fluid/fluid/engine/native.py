@@ -2208,21 +2208,28 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._turn_progress_at = time.monotonic()
         if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
             event = await self._settle_reply(event)
-        recorded = await self._recorder.record(event)
+        if not isinstance(event, ToolResult):
+            recorded = await self._recorder.record(event)
+            self._settlement.observe(recorded)
+            return recorded
+        # A cancelled result write may still land (an off-loop transaction),
+        # so it is finished and noted before the cancellation goes on: the
+        # stop path then never answers the call a second time.
+        write = asyncio.ensure_future(self._recorder.record(event))
+        try:
+            recorded = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            with suppress(Exception):
+                self._settlement.observe(await asyncio.shield(write))
+            raise
         self._settlement.observe(recorded)
         return recorded
 
     async def _settle_reply(self, ending: Event | None) -> Any:
-        """Answer every tool call this reply announced and left open.
-
-        Runs ahead of the reply's terminal event (``ending``; None from the
-        ``_run_turn`` backstop when none went out). Each call with no
-        published result gets an error ToolResult saying it did not complete
-        and why; the open batch gets its results node — real results for the
-        calls that finished — when the head is still its assistant node. See
-        :mod:`fluid.engine.settlement`. Returns ``ending`` re-anchored on that
-        node. Never raises, cancellation aside: the ending must still go out.
-        """
+        """Answer every call this reply left open, ahead of ``ending`` (None
+        from the ``_run_turn`` backstop); see :mod:`fluid.engine.settlement`.
+        Returns ``ending`` re-anchored on the stored results node. Never
+        raises, cancellation aside: the ending must still go out."""
         settlement = self._settlement
         sid = ending.session_id if ending is not None else self.session_id
         text = unfinished_text(ending)
@@ -2236,13 +2243,13 @@ class NativeLoop(BackgroundLifecycleMixin):
                 log.warning("could not answer tool call %s at reply end", call_id,
                             exc_info=True)
         node_id, blocks = settlement.closing_blocks(text)
-        settlement.close_batch()
         if not blocks:
             return ending
         try:
             meta = await self.store.get_session(sid)
             if meta is None or meta.head_node_id != node_id:
                 log.warning("not storing the open tool results of %s: the head moved", sid)
+                settlement.abandon_batch(self.ctx)
                 return ending
             node = SessionNode(
                 node_id=new_id("node"), parent_id=node_id,
@@ -2251,7 +2258,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             await self._append_node(sid, node)
         except Exception:  # noqa: BLE001 — the request-time repair covers it
             log.warning("could not store the open tool results of %s", sid, exc_info=True)
+            if ending is None:  # the backstop was the last try
+                settlement.abandon_batch(self.ctx)
             return ending
+        settlement.close_batch()
         if ending is not None and ending.node_id is not None:
             ending = replace(ending, node_id=node.node_id)
         return ending
@@ -5018,7 +5028,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 node_id=new_id("node"), parent_id=parent.node_id, message=result.message
             )
             await self._append_node(sid, node)
-            self._settlement.open_batch(node)
+            self._settlement.open_batch(node, self.ctx)
             # One durable Usage event per logical model call. The call index and
             # provider-request attempt metadata in ``raw`` make retries and
             # interrupted turns auditable without inferring from tool events.
@@ -6567,7 +6577,12 @@ class NativeLoop(BackgroundLifecycleMixin):
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
     ) -> ToolResultBlock:
         """Answer a published ToolUse that will not run with an error result,
-        so the transcript keeps its one-result-per-use invariant."""
+        so the transcript keeps its one-result-per-use invariant. A call
+        whose result already went out (cut while its image was conditioned)
+        keeps that result instead of getting a second one."""
+        published = self._settlement.published_block(tu["tool_use_id"])
+        if published is not None:
+            return published
         await self._emit(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
             name=tu["name"], output=text, is_error=True,
