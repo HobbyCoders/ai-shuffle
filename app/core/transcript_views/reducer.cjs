@@ -603,15 +603,18 @@ function mergeSuperseded(earlier, later) {
     tools: [...prev.tools ?? [], ...later.tools]
   };
 }
-function abortRefusalFields(event) {
+function abortRefusalFields(event, createdAt = "") {
   const out = {};
   for (const key of ["api_error_status", "retry_after_seconds", "retry_at"]) {
     const value = event[key];
     if (typeof value === "number" && Number.isFinite(value) && value > 0) out[key] = value;
   }
   if (typeof event.usage_limit === "boolean") out.usage_limit = event.usage_limit;
+  const failedAt = Date.parse(createdAt);
+  if (out.retry_after_seconds !== void 0 && Number.isFinite(failedAt)) out.failed_at_ms = failedAt;
   return out;
 }
+var ABORT_REFUSAL_KEYS = ["api_error_status", "retry_after_seconds", "retry_at", "usage_limit", "failed_at_ms"];
 function retryCardData(m) {
   if (m.role !== "system" || m.systemSubtype !== "provider_retry") return void 0;
   return m.systemData;
@@ -1141,12 +1144,9 @@ function reduceInternal(state, event, observe) {
           const retryData = last?.role === "system" && last.systemSubtype === "provider_retry" ? last.systemData : void 0;
           const exhausted = !!retryData && typeof retryData.attempt === "number" && typeof retryData.max_attempts === "number" && retryData.attempt >= retryData.max_attempts;
           if (exhausted) {
-            const folded = {
-              ...retryData,
-              ...abortRefusalFields(event),
-              exhausted: true,
-              error: message
-            };
+            const folded = { ...retryData };
+            for (const key of ABORT_REFUSAL_KEYS) delete folded[key];
+            Object.assign(folded, abortRefusalFields(event, createdAt), { exhausted: true, error: message });
             delete folded.resuming;
             const lastIndex = next.messages.length - 1;
             const messages = next.messages.map((m, i) => {
@@ -1168,7 +1168,7 @@ function reduceInternal(state, event, observe) {
           }
           const duplicate = last?.role === "system" && last.systemSubtype === "error" && last.content === message;
           if (!duplicate) {
-            const refusal = abortRefusalFields(event);
+            const refusal = abortRefusalFields(event, createdAt);
             next = appendMessage(next, {
               id: event.id,
               role: "system",
@@ -2393,7 +2393,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "dac5a753cb70020534a91006e31d7b79617014045c2ed86c7ebbbe8f814c80fb";
+var REDUCER_FINGERPRINT = "7332ac5bf6f6f89236732d680856aa0f4696547b1dfd0a8c12633bff4ba3cf66";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

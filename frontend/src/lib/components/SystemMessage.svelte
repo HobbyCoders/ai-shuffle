@@ -882,7 +882,7 @@
 					// earlier refusals: a last attempt that timed out is not a rate
 					// limit. Say which, and when to try again if the provider said.
 					const error = typeof data.error === 'string' ? data.error : '';
-					const wording = describeFailure({ ...data, message: error, failed_at_ms: failedAtMs() }, nowMs);
+					const wording = describeFailure({ ...data, message: error, failed_at_ms: data.failed_at_ms ?? failedAtMs() }, nowMs);
 					const firstLine = error.split('\n')[0].trim();
 					const headline = wording?.headline
 						?? (firstLine ? `${firstLine.slice(0, 157)}${firstLine.length > 157 ? '…' : ''}` : 'Turn failed');

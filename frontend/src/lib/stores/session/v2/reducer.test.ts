@@ -2830,6 +2830,42 @@ describe('system + unknown events', () => {
 		expect(row?.systemData).toEqual({ api_error_status: 429, usage_limit: true });
 	});
 
+	it('the spent card counts the provider\'s wait from the refusal, and drops an older abort\'s facts', () => {
+		const note = (id: string, attempt: number, at: string) => ev('system.note', {
+			id, subtype: 'provider_retry', created_at: at,
+			data: { attempt, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 503' },
+		});
+		const s = fold([
+			ev('turn.started'),
+			note('pr1', 3, '2026-12-03T12:00:00.000Z'),
+			ev('turn.aborted', {
+				reason: 'error', message: 'provider returned HTTP 503: busy', created_at: '2026-12-03T12:00:21.000Z',
+				api_error_status: 503, retry_after_seconds: 45,
+			}),
+		]);
+		const card = s.messages.find((m) => m.systemSubtype === 'provider_retry');
+		expect(card?.systemData).toMatchObject({
+			retry_after_seconds: 45, failed_at_ms: Date.parse('2026-12-03T12:00:21.000Z'),
+		});
+
+		// Re-spent without a wait: the earlier abort's wait does not linger.
+		const again = fold([
+			ev('turn.started'),
+			note('pr1', 3, '2026-12-03T12:00:00.000Z'),
+			ev('turn.aborted', {
+				reason: 'error', message: 'provider returned HTTP 503: busy', created_at: '2026-12-03T12:00:21.000Z',
+				api_error_status: 503, retry_after_seconds: 45,
+			}),
+			ev('turn.started'),
+			note('pr1', 3, '2026-12-03T12:05:00.000Z'),
+			ev('turn.aborted', { reason: 'error', message: 'provider returned HTTP 500: oops', api_error_status: 500 }),
+		]);
+		const respent = again.messages.filter((m) => m.systemSubtype === 'provider_retry').at(-1);
+		expect(respent?.systemData).toMatchObject({ api_error_status: 500, error: 'provider returned HTTP 500: oops' });
+		expect(respent?.systemData).not.toHaveProperty('retry_after_seconds');
+		expect(respent?.systemData).not.toHaveProperty('failed_at_ms');
+	});
+
 	it('a retry card with attempts left leaves the error card alone', () => {
 		// Attempt 3 of 10 aborting is some OTHER failure, not the cap — today's
 		// behavior stands: the card is untouched and the error card appends.

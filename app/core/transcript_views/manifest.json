@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "fingerprint": "dac5a753cb70020534a91006e31d7b79617014045c2ed86c7ebbbe8f814c80fb",
-  "bundle_sha256": "b3007765f5b53f350b1923fb9e2b01f14892a623b76cea3dec61be8ca630e21b",
+  "fingerprint": "7332ac5bf6f6f89236732d680856aa0f4696547b1dfd0a8c12633bff4ba3cf66",
+  "bundle_sha256": "e5a7202455cc35e165381da8e1749d51f7494a3e794cb98ea6c3ba0df827d237",
   "minimum_node_major": 22,
   "canonical_sources": {
     "app/api/events.py": "beb6789a7d33b1956636536d531e9145b66095aa06d3c3345bc4cb0ed23e0c3a",

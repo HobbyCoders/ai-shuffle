@@ -645,6 +645,34 @@ describe('SystemMessage — provider refusals', () => {
 		}
 	});
 
+	it('counts a spent card\'s wait from the final refusal, not from the card', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:50Z'));
+			render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'provider_retry',
+						timestamp: '2026-12-03T12:00:00Z',
+						systemData: {
+							attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 503',
+							exhausted: true, error: 'provider returned HTTP 503: busy', api_error_status: 503,
+							retry_after_seconds: 45, failed_at_ms: Date.parse('2026-12-03T12:00:21Z')
+						}
+					})
+				}
+			});
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			// 12:00:21 + 45 s = 12:01:06: still ahead at 12:00:50.
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(17_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('drops a wait hint whose time has passed', () => {
 		render(SystemMessage, {
 			props: {
