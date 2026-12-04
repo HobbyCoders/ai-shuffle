@@ -466,6 +466,10 @@ class AcpLoop:
         # Set when a new agent conversation replaced a saved one: the notice
         # the next turn shows (``_run_turn``).
         self._context_reset: str | None = None
+        # A replacement's handle write whose outcome is unknown: the store may
+        # hold it or the saved one, so the next setup asks the store which
+        # conversation to continue (_settle_unknown_handle).
+        self._handle_unknown = False
         # A ``session/set_mode`` went unanswered: the agent may or may not have
         # switched, so its process is not used for another prompt.
         self._mode_unknown = False
@@ -984,6 +988,7 @@ class AcpLoop:
             self._acp_models = None  # a resume reply may omit it: not the old agent's
             self._starting = True  # the agent speaks only after initialize
             try:
+                await self._settle_unknown_handle()
                 conn, info = await self._open_connection()
                 await self._load_resume_state()
                 servers = await self._mcp_servers(info)
@@ -1136,25 +1141,60 @@ class AcpLoop:
                   self._resume_versions, self._resume_extra)
         self._clear_resume_streak()
         failed: str | None = None
-        # Keyed to the new handle: harmless if that handle is not saved. A
-        # replacement is never saved without its warning, or a chat reopened
-        # before the next turn would continue it without saying the agent
-        # lost its earlier context.
-        if previous and not await self._save_resume_state(new_sid, notice=notice):
-            failed = "this chat could not save the warning that the agent lost its earlier conversation"
-        elif (self._session is not None
-                and await self._recorder.save_handle(self._session.session_id, new_sid)
-                is not Outcome.COMMITTED):
-            failed = "this chat could not save the agent's new conversation"
+        outcome = Outcome.COMMITTED
+        try:
+            # Keyed to the new handle: harmless if that handle is not saved. A
+            # replacement is never saved without its warning, or a chat
+            # reopened before the next turn would continue it without saying
+            # the agent lost its earlier context.
+            if previous and not await self._save_resume_state(new_sid, notice=notice):
+                failed = "this chat could not save the warning that the agent lost its earlier conversation"
+            elif self._session is not None:
+                outcome = await self._recorder.save_handle(self._session.session_id, new_sid)
+                if outcome is not Outcome.COMMITTED:
+                    failed = "this chat could not save the agent's new conversation"
+        except asyncio.CancelledError:
+            # Stopped mid-write: the store may hold either handle.
+            self._handle_unknown = self._session is not None
+            (self._resume_failures, self._resume_error,
+             self._resume_versions, self._resume_extra) = streak
+            raise
         if failed is not None:
             # Adopted unsaved, the live chat would continue a conversation a
             # restart cannot resume: nothing is adopted and the turn fails, to
-            # be sent again on the saved session and its streak.
+            # be sent again on the saved session and its streak. A write that
+            # may have landed makes the next setup ask the store which one it
+            # holds (_settle_unknown_handle).
+            self._handle_unknown = outcome is Outcome.UNKNOWN
             (self._resume_failures, self._resume_error,
              self._resume_versions, self._resume_extra) = streak
             raise _SetupFailed(AcpError(-32603, failed))
+        self._handle_unknown = False
         self._context_reset = notice
         self.cli_session_id = new_sid
+
+    async def _settle_unknown_handle(self) -> None:
+        """After a handle write whose outcome is unknown, continue the
+        conversation the store holds, the one a reopened chat would resume,
+        with its own resume state (streak and unshown warning). A store that
+        cannot say fails the setup: the turn fails, to be sent again."""
+        if not self._handle_unknown or self._session is None:
+            return
+        try:
+            held = await self._recorder.stored_handle(self._session.session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — reported as the turn's error
+            raise _SetupFailed(AcpError(
+                -32603, "this chat could not read which agent conversation it saved")) from exc
+        self._handle_unknown = False
+        if held != self.cli_session_id:
+            logger.warning("ACP session %s: continuing the agent conversation the store holds",
+                           self._session.session_id)
+            self.cli_session_id = held
+            self._clear_resume_streak()
+            self._context_reset = None
+            self._resume_state_loaded = False
 
     async def _load_resume_state(self) -> None:
         """Carry on from the saved session's recorded resume state, once per
@@ -1219,6 +1259,10 @@ class AcpLoop:
         if self._session is None:
             return True
         sid = self._session.session_id
+        if notice is None and handle == self.cli_session_id:
+            # A newer state replaces the older one on reload: a warning not
+            # yet shown for this handle goes with it.
+            notice = self._context_reset
         try:
             await self._emit(DelegatedDiagnostic(
                 session_id=sid, kind=RESUME_STATE_KIND,

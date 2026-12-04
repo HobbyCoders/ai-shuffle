@@ -43,7 +43,7 @@ from fluid.events.ops import (
     AgentMessage, Interrupt, RespondPermission, RespondQuestion, Resume, SetModel, SetPermissionMode, Steer, UserTurn,
 )
 from fluid.messages.content import ToolUseBlock
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, WriteNotDurable
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 class SerializingStore(MemoryStore):
@@ -926,6 +926,105 @@ async def test_a_replacement_whose_warning_was_not_saved_is_not_adopted(tmp_path
         replacement = d.loop.cli_session_id
         assert replacement not in (None, acp_sid)
         assert store.writes == [("notice", replacement), ("handle", replacement)]
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+async def test_a_reopened_chat_whose_resume_fails_keeps_the_unshown_warning(tmp_path: Path) -> None:
+    """A replacement's warning that was saved but never shown outlives a
+    reopened chat's failed resume: the retry streak's newer state for that
+    conversation carries it, so the turn that finally resumes still says the
+    agent lost its earlier context."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.refuse_resets = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        assert isinstance(await d.turn("again"), ErrorEvent)
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert not _resets(d.events)
+    finally:
+        await d.close()
+
+    reopened = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert reopened.loop.spec.env is not None
+        reopened.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps(
+            {"code": -32603, "message": "backend unavailable"})
+        end = await reopened.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert not _resets(reopened.events)
+    finally:
+        await reopened.close()
+
+    last = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert isinstance(await last.turn("again"), TurnComplete)
+        assert last.loop.cli_session_id == replacement
+        [notice] = _resets(last.events)
+        assert "starts fresh" in notice.message
+    finally:
+        await last.close()
+
+
+class _UnsyncedHandleStore(MemoryStore):
+    """Can write a resume handle and then fail to confirm it (as a JSONL
+    line whose fsync failed), and can fail to read the handle back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unsynced_handles = 0
+        self.unreadable = False
+
+    async def set_cli_session_id(self, session_id, cli_session_id):
+        await super().set_cli_session_id(session_id, cli_session_id)
+        if self.unsynced_handles:
+            self.unsynced_handles -= 1
+            raise WriteNotDurable("fsync failed")
+
+    async def stored_cli_session_id(self, session_id):
+        if self.unreadable:
+            raise OSError("store unreadable")
+        return (await self.get_session(session_id)).cli_session_id
+
+
+async def test_a_replacement_whose_handle_write_is_unknown_continues_what_the_store_holds(
+    tmp_path: Path,
+) -> None:
+    """The replacement's handle reached the store but could not be
+    confirmed: setup fails with the saved conversation still in memory. The
+    next setup continues the conversation the store holds (the one a reopened
+    chat resumes), with its warning, never the one only memory remembers; a
+    store that cannot say fails the turn instead."""
+    store = _UnsyncedHandleStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.unsynced_handles = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert d.loop.cli_session_id == acp_sid
+        replacement = (await store.get_session("s-1")).cli_session_id
+        assert replacement not in (None, acp_sid)
+
+        # The saved conversation would resume now; the store's is the one.
+        del d.loop.spec.env["FAKE_ACP_RESUME_ERROR"]
+        store.unreadable = True
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert "could not read which agent conversation" in end.message
+        assert d.loop.cli_session_id == acp_sid
+
+        store.unreadable = False
+        assert isinstance(await d.turn("again"), TurnComplete)
+        assert d.loop.cli_session_id == replacement
+        assert _received(tmp_path, "session/resume")[-1]["params"]["sessionId"] == replacement
         assert len(_resets(d.events)) == 1
     finally:
         await d.close()
