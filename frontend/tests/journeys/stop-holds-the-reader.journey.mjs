@@ -220,6 +220,12 @@ function stopReadingPosition({ scrolled, queued = 3, overflows = false, rounds =
 						// Changing from bubble to row is the one move Stop is meant to make.
 						const moved = Math.abs(message.top - previous.top);
 						expect(moved <= REPLY_LINE_PX, `queued message ${m} did not jump in frame ${i}: moved ${moved}px as a ${message.bubbles ? 'bubble' : 'row'}; around it ${JSON.stringify(frames.slice(Math.max(0, i - 2), i + 2).map((f) => [f.at, f.scrollTop, f.anchorTop, f.replyHeight, f.messages[m].top]))}`);
+						// Stop takes the last bubble's Interrupt and × away while it waits to
+						// become a row; its action row keeps their height.
+						if (message.bubbles) {
+							const grew = Math.abs(message.height - previous.height);
+							expect(grew <= 1, `queued message ${m} kept its height as a bubble in frame ${i}: ${previous.height} -> ${message.height}px`);
+						}
 					});
 				});
 				const kinds = new Set(frames.map((f) => f.messages.map((m) => (m.bubbles ? 'bubble' : 'row')).join()));

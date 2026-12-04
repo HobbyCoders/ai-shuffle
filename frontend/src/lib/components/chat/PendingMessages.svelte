@@ -102,7 +102,7 @@
 						{/if}
 					</div>
 					{#if isAnchor || (msg.status && msg.status !== 'stopped')}
-						<div class="pending-actions">
+						<div class="pending-actions" class:is-anchor={isAnchor}>
 							{#if msg.status}
 								<span
 									class="pending-status"
@@ -279,6 +279,12 @@
 		color: var(--subtle-foreground);
 	}
 
+	/* The last bubble's row keeps the buttons' height after it loses them
+	   ("Not sent" after Stop, "Already sent"), so the bubble above never drops. */
+	.pending-actions.is-anchor {
+		min-height: 32px;
+	}
+
 	.pending-actions > span {
 		padding-top: 4px;
 	}
@@ -339,6 +345,10 @@
 		.pending-action,
 		.pending-remove {
 			min-width: 44px;
+			min-height: 44px;
+		}
+
+		.pending-actions.is-anchor {
 			min-height: 44px;
 		}
 
