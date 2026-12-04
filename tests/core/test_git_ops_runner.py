@@ -677,22 +677,19 @@ def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(pro
     assert git_ops_db.find_queued(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
 
 
-async def test_an_expired_first_clone_hides_its_provisional_project(project, monkeypatch):
-    """A first clone that expires before it ran ends like a failed or
-    cancelled one: its provisional project is hidden and the list refreshes."""
+async def test_a_setup_queued_for_an_offline_worker_never_expires(project, monkeypatch):
+    """A Workers-tab setup for a worker that is offline (shared database) is
+    meant to run when it is back, however long that takes."""
     from app.core import project_setup
 
     op = git_ops_db.insert_op(ME, "setup_project", project_v2_id=project["id"],
-                              params={"origin": "git:example/repo", "project_id": project["id"]})
-    _backdate_created(op["id"], 31)
-    hidden, emitted = MagicMock(), MagicMock()
-    monkeypatch.setattr(project_setup, "hide_failed_first_clone", hidden)
-    monkeypatch.setattr(project_setup, "emit_changed", emitted)
-    monkeypatch.setattr(project_setup, "spawn", MagicMock())
-    assert await git_ops_runner.claim_once() == 0
-    assert _got(op["id"])["status"] == "error"
-    assert [c.args[0]["id"] for c in hidden.call_args_list] == [op["id"]]
-    emitted.assert_called_once()
+                              params={"origin": "git:example/repo"})
+    _backdate_created(op["id"], 600)
+    assert git_ops_db.expire_stale_queued(ME) == []
+    spawned = MagicMock()
+    monkeypatch.setattr(project_setup, "spawn", spawned)
+    assert await git_ops_runner.claim_once() == 1
+    assert spawned.call_args.args[0]["id"] == op["id"]
 
 
 async def test_a_failed_expiry_never_stops_the_claim_pass(project, monkeypatch):

@@ -46,8 +46,8 @@ TERMINAL_STATUSES = ("done", "error")
 # only in ``ensure_pending_checkout`` and only for this runner.
 STALE_RUNNING_SECONDS = 15 * 60
 
-# A ``queued`` row this old was never claimed: the claim pass takes a queued op
-# within seconds, so it is stuck, not coming. It no longer reads as "being
+# A queued ``ensure_worktree`` row this old was never claimed: the claim pass
+# takes a queued op within seconds, so it is stuck, not coming. It no longer reads as "being
 # prepared" (a viewer would otherwise wait on it forever) and the claim pass
 # settles it as ``error`` with ``error_code`` ``expired`` before it claims, so
 # an op queued for a worker that was offline for hours never runs late.
@@ -66,10 +66,14 @@ def is_stale_queued(row: Dict[str, Any]) -> bool:
 
 
 def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
-    """Settle this runner's queued ops past the age limit as ``expired`` errors.
+    """Settle this runner's queued checkout ops past the age limit as ``expired`` errors.
 
     One conditional UPDATE, guarded on ``status = 'queued'``, so it races a
     claim like ``cancel_queued``: a row claimed meanwhile is left alone.
+
+    Only ``ensure_worktree``: a project setup queued for a worker that is
+    offline is meant to wait until it is back (the Workers tab says so), and
+    has its own cancel and restart handling.
 
     An ``ensure_worktree`` op that names a chat which still exists stays
     queued: it is that chat's durable new-branch intent, which its next turn
@@ -83,10 +87,10 @@ def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
-            "WHERE runner_id = %s AND status = 'queued' "
+            "WHERE runner_id = %s AND status = 'queued' AND op = 'ensure_worktree' "
             "AND created_at < NOW() - make_interval(secs => %s) "
-            "AND NOT (op = 'ensure_worktree' AND EXISTS "
-            "(SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id')) "
+            "AND NOT EXISTS "
+            "(SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id') "
             "RETURNING *",
             (json.dumps({"error": message, "error_code": EXPIRED_CODE}), runner_id, QUEUED_MAX_AGE_SECONDS),
         )

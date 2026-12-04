@@ -245,22 +245,26 @@ def _checkout_being_prepared(session: dict) -> bool:
         return False
 
 
-def _own_new_branch_failure(session: dict) -> Optional[str]:
-    """The refusal a turn of this chat gets because its own new-branch
-    checkout failed (``query_options.own_new_branch_refusal``), else None.
+def _own_new_branch_state(session: dict) -> Optional[Tuple[str, str]]:
+    """Whether this chat's own new-branch checkout is not done, as its turns
+    see it (``query_options.own_new_branch_refusal``, #2045).
 
-    Never raises: a failed lookup answers None, the ordinary typed state.
+    ``("failed", refusal text)`` or ``("preparing", "")``; None when the chat
+    has no such op, it is done, or the lookup failed. Until it is done, a
+    checkout already on that branch is ANOTHER chat's.
     """
     try:
         from app.core.config import settings
         from app.core.query_options import own_new_branch_refusal
         from app.db import git_ops as git_ops_db
 
-        own = git_ops_db.latest_session_op(settings.effective_instance_id, "ensure_worktree", session.get("id"))
-        if not own or own.get("status") != "error":
-            return None
         refusal = own_new_branch_refusal(session)
-        return str(refusal) if refusal else None
+        if refusal is None:
+            return None
+        own = git_ops_db.latest_session_op(settings.effective_instance_id, "ensure_worktree", session.get("id"))
+        if own and own.get("status") == "error":
+            return "failed", str(refusal)
+        return "preparing", ""
     except Exception:  # noqa: BLE001
         logger.debug("new-branch op lookup failed for session %s", session.get("id"), exc_info=True)
         return None
@@ -300,20 +304,23 @@ def _resolve_working_dir(
         from app.core.project_resolver import resolve_existing_cwd
 
         if session:
-            cwd = resolve_existing_cwd(session)
+            own = _own_new_branch_state(session) if session.get("project_v2_id") else None
+            if own and own[0] == "failed":
+                # Not coming: every turn of this chat refuses (#2045), so say
+                # so instead of "prepared the next time the chat runs", and
+                # never show (or let Git actions touch) another chat's checkout
+                # that holds the branch name.
+                raise SessionCheckoutUnavailable(status_code=status.HTTP_409_CONFLICT, detail=own[1])
+            cwd = resolve_existing_cwd(session) if own is None else None
             if cwd:
                 return cwd, True
             if session.get("project_v2_id"):
-                refused = _own_new_branch_failure(session)
-                if refused:
-                    # Not coming: every turn of this chat refuses (#2045), so
-                    # say so instead of "prepared the next time the chat runs".
-                    raise SessionCheckoutUnavailable(status_code=status.HTTP_409_CONFLICT, detail=refused)
                 # Both are expected states, typed so a viewer can say where the
                 # checkout lives instead of showing an error: a live
                 # ensure_worktree op will create it (#1342), or it is absent
                 # until the chat's next turn prepares it.
-                code = CHECKOUT_PREPARING if _checkout_being_prepared(session) else CHECKOUT_ABSENT
+                preparing = own is not None or _checkout_being_prepared(session)
+                code = CHECKOUT_PREPARING if preparing else CHECKOUT_ABSENT
                 raise SessionCheckoutUnavailable(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=checkout_state_detail(code, own_worker_name()),
