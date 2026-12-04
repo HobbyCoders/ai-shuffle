@@ -670,7 +670,10 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             route = f"{route} [{inner}]"
             path = f"{path} [{inner}]"
         group = {"error_log_group": f"{request.method} {route} {status_code}"}
-        slow = duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS and not (
+        # A handler that waits on purpose (the hand-off status long poll)
+        # declares that wait; only time beyond it counts as slow when it succeeds.
+        expected_ms = getattr(request.state, "access_log_expected_ms", 0) if 200 <= status_code < 300 else 0
+        slow = duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS + expected_ms and not (
             request.method == "POST"
             and request.url.path in self.SLOW_BY_DESIGN
             and 200 <= status_code < 300
