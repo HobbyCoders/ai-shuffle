@@ -1135,18 +1135,24 @@ class AcpLoop:
         streak = (self._resume_failures, self._resume_error,
                   self._resume_versions, self._resume_extra)
         self._clear_resume_streak()
-        if previous:
-            # Keyed to the new handle: harmless if that handle is not saved.
-            await self._save_resume_state(new_sid, notice=notice)
-        if (self._session is not None
+        failed: str | None = None
+        # Keyed to the new handle: harmless if that handle is not saved. A
+        # replacement is never saved without its warning, or a chat reopened
+        # before the next turn would continue it without saying the agent
+        # lost its earlier context.
+        if previous and not await self._save_resume_state(new_sid, notice=notice):
+            failed = "this chat could not save the warning that the agent lost its earlier conversation"
+        elif (self._session is not None
                 and await self._recorder.save_handle(self._session.session_id, new_sid)
                 is not Outcome.COMMITTED):
+            failed = "this chat could not save the agent's new conversation"
+        if failed is not None:
             # Adopted unsaved, the live chat would continue a conversation a
             # restart cannot resume: nothing is adopted and the turn fails, to
             # be sent again on the saved session and its streak.
             (self._resume_failures, self._resume_error,
              self._resume_versions, self._resume_extra) = streak
-            raise _SetupFailed(AcpError(-32603, "this chat could not save the agent's new conversation"))
+            raise _SetupFailed(AcpError(-32603, failed))
         self._context_reset = notice
         self.cli_session_id = new_sid
 
@@ -1206,10 +1212,12 @@ class AcpLoop:
         self._resume_failures, self._resume_error = 0, None
         self._resume_versions, self._resume_extra = [], 0
 
-    async def _save_resume_state(self, handle: str, *, notice: str | None = None) -> None:
-        """Record ``handle``'s resume state with the session's events."""
+    async def _save_resume_state(self, handle: str, *, notice: str | None = None) -> bool:
+        """Record ``handle``'s resume state with the session's events and say
+        whether the store took it. The retry streak alone is best-effort (this
+        engine still holds it); a caller that saves a warning checks."""
         if self._session is None:
-            return
+            return True
         sid = self._session.session_id
         try:
             await self._emit(DelegatedDiagnostic(
@@ -1221,8 +1229,10 @@ class AcpLoop:
             await flush_events(self.store, sid)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — this engine still holds the state
+        except Exception:  # noqa: BLE001 — reported to the caller
             logger.warning("could not record the ACP session's resume state", exc_info=True)
+            return False
+        return True
 
     async def _report_models(self) -> None:
         """Tell ``on_models`` what the agent offers, when that changed."""

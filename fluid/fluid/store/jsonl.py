@@ -66,6 +66,7 @@ from fluid.store.base import (
     SessionSearchHit,
     SessionSlice,
     SessionSummary,
+    WriteNotDurable,
     clip_text,
     message_texts,
     new_id,
@@ -136,13 +137,11 @@ else:
         return os.open(path, flags, 0o644)
 
 
-class _WrittenUnsynced(OSError):
-    """The whole record is in the file, but syncing or closing it failed: a
-    reader of the file sees it, so this store's cache must too."""
-
-
 def _write_record(path: Path, record: dict, *, fsync: bool) -> None:
-    """One record, one write, newline included."""
+    """One record, one write, newline included. Raises
+    :class:`WriteNotDurable` when the whole record is in the file but syncing
+    or closing it failed: a reader of the file sees it, so this store's cache
+    must too, yet it may not survive a crash."""
     data = (json.dumps(record) + "\n").encode("utf-8")
     fd = _open_append(path)
     written = 0
@@ -156,12 +155,12 @@ def _write_record(path: Path, record: dict, *, fsync: bool) -> None:
         with contextlib.suppress(OSError):
             os.close(fd)
         if written == len(data):
-            raise _WrittenUnsynced(*exc.args) from exc
+            raise WriteNotDurable(*exc.args) from exc
         raise
     try:
         os.close(fd)
     except OSError as exc:
-        raise _WrittenUnsynced(*exc.args) from exc
+        raise WriteNotDurable(*exc.args) from exc
 
 
 # ─── Per-session write locks ─────────────────────────────────────────────────
@@ -400,10 +399,11 @@ class JsonlStore:
         """Append ``record``, then run ``landed`` to update the cache: once
         the record is in the file, even when syncing it then failed (the
         error still raises), so the cache never lacks what a reader of the
-        file sees."""
+        file sees. The :class:`WriteNotDurable` it raises then tells the
+        caller the record may not survive a crash."""
         try:
             self._append_line(path, record)
-        except _WrittenUnsynced:
+        except WriteNotDurable:
             landed()
             raise
         landed()

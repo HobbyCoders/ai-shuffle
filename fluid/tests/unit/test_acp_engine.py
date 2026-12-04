@@ -854,6 +854,7 @@ class _NoticeOrderStore(MemoryStore):
         super().__init__()
         self.writes: list[tuple[str, Any]] = []
         self.refuse_resets = 0
+        self.refuse_notices = 0
 
     async def append_event(self, session_id, event):
         if isinstance(event, DelegatedDiagnostic):
@@ -861,6 +862,9 @@ class _NoticeOrderStore(MemoryStore):
                 self.refuse_resets -= 1
                 raise RuntimeError("store refused the warning")
             if event.kind == "acp_resume_state" and (event.data or {}).get("notice"):
+                if self.refuse_notices:
+                    self.refuse_notices -= 1
+                    raise RuntimeError("store refused the saved warning")
                 self.writes.append(("notice", event.data["handle"]))
         await super().append_event(session_id, event)
 
@@ -892,6 +896,36 @@ async def test_a_replaced_conversation_saves_its_warning_first_and_shows_it_once
         assert isinstance(await d.turn("more"), TurnComplete)
         assert len(_resets(d.events)) == 1
         assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+async def test_a_replacement_whose_warning_was_not_saved_is_not_adopted(tmp_path: Path) -> None:
+    """Saved without its warning, a replacement a reopened chat continues
+    would never say the agent lost its earlier context: the store refusing
+    that warning keeps the saved conversation and fails the turn, and the next
+    turn replaces it with the warning saved first."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.writes.clear()
+    store.refuse_notices = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert "warning" in end.message
+        assert store.writes == []
+        assert d.loop.cli_session_id == acp_sid
+        assert (await store.get_session("s-1")).cli_session_id == acp_sid
+        assert not _resets(d.events)
+
+        assert isinstance(await d.turn("again"), TurnComplete)
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert store.writes == [("notice", replacement), ("handle", replacement)]
         assert len(_resets(d.events)) == 1
     finally:
         await d.close()

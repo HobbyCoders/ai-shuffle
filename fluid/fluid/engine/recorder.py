@@ -28,13 +28,17 @@ Each event type has one policy (:func:`policy_for`):
 
 Every write reports one :class:`Outcome`: ``COMMITTED`` (the store has it),
 ``REFUSED`` (the store does not) or ``UNKNOWN`` (the write failed and reading
-it back failed too). A write that raises is read back before it is judged,
-so a store that commits and then reports an error does not end a turn twice.
-A refused event's seq is used again by the next event; an unknown one's is
-retired, because the store may hold it. A turn whose ``TurnComplete`` is
-unknown may already be stored as ended, so the ``LAST_WORD`` ending the engine
-falls back to is announced but not saved: a reopened chat never replays two
-endings for one turn.
+it back failed too, or the store said the record landed but may not be
+durable: :class:`~fluid.store.base.WriteNotDurable`). A write that raises is
+read back before it is judged, so a store that commits and then reports an
+error does not end a turn twice. A refused event's seq is used again by the
+next event; an unknown one's is retired, because the store may hold it.
+
+A turn whose ``TurnComplete`` is unknown may already be stored as ended. The
+``LAST_WORD`` ending the engine falls back to reads that seq back once more:
+saved as usual when the store says the completion is absent, otherwise
+announced but not saved, so a reopened chat never replays two endings for one
+turn.
 
 The resume handle goes through :meth:`SessionRecorder.save_handle`, which
 says whether the store holds the handle rather than hiding a failure. A store
@@ -51,8 +55,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from fluid.events.model import LIVE_ONLY_EVENTS, ErrorEvent, Event, Interrupted, TurnComplete
-from fluid.store.base import RECONSTRUCTIBLE_EVENTS, persist_event
+from fluid.events.model import (
+    LIVE_ONLY_EVENTS,
+    ErrorEvent,
+    Event,
+    Interrupted,
+    TurnComplete,
+)
+from fluid.store.base import RECONSTRUCTIBLE_EVENTS, WriteNotDurable, persist_event
 
 log = logging.getLogger(__name__)
 
@@ -130,9 +140,9 @@ class SessionRecorder:
         self._owner = owner
         self._on_dropped = on_dropped
         self._handle_unsupported_logged = False
-        # The turn whose TurnComplete may or may not be stored: its fallback
-        # ending is announced, never saved beside it.
-        self._ending_unknown: str | None = None
+        # The turn (and seq) whose TurnComplete may or may not be stored: its
+        # fallback ending is never saved beside a stored one.
+        self._ending_unknown: tuple[str, int] | None = None
 
     async def record(self, event: Event) -> Event:
         """Write ``event`` and return it as announced (with its seq).
@@ -162,8 +172,7 @@ class SessionRecorder:
                     self._dropped(sequenced, exc)
                     return Written(sequenced, Outcome.UNKNOWN, True, exc)
                 return Written(sequenced, Outcome.COMMITTED, True)
-            if (policy is Policy.LAST_WORD and event.turn_id is not None
-                    and event.turn_id == self._ending_unknown):
+            if policy is Policy.LAST_WORD and await self._ending_may_be_stored(store, event):
                 log.warning(
                     "%s for %s announced, not saved: the turn's TurnComplete may "
                     "already be stored", type(event).__name__, sid,
@@ -175,16 +184,21 @@ class SessionRecorder:
                 try:
                     await persist_event(store, sequenced)
                     outcome = Outcome.COMMITTED
+                except WriteNotDurable as exc:
+                    # Landed, so the store reads it back, yet it may not
+                    # survive a crash: neither saved nor refused.
+                    error, outcome = exc, Outcome.UNKNOWN
                 except Exception as exc:  # noqa: BLE001 — judged and reported below
                     error = exc
-                    outcome = await self._read_back(store, sequenced)
+                    outcome = await self._read_back(store, sid, sequenced.seq)
             except asyncio.CancelledError:
                 # Cancelled in the write or in reading it back: it may have
                 # landed, so never number another event the same.
                 bus.skip(sid, sequenced.seq)
                 raise
-            if outcome is Outcome.UNKNOWN and isinstance(event, TurnComplete):
-                self._ending_unknown = event.turn_id
+            if (outcome is Outcome.UNKNOWN and isinstance(event, TurnComplete)
+                    and event.turn_id is not None):
+                self._ending_unknown = (event.turn_id, sequenced.seq)
             if outcome is Outcome.COMMITTED or policy is Policy.LAST_WORD:
                 if outcome is not Outcome.COMMITTED:
                     log.warning(
@@ -219,15 +233,17 @@ class SessionRecorder:
         try:
             await setter(session_id, handle)
             return Outcome.COMMITTED
+        except WriteNotDurable as exc:
+            error, outcome = exc, Outcome.UNKNOWN
         except Exception as exc:  # noqa: BLE001 — judged and reported below
             error = exc
-        try:
-            held = await self.stored_handle(session_id) == handle
-        except Exception:
-            log.debug("reading back the resume handle failed", exc_info=True)
-            outcome = Outcome.UNKNOWN
-        else:
-            outcome = Outcome.COMMITTED if held else Outcome.REFUSED
+            try:
+                held = await self.stored_handle(session_id) == handle
+            except Exception:
+                log.debug("reading back the resume handle failed", exc_info=True)
+                outcome = Outcome.UNKNOWN
+            else:
+                outcome = Outcome.COMMITTED if held else Outcome.REFUSED
         if outcome is not Outcome.COMMITTED:
             log.warning(
                 "store did not save the resume handle for %s (%s: %s: %s)",
@@ -246,14 +262,26 @@ class SessionRecorder:
         meta = await store.get_session(session_id)
         return meta.cli_session_id if meta is not None else None
 
-    async def _read_back(self, store: Any, event: Event) -> Outcome:
-        """Whether a write that raised landed anyway."""
+    async def _ending_may_be_stored(self, store: Any, event: Event) -> bool:
+        """Whether ``event`` (a ``LAST_WORD``) ends a turn whose unknown
+        ``TurnComplete`` the store may hold. Read back once more: a store that
+        has recovered and lacks it gets the fallback ending saved as usual."""
+        unknown = self._ending_unknown
+        if unknown is None or event.turn_id != unknown[0]:
+            return False
+        if await self._read_back(store, event.session_id, unknown[1]) is Outcome.REFUSED:
+            self._ending_unknown = None
+            return False
+        return True
+
+    async def _read_back(self, store: Any, session_id: str, seq: int) -> Outcome:
+        """Whether the write of ``seq`` that raised landed anyway."""
         try:
-            tail = await store.events_since(event.session_id, event.seq - 1)
+            tail = await store.events_since(session_id, seq - 1)
         except Exception:
-            log.debug("reading back %s failed", type(event).__name__, exc_info=True)
+            log.debug("reading back seq %s failed", seq, exc_info=True)
             return Outcome.UNKNOWN
-        landed = any(stored.seq == event.seq for stored in tail)
+        landed = any(stored.seq == seq for stored in tail)
         return Outcome.COMMITTED if landed else Outcome.REFUSED
 
     def _dropped(self, event: Event, exc: BaseException) -> None:

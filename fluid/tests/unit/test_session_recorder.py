@@ -178,17 +178,54 @@ async def test_an_unknown_turn_complete_keeps_its_fallback_ending_out_of_the_sto
     assert _announced(rig) == [("ErrorEvent", 2), ("ErrorEvent", 3)]
 
 
-async def test_a_jsonl_line_written_before_fsync_failed_is_judged_committed(
-    tmp_path, monkeypatch,
+async def test_an_unknown_turn_complete_lets_a_recovered_store_save_its_fallback_ending(
+    rig, monkeypatch,
 ) -> None:
-    """With fsync on, the whole line can reach the file and fsync then fail.
-    A reopened store reads that line, so the recorder must count it as saved
-    and never give its seq to the next event."""
-    import fluid.store.jsonl as jsonl
+    """The TurnComplete was refused but reading it back failed, so it was
+    unknown. When the store answers again by the time the fallback ending
+    comes, it says the completion is absent: the fallback is saved, so the
+    reopened chat still has an ending for that turn."""
+    rig.store.arm("append_event", "refuse")
+    reads = {"left": 1}
+    real = rig.store.events_since
 
-    store = jsonl.JsonlStore(tmp_path, fsync=True)
-    sid = (await store.create_session()).session_id
-    recorder = SessionRecorder(SimpleNamespace(bus=EventBus(), store=store))
+    async def fails_once(session_id, seq):
+        if reads["left"]:
+            reads["left"] -= 1
+            raise OSError("read back failed")
+        return await real(session_id, seq)
+
+    monkeypatch.setattr(rig.store, "events_since", fails_once)
+    with pytest.raises(EventNotSaved) as raised:
+        await rig.recorder.record(_complete(rig.sid))
+    assert raised.value.written.outcome is Outcome.UNKNOWN
+    fallback = await rig.recorder.write(
+        ErrorEvent(session_id=rig.sid, turn_id="t1", message="could not end the turn"))
+    assert (fallback.outcome, fallback.announced) == (Outcome.COMMITTED, True)
+    assert _announced(rig) == await _stored(rig) == [("ErrorEvent", 2)]
+
+
+async def test_a_fallback_ending_is_not_saved_while_the_store_still_cannot_say(
+    rig, monkeypatch,
+) -> None:
+    rig.store.arm("append_event", "refuse")
+
+    async def unreadable(session_id, seq):
+        raise OSError("read back failed")
+
+    monkeypatch.setattr(rig.store, "events_since", unreadable)
+    with pytest.raises(EventNotSaved):
+        await rig.recorder.record(_complete(rig.sid))
+    fallback = await rig.recorder.write(
+        ErrorEvent(session_id=rig.sid, turn_id="t1", message="could not end the turn"))
+    assert (fallback.outcome, fallback.announced) == (None, True)
+    monkeypatch.undo()
+    assert await _stored(rig) == []
+
+
+def _fsync_fails_once(monkeypatch):
+    from fluid.store import jsonl
+
     real_fsync = jsonl.os.fsync
     calls = {"n": 0}
 
@@ -199,13 +236,48 @@ async def test_a_jsonl_line_written_before_fsync_failed_is_judged_committed(
         real_fsync(fd)
 
     monkeypatch.setattr(jsonl.os, "fsync", fails_once)
+
+
+async def test_a_jsonl_line_written_whose_fsync_failed_is_judged_unknown(
+    tmp_path, monkeypatch,
+) -> None:
+    """With fsync on, the whole line can reach the file and fsync then fail.
+    It may not survive a crash, so it is not called saved (nor announced);
+    a reopened store reads it, so it is not called refused either: its seq is
+    never given to the next event, and the store's cache holds what the file
+    does."""
+    from fluid.store import jsonl
+
+    store = jsonl.JsonlStore(tmp_path, fsync=True)
+    sid = (await store.create_session()).session_id
+    bus = EventBus()
+    recorder = SessionRecorder(SimpleNamespace(bus=bus, store=store))
+    _fsync_fails_once(monkeypatch)
     written = await recorder.write(_complete(sid))
-    assert written.outcome is Outcome.COMMITTED and written.error is not None
+    assert (written.outcome, written.announced) == (Outcome.UNKNOWN, False)
+    assert written.error is not None
     assert (await recorder.record(_started(sid))).seq == 2
+    assert [(type(e).__name__, e.seq) for e in bus.log(sid)] == [("TurnStarted", 2)]
+    live = [(type(e).__name__, e.seq) for e in await store.events_since(sid, 0)]
     store.close()
     reopened = jsonl.JsonlStore(tmp_path)
-    assert [(type(e).__name__, e.seq) for e in await reopened.events_since(sid, 0)] == [
+    assert [(type(e).__name__, e.seq) for e in await reopened.events_since(sid, 0)] == live == [
         ("TurnComplete", 1), ("TurnStarted", 2)]
+    reopened.close()
+
+
+async def test_a_jsonl_handle_whose_fsync_failed_is_judged_unknown(tmp_path, monkeypatch) -> None:
+    from fluid.store import jsonl
+
+    store = jsonl.JsonlStore(tmp_path, fsync=True)
+    sid = (await store.create_session()).session_id
+    recorder = SessionRecorder(SimpleNamespace(bus=EventBus(), store=store))
+    _fsync_fails_once(monkeypatch)
+    assert await recorder.save_handle(sid, "cli-1") is Outcome.UNKNOWN
+    assert (await store.get_session(sid)).cli_session_id == "cli-1"
+    store.close()
+    reopened = jsonl.JsonlStore(tmp_path)
+    assert (await reopened.get_session(sid)).cli_session_id == "cli-1"
     reopened.close()
 
 

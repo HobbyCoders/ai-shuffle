@@ -138,6 +138,12 @@ class StoreError(Exception):
     """Base class for session-store failures a caller may want to catch."""
 
 
+class WriteNotDurable(OSError):
+    """The record reached storage, so this store and a reopened one read it,
+    but the store could not confirm it is durable (a sync or close failed).
+    Whoever judges the write calls it unknown: neither committed nor refused."""
+
+
 class SessionLocked(StoreError):
     """Another process holds the session's write lock."""
 
