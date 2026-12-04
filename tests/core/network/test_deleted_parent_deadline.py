@@ -114,6 +114,56 @@ def test_an_op_on_a_deleted_parent_becomes_a_conflict_after_the_wait(request, mo
     assert _held(b, a) == (_stream_head(a), 0)
 
 
+def test_a_rolled_back_rejection_keeps_its_expired_wait(pg_workers, monkeypatch):
+    """The next op's wait must not restart the head's: the rejection can roll back."""
+    a, b = _pair(pg_workers)
+    with b.active():
+        _assign_template()
+        engine.scan_all()
+        _add_rule()  # B's next op names the deleted agent too
+        engine.scan_all()
+        database.create_tag("after", "after")
+        engine.scan_all()
+    with a.active():
+        profiles.delete_profile("parent")
+        engine.scan_all()
+    exchange(a, b)
+
+    def blocked(result):
+        return {op["seq"] for op in result.as_dict()["blocked"]}
+
+    head = blocked(exchange(b, a))
+    assert len(head) == 1
+
+    # The transaction that rejects the head is undone once and redone, as
+    # _BatchClears does when a projected FK clear did not commit.
+    verify = engine._BatchClears.verify
+    undone = []
+
+    def roll_back_once(self, part):
+        if part.rejected and not undone:
+            undone.append(part.rejected)
+            raise engine._UnappliedProjection(self.ignored)
+        verify(self, part)
+
+    monkeypatch.setattr(engine._BatchClears, "verify", roll_back_once)
+    monkeypatch.setattr(engine, "time", _Later(engine.DELETED_PARENT_WAIT_S))
+    result = exchange(b, a)
+    assert undone == [1]
+    # The head is kept as a conflict; only the next op waits now.
+    assert result.rejected == 1 and blocked(result) == {min(head) + 1}, result.as_dict()
+    assert "parent deleted: agents/parent" in result.reasons
+    with a.active():
+        assert database.get_tag("after") is None
+
+    monkeypatch.setattr(engine, "time", _Later(2 * engine.DELETED_PARENT_WAIT_S))
+    result = exchange(b, a)
+    assert result.rejected == 1 and result.retry == 0, result.as_dict()
+    with a.active():
+        assert database.get_tag("after") is not None
+    assert _held(a, b) == (_stream_head(b), 0)
+
+
 def test_a_parent_that_arrives_within_the_wait_still_applies_the_op(workers):
     """The wait keeps the re-creation case: the op applies once its agent exists again."""
     a, b = _pair(workers)
@@ -150,6 +200,13 @@ def test_the_wait_belongs_to_one_stream_head_in_one_network(monkeypatch):
     assert engine._parent_wait_over(ctx, head)
     # The same stream position after re-pairing into a fresh network waits anew.
     assert not engine._parent_wait_over(SimpleNamespace(network_id="net-2", device_id="dev-a"), head)
-    # So does the stream's next blocked op.
-    assert not engine._parent_wait_over(ctx, SimpleNamespace(origin_device_id="dev-b", origin_incarnation=1,
-                                                             origin_seq=8))
+    # So does the stream's next blocked op, without forgetting the head's: the
+    # transaction that rejected the head may still roll back.
+    def op(seq):
+        return SimpleNamespace(origin_device_id="dev-b", origin_incarnation=1, origin_seq=seq)
+
+    assert not engine._parent_wait_over(ctx, op(8))
+    assert engine._parent_wait_over(ctx, head)
+    # A whole chunk later the head is past any rollback, and its entry goes.
+    assert not engine._parent_wait_over(ctx, op(8 + engine.APPLY_CHUNK))
+    assert set(engine._parent_waits[("net-1", "dev-a", "dev-b", 1)]) == {8, 8 + engine.APPLY_CHUNK}

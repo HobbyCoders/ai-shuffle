@@ -1761,25 +1761,27 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope, *, waited: bool 
 # kept as a conflict like a terminal parent's child, and the rest of its stream
 # applies. The wait is in memory; a restart starts it again.
 DELETED_PARENT_WAIT_S = 600.0
-# (network, this device, origin, incarnation) -> (seq, first refusal). Only a
-# stream's next op is ever applied, so one entry per stream: its blocked head.
-_parent_waits: Dict[Tuple[str, str, str, int], Tuple[int, float]] = {}
+# (network, this device, origin, incarnation) -> {seq: first refusal}.
+_parent_waits: Dict[Tuple[str, str, str, int], Dict[int, float]] = {}
 
 
 def _parent_wait_over(ctx: NetworkContext, env: Envelope) -> bool:
     """Whether this op has waited ``DELETED_PARENT_WAIT_S`` for its deleted parent.
 
     The entry stays after the wait is over, so a rolled-back apply (the
-    shim's chunk fallback, a failed commit) or a peer that went offline does
-    not start the wait again. The stream's next blocked op replaces it.
+    shim's chunk fallback, a redone batch, a failed commit) or a peer that
+    went offline does not start the wait again. The stream's next blocked op
+    does not replace it either: the transaction that rejected it may still
+    roll back. One transaction applies at most ``APPLY_CHUNK`` ops of a
+    stream, so an entry that far behind the op asking is committed and goes.
     """
     key = (ctx.network_id, ctx.device_id, env.origin_device_id, env.origin_incarnation)
     now = time.monotonic()
     with _lock:
-        seq, first = _parent_waits.get(key, (None, now))
-        if seq != env.origin_seq:
-            first = now
-            _parent_waits[key] = (env.origin_seq, first)
+        waits = _parent_waits.setdefault(key, {})
+        for seq in [seq for seq in waits if seq < env.origin_seq - APPLY_CHUNK]:
+            del waits[seq]
+        first = waits.setdefault(env.origin_seq, now)
     return now - first >= DELETED_PARENT_WAIT_S
 
 
