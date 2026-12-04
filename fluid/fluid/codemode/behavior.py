@@ -131,25 +131,45 @@ def _stem(word: str) -> str:
     return word[:-1] if len(word) > 4 and word.endswith("s") else word
 
 
-def rule_parts(text: Any) -> tuple[tuple[str, ...], frozenset[str]]:
-    """A "When X: do Y" rule as (the words of X in order, the words of Y).
+def rule_parts(text: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """A "When X: do Y" rule as (the words of X, the words of Y), in order.
     A rule without a colon has no situation."""
     situation, colon, action = str(text or "").partition(":")
     if not colon:
-        return (), frozenset()
-    return tuple(_words(situation)), frozenset(_stem(w) for w in _words(action))
+        return (), ()
+    return tuple(_words(situation)), tuple(_stem(w) for w in _words(action))
+
+
+def _in_order(words: tuple[str, ...], within: tuple[str, ...]) -> bool:
+    rest = iter(within)
+    return all(w in rest for w in words)
 
 
 def rule_covers(a: Any, b: Any) -> bool:
     """Whether rule ``a`` says everything rule ``b`` says, so ``b`` can go
-    with nothing lost: word for word the same situation (articles and
-    user/owner aside) and every word of ``b``'s action in ``a``'s. Many
-    preference rules share a generic situation ("When working with the
-    owner"), so the situation alone is never enough, and an extra word in
-    ``b`` ("never", "customer") keeps it."""
+    with no model asked and nothing lost: word for word the same situation
+    (articles and user/owner aside) and ``b``'s action within ``a``'s, word
+    for word in the same order ("totals before caveats" is not "caveats
+    before totals"). Many preference rules share a generic situation ("When
+    working with the owner"), so the situation alone is never enough, and an
+    extra word in ``b`` ("never", "customer") keeps it."""
     situation_a, action_a = rule_parts(a)
     situation_b, action_b = rule_parts(b)
-    return bool(situation_a and situation_a == situation_b and action_b and action_b <= action_a)
+    return bool(situation_a and situation_a == situation_b and action_b
+                and _in_order(action_b, action_a))
+
+
+def rule_includes(a: Any, b: Any) -> bool:
+    """Whether rule ``a`` keeps every word of rule ``b``: each word of
+    ``b``'s situation in ``a``'s situation and each word of its action in
+    ``a``'s action. What a wording that combines rules (a model's merge, a
+    learned rule's ``replaces``) must do for each rule it replaces, so no
+    situation or instruction is dropped."""
+    situation_a, action_a = rule_parts(a)
+    situation_b, action_b = rule_parts(b)
+    return bool(situation_a and situation_b and action_b
+                and {_stem(w) for w in situation_b} <= {_stem(w) for w in situation_a}
+                and set(action_b) <= set(action_a))
 
 
 def adds_words(text: Any, sources: list[Any]) -> list[str]:
