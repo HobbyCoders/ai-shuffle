@@ -1625,7 +1625,8 @@ async def _failed(session_id: str, pending: PendingHandoff, error: Any) -> str:
                            exc_info=True)
         await asyncio.sleep(END_RETRY_DELAYS[min(attempt, len(END_RETRY_DELAYS) - 1)])
     if owner is not None:
-        logger.warning("Move of %s raised (%s) but it now runs on %s", session_id, error, owner)
+        from app.network.handoff import log_reason
+        logger.warning("Move of %s raised (%s) but it now runs on %s", session_id, log_reason(error), owner)
         return await _moved(session_id, pending, owner)
     reason = f"{_noun(pending)} to {pending.label} failed: {error}"
     sent, unsent = await _end_here(session_id, pending, reason, release=pending.holding)

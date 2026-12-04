@@ -221,6 +221,9 @@ STOP_SHELL = "A background command stops only when it ends: wait for it, or ask 
 STOP_OTHERS = "Wait for the others to finish, or stop them from the chat's background tasks."
 
 
+BACKGROUND_REFUSAL = "This chat's background work is still running:"
+
+
 class BackgroundBusy(ValueError):
     """The background-work refusal. ``log_text`` leaves out the task subjects:
     a subject can be a command line with a credential in it."""
@@ -228,6 +231,20 @@ class BackgroundBusy(ValueError):
     def __init__(self, message, count):
         super().__init__(message)
         self.log_text = f"background work is still running ({count} {'task' if count == 1 else 'tasks'})"
+
+
+def log_reason(error):
+    """``error`` as safe to log: a background-work refusal without its task names.
+
+    The refusal reaches the chat with each task's subject, which can be a
+    command line with a credential in it. Across workers only its text
+    survives (a status receipt, an HTTP detail), so it is recognised by text.
+    """
+    text = getattr(error, "log_text", None) or str(error)
+    at = text.find(BACKGROUND_REFUSAL)
+    if at < 0:
+        return text
+    return text[:at] + "background work is still running (task names left out of the log)"
 
 
 def background_refusal(work):
@@ -238,7 +255,7 @@ def background_refusal(work):
     shells = sum(shell for _label, shell in work)
     ways = ([STOP_TASK] if not shells else [STOP_SHELL] if shells == len(work)
             else [STOP_SHELL, STOP_OTHERS])
-    return (f"This chat's background work is still running: {named}. Moving now would orphan it. "
+    return (f"{BACKGROUND_REFUSAL} {named}. Moving now would orphan it. "
             + " ".join(ways) + " Nothing was moved.")
 
 
@@ -1301,7 +1318,7 @@ async def _handle(payload, peer_device_id):
     except (ValueError, PermissionError, LookupError) as exc:
         if payload.get("deferred") is True or payload.get("phase") == "commit":
             logger.warning("Refused hand-off %s for session %s: %s",
-                           payload.get("phase"), payload.get("session_id"), exc)
+                           payload.get("phase"), payload.get("session_id"), log_reason(exc))
         raise
     except Exception:
         if payload.get("deferred") is True:
@@ -2211,7 +2228,8 @@ async def _owner_commit(owner, payload):
         except (control.ControlRefused, ValueError) as exc:
             reason = str(exc).lower()
             if not attempt or not ("reservation expired" in reason or "already transferred" in reason):
-                logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"], exc)
+                logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"],
+                               log_reason(exc))
                 if not attempt and payload.get("token"):
                     # An explicit first refusal proves no commit was applied.
                     # A refused cancel after lease expiry cannot make it uncertain.
@@ -2230,7 +2248,8 @@ async def _owner_commit(owner, payload):
         await asyncio.sleep(1.5)
     if not result.get("committed"):
         reason = result.get("error") or result.get("reason") or "The owning worker did not confirm the transfer."
-        logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"], reason)
+        logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"],
+                       log_reason(reason))
         if attempt:
             raise control.MaybeApplied(reason)
         if payload.get("token"):

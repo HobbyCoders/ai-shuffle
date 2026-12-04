@@ -730,7 +730,9 @@ async def peer_control(action: str, request: Request,
         raise HTTPException(400, f"Missing field: {exc.args[0] if exc.args else exc}") from exc
     except (LookupError, PermissionError, ValueError) as exc:
         if action in ("handoff", "session-move"):
-            logger.warning("Refused %s control for session %s: %s", action, body.get("session_id"), exc)
+            from app.network.handoff import log_reason
+            logger.warning("Refused %s control for session %s: %s", action, body.get("session_id"),
+                           log_reason(exc))
         code = 404 if isinstance(exc, LookupError) else 409 if isinstance(exc, PermissionError) else 400
         metric_status = code
         raise HTTPException(code, str(exc)) from exc
