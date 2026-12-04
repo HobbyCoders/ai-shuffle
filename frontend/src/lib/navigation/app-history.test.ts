@@ -458,6 +458,41 @@ describe('addresses', () => {
 		expect(window.location.search).toBe('?place=usage');
 	});
 
+	it('readdress asked for in the change that also closes an overlay names the entry the pop lands on, never the one it leaves', async () => {
+		// A wide Settings page picked from the web drawer: the page switch asks
+		// for its address, then the drawer's close (queued once that change has
+		// finished) pops the drawer's entry. Rewriting the drawer's entry first
+		// showed the new page, then the old one again under it, then the new one.
+		let shown = 'general';
+		addressRule(['page'], (state) => (state.pageShown ? { page: shown } : null));
+		h.stack = [{ pageShown: true }, { pageShown: true, drawer: true }];
+		h.index = 1;
+		page.state = h.stack[1];
+		window.history.replaceState(null, '', '/?page=general');
+		const rewrite = window.history.replaceState.bind(window.history);
+		const rewroteAt: number[] = [];
+		vi.spyOn(window.history, 'replaceState').mockImplementation((data, unused, url) => {
+			rewroteAt.push(h.index);
+			rewrite(data, unused, url);
+		});
+		let picked!: Promise<boolean>;
+		let closed!: Promise<Entry | null>;
+		// One change, in the order the app makes it: the page switch's effect,
+		// then the drawer's close.
+		queueMicrotask(() => {
+			shown = 'providers';
+			picked = appHistory.readdress();
+		});
+		queueMicrotask(() => {
+			closed = appHistory.back(1, (current) => !!current.drawer);
+		});
+		await Promise.resolve();
+		expect(await closed).toEqual({ pageShown: true });
+		expect(await picked).toBe(true);
+		expect(rewroteAt).toEqual([0]);
+		expect(window.location.search).toBe('?page=providers');
+	});
+
 	it('knows which entries this tab gave an address, by the router’s number for them', async () => {
 		/** The router numbers each entry in `history.state`; a reload keeps it. */
 		const standOn = (id: number | null) =>
