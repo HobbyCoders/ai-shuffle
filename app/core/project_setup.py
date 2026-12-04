@@ -1556,9 +1556,121 @@ def _notify(requested_by: Optional[str]) -> None:
     task.add_done_callback(_tasks.discard)
 
 
+# ---------------------------------------------------------------------------
+# Peer status answers for the Projects overview
+# ---------------------------------------------------------------------------
+# ``GET /projects/overview`` asks every online peer for its setup status, up to
+# PEER_TIMEOUT_SECONDS each. An answer at most PEER_STATUS_MAX_AGE_SECONDS old
+# is served at once; one older than PEER_STATUS_REVALIDATE_SECONDS also starts
+# a background refresh, one at a time per peer. A failed refresh keeps the last
+# answer; past the age limit the read waits for the peer as before. Every
+# change made here or announced by a peer (``emit_changed``,
+# ``project_catalog.handle_changed``) drops the answers, so the read after a
+# person's own action asks the peers again.
+PEER_STATUS_MAX_AGE_SECONDS = 60.0
+PEER_STATUS_REVALIDATE_SECONDS = 5.0
+_peer_status: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_peer_status_flights: Dict[tuple, "asyncio.Task[Dict[str, Any]]"] = {}
+_peer_status_generation = 0  # bumped by a change to every peer
+_peer_generations: Dict[str, int] = {}  # bumped by a change to one peer
+
+
+def peer_status_generation(install_id: str) -> Tuple[int, int]:
+    """Changes when *install_id*'s answers are invalidated; a read begun under
+    an older value must not store what it read (answer or offline catalog)."""
+    return _peer_status_generation, _peer_generations.get(install_id, 0)
+
+
+def invalidate_peer_status(install_id: Optional[str] = None) -> None:
+    """Drop cached peer answers (one peer's, or all); in-flight reads are not stored."""
+    global _peer_status_generation
+    if install_id is None:
+        _peer_status_generation += 1
+        _peer_status.clear()
+    else:
+        # Only this peer: a slow read of another peer stays useful.
+        _peer_generations[install_id] = _peer_generations.get(install_id, 0) + 1
+        _peer_status.pop(install_id, None)
+
+
+# The offline catalog (``project_peer_catalogs``) is written by status reads and
+# by removals, each in a worker thread. One lock per peer orders those writes,
+# and a status read re-checks its generation inside it, so a read that began
+# before a removal can never save its old list after the removal's update.
+_peer_catalog_locks: Dict[str, threading.Lock] = {}
+_peer_catalog_locks_guard = threading.Lock()
+
+
+def _peer_catalog_lock(install_id: str) -> threading.Lock:
+    with _peer_catalog_locks_guard:
+        return _peer_catalog_locks.setdefault(install_id, threading.Lock())
+
+
+def save_peer_catalog_if_current(install_id: str, project_ids: List[str], generation: Tuple[int, int]) -> bool:
+    """Save a status read's project list unless *install_id* was invalidated
+    since the read began (a blocking call: run it in a thread)."""
+    from app.db import project_setup as setup_db
+
+    with _peer_catalog_lock(install_id):
+        if generation != peer_status_generation(install_id):
+            return False
+        setup_db.save_peer_catalog(install_id, project_ids)
+        return True
+
+
+def forget_peer_project(install_id: str, project_v2_id: str) -> None:
+    """Removal's offline-catalog update (a blocking call: run it in a thread).
+
+    Call ``invalidate_peer_status(install_id)`` first, so a status read still
+    out cannot save its pre-removal list afterwards.
+    """
+    from app.db import project_setup as setup_db
+
+    with _peer_catalog_lock(install_id):
+        setup_db.forget_peer_project(install_id, project_v2_id)
+
+
+def _peer_status_flight(install_id: str, read) -> "asyncio.Task[Dict[str, Any]]":
+    generation = peer_status_generation(install_id)
+    loop = asyncio.get_running_loop()
+    key = (loop, install_id, generation)
+    flight = _peer_status_flights.get(key)
+    if flight is None:
+        async def run() -> Dict[str, Any]:
+            answer = await read()
+            # A failed read (no status) is never stored; neither is an answer
+            # that a change made while it was in flight has superseded.
+            if answer.get("status") is not None and generation == peer_status_generation(install_id):
+                _peer_status[install_id] = (time.monotonic(), answer)
+            return answer
+
+        flight = loop.create_task(run())
+        _peer_status_flights[key] = flight
+        flight.add_done_callback(lambda _done: _peer_status_flights.pop(key, None))
+    return flight
+
+
+async def cached_peer_status(install_id: str, read) -> Dict[str, Any]:
+    """A peer's overview answer: cached when recent, else read now.
+
+    *read* is an async callable returning ``{"status", ...}`` with ``status``
+    None when the peer could not be read. Callers must not mutate the answer.
+    """
+    entry = _peer_status.get(install_id)
+    if entry is not None:
+        age = time.monotonic() - entry[0]
+        if age <= PEER_STATUS_MAX_AGE_SECONDS:
+            if age > PEER_STATUS_REVALIDATE_SECONDS:
+                _peer_status_flight(install_id, read)
+            return entry[1]
+    # Shielded: a reader that disconnects does not cancel the shared read.
+    return await asyncio.shield(_peer_status_flight(install_id, read))
+
+
 def emit_changed() -> None:
     from app.core.global_events import global_events
 
+    invalidate_peer_status()
     for kind in ("admin", "api_user", "account", "paired"):
         global_events.resources_changed("projects", user_type=kind)
 
