@@ -475,7 +475,7 @@ await runJourney({
 				}, CARD(first));
 				expect(geometry.length >= 2, `Settle and Snooze are on the row (${geometry.length})`);
 				for (const g of geometry) {
-					expect(g.w >= 24 && g.h >= 32, `an action is at least 24 wide and 32 tall (${g.w}x${g.h})`);
+					expect(g.w >= 32 && g.h >= 32, `an action is at least 32x32 (${g.w}x${g.h})`);
 					expect(g.right <= g.edge + 0.5, `an action sits inside the row (${g.right} > ${g.edge})`);
 				}
 				// The hover fade is 120ms.

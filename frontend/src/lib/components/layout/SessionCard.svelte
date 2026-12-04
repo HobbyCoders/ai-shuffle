@@ -178,8 +178,20 @@
 	}: Props = $props();
 
 	const roving = $derived(tabStop !== undefined);
-	/** The row's inner controls: out of the Tab order in a roving list. */
-	const innerTabIndex = $derived(roving ? -1 : undefined);
+	/** The row's inner control holding focus in a roving list ('pr' or an
+	 *  action). While it does, it is the list's one Tab stop, so Shift+Tab
+	 *  leaves the list instead of stopping on this row first. */
+	let focusedControl = $state<string | null>(null);
+	/** The row's inner controls: out of the Tab order in a roving list,
+	 *  except the one holding focus. */
+	const controlTabIndex = (key: string) => (roving ? (focusedControl === key ? 0 : -1) : undefined);
+	const innerTabIndex = $derived(controlTabIndex('pr'));
+	const controlFocus = (key: string) => ({
+		onfocus: () => (focusedControl = key),
+		onblur: () => {
+			if (focusedControl === key) focusedControl = null;
+		}
+	});
 
 	const live = $derived(isLiveStatus(status));
 	// Seconds tick only while the agent is working right now. A row waiting on
@@ -760,7 +772,7 @@
 		class:emphasized
 		class:compact
 		role="button"
-		tabindex={tabStop === false ? -1 : 0}
+		tabindex={tabStop === false || (roving && focusedControl) ? -1 : 0}
 		aria-current={active ? 'true' : undefined}
 		aria-pressed={selecting ? selected : undefined}
 		onclick={openCard}
@@ -780,6 +792,7 @@
 				aria-haspopup="dialog"
 				aria-expanded={prListOpen}
 				tabindex={innerTabIndex}
+				{...controlFocus('pr')}
 				onclick={togglePrList}
 			>{#each prSummary?.parts ?? [] as part, i (part.state)}{#if i > 0}<span class="sep">{' · '}</span>{/if}<span class:green={part.state === 'open'} class:purple={part.state === 'merged'} class:muted={part.state === 'closed'}>{part.text}</span>{/each}</button>
 		{/snippet}
@@ -874,7 +887,8 @@
 				<button
 					type="button"
 					class="row-action"
-					tabindex={innerTabIndex}
+					tabindex={controlTabIndex(action)}
+					{...controlFocus(action)}
 					title={ACTION_META[action].title}
 					aria-label={ACTION_META[action].aria}
 					onclick={(e) => handleActionClick(e, action)}

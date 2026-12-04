@@ -1620,6 +1620,55 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
+	it('keeps only the open chat across a closed drawer; a row nobody was on goes where it belongs', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		first.unmount();
+
+		// While the drawer is shut, chat two fails in the background and the
+		// user opens it from search.
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('drops the kept lane once the user leaves that chat while the drawer is shut', async () => {
+		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+		first.unmount();
+
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
+		open('two');
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('holds the row whose Snooze picker is open, and lets it move once the picker closes', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.click(cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!);
+		await tick();
+		// Nothing else holds the row: no hover, no focus in the list.
+		(document.activeElement as HTMLElement | null)?.blur();
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
 	it('holds the row under the mouse, and lets it go when the mouse leaves the list', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1786,9 +1835,13 @@ describe('Sidebar chat list keyboard', () => {
 		row.focus();
 		await fireEvent.keyDown(row, { key: 'ArrowRight' });
 		expect(document.activeElement?.getAttribute('aria-label')).toBe('Settle chat');
-		expect((document.activeElement as HTMLElement).tabIndex).toBe(-1);
+		// The focused action is the list's one Tab stop while it holds focus,
+		// so Shift+Tab leaves the list instead of stopping on the row.
+		const tabStops = () => [...document.querySelectorAll<HTMLElement>('.list [tabindex]')].filter((el) => el.tabIndex >= 0);
+		expect(tabStops()).toEqual([document.activeElement]);
 		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
 		expect(document.activeElement).toBe(row);
+		expect(tabStops()).toEqual([row]);
 	});
 
 	it('keeps focus in the list when Settle from the keyboard moves the row out of sight', async () => {

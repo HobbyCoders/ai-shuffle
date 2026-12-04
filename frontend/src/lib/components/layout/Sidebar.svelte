@@ -1,14 +1,31 @@
 <script module lang="ts">
 	import type { Lane } from './sidebar/lanes';
+	import { activeSession as openSession } from '$lib/stores/active-session';
 
-	/** The section each row was last shown in. Kept outside the component so
-	 *  a narrow window's drawer, which unmounts the list when it closes, still
-	 *  shows the open chat where it was when the drawer opens again. */
+	/** The section each row was last shown in. While the list is mounted it
+	 *  covers every row on screen. When a narrow window's drawer (or the
+	 *  phone's) unmounts the list, only the open chat's entry is kept, so the
+	 *  chat the user stayed on is where they left it when the drawer opens
+	 *  again; every other row was out of sight and goes where it belongs. */
 	let lastShownLanes = new Map<string, Lane>();
+	/** The open chat whose lane outlives an unmounted list, if any. */
+	let keptFor: string | null = null;
+
+	function keepOnly(id: string | null): void {
+		const lane = id ? lastShownLanes.get(id) : undefined;
+		lastShownLanes = id && lane ? new Map([[id, lane]]) : new Map();
+		keptFor = id && lane ? id : null;
+	}
+
+	// Leaving that chat while the list is unmounted ends its hold: the user
+	// is no longer on it, even if they come back before the drawer opens.
+	openSession.subscribe((s) => {
+		if (keptFor !== null && s?.sessionId !== keptFor) keepOnly(null);
+	});
 
 	/** Tests only: start from a list that has shown nothing. */
 	export function forgetShownLanes(): void {
-		lastShownLanes = new Map();
+		keepOnly(null);
 	}
 </script>
 
@@ -234,6 +251,7 @@
 	onDestroy(() => {
 		if (tickTimer) clearInterval(tickTimer);
 		if (prRefreshTimer) clearTimeout(prRefreshTimer);
+		keepOnly(openChatId);
 	});
 
 	// ---------------------------------------------------------------- data
@@ -645,14 +663,25 @@
 	let focusedRowId = $state<string | null>(null);
 	/** Whether the focus that entered a row came from the keyboard. */
 	let rowFocusVisible = false;
+	/** Which overlay is up: the More menu, the filter, the snooze picker, or none. */
+	let sheet = $state<'more' | 'filter' | 'snooze' | null>(null);
+	/** The row whose own Snooze button opened the picker: held while the
+	 *  picker is open, so Escape hands focus back to a button still there. */
+	let snoozePickerRow = $state<string | null>(null);
 	// The open chat holds its row only while the chat is what the user sees:
 	// another page keeps the chat's id but the user has left it.
 	const openChatId = $derived(viewOwnsPanel($activeView?.type) ? null : activeId);
 	const heldRowIds = $derived(
-		new Set([openChatId, hoveredRowId, focusedRowId, rowMenu?.id].filter((id): id is string => !!id))
+		new Set(
+			[openChatId, hoveredRowId, focusedRowId, rowMenu?.id, sheet === 'snooze' ? snoozePickerRow : null].filter(
+				(id): id is string => !!id
+			)
+		)
 	);
 	// `lastShownLanes` (module scope, plain, not $state) is the derived value's
-	// own memory, read and written only inside it.
+	// own memory, read and written only inside it (and narrowed on unmount).
+	// Mounted, the list tracks every row itself.
+	keptFor = null;
 	// The list is mounted but out of sight while the desktop sidebar is
 	// collapsed to its rail or another page owns the panel. (The phone's
 	// drawer and a narrow window's drawer unmount it instead.)
@@ -848,8 +877,6 @@
 	// One kind of session; the project is picked (or not) on the new screen.
 	const newLabel = 'New chat';
 
-	/** Which overlay is up: the More menu, the filter, the snooze picker, or none. */
-	let sheet = $state<'more' | 'filter' | 'snooze' | null>(null);
 	let customizeOpen = $state(false);
 
 	function openCustomize() {
@@ -1167,6 +1194,7 @@
 		snoozeOpenedAt = Date.now();
 		snoozeAnchor = fromRow && ids.length === 1 ? rowAnchor(ids[0]) : null;
 		snoozeFromRow = fromRow && ids.length === 1 && !!listRef?.contains(document.activeElement) ? ids[0] : null;
+		snoozePickerRow = fromRow && ids.length === 1 ? ids[0] : null;
 		sheet = 'snooze';
 	}
 
