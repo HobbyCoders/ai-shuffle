@@ -36,9 +36,10 @@ export const COMPACT_TIMEOUT_MS = 60_000
 
 /** The bridge's answer: rows that stand in the conversation's place, or a
  * skip (Fluid has nothing more to reclaim) with the reason Claude Code prints
- * after "Not compacted · ". Anything else is refused. */
+ * after "Not compacted · ". Anything else is refused. `engine` is the event's
+ * own rows, of which `originals` is the posted copy, row for row. */
 export function compactionAnswer(
-  body: unknown, originals: readonly Row[],
+  body: unknown, originals: readonly Row[], engine: readonly Row[] = originals,
 ): { messages: Row[] } | { skip: string } | { fallback: string } {
   for (const key of ['skip', 'fallback'] as const) {
     if (body && typeof body === 'object' && key in body) {
@@ -52,7 +53,12 @@ export function compactionAnswer(
       return key === 'skip' ? { skip: reason } : { fallback: reason }
     }
   }
-  return { messages: compactedRows(body, originals) }
+  // A kept row goes back as the engine's own row. Claude Code keeps a row's
+  // messages only when the row equals its own, and rebuilds any other row as
+  // one new message: a parallel group's calls then stand apart from their
+  // results, and Claude Code shows every result but the last as missing.
+  const own = new Map(originals.map((m, i) => [m.handle, engine[i]]))
+  return { messages: compactedRows(body, originals).map((row) => row.handle === undefined ? row : own.get(row.handle) ?? row) }
 }
 
 export function compactedRows(body: unknown, originals: readonly Row[]): Row[] {
