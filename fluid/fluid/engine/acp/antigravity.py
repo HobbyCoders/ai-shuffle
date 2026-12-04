@@ -60,7 +60,8 @@ _ERROR_TEXT = "Agent execution terminated due to error"
 # Only a line opening with agy's own sentence fails the turn; a model's answer
 # that ends on a warning of its own (even one naming a quota) stays an answer.
 _NOTICE_SIGNS = "⚠️"
-_QUOTA_NOTICE = re.compile(r"(?:\w+ )?quota (?:reached|exceeded)\.", re.IGNORECASE)
+_QUOTA_NOTICE = re.compile(r"(?:\w+ )?quota reached\. Please upgrade your subscription\b",
+                           re.IGNORECASE)
 _NOTICE_CHARS = 300
 
 

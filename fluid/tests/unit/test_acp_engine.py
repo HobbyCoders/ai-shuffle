@@ -1715,7 +1715,7 @@ async def test_in_band_quota_refusal_fails_the_turn_with_the_agents_words(tmp_pa
             assert "Resets in 3h12m53s" in end.message
         # A model's own warning is still an answer, even as the last line and
         # naming authentication and a quota.
-        for word in ("warn", "warnlast"):
+        for word in ("warn", "warnlast", "warnauth"):
             assert isinstance(await d.turn(word), TurnComplete), word
     finally:
         await d.close()
