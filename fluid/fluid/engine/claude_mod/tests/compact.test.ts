@@ -103,8 +103,8 @@ describe('through the hooks', () => {
   })
 
   test('without a mounted route no compaction is skipped or calls the host', async ($, on) => {
-    // Every host call the mod makes anywhere (test_claude_mod.py bars the
-    // rest of the host API statically). After session.start has read the
+    // Every host call the mod currently makes anywhere; extend this list when
+    // a hook starts using another one. After session.start has read the
     // environment, an unmounted compaction makes none of them.
     let started = false
     const host: string[] = []
