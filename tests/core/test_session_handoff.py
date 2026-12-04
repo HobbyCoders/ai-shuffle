@@ -569,6 +569,7 @@ def test_background_refusal_names_the_process_and_the_stop_path():
                                              "title": "Build the docs"})
     server = {"id": "bg_7", "subject": "npm run dev", "kind": "shell"}
     with patch.object(task_registry, "get_active_background_work", return_value=[server]), \
+            patch.object(task_registry, "is_sdk_background_task", side_effect=lambda sid, tid: tid == "bg_7"), \
             get_db() as conn, pytest.raises(ValueError) as raised:
         handoff._idle(conn.cursor(), "server-chat")
     assert str(raised.value) == (
@@ -586,6 +587,28 @@ def test_a_background_command_alone_is_not_offered_a_stop_that_only_clears_its_r
     message = handoff.background_refusal([('"npm run dev" (task bg_7)', True)])
     assert "Stop them and move now" not in message and "background tasks," not in message
     assert "wait for it, or ask the agent to stop it" in message
+
+
+def test_a_monitor_test_server_is_offered_the_stop_that_ends_it():
+    """An app-run Monitor shell (the usual test server) has a working task Stop: offer it."""
+    from app.core.task_registry import task_registry
+    from app.db import background_tasks, database
+    from app.db.base import get_db
+    from app.network import handoff
+
+    database.create_session("monitor-chat", "default")
+    background_tasks.upsert_background_task({"task_id": "mon_1", "session_id": "monitor-chat", "kind": "shell",
+                                             "status": "running", "title": "pytest -x"})
+    record = {"id": "mon_1", "kind": "shell", "status": "running", "subject": "pytest -x"}
+    with patch.object(task_registry, "get_active_background_work", return_value=[]), \
+            patch.object(task_registry, "get_task", return_value=record), \
+            patch.object(task_registry, "is_sdk_background_task", return_value=False), \
+            get_db() as conn, pytest.raises(ValueError) as raised:
+        handoff._idle(conn.cursor(), "monitor-chat")
+    assert str(raised.value) == (
+        'This chat\'s background work is still running: "pytest -x" (task mon_1). Moving now would orphan it. '
+        "Wait for it to finish, stop it from the chat's background tasks, or choose Stop them and move now "
+        "in the move menu. Nothing was moved.")
 
 
 def test_background_labels_redact_credentials_and_stay_short():

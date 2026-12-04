@@ -162,8 +162,9 @@ def _task_label(subject, task_id, remote=False):
 def _live_work(cursor, sid):
     """``sid``'s background work still running on this worker, as ``(label, shell)``.
 
-    ``shell`` marks a command the agent started in the background: the chat's
-    task Stop only settles its record, so it is not offered as a way out.
+    ``shell`` marks a command the agent ran in the background itself (not an
+    app-managed Monitor shell): the chat's task Stop only settles its record,
+    so it is not offered as a way out.
     A durable running row is live while something still runs it: a Task child
     on another worker reports back to it, and local work is in this process's
     task registry. A local row the registry does not know was stranded by a
@@ -175,7 +176,7 @@ def _live_work(cursor, sid):
     for task in task_registry.get_active_background_work(sid):
         seen.add(task.get("id"))
         work.append((_task_label(task.get("subject") or task.get("agent"), task.get("id")),
-                     task.get("kind") == "shell"))
+                     _no_stop(task_registry, sid, task)))
     cursor.execute("SELECT task_id, title, agent, remote_device_id FROM background_tasks "
                    "WHERE session_id=%s AND status IN ('running','pending')", (sid,))
     for row in cursor.fetchall():
@@ -188,8 +189,13 @@ def _live_work(cursor, sid):
         record = task_registry.get_task(sid, row["task_id"])
         if record is not None and record.get("status") in ("running", "pending"):
             work.append((_task_label(record.get("subject") or subject, row["task_id"]),
-                         record.get("kind") == "shell"))
+                         _no_stop(task_registry, sid, record)))
     return work
+
+
+def _no_stop(registry, sid, task):
+    """A command the agent ran in the background (not a Monitor shell): Stop only settles its record."""
+    return task.get("kind") == "shell" and registry.is_sdk_background_task(sid, task.get("id"))
 
 
 def _live_tasks(cursor, sid):
