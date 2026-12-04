@@ -339,6 +339,13 @@ await runJourney({
 				await reason.waitFor({ timeout: 5000 });
 				const said = (await reason.innerText()).trim();
 				expect(said === 'Choose an agent to send', `the agent word says why Send waits (${JSON.stringify(said)})`);
+				// Readable, not just in the DOM: no ellipsis, nothing past the screen.
+				const fit = await reason.evaluate((button) => {
+					const text = button.querySelector('.ccl-part');
+					const r = button.getBoundingClientRect();
+					return { clipped: text.scrollWidth > text.clientWidth + 1, left: r.left, right: r.right, vw: innerWidth };
+				});
+				expect(!fit.clipped && fit.left >= -1 && fit.right <= fit.vw + 1, `the reason is shown whole (${JSON.stringify(fit)})`);
 				expect(await sendButton(page).isDisabled(), 'Send waits for an agent');
 				await waitChat(page, { surface: 'new', messages: '0' });
 

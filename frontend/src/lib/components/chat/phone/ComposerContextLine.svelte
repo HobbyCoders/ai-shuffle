@@ -194,8 +194,11 @@
 		.ccl-btn:hover { color: var(--foreground); }
 	}
 	.ccl-btn:active { color: var(--foreground); }
-	/* Send waits for this choice: the same warning tone as the desktop row's reason. */
-	.ccl-btn.ccl-needed { color: var(--warning); }
+	/* Send waits for this choice: the same warning tone as the desktop row's
+	   reason, and never cut to an ellipsis. The other names give way first; on
+	   a line too narrow even then, the reason wraps inside its 44px target. */
+	.ccl-btn.ccl-needed { flex: 0 0.01 auto; min-width: min-content; color: var(--warning); }
+	.ccl-btn.ccl-needed .ccl-part { white-space: normal; overflow: visible; text-overflow: clip; text-align: start; }
 	.ccl-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.ccl-part { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ccl-sep { flex: none; opacity: 0.7; color: var(--muted-foreground); font-size: 13px; }
