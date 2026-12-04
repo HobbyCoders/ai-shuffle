@@ -397,27 +397,17 @@ describe('turn lifecycle', () => {
 		expect(text.metadata).toEqual({ model: 'model-a', stopped: true });
 	});
 
-	// Chats stopped before July 2026 stored the marker in the reply's text, and
-	// their history replays it inside a closed reply.
-	it('lifts an old chat\'s "[Stopped]" text marker into the stopped mark', () => {
+	// Only the stop event marks a reply. A finished reply whose own words end in
+	// "[Stopped]" (a quoted device log) keeps them and gets no badge.
+	it('never reads "[Stopped]" in a closed reply\'s text as a stop', () => {
 		const s = fold([
 			ev('message.user', { content: 'go' }),
-			ev('message.assistant', { content: 'half an answer\n\n[Stopped]', model: 'model-a' }),
+			ev('message.assistant', { content: 'The device log ended with:\n\n[Stopped]', model: 'model-a' }),
+			ev('turn.completed'),
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('half an answer');
-		expect(text.metadata).toEqual({ model: 'model-a', stopped: true });
-	});
-
-	it('leaves "[Stopped]" alone when it is not the old trailing marker on real text', () => {
-		const s = fold([
-			ev('message.user', { content: 'go' }),
-			ev('message.assistant', { id: 'a1', content: '\n\n[Stopped]' }),
-			ev('message.assistant', { id: 'a2', content: 'The log said [Stopped] twice' }),
-			ev('message.assistant', { id: 'a3', kind: 'thinking', content: 'hmm\n\n[Stopped]' }),
-		]);
-		expect(s.messages.filter((m) => m.role === 'assistant').map((m) => [m.content, m.metadata?.stopped]))
-			.toEqual([['\n\n[Stopped]', undefined], ['The log said [Stopped] twice', undefined], ['hmm\n\n[Stopped]', undefined]]);
+		expect(text.content).toBe('The device log ended with:\n\n[Stopped]');
+		expect(text.metadata).toEqual({ model: 'model-a' });
 	});
 
 	it('turn.aborted(interrupt) marks the text before a running tool, not the tool card', () => {

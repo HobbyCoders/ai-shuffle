@@ -220,11 +220,6 @@ export interface V2SessionState {
  *  there is no reply text below it to mark as stopped (#1340). */
 export const STOPPED_BEFORE_REPLY = 'Stopped before a reply';
 
-/** What the pre-July-2026 streaming pipeline appended to a stopped reply's
- *  stored text. Chats from then still carry it, and their history replays it
- *  as part of a closed reply; the fold lifts it into `metadata.stopped`. */
-const LEGACY_STOPPED_SUFFIX = '\n\n[Stopped]';
-
 /** One failed turn, as the log recorded it: a `turn.aborted` with reason
  *  'error', or a `turn.completed` carrying the provider's failure. */
 export interface TurnFailureFact {
@@ -2114,15 +2109,11 @@ function reduceInternal(
 			const next = closeOpen(state);
 			const metadata: Record<string, unknown> = {};
 			if (str(event.model)) metadata.model = str(event.model);
-			// An old chat's stopped reply carries the marker in its text.
-			const legacyStopped = kind === 'text' && content.endsWith(LEGACY_STOPPED_SUFFIX)
-				&& content.slice(0, -LEGACY_STOPPED_SUFFIX.length).trim() !== '';
-			if (legacyStopped) metadata.stopped = true;
 			const msg: ChatMessage = {
 				id: event.id,
 				role: 'assistant',
 				type: kind,
-				content: legacyStopped ? content.slice(0, -LEGACY_STOPPED_SUFFIX.length) : content,
+				content,
 				streaming: false,
 				timestamp: stampTs(event, createdAt) || undefined,
 				...(kind === 'text' ? logPosition(next, event) : {}),

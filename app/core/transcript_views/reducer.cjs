@@ -355,7 +355,6 @@ function parseWireEvent(value) {
   return event;
 }
 var STOPPED_BEFORE_REPLY = "Stopped before a reply";
-var LEGACY_STOPPED_SUFFIX = "\n\n[Stopped]";
 var TURN_FAILURES_KEPT = 1024;
 var NO_TURN_OUTCOMES = { failures: [], finishes: [], cuts: [] };
 function recordCleanFinish(outcomes, finish2) {
@@ -1377,13 +1376,11 @@ function reduceInternal(state, event, observe) {
       const next = closeOpen(state);
       const metadata = {};
       if (str(event.model)) metadata.model = str(event.model);
-      const legacyStopped = kind === "text" && content.endsWith(LEGACY_STOPPED_SUFFIX) && content.slice(0, -LEGACY_STOPPED_SUFFIX.length).trim() !== "";
-      if (legacyStopped) metadata.stopped = true;
       const msg = {
         id: event.id,
         role: "assistant",
         type: kind,
-        content: legacyStopped ? content.slice(0, -LEGACY_STOPPED_SUFFIX.length) : content,
+        content,
         streaming: false,
         timestamp: stampTs(event, createdAt) || void 0,
         ...kind === "text" ? logPosition(next, event) : {},
@@ -2384,7 +2381,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "5db9c37f76566b1eafbde68c4b488e5912a3c3fe2e1c12be410aab7dc6f7baf3";
+var REDUCER_FINGERPRINT = "152cdff904feae228f9aacff9a9abc5e1c502ed2b4a48d671b5c1a8fb7364440";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {
