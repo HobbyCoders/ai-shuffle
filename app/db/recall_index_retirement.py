@@ -11,6 +11,7 @@ import time
 import psycopg2
 
 from app.db import history_indexing, session_recall
+from app.db.base import get_db
 
 logger = logging.getLogger(__name__)
 INDEXES = (
@@ -18,6 +19,30 @@ INDEXES = (
     "idx_sse_entry_trgm", "idx_sse_recall_text_trgm",
     "idx_session_events_recall_trgm", "idx_events_recall_text_trgm",
 )
+# Every index name a pass drops, in drop order.
+_RETIRED = tuple(f"{name}{suffix}" for name in INDEXES for suffix in ("", "_h0", "_h2"))
+
+
+def _nothing_to_do() -> bool | None:
+    """True when retirement is finished; False when the projection is not ready.
+
+    None means there is work, so the caller takes the online DDL connection.
+    That connection is closed rather than returned to the pool (see
+    ``history_indexing._online_cursor``), so asking first on an ordinary pooled
+    connection keeps the steady-state pass from opening and discarding one
+    PostgreSQL connection every minute. ``to_regclass`` resolves names exactly
+    as the ``DROP INDEX ... IF EXISTS`` below does. A check that turns stale is
+    caught by the next pass, as before.
+    """
+    with get_db() as conn:
+        cur = conn.cursor()
+        if not session_recall.ready(cur):
+            return False
+        if not session_recall.native_tail_index_ready(cur):
+            return None
+        cur.execute("SELECT bool_or(to_regclass(name) IS NOT NULL) AS left "
+                    "FROM unnest(%s::text[]) AS name", (list(_RETIRED),))
+        return None if cur.fetchone()["left"] else True
 
 
 def run_pass(*, seconds: float = 2.0) -> bool:
@@ -31,8 +56,11 @@ def run_pass(*, seconds: float = 2.0) -> bool:
     the concurrent DDL's ShareUpdateExclusive lock does not block ordinary DML.
     Failed concurrent DDL is repaired on a later pass. Never CASCADE.
     """
-    deadline = time.monotonic() + seconds
     try:
+        done = _nothing_to_do()
+        if done is not None:
+            return done
+        deadline = time.monotonic() + seconds
         with history_indexing._online_cursor() as cur:
             if cur is None:
                 return False
@@ -57,11 +85,10 @@ def run_pass(*, seconds: float = 2.0) -> bool:
                                 f"AND part >= {session_recall.NATIVE_CAPPED_PART}")
                 finally:
                     cur.execute("SET statement_timeout = '3min'")
-            for name in INDEXES:
-                for suffix in ("", "_h0", "_h2"):
-                    if time.monotonic() >= deadline:
-                        return False
-                    cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}{suffix}")
+            for name in _RETIRED:
+                if time.monotonic() >= deadline:
+                    return False
+                cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
             return True
     except psycopg2.Error:
         # Lock contention, cancellation, or missing DDL privileges: the next

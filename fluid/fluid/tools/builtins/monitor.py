@@ -82,12 +82,18 @@ def describe(
     tools: frozenset[str] | None = None,
     *,
     budget_seconds: int | None = None,
+    park_in_prompt: bool = False,
 ) -> str:
     """Monitor's description, specialized to the session's tool surface.
 
     ``budget_seconds`` is the host's enforced wall-clock budget (see
     :data:`BUDGET_EXTRA_KEY`). Given it, the description names the number, so
     a watcher is not written to outlive the budget the host kills it at.
+
+    ``park_in_prompt``: the host's system prompt carries the park sentence
+    (:data:`END_TURN_ON_BACKGROUND`, in its "# Background work" block), so this
+    description does not repeat it. With Bash on the surface, the fresh-process
+    and pipe rules are stated once, in Bash's description.
     """
     has = lambda name: tools is None or name in tools
     budget = budget_seconds_of(budget_seconds)
@@ -102,12 +108,14 @@ def describe(
         "a timeout; bound your command below that budget."
         if budget else ""
     )
+    # Bash's description owns "never pipe a build/test through tail/head";
+    # Monitor keeps only the masking rule it adds.
     pipe_note = (
-        " Never pipe builds/tests through tail/head: the output cap already handles size "
-        "and the pipe masks the real exit code. A trailing || true or ; next-command "
-        "does too. Keep the command whose result matters last and unmasked."
+        " A pipe, a trailing || true or a ; next-command masks the real exit code: "
+        "keep the command whose result matters last and unmasked."
         if has("Bash") else ""
     )
+    park = "" if park_in_prompt else " " + END_TURN_ON_BACKGROUND
     return (
         "Run a long-running shell command in the background; return task_id immediately. "
         "On termination a later turn receives its exit code and BOUNDED summary "
@@ -119,7 +127,7 @@ def describe(
         "webpack/vite/cargo builds, full suites and installs. Continue useful disjoint "
         "work and inspect completion before reporting. " + wait_here +
         "Start every known independent job before ending the turn (one park can cover several); "
-        "do not start a Monitor then wait yourself: end the turn. " + END_TURN_ON_BACKGROUND + "\n\n"
+        "do not start a Monitor then wait yourself: end the turn." + park + "\n\n"
         "The command must exit unless serves=true. Completion fires only on exit: "
         "unbounded tail -f, inotifywait -m or bare while true holds the session parked "
         "until it ends. For 'tell me when X is ready', use a self-terminating job wait "
@@ -134,8 +142,9 @@ def describe(
         "instead of making it exit; it never counts as pending awaited work.\n\n"
         "Output merges stdout/stderr; summaries keep head/tail and drop the middle. "
         "Filter noisy commands to actionable lines INCLUDING failure signatures, not "
-        "only good news." + pipe_note + "\n\n" + FRESH_PROCESS
-        + (" The command runs in the same shell environment as Bash." if has("Bash") else "")
+        "only good news." + pipe_note + "\n\n"
+        + ("The command runs in the same shell environment as Bash, with the same "
+           "fresh-process and `cwd` rules." if has("Bash") else FRESH_PROCESS)
     )
 
 

@@ -430,6 +430,14 @@ await runJourney({
 			async verify({ page, variant, recording, state, log }) {
 				expectOneStepRewind(recording, { from: 6, to: 2, surfaces: ['active'] });
 				expectRetainedHolds(state.geometry, log);
+				// A chunk stylesheet that opens `@layer base` ahead of app.css puts
+				// Tailwind's default fonts over Inter, and the changed line breaks
+				// moved this reply during the rewind in the phone app.
+				const font = await page.evaluate(() => getComputedStyle(document.body).fontFamily);
+				expect(/Inter Variable/.test(font), `the app text is set in Inter, not ${font}`);
+				// The Settings round trip below drives the web UI's sidebar and its
+				// "Back to chats" button; the phone app has neither.
+				if (mobileShell && variant.viewport === 'phone') return;
 
 				// Repeat the cut after recording to test an intentional chat unmount
 				// without excusing an unmount during the original rewind.

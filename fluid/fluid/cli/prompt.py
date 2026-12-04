@@ -47,7 +47,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -580,11 +580,14 @@ def effective_builtin_tools(
     allowed: tuple[str, ...] | list[str] | None,
     disallowed: tuple[str, ...] | list[str] = (),
 ) -> frozenset[str]:
-    """The builtin names surviving the session's allow/deny patterns (CE12)."""
+    """The builtin names surviving the session's allow/deny patterns (CE12).
+
+    Case-sensitive on every platform, like the engines' request matcher.
+    """
     names = set(BUILTIN_TOOL_NAMES)
     if allowed is not None:
-        names = {n for n in names if any(fnmatch(n, p) for p in allowed)}
-    names -= {n for n in names if any(fnmatch(n, p) for p in disallowed)}
+        names = {n for n in names if any(fnmatchcase(n, p) for p in allowed)}
+    names -= {n for n in names if any(fnmatchcase(n, p) for p in disallowed)}
     return frozenset(names)
 
 

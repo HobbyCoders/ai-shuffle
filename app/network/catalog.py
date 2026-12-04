@@ -10,8 +10,9 @@ answering a prompt or interrupting goes to the owner through ``control``.
 content hash, events by a per-session cursor (``network_catalog_cursors``).
 Given ``session_ids`` it reconciles only those sessions' rows (see its
 docstring); the scanner's periodic whole pass still covers every session.
-Transcripts older than ``HISTORY_DAYS`` are published on demand only
-(``hydrate``), so a large backlog never delays a sidebar width.
+Transcripts older than ``HISTORY_DAYS`` that were never published are
+published on demand only (``hydrate``), so a large backlog never delays a
+sidebar width. Once published, an old transcript's new events still go out.
 """
 from __future__ import annotations
 
@@ -86,7 +87,8 @@ def take_events_backlog() -> bool:
 
 
 def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_held: bool = False,
-                       unpublished_only: bool = False, session_ids: Optional[List[str]] = None) -> List[str]:
+                       unpublished_only: bool = False, session_ids: Optional[List[str]] = None,
+                       published_tails: bool = False) -> List[str]:
     """Sessions this device publishes.
 
     Owned rows always. With ``include_held``, also rows this worker still
@@ -94,6 +96,13 @@ def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_hel
     published the session itself yet (its origin never appears in
     ``sync_records`` for that row): the source of a shared-database cluster
     hands those over, and stops once the owner speaks.
+
+    With ``recent_only``, ``unpublished_only`` and ``published_tails``, an
+    old session whose transcript was already published still qualifies when
+    it has new events: settling appends a receipt without touching
+    ``updated_at`` (#1921). An old transcript never published stays on
+    demand (``hydrate``). Costs one existence check per published session,
+    so the frequent all-session probe leaves it off.
     """
     sql = ("SELECT id, updated_at, is_worker FROM sessions "
            "WHERE (owner_device_id = %s OR (owner_device_id IS NULL AND instance_id = %s))")
@@ -110,8 +119,9 @@ def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_hel
             return []
         sql += f" AND {'s.id' if include_held else 'id'} IN ({', '.join(['%s'] * len(session_ids))})"
         params.extend(session_ids)
-    if recent_only:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat()
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).isoformat() if recent_only else None
+    tails = cutoff is not None and unpublished_only and published_tails
+    if cutoff is not None and not tails:
         column = "s.updated_at" if include_held else "updated_at"
         sql += f" AND ({column} >= %s OR {column} IS NULL)"
         params.append(cutoff)
@@ -123,10 +133,14 @@ def _owned_session_ids(cursor, device_id: str, *, recent_only: bool, include_hel
         # Top-level chats first, then sub-agent transcripts (#1978); within
         # each, recently active sessions first: the chat the owner has open
         # must not wait behind an old or delegated backlog.
+        recent = ""
+        if tails:
+            recent = "(owned.updated_at >= %s OR owned.updated_at IS NULL OR c.published_seq > 0) AND "
+            params.append(cutoff)
         sql = (f"SELECT owned.id FROM ({sql}) owned "
                "LEFT JOIN network_catalog_cursors c ON c.session_id = owned.id "
-               "WHERE c.published_seq IS NULL OR c.published_seq = 0 OR EXISTS ("
-               "SELECT 1 FROM session_events e WHERE e.session_id = owned.id AND e.seq > c.published_seq) "
+               f"WHERE {recent}(c.published_seq IS NULL OR c.published_seq = 0 OR EXISTS ("
+               "SELECT 1 FROM session_events e WHERE e.session_id = owned.id AND e.seq > c.published_seq)) "
                "ORDER BY COALESCE(owned.is_worker, FALSE), owned.updated_at DESC, owned.id")
     cursor.execute(sql, tuple(params))
     return [r["id"] for r in cursor.fetchall()]
@@ -194,8 +208,16 @@ def publish_owned(*, ctx: Optional[engine.NetworkContext] = None,
     global _events_backlog
     deadline = time.monotonic() + EVENT_PASS_SECONDS
     backlog = False
+    if ids:
+        # The named sessions' new events go out now, even on an old chat whose
+        # transcript a copy already holds (a settle receipt, #1921).
+        published += _publish_events(ctx=ctx, recent_only=True, published_tails=True, among=ids,
+                                     limit=EVENT_BATCH)[0]
     for _ in range(EVENT_PASS_BATCHES):
-        count, backlog = _publish_events(ctx=ctx, recent_only=True, limit=EVENT_BATCH)
+        # A whole-catalog pass also drains old published tails (a receipt
+        # appended by an older build); the frequent narrow probe does not.
+        count, backlog = _publish_events(ctx=ctx, recent_only=True, published_tails=ids is None,
+                                         limit=EVENT_BATCH)
         published += count
         if not backlog or time.monotonic() >= deadline:
             break
@@ -305,7 +327,8 @@ def publish_events(*, ctx: Optional[engine.NetworkContext] = None, recent_only: 
 
 
 def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
-                    session_ids: Optional[List[str]] = None, limit: int = EVENT_BATCH) -> Tuple[int, bool]:
+                    session_ids: Optional[List[str]] = None, limit: int = EVENT_BATCH,
+                    published_tails: bool = False, among: Optional[List[str]] = None) -> Tuple[int, bool]:
     """Publish up to ``limit`` events; returns (records published, budget used up).
 
     The budget goes to sessions in priority order (``_owned_session_ids``):
@@ -325,7 +348,8 @@ def _publish_events(*, ctx: Optional[engine.NetworkContext], recent_only: bool,
     else:
         with get_db() as conn:
             targets = _owned_session_ids(conn.cursor(), ctx.device_id, recent_only=recent_only,
-                                         include_held=True, unpublished_only=True)
+                                         include_held=True, unpublished_only=True,
+                                         published_tails=published_tails, session_ids=among)
     count = 0
     remaining = max(0, limit)
     for session_id in targets:

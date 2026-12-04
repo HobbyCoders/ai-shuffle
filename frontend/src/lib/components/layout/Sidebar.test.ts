@@ -231,15 +231,15 @@ describe('A row’s right-click menu', () => {
 		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
 		render(Sidebar, sidebarProps);
 		await fireEvent.contextMenu(cardFrame('Menu chat').querySelector('.scard')!, { clientX: 40, clientY: 60 });
-		expect(screen.getByRole('menu', { name: 'Session actions' })).toBeTruthy();
+		expect(screen.getByRole('menu', { name: 'Chat actions' })).toBeTruthy();
 
 		try {
 			layout.setSidebarCollapsed(true);
 			await tick();
-			expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+			expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
 			layout.setSidebarCollapsed(false);
 			await tick();
-			expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+			expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
 		} finally {
 			layout.setSidebarCollapsed(false);
 		}
@@ -251,14 +251,14 @@ describe('A row’s right-click menu', () => {
 		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
 		render(Sidebar, sidebarProps);
 		await fireEvent.contextMenu(cardFrame('Menu chat').querySelector('.scard')!, { clientX: 40, clientY: 60 });
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename session' }));
-		await fireEvent.input(screen.getByLabelText('Rename session'), { target: { value: 'Typed before Ctrl+B' } });
+		await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename chat' }));
+		await fireEvent.input(screen.getByLabelText('Rename chat'), { target: { value: 'Typed before Ctrl+B' } });
 
 		try {
 			// The shortcut collapses the list without a press outside the field.
 			layout.setSidebarCollapsed(true);
 			await tick();
-			expect(screen.queryByLabelText('Rename session')).toBeNull();
+			expect(screen.queryByLabelText('Rename chat')).toBeNull();
 			expect(appData.renameSession).toHaveBeenCalledExactlyOnceWith('menu-chat', 'Typed before Ctrl+B');
 		} finally {
 			layout.setSidebarCollapsed(false);
@@ -284,7 +284,7 @@ describe('A row’s right-click menu', () => {
 		await leave();
 		await tick();
 		await tick();
-		expect(screen.queryByRole('menu', { name: 'Session actions' })).toBeNull();
+		expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
 		expect(document.activeElement).toBe(rowButton);
 	});
 });

@@ -12,10 +12,10 @@
 	import { lightbox, openLightbox, closeLightbox, selectGalleryMedia } from '$lib/stores/lightbox';
 	import { filenameFromMediaUrl, retryImage, withoutImageRetry } from '$lib/utils/media';
 	import { ChevronLeft, ChevronRight, X, Download, Minus, Plus, Film } from 'lucide-svelte';
+	import { focusTrap } from '$lib/components/ui/focus-trap';
 	const actionsAllowed = getContext<TranscriptActions>(TRANSCRIPT_ACTIONS) ?? readable(true);
 	$effect(() => { if (!$actionsAllowed && $lightbox.open) closeLightbox(); });
 	let viewportEl = $state<HTMLDivElement | null>(null);
-	let overlayEl: HTMLElement | null = null;
 	const currentItem = $derived($lightbox.items[$lightbox.index]);
 
 	function viewport() {
@@ -39,18 +39,12 @@
 	 * instead of front-and-fullscreen.
 	 */
 	function portal(node: HTMLElement) {
-		const returnFocus = document.activeElement as HTMLElement | null;
-		overlayEl = node;
 		document.body.appendChild(node);
-		queueMicrotask(() => { if (node.isConnected) node.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.focus(); });
-		return {
-			destroy() {
-				node.remove();
-				overlayEl = null;
-				if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
-			}
-		};
+		return { destroy() { node.remove(); } };
 	}
+	// The shared trap focuses Close, keeps Tab inside and gives focus back to
+	// the image or button that opened the lightbox.
+	const trap = { initial: '[aria-label="Close"]' };
 
 	function handleDocClick(e: MouseEvent) {
 		if (!$actionsAllowed) return;
@@ -93,15 +87,6 @@
 			if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
 				e.preventDefault();
 				selectGalleryMedia($lightbox.index + (e.key === 'ArrowRight' ? 1 : -1));
-			}
-		}
-		if (e.key === 'Tab' && overlayEl) {
-			const controls = [...overlayEl.querySelectorAll<HTMLElement>(':is(button:not(:disabled), a[href], video[controls], [tabindex="0"])')];
-			const first = controls[0], last = controls.at(-1);
-			if (e.shiftKey && (document.activeElement === first || !overlayEl.contains(document.activeElement))) {
-				e.preventDefault(); last?.focus();
-			} else if (!e.shiftKey && (document.activeElement === last || !overlayEl.contains(document.activeElement))) {
-				e.preventDefault(); first?.focus();
 			}
 		}
 	}
@@ -307,7 +292,7 @@
 </script>
 
 {#if $lightbox.open && $lightbox.items.length > 0}
-	<div use:portal class="gallery-backdrop fixed inset-0 z-300" role="dialog" aria-modal="true" aria-label="Media gallery" tabindex="-1"
+	<div use:portal use:focusTrap={trap} class="gallery-backdrop fixed inset-0 z-300" role="dialog" aria-modal="true" aria-label="Media gallery" tabindex="-1"
 		onclick={(e) => { if (e.target === e.currentTarget) closeLightbox(); }}
 		onkeydown={(e) => { if (e.target === e.currentTarget && e.key === 'Escape') closeLightbox(); }}>
 		<div class="gallery-window">
@@ -368,6 +353,7 @@
 {:else if $lightbox.open}
 	<div
 		use:portal
+		use:focusTrap={trap}
 		class="fixed inset-0 z-300 flex items-center justify-center bg-black/85 backdrop-blur-xs"
 		role="dialog"
 		aria-modal="true"

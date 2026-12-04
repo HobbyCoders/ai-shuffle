@@ -416,7 +416,6 @@ async def _assert_only_the_turn_ended(run: SimpleNamespace) -> None:
     assert run.spawned[0].returncode is not None
     assert run.loop._proc is None
     assert run.loop.cli_session_id == "good-handle"
-    await asyncio.gather(*run.loop._cli_id_writes)
     assert (await run.store.get_session(run.sid)).cli_session_id == "good-handle"
 
 

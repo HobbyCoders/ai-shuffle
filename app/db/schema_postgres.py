@@ -1124,6 +1124,7 @@ def create_postgres_schema(cursor: Any) -> None:
             turn_order_write_nonce TEXT,
             remote_stop_scope JSONB,
             turn_order_invalid_through BIGINT NOT NULL DEFAULT -1,
+            restart_note_owed BOOLEAN NOT NULL DEFAULT FALSE,
             PRIMARY KEY (task_id, session_id)
         )
     """)

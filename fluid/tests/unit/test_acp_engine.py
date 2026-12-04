@@ -43,7 +43,7 @@ from fluid.events.ops import (
     AgentMessage, Interrupt, RespondPermission, RespondQuestion, Resume, SetModel, SetPermissionMode, Steer, UserTurn,
 )
 from fluid.messages.content import ToolUseBlock
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, WriteNotDurable, iter_events
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 class SerializingStore(MemoryStore):
@@ -308,6 +308,116 @@ async def test_policy_denial_and_bypass_skip_the_prompt(tmp_path: Path) -> None:
         await d.turn("tool")
         assert d.text().endswith("outcome=selected:allow")
         assert not [e for e in d.events if isinstance(e, PermissionRequest)]
+    finally:
+        await d.close()
+
+
+class _RefusesToolResults(SerializingStore):
+    """Refuses the first ToolResult it is asked to save."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = 0
+
+    async def append_event(self, session_id, event):
+        if isinstance(event, ToolResult) and not self.refused:
+            self.refused += 1
+            raise RuntimeError("store refused the tool result")
+        await super().append_event(session_id, event)
+
+
+async def test_a_turn_whose_tool_result_was_not_saved_ends_on_an_error(tmp_path: Path) -> None:
+    """A tool result the agent streams in a session/update that the store
+    refuses is never announced, and the turn ends on an error both sides hold
+    rather than as complete with a step the reopened chat has lost."""
+    store = _RefusesToolResults()
+    d = await _driver(tmp_path, store=store, permission_mode="bypassPermissions")
+    try:
+        end = await d.turn("tool")
+        assert isinstance(end, ErrorEvent), end
+        assert "could not save" in end.message
+        assert store.refused == 1
+        assert not [e for e in d.events if isinstance(e, (ToolResult, TurnComplete))]
+        stored = [type(e).__name__ for e in await store.events_since(d.loop.session_id, 0)
+                  if isinstance(e, (ToolUse, ToolResult, *TERMINAL))]
+        assert stored == ["ToolUse", "ErrorEvent"]
+        # The next turn saves normally and completes.
+        assert isinstance(await d.turn("tool"), TurnComplete)
+    finally:
+        await d.close()
+
+
+class OperationalError(Exception):
+    """Stands in for the database driver's base class (matched by name)."""
+
+
+class LockNotAvailable(OperationalError):
+    """PostgreSQL 55P03, as psycopg raises it."""
+
+
+class _LockedReplyStore(SerializingStore):
+    """Times out writing the first reply node, as a held row lock does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def append(self, session_id, node):
+        if node.message.role == "assistant" and not self.failed:
+            self.failed = True
+            raise LockNotAvailable("canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes")
+        await super().append(session_id, node)
+
+
+async def test_a_turn_a_storage_timeout_ended_says_so_in_plain_words(tmp_path: Path) -> None:
+    """Not ``repr(exc)`` (``LockNotAvailable('canceling statement …')``),
+    which the owner read and a Task stored as the worker's outcome: the
+    native loop's words, which say it was transient and how to go on."""
+    store = _LockedReplyStore()
+    d = await _driver(tmp_path, store=store)
+    try:
+        end = await d.turn("hello")
+        assert isinstance(end, ErrorEvent), end
+        assert store.failed
+        assert end.message.startswith(
+            "the turn stopped on a transient storage or transport failure (LockNotAvailable: "
+        ), end.message
+        assert "resume the turn" in end.message
+        assert "LockNotAvailable('" not in end.message
+    finally:
+        await d.close()
+
+
+class _LockedPromptStore(SerializingStore):
+    """Times out writing the second turn's prompt node."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.users = 0
+        self.failed = False
+
+    async def append(self, session_id, node):
+        if node.message.role == "user":
+            self.users += 1
+            if self.users == 2:
+                self.failed = True
+                raise LockNotAvailable("canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes")
+        await super().append(session_id, node)
+
+
+async def test_a_prompt_whose_own_insert_timed_out_says_to_send_it_again(tmp_path: Path) -> None:
+    """The prompt never reached the store, so nothing holds it to resume
+    (Resume answers "Nothing to resume"): the words say to send it again."""
+    store = _LockedPromptStore()
+    d = await _driver(tmp_path, store=store)
+    try:
+        assert not isinstance(await d.turn("hello"), ErrorEvent)
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert store.failed
+        assert "before its prompt was saved (LockNotAvailable: " in end.message, end.message
+        assert "send it again" in end.message
+        assert "resume the turn" not in end.message
     finally:
         await d.close()
 
@@ -806,6 +916,208 @@ async def test_a_gone_session_starts_fresh_and_says_so(tmp_path: Path) -> None:
         assert (await store.get_session("s-1")).cli_session_id == d.loop.cli_session_id
         # Said once, not on every later turn.
         assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+class _NoticeOrderStore(MemoryStore):
+    """Records the order of resume-state and handle writes; can refuse the
+    chat's context-reset warning."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes: list[tuple[str, Any]] = []
+        self.refuse_resets = 0
+        self.refuse_notices = 0
+
+    async def append_event(self, session_id, event):
+        if isinstance(event, DelegatedDiagnostic):
+            if event.kind == "agent_context_reset" and self.refuse_resets:
+                self.refuse_resets -= 1
+                raise RuntimeError("store refused the warning")
+            if event.kind == "acp_resume_state" and (event.data or {}).get("notice"):
+                if self.refuse_notices:
+                    self.refuse_notices -= 1
+                    raise RuntimeError("store refused the saved warning")
+                self.writes.append(("notice", event.data["handle"]))
+        await super().append_event(session_id, event)
+
+    async def set_cli_session_id(self, session_id, cli_session_id):
+        self.writes.append(("handle", cli_session_id))
+        await super().set_cli_session_id(session_id, cli_session_id)
+
+
+async def test_a_replaced_conversation_saves_its_warning_first_and_shows_it_once_saved(tmp_path: Path) -> None:
+    """The warning that the agent lost its context is saved, keyed to the
+    replacement, before the replacement becomes the saved handle: a restart
+    in between still shows it. A warning the store refuses is not dropped:
+    the turn fails and the next one shows it."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.writes.clear()
+    store.refuse_resets = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert store.writes == [("notice", replacement), ("handle", replacement)]
+        assert not _resets(d.events)
+
+        assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
+        assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+async def test_a_replacement_whose_warning_was_not_saved_is_not_adopted(tmp_path: Path) -> None:
+    """Saved without its warning, a replacement a reopened chat continues
+    would never say the agent lost its earlier context: the store refusing
+    that warning keeps the saved conversation and fails the turn, and the next
+    turn replaces it with the warning saved first."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.writes.clear()
+    store.refuse_notices = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert "warning" in end.message
+        assert store.writes == []
+        assert d.loop.cli_session_id == acp_sid
+        assert (await store.get_session("s-1")).cli_session_id == acp_sid
+        assert not _resets(d.events)
+
+        assert isinstance(await d.turn("again"), TurnComplete)
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert store.writes == [("notice", replacement), ("handle", replacement)]
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+async def test_a_reopened_chat_whose_resume_fails_keeps_the_unshown_warning(tmp_path: Path) -> None:
+    """A replacement's warning that was saved but never shown outlives a
+    reopened chat's failed resume: the retry streak's newer state for that
+    conversation carries it, so the turn that finally resumes still says the
+    agent lost its earlier context."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.refuse_resets = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        assert isinstance(await d.turn("again"), ErrorEvent)
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert not _resets(d.events)
+    finally:
+        await d.close()
+
+    reopened = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert reopened.loop.spec.env is not None
+        reopened.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps(
+            {"code": -32603, "message": "backend unavailable"})
+        end = await reopened.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert not _resets(reopened.events)
+    finally:
+        await reopened.close()
+
+    last = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert isinstance(await last.turn("again"), TurnComplete)
+        assert last.loop.cli_session_id == replacement
+        [notice] = _resets(last.events)
+        assert "starts fresh" in notice.message
+    finally:
+        await last.close()
+
+
+class _UnsyncedHandleStore(MemoryStore):
+    """Can write a resume handle and then fail to confirm it (as a JSONL
+    line whose fsync failed), can fail to read the handle back, and can fail
+    one event replay."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unsynced_handles = 0
+        self.unreadable = False
+        self.unreadable_events = False
+
+    async def iter_events_of_class(self, session_id, seq, classes):
+        if self.unreadable_events:
+            self.unreadable_events = False
+            raise OSError("events unreadable")
+        async for event in iter_events(self, session_id, seq):
+            if isinstance(event, classes):
+                yield event
+
+    async def set_cli_session_id(self, session_id, cli_session_id):
+        await super().set_cli_session_id(session_id, cli_session_id)
+        if self.unsynced_handles:
+            self.unsynced_handles -= 1
+            raise WriteNotDurable("fsync failed")
+
+    async def stored_cli_session_id(self, session_id):
+        if self.unreadable:
+            raise OSError("store unreadable")
+        return (await self.get_session(session_id)).cli_session_id
+
+
+async def test_a_replacement_whose_handle_write_is_unknown_continues_what_the_store_holds(
+    tmp_path: Path,
+) -> None:
+    """The replacement's handle reached the store but could not be
+    confirmed: setup fails with the saved conversation still in memory. The
+    next setup continues the conversation the store holds (the one a reopened
+    chat resumes), with its warning, never the one only memory remembers; a
+    store that cannot say fails the turn instead."""
+    store = _UnsyncedHandleStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.unsynced_handles = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        assert d.loop.cli_session_id == acp_sid
+        replacement = (await store.get_session("s-1")).cli_session_id
+        assert replacement not in (None, acp_sid)
+
+        # The saved conversation would resume now; the store's is the one.
+        del d.loop.spec.env["FAKE_ACP_RESUME_ERROR"]
+        store.unreadable = True
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert "could not read which agent conversation" in end.message
+        assert d.loop.cli_session_id == acp_sid
+
+        # The store names the replacement, but its saved state (and warning)
+        # cannot be read: no turn runs on it without that warning.
+        store.unreadable = False
+        store.unreadable_events = True
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent) and end.retriable
+        assert "could not read the saved state" in end.message
+        assert not _resets(d.events)
+
+        assert isinstance(await d.turn("again"), TurnComplete)
+        assert d.loop.cli_session_id == replacement
+        assert _received(tmp_path, "session/resume")[-1]["params"]["sessionId"] == replacement
         assert len(_resets(d.events)) == 1
     finally:
         await d.close()
@@ -1641,6 +1953,35 @@ async def test_resume_op_resends_an_unanswered_prompt(tmp_path: Path) -> None:
         assert len(prompts) == 2
         texts = [b.get("text") for b in prompts[1]["params"]["prompt"]]
         assert texts == ["hello", "(retry)"]
+    finally:
+        await d.close()
+
+
+class _LockedReadStore(SerializingStore):
+    """Times out reading a node back while ``self.fail`` is set."""
+
+    fail = False
+
+    async def get_node(self, session_id, node_id):
+        if self.fail:
+            self.fail = False
+            raise LockNotAvailable("canceling statement due to lock timeout")
+        return await super().get_node(session_id, node_id)
+
+
+async def test_a_retry_whose_prompt_read_timed_out_still_says_resume(tmp_path: Path) -> None:
+    """The retried prompt is stored already: a failed read of it must not
+    tell the user to send it again (that would add a second copy)."""
+    store = _LockedReadStore()
+    d = await _driver(tmp_path, session_id="s-1", store=store)
+    try:
+        assert isinstance(await d.turn("hello"), TurnComplete)
+        store.fail = True
+        await d.loop.submit(Resume())
+        end = await d.until(TERMINAL)
+        assert isinstance(end, ErrorEvent), end
+        assert "resume the turn" in end.message, end.message
+        assert "send it again" not in end.message
     finally:
         await d.close()
 

@@ -1,0 +1,36 @@
+{
+  "description": "Starts a two-task Swarm (the second depends on the first) on the seeded Dev (Claude Code) agent, then answers. A chat never lists its own agent as a Task or Swarm target, so the Dev agent cannot be the workers' agent.",
+  "steps": [
+    {
+      "tool_calls": [
+        {
+          "name": "Swarm",
+          "input": {
+            "action": "start",
+            "title": "Dev swarm",
+            "tasks": [
+              {
+                "id": "first",
+                "title": "First",
+                "agent": "dev-claude-code",
+                "prompt": "[script:tool-swarm-step]"
+              },
+              {
+                "id": "second",
+                "title": "Second",
+                "agent": "dev-claude-code",
+                "prompt": "[script:tool-swarm-step]",
+                "depends_on": [
+                  "first"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "text": "Swarm started."
+    }
+  ]
+}

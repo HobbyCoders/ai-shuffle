@@ -14,11 +14,14 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+import fluid.cli.repl as repl_mod
+import fluid.engine.background as background_mod
 from fluid.cli.__main__ import run_once
 from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, CliHost, Worker
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
+from fluid.engine.native import NativeLoop
 from fluid.events import (
     PermissionRequest,
     SessionParked,
@@ -28,7 +31,8 @@ from fluid.events import (
 )
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
-from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
+from tests.fixtures.faulty_store import FaultyStore
+from tests.unit.test_tool_loop import ScriptedProvider, _error, _text, _tool
 
 PY = sys.executable
 
@@ -114,6 +118,233 @@ async def test_monitor_receipt_park_finish_wake_in_one_shot_run(tmp_path) -> Non
     wake = provider.requests[-1].messages[-1].text()
     assert "hi from monitor" in wake
     assert "exit code 0" in wake
+
+
+def _worker_ending(event) -> bool:
+    return isinstance(event, SubagentEvent) and event.kind == "finished"
+
+
+@pytest.fixture
+def quick_store_retry(monkeypatch):
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr(repl_mod, "_BACKGROUND_IDLE_CHECK_SECONDS", 0.05)
+
+
+class _ReplyAfter(ScriptedProvider):
+    """Holds reply ``at`` (the second by default) until ``ready()``, so a
+    worker an earlier one started ends while the foreground turn still runs."""
+
+    def __init__(self, scripts, ready, at: int = 1) -> None:
+        super().__init__(scripts)
+        self.ready = ready
+        self.at = at
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        if self.calls == self.at:
+            while not self.ready():
+                await asyncio.sleep(0.005)
+        async for chunk in super().stream(request):
+            yield chunk
+
+
+async def test_one_shot_run_waits_out_a_refused_worker_ending(
+    tmp_path, monkeypatch, quick_store_retry,
+) -> None:
+    # The worker ends during the foreground reply. The store refuses its
+    # ending then and again as the turn ends, and takes it on the timer's
+    # try. The run neither exits on the reply nor loses the result: it waits
+    # for that retry and then for the wake turn (#1769).
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 0.2)
+    store = FaultyStore(tmp_path / "sessions")
+    fault = store.arm("append_event", "refuse", match=_worker_ending, times=2)
+    provider = _ReplyAfter([
+        _monitor_call(f'"{PY}" -c "print(\'hi from monitor\')"'),
+        _text("Started the build; waiting."),
+        _text("The monitored command finished."),
+    ], ready=lambda: fault.fired >= 1)
+    out = io.StringIO()
+
+    rc = await asyncio.wait_for(
+        run_once(_config(tmp_path), store, "watch it", provider=provider,
+                 out=out, on_permission=_allow),
+        timeout=20,
+    )
+
+    assert fault.fired == 2
+    assert rc == 0
+    assert "[background] finished" in out.getvalue()
+    assert provider.calls == 3
+    assert "hi from monitor" in provider.requests[-1].messages[-1].text()
+
+
+@pytest.mark.parametrize("worker_first", [True, False],
+                         ids=["worker-ends-first", "turn-ends-first"])
+async def test_one_shot_run_fails_when_a_worker_ending_cannot_be_saved(
+    tmp_path, quick_store_retry, worker_first,
+) -> None:
+    # Worker first: the run must not exit 0 on the reply. Turn first: the
+    # run, waiting on the worker, must not hang once its ending is given up
+    # on (nothing is announced for it).
+    store = FaultyStore(tmp_path / "sessions")
+    fault = store.arm("append_event", "refuse", match=_worker_ending, times=99)
+    command = (f'"{PY}" -c "print(\'hi from monitor\')"' if worker_first
+               else f'"{PY}" -c "import time; time.sleep(0.5); print(\'hi from monitor\')"')
+    provider = _ReplyAfter([
+        _monitor_call(command),
+        _text("Started the build; waiting."),
+        _text("never reached"),
+    ], ready=(lambda: fault.fired >= 1) if worker_first else (lambda: True))
+    out = io.StringIO()
+
+    rc = await asyncio.wait_for(
+        run_once(_config(tmp_path), store, "watch it", provider=provider,
+                 out=out, on_permission=_allow),
+        timeout=20,
+    )
+
+    # Not a silent success: the result is not saved, and the run says so.
+    assert rc == 1
+    assert "could not save the result of background task" in out.getvalue()
+    assert provider.calls == 2
+
+
+class _FirstTwiceSecondOnce:
+    """Refuses the first worker's ending twice and the second's once."""
+
+    def __init__(self) -> None:
+        self.order: list[str] = []
+        self.refused: dict[str, int] = {}
+
+    def __call__(self, event) -> bool:
+        if not _worker_ending(event):
+            return False
+        if event.task_id not in self.order:
+            self.order.append(event.task_id)
+        allowed = 2 if event.task_id == self.order[0] else 1
+        if self.refused.get(event.task_id, 0) >= allowed:
+            return False
+        self.refused[event.task_id] = self.refused.get(event.task_id, 0) + 1
+        return True
+
+
+@pytest.mark.parametrize("failing", ["A", "B"], ids=["wake-a-fails", "wake-b-fails"])
+async def test_one_shot_run_keeps_reading_while_store_retries_settle(
+    tmp_path, monkeypatch, quick_store_retry, failing,
+) -> None:
+    # Worker A's ending is refused twice; B's ending, later, saves A but is
+    # refused itself; wake A's turn end saves B, and wake B starts, all
+    # before A's retry timer fires. The run must read on through wake B, and
+    # either wake failing makes it exit 1 with that error: wake A's failure
+    # is not undone by wake B succeeding after it.
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 2.0)
+    store = FaultyStore(tmp_path / "sessions")
+    refusals = _FirstTwiceSecondOnce()
+    store.arm("append_event", "refuse", match=refusals, times=3)
+    go = tmp_path / "b-may-end"
+    b_command = (f'"{PY}" -c "import os, time; '
+                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
+                 f'print(\'b done\')"')
+    wakes = {
+        "A": [_error("wake A blew up", {"input_tokens": 10}), _text("Noted B.")],
+        "B": [_text("Noted A."), _error("wake B blew up", {"input_tokens": 10})],
+    }[failing]
+    provider = _ReplyAfter([
+        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
+        _monitor_call(b_command, tuid="call-b"),
+        _text("Started both; waiting."),
+        *wakes,
+    ], ready=lambda: bool(refusals.order), at=2)
+
+    async def release_b() -> None:
+        # B may end once the main turn's end has refused A again.
+        while not refusals.order or refusals.refused[refusals.order[0]] < 2:
+            await asyncio.sleep(0.005)
+        go.touch()
+
+    releaser = asyncio.create_task(release_b())
+    out = io.StringIO()
+    try:
+        rc = await asyncio.wait_for(
+            run_once(_config(tmp_path), store, "watch both", provider=provider,
+                     out=out, on_permission=_allow),
+            timeout=30,
+        )
+    finally:
+        releaser.cancel()
+    text = out.getvalue()
+    assert len(refusals.order) == 2, text
+    assert f"wake {failing} blew up" in text
+    assert ("Noted B." if failing == "A" else "Noted A.") in text
+    assert rc == 1
+    assert provider.calls == 5
+
+
+class _SilentAt(ScriptedProvider):
+    """Call ``at`` starts its reply and then goes silent until cancelled."""
+
+    def __init__(self, scripts, at: int) -> None:
+        super().__init__(scripts)
+        self.at = at
+        self.cancelled = asyncio.Event()
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        if self.calls != self.at:
+            async for chunk in super().stream(request):
+                yield chunk
+            return
+        self.requests.append(request)
+        self.calls += 1
+        yield StreamChunk("message_start", {"usage": {"input_tokens": 10}})
+        try:
+            await asyncio.sleep(60)
+        finally:
+            self.cancelled.set()
+
+
+async def test_one_shot_run_fails_when_an_earlier_wake_was_cancelled(
+    tmp_path, monkeypatch,
+) -> None:
+    # Wake A goes silent and the turn watchdog cancels it, which reports an
+    # error and then TurnComplete(stop_reason="error") for A. Wake B then
+    # succeeds. A's failure still decides the exit code.
+    start_watchdog = NativeLoop._start_turn_watchdog
+
+    def short_watchdog(self) -> None:
+        self.turn_watchdog_seconds = 0.5
+        start_watchdog(self)
+
+    monkeypatch.setattr(NativeLoop, "_start_turn_watchdog", short_watchdog)
+    go = tmp_path / "b-may-end"
+    b_command = (f'"{PY}" -c "import os, time; '
+                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
+                 f'print(\'b done\')"')
+    provider = _SilentAt([
+        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
+        _monitor_call(b_command, tuid="call-b"),
+        _text("Started both; waiting."),
+        [],  # wake A: the silent call
+        _text("Noted B."),
+    ], at=3)
+
+    async def release_b() -> None:
+        await provider.cancelled.wait()
+        go.touch()
+
+    releaser = asyncio.create_task(release_b())
+    out = io.StringIO()
+    try:
+        rc = await asyncio.wait_for(
+            run_once(_config(tmp_path), MemoryStore(), "watch both", provider=provider,
+                     out=out, on_permission=_allow),
+            timeout=30,
+        )
+    finally:
+        releaser.cancel()
+    text = out.getvalue()
+    assert "turn watchdog" in text, text
+    assert "Noted B." in text
+    assert rc == 1
+    assert provider.calls == 5
 
 
 async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:
