@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 
-const MAX_ALLOWLISTED = 22;
+const MAX_ALLOWLISTED = 19;
 const ALLOWLIST = new Set([
 	'frontend/src/lib/components/InstallPrompt.svelte',
 	'frontend/src/lib/components/NotificationCenter.svelte',
@@ -23,8 +23,6 @@ const ALLOWLIST = new Set([
 	'frontend/src/lib/components/browser/BrowserPicker.svelte',
 	'frontend/src/lib/components/chat/ContextUsageBar.svelte',
 	'frontend/src/lib/components/chat/ControlsDock.svelte',
-	'frontend/src/lib/components/chat/MediaLightbox.svelte',
-	'frontend/src/lib/components/chat/MessageActions.svelte',
 	'frontend/src/lib/components/chat/RunningTasksList.svelte',
 	'frontend/src/lib/components/chat/VaultPanel.svelte',
 	'frontend/src/lib/components/chat/WorkspaceFolderSelector.svelte',
@@ -36,7 +34,6 @@ const ALLOWLIST = new Set([
 	'frontend/src/lib/components/layout/sidebar/DesktopUpdateButton.svelte',
 	'frontend/src/lib/components/layout/sidebar/SidebarSheet.svelte',
 	'frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte',
-	'frontend/src/lib/components/mcp/McpServerForm.svelte',
 	'frontend/src/lib/components/terminal/TerminalPanel.svelte',
 	'mobile/src/shell/ConnectedWorkerBar.svelte'
 ]);
