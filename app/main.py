@@ -376,6 +376,10 @@ async def lifespan(app: FastAPI):
     # Shutdown cancels/awaits this with the other owned background tasks.
     from app.core.resume_memory import maintain_heap_memory
     bg_tasks.append(asyncio.create_task(maintain_heap_memory(), name="heap-reclaim"))
+    # The first turn's tool-server imports, done off the event loop shortly
+    # after the start.
+    from app.core.query_options import warm_turn_imports_after_start
+    bg_tasks.append(asyncio.create_task(warm_turn_imports_after_start(), name="turn-import-warmup"))
 
     # One-time, unbounded backfill: heal any sessions orphaned by a past
     # mid-turn crash (NULL sdk_session_id but an intact transcript in the store →
