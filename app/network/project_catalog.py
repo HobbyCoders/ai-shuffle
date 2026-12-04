@@ -56,7 +56,11 @@ def announce_soon() -> None:
 async def handle_changed(body: dict, from_device: str) -> dict:
     from app.core.global_events import global_events
     from app.core.project_remote import reconcile_soon
+    from app.core.project_setup import invalidate_peer_status
 
+    # The peer's projects or a setup it runs changed: the overview re-read
+    # this event triggers must ask that peer again, not serve its old answer.
+    invalidate_peer_status(from_device)
     for kind in ("admin", "api_user", "account", "paired"):
         global_events.resources_changed("projects", user_type=kind)
     reconcile_soon()  # a peer may have pointed a project at another repository

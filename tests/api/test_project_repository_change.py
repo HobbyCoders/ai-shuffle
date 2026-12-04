@@ -99,6 +99,52 @@ def test_switching_to_a_fork_keeps_one_project_and_points_this_copy_at_it(client
     assert project_remote.pinned_remote(projects_v2.get_project_v2(pv2["id"])) == fork
 
 
+def test_switching_drops_the_git_panels_cached_pull_request(client, ws, test_db, fresh_records):
+    from app.api import git_operations as gitops
+
+    upstream = _bare_remote(ws)
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
+    _set_up_here(client, pv2)
+    fork = _fork(ws, upstream)
+    key = f"{ws / 'demo'}:main"
+    gitops._pr_state_cache.set(key, {"current_branch": "main", "has_github": True,
+                                     "open_pr": {"number": 7}, "merged_head_sha": None})
+    try:
+        assert _change(client, pv2, fork).status_code == 200
+        # Same path and branch, another repository: the old PR must not be served.
+        assert gitops._pr_state_cache.peek(key) is None
+    finally:
+        gitops._invalidate_pr_state_cache()
+
+
+def test_a_failure_after_the_new_fetch_still_drops_the_cached_pull_request(
+        client, ws, test_db, fresh_records, monkeypatch):
+    from app.api import git_operations as gitops
+    from app.core import project_remote
+
+    upstream = _bare_remote(ws)
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
+    _set_up_here(client, pv2)
+    fork = _fork(ws, upstream)
+    key = f"{ws / 'demo'}:main"
+    gitops._pr_state_cache.set(key, {"current_branch": "main", "has_github": True,
+                                     "open_pr": {"number": 7}, "merged_head_sha": None})
+    real_git = project_remote._git
+
+    def git(folder, args, timeout=30):
+        if args[:2] == ["remote", "set-head"]:
+            raise TimeoutError("set-head timed out")  # after the fetch: the switch has stuck
+        return real_git(folder, args, timeout=timeout)
+
+    monkeypatch.setattr(project_remote, "_git", git)
+    try:
+        _change(client, pv2, fork)
+        assert project_remote.is_switched(str(ws / "demo"), fork)
+        assert gitops._pr_state_cache.peek(key) is None
+    finally:
+        gitops._invalidate_pr_state_cache()
+
+
 def test_a_new_copy_elsewhere_clones_the_new_repository(client, ws, test_db, fresh_records):
     from app.core import checkout_manager
 

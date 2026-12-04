@@ -258,10 +258,12 @@ async def test_lan_setup_upload_and_dispatch_are_separate(metrics, monkeypatch, 
     monkeypatch.setattr(api, "_dispatch_lan", dispatch)
     monkeypatch.setattr(api, "time", SimpleNamespace(monotonic=lambda: now[0]))
     request = SimpleNamespace(headers={api.lan.SESSION_HEADER: "private-session", api.lan.SEQ_HEADER: "1"},
-                              stream=stream)
+                              stream=stream, state=SimpleNamespace())
     assert (await api.peer_lan_call(request)).body == b"encrypted reply"
     measured.flush()
     samples = {e["transport"]: e for e in summary(caplog)}
     assert samples["lan-setup"]["p50_ms"] == 11000
     assert samples["lan"]["p50_ms"] == 3000
     assert samples["lan"]["endpoint"] == "POST /peer/exchange"
+    # The access log names the carried call by its route shape (never the raw path).
+    assert request.state.access_log_inner == "POST /peer/exchange"

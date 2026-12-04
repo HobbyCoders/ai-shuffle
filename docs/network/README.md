@@ -106,6 +106,15 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    change, the apply signs the row as the deletion leaves it (reference
    cleared, which every peer can apply) and keeps the row as it was in
    `sync_conflicts`, so an assignment to the deleted parent stays recoverable.
+   An op that names a parent this worker has deleted (a tombstone and no row)
+   cannot be stored. A row the deletion removes whose parent id is never
+   reused (a note's attachment, an API user's credentials, a chat's tags) goes
+   to `sync_conflicts` at once. Any other (an agent's permission rule, which
+   waits because agent ids come back; a template, API user or connector that
+   names a deleted agent or API user) waits for a re-creation still on its way,
+   holding back the rest of its sender's stream, for at most 10 minutes since
+   this worker first refused it (a restart starts the wait again); then it
+   goes to `sync_conflicts` and the stream moves on.
 5. **Bootstrap.** A joiner installs the join response (keys wrapped to it, the
    membership chain), copies signed snapshot chunks from the inviter, adopts the
    inviter's watermarks, then flips from `syncing` to `ready`. Its outbox is
