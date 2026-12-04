@@ -160,7 +160,7 @@ from fluid.codemode.session import CodeModeSession
 from fluid.codemode.subprocess_kernel import KernelConfig
 from fluid.context.compaction import MANUAL_COMPACT_REASON, CompactionConfig
 from fluid.context.peer import PROMPT_BLOCK as PEER_MESSAGE_BLOCK
-from fluid.engine.native import NativeLoop
+from fluid.engine.native import INTERRUPTED_META_KEY, NativeLoop
 from fluid.engine.delegated import (
     ClaudeCliMissingError,
     DelegatedLoop,
@@ -453,6 +453,11 @@ class HarnessAdapter(ProviderAdapter):
         self._working_record_held: Optional[str] = None
         self._working_record_turn: Optional[str] = None
         self._working_record_pending: Optional[str] = None
+        # Tasks a server shutdown stopped that this turn's note names
+        # (restart_stop_note). Pending once the engine accepts the turn and
+        # cleared in the database only when that turn reaches the model.
+        self._restart_note_turn: list[str] = []
+        self._restart_note_pending: list[str] = []
         # Stable delegated guidance: once per CLI segment, acknowledged only
         # by model output or a whole compaction-hook receipt. Process-local:
         # reconnect/resume starts conservatively, never assumes CLI history.
@@ -2041,6 +2046,7 @@ class HarnessAdapter(ProviderAdapter):
         self._memory_plan = None
         self._memory_turn_section = None
         self._working_record_turn = None
+        self._restart_note_turn = []
         self._scratch_turn = None
         self._native_scratch_turn = None
         task_before = self._memory_initial_task
@@ -2096,6 +2102,7 @@ class HarnessAdapter(ProviderAdapter):
         self._pending_away_turn = None
         # Held only once the model is seen reading this turn (see receive_events).
         self._working_record_pending, self._working_record_turn = self._working_record_turn, None
+        self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -2543,19 +2550,91 @@ class HarnessAdapter(ProviderAdapter):
         ).get("one_shot"):
             return None
         if self._is_delegated:
-            blocks = [self._env_note(), self._memory_turn_note(query), self._memory_jit_note(query),
-                      self._working_record_note(), self._away_note(), self._scratch_turn_note(),
-                      self._plan_note()]
+            blocks = [self._env_note(), self._restart_note(), self._memory_turn_note(query),
+                      self._memory_jit_note(query), self._working_record_note(), self._away_note(),
+                      self._scratch_turn_note(), self._plan_note()]
         else:
             # Memory then scratch close the note: one message has one pinned
             # range, and the engine extends it over its environment details
             # block, which it adds right after this note.
             # Just-in-time facts are per turn, so they stay outside that range.
-            blocks = [self._env_note(), self._working_record_note(), self._away_note(),
-                      self._memory_jit_note(query), self._memory_turn_note(query),
+            blocks = [self._env_note(), self._restart_note(), self._working_record_note(),
+                      self._away_note(), self._memory_jit_note(query), self._memory_turn_note(query),
                       self._native_scratch_note()]
         present = [block for block in blocks if block]
         return "\n\n".join(present) if present else None
+
+    def _restart_note(self) -> Optional[str]:
+        """Which background tasks a server shutdown stopped, once (restart_stop_note).
+
+        Blocking (a database read); never raises. The task ids wait in
+        ``_restart_note_turn`` until the engine accepts the turn, then in
+        ``_restart_note_pending`` until the turn reaches the model.
+        """
+        self._restart_note_turn = []
+        try:
+            from app.core.turn_scheduler import restart_stop_note
+
+            note, task_ids = restart_stop_note(self._resolve_app_session_id())
+        except Exception:  # noqa: BLE001 — a reminder never fails a turn
+            logger.warning("[HarnessAdapter] restart note failed", exc_info=True)
+            return None
+        self._restart_note_turn = task_ids if note else []
+        return note
+
+    async def _restart_note_for_resume(self) -> Optional[str]:
+        """The restart note for a Retry, unless the replayed input already has it.
+
+        A turn refused after the restart stored the note in its user message;
+        Resume replays that message, so the note is not appended again. The
+        task ids stay owed until the replay reaches the model. Never raises.
+        """
+        note = await run_sync(self._restart_note)
+        task_ids = self._restart_note_turn
+        if not note:
+            return None
+        try:
+            replayed = await self._replayed_user_text()
+        except Exception:  # noqa: BLE001 — unknown: send it again
+            replayed = ""
+        from app.core.turn_scheduler import RESTART_STOP_HEADER
+
+        if RESTART_STOP_HEADER in replayed and all(f"id {t})" in replayed for t in task_ids):
+            return None
+        return note
+
+    async def _replayed_user_text(self) -> str:
+        """Text of the trailing user messages a Resume replays (after the
+        last answer; a reply cut off by an error is not an answer). A text
+        block over the intake stub size renders as a preview, so its text
+        is not what the model sees and is left out."""
+        store = getattr(self._engine, "store", None)
+        sid = self._sdk_session_id
+        if not sid or store is None or not hasattr(store, "load_path"):
+            return ""
+        limit = _compaction_config().intake_stub_chars
+        texts: list[str] = []
+        for node in reversed(await store.load_path(sid) or []):
+            message = node.message
+            if message.role == "assistant":
+                if texts or not (message.provider_meta or {}).get(INTERRUPTED_META_KEY):
+                    break
+                continue
+            texts.extend(
+                text for block in message.content
+                if isinstance(text := getattr(block, "text", None), str) and len(text) <= limit
+            )
+        return "\n".join(texts)
+
+    async def _clear_restart_note(self, task_ids: list[str]) -> None:
+        """Record the restart note as delivered. Never raises: an unrecorded
+        delivery only repeats the note on the next turn."""
+        try:
+            from app.db.background_tasks import clear_restart_notes
+
+            await run_sync(clear_restart_notes, self._resolve_app_session_id(), task_ids)
+        except Exception:  # noqa: BLE001
+            logger.warning("[HarnessAdapter] could not record the restart note", exc_info=True)
 
     def _plan_note(self) -> Optional[str]:
         if self._options is None or not _delegated_offered(self._options, self._registry)("Plan"):
@@ -3295,11 +3374,14 @@ class HarnessAdapter(ProviderAdapter):
         # external agents get a fresh one after it (the note's header says
         # earlier copies may be stale). None on native, which renders its own.
         env_note = await run_sync(self._env_note)
+        restart_note = await self._restart_note_for_resume()
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),
-            context_note="\n\n".join(n for n in (env_note, memory_note, scratch_note) if n) or None,
+            context_note="\n\n".join(
+                n for n in (env_note, restart_note, memory_note, scratch_note) if n) or None,
         ))
+        self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -3436,7 +3518,7 @@ class HarnessAdapter(ProviderAdapter):
             if self._is_live(event):
                 self._observe_memory_event(event)
             if (
-                (self._working_record_pending or self._scratch_pending)
+                (self._working_record_pending or self._scratch_pending or self._restart_note_pending)
                 and self._pending_away_turn == getattr(event, "turn_id", None)
                 and (type(event).__name__ == "BlockStart" or (
                     type(event).__name__ == "TurnComplete"
@@ -3451,6 +3533,9 @@ class HarnessAdapter(ProviderAdapter):
                 if self._scratch_pending:
                     self._scratch_held = self._scratch_pending
                 self._scratch_pending = None
+                restart_told, self._restart_note_pending = self._restart_note_pending, []
+                if restart_told:
+                    await self._clear_restart_note(restart_told)
             if (
                 self._pending_away_note
                 and self._pending_away_turn == getattr(event, "turn_id", None)
