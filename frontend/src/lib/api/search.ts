@@ -207,10 +207,25 @@ export function chatSnippet(raw: string, query: string): string {
  * `text` itself (lower-casing can change a string's length: "İ").
  */
 export function findMatch(text: string, query: string): { index: number; length: number } | null {
-	const q = query.trim();
+	const q = query.trim().toLowerCase();
 	if (!q) return null;
-	const hit = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu').exec(text);
-	return hit ? { index: hit.index, length: hit[0].length } : null;
+	// Lower-case one character at a time, remembering where each lower-case
+	// unit came from, so a hit maps back to the characters it covers.
+	let lowered = '';
+	const origin: number[] = [];
+	let source = 0;
+	for (const ch of text) {
+		const low = ch.toLowerCase();
+		for (let k = 0; k < low.length; k++) origin.push(source);
+		lowered += low;
+		source += ch.length;
+	}
+	const at = lowered.indexOf(q);
+	if (at < 0) return null;
+	const start = origin[at];
+	const last = origin[at + q.length - 1];
+	const end = last + String.fromCodePoint(text.codePointAt(last) ?? 0).length;
+	return { index: start, length: end - start };
 }
 
 /**
@@ -224,10 +239,13 @@ export function plainKeepingMatch(text: string, query: string): string {
 	const hit = findMatch(text, query);
 	if (!hit || findMatch(plain, query)) return plain;
 	const end = hit.index + hit.length;
-	const before = markdownToPlainText(text.slice(0, hit.index).replace(/`$/, ''));
-	const after = markdownToPlainText(text.slice(end).replace(/^`/, ''));
-	const gap = (side: string, edge: string | undefined) => (side && (!edge || /[\s`]/.test(edge)) ? ' ' : '');
-	return `${before}${gap(before, text[hit.index - 1])}${text.slice(hit.index, end)}${gap(after, text[end])}${after}`;
+	const beforeSource = text.slice(0, hit.index).replace(/`$/, '');
+	const afterSource = text.slice(end).replace(/^`/, '');
+	const before = markdownToPlainText(beforeSource);
+	const after = markdownToPlainText(afterSource);
+	// A space only where the message had one, outside the match's own ticks.
+	const gap = (side: string, edge: string | undefined) => (side && edge !== undefined && /\s/.test(edge) ? ' ' : '');
+	return `${before}${gap(before, beforeSource.at(-1))}${text.slice(hit.index, end)}${gap(after, afterSource[0])}${after}`;
 }
 
 /**

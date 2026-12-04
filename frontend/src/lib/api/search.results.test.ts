@@ -138,6 +138,16 @@ describe('chatSnippet', () => {
 		expect(findMatch('İİ needle', 'NEEDLE')).toEqual({ index: 3, length: 6 });
 		// The query is literal text, not a pattern.
 		expect(findMatch('axb a.b', 'a.b')).toEqual({ index: 4, length: 3 });
+		// Lower-casing, not case folding: a final sigma is not the hit for σ.
+		const note = `${'Ο τελικός τύπος. '.repeat(15)}σ = 5.`;
+		expect(findMatch(note, 'σ')).toEqual({ index: note.indexOf('σ = 5'), length: 1 });
+		expect(findMatch('ΣΤΟ', 'σ')).toEqual({ index: 0, length: 1 });
+	});
+
+	it('keeps a code match joined to the word it was joined to', () => {
+		const message = `${'Some setup notes that run on for a while first. '.repeat(2)}Run \`npm run test -- --reporter=verbose --coverage --silent=false\` then use --include=\`**/tests/**\` to filter.`;
+		const snippet = chatSnippet(serverWindow(message, '**/tests/**'), '**/tests/**');
+		expect(snippet).toContain('use --include=**/tests/** to filter.');
 	});
 
 	it('flattens a table and keeps code text', () => {
