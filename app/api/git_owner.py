@@ -303,8 +303,12 @@ def session_git_action(endpoint):
             detail = result["detail"]
             if isinstance(detail, dict) and detail.get("error_code") == "checkout_refused" \
                     and not detail.get("worker_name"):
-                # Name the worker that refused (an older owner does not).
-                detail = {**detail, "worker_name": _worker_name(owner)}
+                # Name the worker that refused (an older owner does not), in
+                # the badge and in the reason it shows on tap.
+                name = _worker_name(owner)
+                detail = {**detail, "worker_name": name}
+                if name and isinstance(detail.get("error"), str):
+                    detail["error"] = detail["error"].replace(" on this device", f" on {name}", 1)
             raise HTTPException(result["status"], detail)
         return result["result"]
 

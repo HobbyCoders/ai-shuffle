@@ -751,6 +751,23 @@ def test_viewer_turns_owner_checkout_states_into_a_typed_debug_answer(remote, mo
     assert not [r for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
 
 
+def test_older_owners_refusal_names_the_owner_in_badge_and_reason(remote, monkeypatch):
+    """An older owner's typed refusal has no name and says "on this device";
+    the viewer names the owner in both, so the tap text matches the badge."""
+    _, client = remote
+    monkeypatch.setattr(git_owner, "_forward_failures", OrderedDict())
+    monkeypatch.setattr(git_owner, "_worker_name", lambda device: "Owner box" if device == "worker-b" else None)
+    text = "This chat's new branch could not be created on this device: name taken. Nothing ran."
+    monkeypatch.setattr(control, "call", AsyncMock(return_value={
+        "status": 409, "detail": {"error_code": "checkout_refused", "error": text}}))
+    response = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    assert response.status_code == 409
+    answer = response.json()["detail"]
+    assert answer["error_code"] == "checkout_refused" and answer["worker_name"] == "Owner box"
+    assert "could not be created on Owner box: name taken" in answer["error"]
+    assert "this device" not in answer["error"]
+
+
 def test_forwarded_call_logs_the_inner_action_and_owner_time(remote, monkeypatch, caplog):
     """The access log names only the control URL; a slow forward names its action."""
     _, client = remote

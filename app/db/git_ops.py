@@ -80,8 +80,10 @@ def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
     claims and runs inline (``query_options``), and a failed one refuses that
     chat's turns (#2045) for good, telling the user to start a new chat; the
     claim pass right after this one runs it instead. It already stops reading
-    as "being prepared". An op with no ``session_id`` (sent by an older peer)
-    proves nothing about its chat, so it stays queued too.
+    as "being prepared". A NEW-branch op with no ``session_id`` (sent by an
+    older peer) proves nothing about its chat, so it stays queued too. An
+    existing-branch op is enqueued without one by current workers and still
+    expires: running it late would make a checkout nobody is waiting for.
     """
     message = "This Git operation waited too long to start and was dropped. Try again."
     with get_db() as conn:
@@ -90,7 +92,9 @@ def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
             "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
             "WHERE runner_id = %s AND status = 'queued' AND op = 'ensure_worktree' "
             "AND created_at < NOW() - make_interval(secs => %s) "
-            "AND COALESCE(git_ops.params ->> 'session_id', '') <> '' "
+            "AND NOT (COALESCE(git_ops.params ->> 'session_id', '') = '' "
+            # 'true' from PostgreSQL; '1' from the SQLite test shim.
+            "AND COALESCE(CAST(git_ops.params ->> 'create_new_branch' AS TEXT), '') IN ('true', '1')) "
             "AND NOT EXISTS "
             "(SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id') "
             "RETURNING *",

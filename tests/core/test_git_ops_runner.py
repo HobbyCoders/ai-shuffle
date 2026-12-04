@@ -693,6 +693,16 @@ async def test_an_old_peers_unnamed_new_branch_op_never_expires(project):
     assert _got(op["id"])["status"] == "done"
 
 
+async def test_an_unnamed_existing_branch_op_still_expires(project):
+    """Current workers queue existing-branch checkouts without a ``session_id``;
+    one left queued for hours (worker down, chat deleted meanwhile) expires
+    rather than making a checkout nobody waits for."""
+    op = _queue(project, branch="feat/existing", create_new_branch=False)
+    _backdate_created(op["id"], 600)
+    assert [r["id"] for r in git_ops_db.expire_stale_queued(ME)] == [op["id"]]
+    assert _got(op["id"])["result"]["error_code"] == git_ops_db.EXPIRED_CODE
+
+
 async def test_a_setup_queued_for_an_offline_worker_never_expires(project, monkeypatch):
     """A Workers-tab setup for a worker that is offline (shared database) is
     meant to run when it is back, however long that takes."""
