@@ -1223,15 +1223,15 @@ class SessionSearchTimedOut(RuntimeError):
     """The search hit the statement time limit; the text says why and what to do."""
 
 
-def _timed_out_reason() -> str:
-    # Until the projection is backfilled (first start, or a rebuild) search
-    # scans raw transcripts, which cannot finish in time on a large history.
-    try:
-        with get_db() as conn:
-            rebuilding = not session_recall.ready(conn.cursor())
-    except Exception:  # noqa: BLE001 - only picks the wording
-        rebuilding = False
-    if rebuilding:
+def _cancelled_reason(exc: BaseException, indexed: Optional[bool]) -> str:
+    # Worded from what the search already knew: the database may be the slow
+    # part, so explaining the failure must not query it again.
+    if "statement timeout" not in str(exc):
+        return "SessionSearch was cancelled before it finished. Try again."
+    if indexed is False:
+        # Until the projection is backfilled (first start, or a rebuild)
+        # search scans raw transcripts, which cannot finish in time on a
+        # large history.
         return ("SessionSearch timed out: its search index is still being built, so search "
                 "scans raw transcripts, which is too slow on a large history. Try again later.")
     return ("SessionSearch timed out because the database is busy. Try again in a minute, "
@@ -1240,6 +1240,16 @@ def _timed_out_reason() -> str:
 
 def _search_sync(
     terms: List[str], limit: int, exclude_session_id: Optional[str]
+) -> List[SessionSearchHit]:
+    path: Dict[str, bool] = {}
+    try:
+        return _run_search(terms, limit, exclude_session_id, path)
+    except psycopg2.errors.QueryCanceled as exc:
+        raise SessionSearchTimedOut(_cancelled_reason(exc, path.get("indexed"))) from exc
+
+
+def _run_search(
+    terms: List[str], limit: int, exclude_session_id: Optional[str], path: Dict[str, bool]
 ) -> List[SessionSearchHit]:
     patterns = [f"%{t}%" for t in terms]
     acc: Dict[str, Dict[str, Any]] = {}
@@ -1260,6 +1270,7 @@ def _search_sync(
         # The maintained projection once backfilled; until then the legacy
         # raw-JSON queries (over the opt-in stored cache when present).
         indexed = session_recall.ready(cur)
+        path["indexed"] = bool(indexed)
         cached = not indexed and session_recall_cache_ready(cur, legacy_only=True)
         if indexed:
             # Transaction-local, like the cost floor below. A broad search's
@@ -2296,10 +2307,7 @@ class PgFluidStore:
         ``fluid/fluid/store/base.py``) — backs the SessionSearch builtin
         over both the native fluid node tree and the Claude transcript store.
         """
-        try:
-            return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id)
-        except psycopg2.errors.QueryCanceled as exc:
-            raise SessionSearchTimedOut(await run_sync(_timed_out_reason)) from exc
+        return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id)
 
     async def recent_sessions(
         self,

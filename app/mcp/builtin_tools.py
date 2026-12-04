@@ -1741,7 +1741,7 @@ def _build_memory_bridge_tools(
                 return _fluid_outcome_result(outcome)
             except SessionSearchTimedOut as e:
                 # An expected, retryable condition with its own advice, not a crash.
-                logger.warning("SessionSearch timed out: %s", e)
+                logger.warning("SessionSearch cut off: %s", e)
                 return {"content": [{"type": "text", "text": str(e)}]}
             except Exception as e:  # noqa: BLE001
                 logger.exception("SessionSearch bridge failed")
