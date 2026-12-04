@@ -1027,6 +1027,10 @@ export const git = {
 		// replaces it would make that effect re-trigger itself forever
 		// (effect_update_depth_exceeded).
 		const prev = untrack(() => ({ ..._state }));
+		// Another chat's "checkout lives on <worker>" line and its retry never
+		// carry over to this one; _loadCore keeps them only for the same key.
+		const sameCheckout = prev.contextKey === key;
+		if (_checkoutWait && _checkoutWait.key !== key) _stopCheckoutRetry();
 		const base = {
 			projectId,
 			worktreeId: worktreeId ?? null,
@@ -1035,7 +1039,8 @@ export const git = {
 			loading: true,
 			error: null,
 			contextKey: key,
-			githubAvailable: prev.githubAvailable
+			githubAvailable: prev.githubAvailable,
+			checkoutState: sameCheckout ? prev.checkoutState : null
 		};
 		if (cached) {
 			_set({

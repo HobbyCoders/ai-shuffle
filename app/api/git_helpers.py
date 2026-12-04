@@ -245,6 +245,27 @@ def _checkout_being_prepared(session: dict) -> bool:
         return False
 
 
+def _own_new_branch_failure(session: dict) -> Optional[str]:
+    """The refusal a turn of this chat gets because its own new-branch
+    checkout failed (``query_options.own_new_branch_refusal``), else None.
+
+    Never raises: a failed lookup answers None, the ordinary typed state.
+    """
+    try:
+        from app.core.config import settings
+        from app.core.query_options import own_new_branch_refusal
+        from app.db import git_ops as git_ops_db
+
+        own = git_ops_db.latest_session_op(settings.effective_instance_id, "ensure_worktree", session.get("id"))
+        if not own or own.get("status") != "error":
+            return None
+        refusal = own_new_branch_refusal(session)
+        return str(refusal) if refusal else None
+    except Exception:  # noqa: BLE001
+        logger.debug("new-branch op lookup failed for session %s", session.get("id"), exc_info=True)
+        return None
+
+
 def _resolve_working_dir(
     project_id: str,
     worktree_id: Optional[str] = None,
@@ -283,6 +304,11 @@ def _resolve_working_dir(
             if cwd:
                 return cwd, True
             if session.get("project_v2_id"):
+                refused = _own_new_branch_failure(session)
+                if refused:
+                    # Not coming: every turn of this chat refuses (#2045), so
+                    # say so instead of "prepared the next time the chat runs".
+                    raise SessionCheckoutUnavailable(status_code=status.HTTP_409_CONFLICT, detail=refused)
                 # Both are expected states, typed so a viewer can say where the
                 # checkout lives instead of showing an error: a live
                 # ensure_worktree op will create it (#1342), or it is absent

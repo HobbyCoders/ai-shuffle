@@ -304,6 +304,21 @@ async def run_op(op_row: Dict[str, Any]) -> None:
 # The loop
 # ---------------------------------------------------------------------------
 
+def _expire_stale_queued(me: str) -> bool:
+    """Settle stale queued ops (sync). An expired first clone hides its
+    provisional project like any other failed one. Returns whether a project
+    setup expired, so the caller announces the change."""
+    from app.db import git_ops as git_ops_db
+
+    expired = [r for r in git_ops_db.expire_stale_queued(me) if r.get("op") in _BACKGROUND_OPS]
+    if expired:
+        from app.core import project_setup
+
+        for row in expired:
+            project_setup.hide_failed_first_clone(row)
+    return bool(expired)
+
+
 async def claim_once() -> int:
     """One claim pass. Returns the number of ops actually executed.
 
@@ -316,7 +331,10 @@ async def claim_once() -> int:
 
         try:
             # A queued op never claimed within its age limit is stuck: settle it.
-            await asyncio.to_thread(git_ops_db.expire_stale_queued, me)
+            if await asyncio.to_thread(_expire_stale_queued, me):
+                from app.core import project_setup
+
+                project_setup.emit_changed()
         except Exception:  # noqa: BLE001 - never let expiry stop the claims
             logger.warning("git_ops: expiring stale queued ops failed", exc_info=True)
         queued = await asyncio.to_thread(git_ops_db.list_queued_for_runner, me)

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -50,20 +49,15 @@ STALE_RUNNING_SECONDS = 15 * 60
 # A ``queued`` row this old was never claimed: the claim pass takes a queued op
 # within seconds, so it is stuck, not coming. It no longer reads as "being
 # prepared" (a viewer would otherwise wait on it forever) and the claim pass
-# settles it as ``error`` with ``error_code`` ``expired``. Both only count time
-# this process has been up, so ops queued before a restart get a full window.
+# settles it as ``error`` with ``error_code`` ``expired`` before it claims, so
+# an op queued for a worker that was offline for hours never runs late.
 QUEUED_MAX_AGE_SECONDS = 30 * 60
 EXPIRED_CODE = "expired"
-_LOADED_AT = time.monotonic()
-
-
-def _queued_age_limit_active() -> bool:
-    return time.monotonic() - _LOADED_AT >= QUEUED_MAX_AGE_SECONDS
 
 
 def is_stale_queued(row: Dict[str, Any]) -> bool:
     """Whether a ``queued`` row is past its age limit (never claimed in time)."""
-    if row.get("status") != "queued" or not _queued_age_limit_active():
+    if row.get("status") != "queued":
         return False
     created = _as_aware_utc(row.get("created_at"))
     if created is None:
@@ -80,10 +74,10 @@ def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
     An ``ensure_worktree`` op that names a chat which still exists stays
     queued: it is that chat's durable new-branch intent, which its next turn
     claims and runs inline (``query_options``), and a failed one refuses that
-    chat's turns (#2045). It already stops reading as "being prepared".
+    chat's turns (#2045) for good, telling the user to start a new chat; the
+    claim pass right after this one runs it instead. It already stops reading
+    as "being prepared".
     """
-    if not _queued_age_limit_active():
-        return []
     message = "This Git operation waited too long to start and was dropped. Try again."
     with get_db() as conn:
         cursor = conn.cursor()

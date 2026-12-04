@@ -158,6 +158,20 @@ def test_no_pending_op_answers_checkout_absent(no_checkout):
     assert "next time the chat runs" in exc.value.detail["error"]
 
 
+def test_a_failed_new_branch_op_answers_the_turn_refusal_not_a_state(no_checkout, monkeypatch):
+    """#2045: every turn of a chat whose own new-branch checkout failed is
+    refused, so the panel must not say the next turn will prepare it."""
+    failed = {"id": "op1", "status": "error", "params": {"branch": "feature/x", "session_id": "s1"},
+              "result": {"error": "fatal: invalid reference: main"}}
+    monkeypatch.setattr(git_ops_db, "latest_session_op", lambda runner, op, sid: failed if sid == "s1" else None)
+    with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
+        git_helpers._resolve_working_dir("p", session_id="s1")
+    assert exc.value.status_code == 409
+    assert isinstance(exc.value.detail, str)  # Plain: a real refusal, no retries.
+    assert "could not be created" in exc.value.detail
+    assert "Start a new chat" in exc.value.detail
+
+
 def test_a_failed_lookup_answers_checkout_absent(no_checkout, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("db down")

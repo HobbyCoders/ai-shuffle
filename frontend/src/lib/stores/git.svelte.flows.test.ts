@@ -449,4 +449,19 @@ describe('git store — a chat whose checkout lives on another worker', () => {
 		expect(git.current.checkoutState).toBeNull();
 		expect(git.checkoutRetryPending).toBe(false);
 	});
+
+	it('navigating away never shows the old chat\'s worker while the next chat loads', async () => {
+		vi.useFakeTimers();
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.loadRepository('p', false, 's-remote');
+		expect(git.current.checkoutState?.workerName).toBe('worker-b');
+		// The session switch restores the next scope first; its status is still pending.
+		mocks.getGitStatus.mockReturnValue(new Promise(() => {}));
+		git.restoreCacheImmediate('p', null, 'project', 's-healthy', 'feature/healthy');
+		expect(git.current.checkoutState).toBeNull();
+		expect(git.checkoutRetryPending).toBe(false);
+		void git.loadRepository('p', false, 's-healthy');
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(git.current.checkoutState).toBeNull();
+	});
 });

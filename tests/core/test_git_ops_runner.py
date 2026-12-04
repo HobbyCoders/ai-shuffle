@@ -641,15 +641,9 @@ def _backdate_created(op_id: str, minutes: int):
         )
 
 
-@pytest.fixture
-def up_long(monkeypatch):
-    """This process has been up longer than the queued age limit."""
-    import time
-
-    monkeypatch.setattr(git_ops_db, "_LOADED_AT", time.monotonic() - git_ops_db.QUEUED_MAX_AGE_SECONDS - 1)
-
-
-async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project, up_long):
+async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project):
+    """Also right after a start: an op queued while this worker was offline
+    for hours expires before the claim, never runs late."""
     old, fresh = _queue(project, branch="feat/old"), _queue(project, branch="feat/new")
     _backdate_created(old["id"], 31)
     from app.core import checkout_manager
@@ -662,7 +656,7 @@ async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project, 
     assert _got(fresh["id"])["status"] == "done"
 
 
-def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(project, up_long):
+def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(project):
     """#2045: a chat's own new-branch op is its durable intent; a failed one
     refuses its turns. It stays queued for the next turn to claim inline, but a
     status read no longer waits on it."""
@@ -683,16 +677,22 @@ def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(pro
     assert git_ops_db.find_queued(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
 
 
-def test_the_age_limit_counts_only_time_this_process_was_up(project, monkeypatch):
-    """Ops queued before a restart get a full window after it, not an instant expiry."""
-    import time
+async def test_an_expired_first_clone_hides_its_provisional_project(project, monkeypatch):
+    """A first clone that expires before it ran ends like a failed or
+    cancelled one: its provisional project is hidden and the list refreshes."""
+    from app.core import project_setup
 
-    op = _queue(project)
-    _backdate_created(op["id"], 120)
-    monkeypatch.setattr(git_ops_db, "_LOADED_AT", time.monotonic())
-    assert git_ops_db.expire_stale_queued(ME) == []
-    assert not git_ops_db.is_stale_queued(_got(op["id"]))
-    assert _got(op["id"])["status"] == "queued"
+    op = git_ops_db.insert_op(ME, "setup_project", project_v2_id=project["id"],
+                              params={"origin": "git:example/repo", "project_id": project["id"]})
+    _backdate_created(op["id"], 31)
+    hidden, emitted = MagicMock(), MagicMock()
+    monkeypatch.setattr(project_setup, "hide_failed_first_clone", hidden)
+    monkeypatch.setattr(project_setup, "emit_changed", emitted)
+    monkeypatch.setattr(project_setup, "spawn", MagicMock())
+    assert await git_ops_runner.claim_once() == 0
+    assert _got(op["id"])["status"] == "error"
+    assert [c.args[0]["id"] for c in hidden.call_args_list] == [op["id"]]
+    emitted.assert_called_once()
 
 
 async def test_a_failed_expiry_never_stops_the_claim_pass(project, monkeypatch):
