@@ -86,22 +86,47 @@ export function wrapTabWithin(node: HTMLElement, event: KeyboardEvent) {
 	}
 }
 
+/** Mounted traps, innermost (most recently opened) last. */
+const openTraps: HTMLElement[] = [];
+
+function focusLost() {
+	const active = document.activeElement;
+	return !active || active === document.body;
+}
+
 export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	let initial = options.initial;
 	let returnFocus = options.returnFocus;
 
 	function focusInitial() {
-		if (!node.isConnected || node.contains(document.activeElement)) return;
-		const target =
-			(initial ? node.querySelector<HTMLElement>(initial) : null) ?? focusableWithin(node)[0] ?? node;
-		target.focus({ preventScroll: true });
+		const active = document.activeElement;
+		// Focus on the node itself only means the observer below caught a lost
+		// opener; still move on to the initial control.
+		if (!node.isConnected || (node.contains(active) && active !== node)) return;
+		// The `initial` element may be unable to take focus (a disabled field,
+		// say); then fall back to the first Tab stop, then the node itself.
+		const candidates = [initial ? node.querySelector<HTMLElement>(initial) : null, focusableWithin(node)[0], node];
+		for (const target of candidates) {
+			target?.focus({ preventScroll: true });
+			if (node.contains(document.activeElement)) return;
+		}
 	}
 
 	function onKeydown(event: KeyboardEvent) {
 		wrapTabWithin(node, event);
 	}
 
+	// Removing the focused control (a "Remove" row button, a toolbar the view
+	// swaps out) drops focus to the page body, where neither the Tab wrap nor
+	// the dialog's own Escape handler would see the next key. Put focus back
+	// on the dialog itself; Tab from there goes to its first control.
+	const observer = new MutationObserver(() => {
+		if (openTraps.at(-1) === node && node.isConnected && focusLost()) node.focus({ preventScroll: true });
+	});
+	observer.observe(node, { childList: true, subtree: true });
+
+	openTraps.push(node);
 	node.addEventListener('keydown', onKeydown);
 	// A microtask lets a sibling `use:portal` reparent the node and child
 	// components finish mounting before focus moves.
@@ -113,6 +138,9 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 			returnFocus = next.returnFocus;
 		},
 		destroy() {
+			observer.disconnect();
+			const index = openTraps.lastIndexOf(node);
+			if (index !== -1) openTraps.splice(index, 1);
 			node.removeEventListener('keydown', onKeydown);
 			if (opener?.isConnected && (returnFocus?.() ?? true)) opener.focus({ preventScroll: true });
 		}

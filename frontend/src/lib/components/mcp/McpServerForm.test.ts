@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import McpServerForm from './McpServerForm.svelte';
 import { focusableWithin } from '$lib/components/ui/focus-trap';
+import type { McpServerInfo } from '$lib/api/mcp';
 
 vi.mock('$lib/stores/app-data.svelte', async () => {
 	const { writable } = await import('svelte/store');
@@ -22,12 +23,12 @@ function press(key: string, shiftKey = false) {
 	return event;
 }
 
-async function openForm(onClose = vi.fn()) {
+async function openForm(onClose = vi.fn(), server: McpServerInfo | null = null) {
 	opener = document.createElement('button');
 	opener.textContent = 'Add server';
 	document.body.append(opener);
 	opener.focus();
-	const view = render(McpServerForm, { show: true, server: null, scope: 'local', onSave: vi.fn(), onClose });
+	const view = render(McpServerForm, { show: true, server, scope: 'local', onSave: vi.fn(), onClose });
 	await tick();
 	await Promise.resolve();
 	return view;
@@ -60,5 +61,34 @@ describe('MCP server form as a dialog', () => {
 		expect(onClose).toHaveBeenCalledOnce();
 		await rerender({ show: false });
 		expect(document.activeElement).toBe(opener);
+	});
+
+	it('puts focus in the first editable field when editing, where the name is locked', async () => {
+		const onClose = vi.fn();
+		await openForm(onClose, { name: 'files', type: 'stdio', command: 'npx', scope: 'local' } as McpServerInfo);
+		const dialog = screen.getByRole('dialog', { name: 'Edit MCP Server' });
+		expect((dialog.querySelector('#mcp-name') as HTMLInputElement).disabled).toBe(true);
+		expect(document.activeElement).toBe(dialog.querySelector('#mcp-command'));
+		press('Escape');
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it('keeps the keyboard in the dialog after the focused Remove button goes away', async () => {
+		const onClose = vi.fn();
+		await openForm(onClose);
+		const dialog = screen.getByRole('dialog');
+		screen.getByRole('button', { name: /add variable/i }).click();
+		await tick();
+		const remove = dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove variable"]')!;
+		remove.focus();
+		remove.click();
+		await tick();
+		await Promise.resolve();
+		expect(remove.isConnected).toBe(false);
+		expect(document.activeElement).toBe(dialog);
+		press('Tab');
+		expect(document.activeElement).toBe(focusableWithin(dialog)[0]);
+		press('Escape');
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 });

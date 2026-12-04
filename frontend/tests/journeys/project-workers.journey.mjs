@@ -330,6 +330,17 @@ await runJourney({
 					const now = await inForm();
 					expect(now.inside, `Shift+Tab ${i + 1} keeps focus in the form (on ${now.name})`);
 				}
+				await mark('remove a variable from the keyboard: focus stays in the form');
+				await form.getByRole('button', { name: /Add variable/ }).focus();
+				await page.keyboard.press('Enter');
+				const remove = form.getByRole('button', { name: 'Remove variable', exact: true });
+				await remove.focus();
+				await page.keyboard.press('Enter');
+				await remove.waitFor({ state: 'detached' });
+				await page.waitForFunction(() => document.activeElement?.matches('[role="dialog"][aria-modal="true"]'), null, { timeout: 5_000 });
+				await page.keyboard.press('Tab');
+				const afterRemove = await inForm();
+				expect(afterRemove.inside, `Tab after removing the variable stays in the form (on ${afterRemove.name})`);
 				await mark('Escape closes it and focus returns to Add server');
 				await page.keyboard.press('Escape');
 				await form.waitFor({ state: 'detached' });

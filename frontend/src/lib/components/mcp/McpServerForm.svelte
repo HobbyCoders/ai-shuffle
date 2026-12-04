@@ -157,7 +157,8 @@
 </script>
 
 {#if show}
-	<!-- The shared trap moves focus to the name field, keeps Tab inside and
+	<!-- The shared trap moves focus to the first field you can type in (the
+	     name when adding; it is locked when editing), keeps Tab inside and
 	     gives focus back to the button that opened the form. -->
 	<div
 		class="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -166,7 +167,7 @@
 		aria-labelledby={titleId}
 		onkeydown={handleKeydown}
 		tabindex="-1"
-		use:focusTrap={{ initial: '#mcp-name' }}
+		use:focusTrap={{ initial: 'input:not(:disabled)' }}
 	>
 		<!-- Backdrop: a pointer target only, outside the Tab order. -->
 		<button

@@ -292,4 +292,22 @@ describe('keyboard focus in the lightbox', () => {
 		await tick();
 		expect(document.activeElement).toBe(opener);
 	});
+
+	it('keeps Tab in the gallery when moving to a video removes the focused zoom toolbar', async () => {
+		await openFrom(() => openMediaGallery([
+			{ kind: 'image', src: '/api/generated-images/one.png', label: 'One' },
+			{ kind: 'video', src: '/api/generated-videos/two.mp4', label: 'Two' }
+		]));
+		const gallery = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Media gallery"]')!;
+		const fit = [...gallery.querySelectorAll('button')].find((el) => el.textContent?.trim() === 'Fit')!;
+		fit.focus();
+		press('ArrowRight');
+		await tick();
+		await Promise.resolve();
+		expect(fit.isConnected).toBe(false);
+		expect(gallery.querySelector('video')).not.toBeNull();
+		expect(document.activeElement).toBe(gallery);
+		expect(press('Tab').defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(focusableWithin(gallery)[0]);
+	});
 });
