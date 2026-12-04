@@ -469,7 +469,7 @@ describe('addresses', () => {
 		expect(addressedHere()).toBe(true);
 		// A rewrite of the address counts too (a wide Settings page switched).
 		standOn(2);
-		page.state = { place: 'files' };
+		page.state = { place: 'files' } as Entry;
 		expect(addressedHere()).toBe(false);
 		expect(await appHistory.readdress()).toBe(true);
 		expect(addressedHere()).toBe(true);

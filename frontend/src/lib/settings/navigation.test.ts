@@ -12,7 +12,8 @@ import {
 	openSettings,
 	redirectTarget,
 	settingsAddressTarget,
-	settingsNav
+	settingsNav,
+	type SettingsHistoryState
 } from './navigation.svelte';
 import { openSettingsTab } from '$lib/api/account';
 import { addressFor, appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
@@ -519,7 +520,7 @@ describe('stacked (phone) history', () => {
 		expect(settingsNav.selectedItem('hooks')).toBeNull();
 		// The detail's entry, the one Forward returns to, became the list
 		// before Back left it, so Forward cannot reopen the deleted item.
-		const listed = {
+		const listed: SettingsHistoryState & { settingsOpen: boolean } = {
 			settingsView: 'page',
 			settingsDepth: 2,
 			settingsCategory: 'hooks',
