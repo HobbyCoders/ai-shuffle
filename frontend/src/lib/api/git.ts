@@ -632,55 +632,57 @@ function inferPrefix(message: string): string {
  */
 const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
+/** A letter or digit (Python's str.isalnum); '' (outside the text) is not. */
+function isWordChar(ch: string): boolean {
+    return ch !== '' && /[\p{L}\p{N}]/u.test(ch);
+}
+
 function isPrivateWord(word: string): boolean {
     if (PRIVATE_WORD.test(word)) return true;
     if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
-    // IPv6: only hex digits and two or more colons ("[fd12::42]:22", not "std::path").
-    const core = word.replace(/[^0-9A-Za-z:]/g, '');
-    return /^[0-9a-f:]+$/i.test(core) && core.split(':').length > 2;
+    // IPv6: a run of hex digits with two or more colons, not touching other
+    // letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
+    for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
+        const start = m.index ?? 0;
+        const end = start + m[0].length;
+        if (m[0].split(':').length > 2 && /[0-9a-f]/i.test(m[0])
+            && !isWordChar(word[start - 1] ?? '') && !isWordChar(word[end] ?? '')) return true;
+    }
+    return false;
 }
 
 const QUOTE_PAIRS: Record<string, string> = { "'": "'", '"': '"', '`': '`', '“': '”', '‘': '’' };
-/** How far a quoted span is followed: a quoted file name rarely runs longer. */
-const QUOTED_SPAN_WORDS = 8;
 
 /**
- * Drop private words, and the whole of a quoted span holding one: a quoted path
- * can contain spaces ('C:\Users\me\Secret Plans.txt'). A span opens at a word
- * starting with a quote and ends at the first word, at most 8 on, ending with
- * its closing quote.
+ * Remove each quoted span that holds a private word, whole: a quoted path can
+ * contain spaces ('C:\Users\me\Secret Plans.txt'). A quote opens a span when no
+ * letter or digit comes just before it (so "Don't" opens none), and the span
+ * ends at its closing quote with no letter or digit just after it, or at the end
+ * of the message. One pass: a scanned span is never rescanned.
  */
-function dropPrivateWords(words: string[]): string[] {
-    const kept: string[] = [];
-    for (let i = 0; i < words.length; i++) {
-        const end = quotedSpanEnd(words, i);
-        if (end > i && words.slice(i, end + 1).some(isPrivateWord)) {
-            i = end;  // the whole span goes
-        } else if (!isPrivateWord(words[i])) {
-            kept.push(words[i]);
+function dropPrivateQuotedSpans(message: string): string {
+    const parts: string[] = [];
+    let kept = 0;
+    let i = 0;
+    while (i < message.length) {
+        const close = QUOTE_PAIRS[message[i]];
+        if (!close || isWordChar(message[i - 1] ?? '')) { i++; continue; }
+        let j = i + 1;
+        while (j < message.length && !(message[j] === close && !isWordChar(message[j + 1] ?? ''))) j++;
+        const end = Math.min(j + 1, message.length);
+        if (message.slice(i, end).split(/\s+/).some(isPrivateWord)) {
+            parts.push(message.slice(kept, i), ' ');
+            kept = end;
         }
+        i = end;
     }
-    return kept;
-}
-
-/** Index of the word closing a quoted span opened at `i`, or -1. */
-function quotedSpanEnd(words: string[], i: number): number {
-    const close = QUOTE_PAIRS[words[i][0]];
-    if (!close) return -1;
-    const last = Math.min(words.length, i + QUOTED_SPAN_WORDS) - 1;
-    for (let j = i; j <= last; j++) {
-        // Trailing punctuation after the quote ('notes.txt'.) by hand: a
-        // `[...]+$` regex rescans from every position of a long word.
-        let k = words[j].length;
-        while (k > 0 && '.,;:!?)]'.includes(words[j][k - 1])) k--;
-        if ((j > i || k > 1) && words[j][k - 1] === close) return j;
-    }
-    return -1;
+    parts.push(message.slice(kept));
+    return parts.join('');
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {
     const resolvedPrefix = prefix || inferPrefix(message);
-    const slug = dropPrivateWords(message.split(/\s+/).filter(Boolean))
+    const slug = dropPrivateQuotedSpans(message).split(/\s+/).filter(w => w && !isPrivateWord(w))
         .join(' ')
         .normalize('NFKD')
         .toLowerCase()

@@ -20,6 +20,11 @@
 	{ "message": "Open 'Internal Project /notes.txt' later", "branch": "feat/open-later" },
 	{ "message": "Don't break the user's saved drafts", "branch": "feat/dont-break-users-saved-drafts" },
 	{ "message": "Fix std::filesystem::path", "branch": "fix/stdfilesystempath" },
+	{ "message": "Open (\"/home/example/Internal Project Atlas.txt\") later", "branch": "feat/open-later" },
+	{ "message": "Open \"/home/example/one two three four five six seven eight nine.txt\" later", "branch": "feat/open-later" },
+	{ "message": "Review \"C:\\Users\\someone\\Secret Plans.txt please", "branch": "feat/review" },
+	{ "message": "Fix SSH link-local fe80::a12:b34:c56:d78%eth0", "branch": "fix/ssh-link-local" },
+	{ "message": "Check Host=[fd12:3456:789a::42]:22 is unreachable", "branch": "feat/check-unreachable" },
 	{ "message": "Implement extraordinarily comprehensive internationalization infrastructure modifications", "branch": "feat/implement-extraordinarily-comprehensive-internatio" },
 	{ "message": "  bump   dependency\tversions\nnow ", "branch": "chore/bump-dependency-versions-now" },
 	{ "message": "Rename snake_case helpers in utils", "branch": "refactor/rename-snake_case-helpers-utils" }

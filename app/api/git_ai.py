@@ -86,9 +86,13 @@ _PRIVATE_WORD_RE = re.compile(
     re.ASCII | re.IGNORECASE,
 )
 _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
-_IPV6_CORE_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
+_HEX_COLON_RUN_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
 _QUOTE_PAIRS = {"'": "'", '"': '"', '`': '`', '“': '”', '‘': '’'}
-_QUOTED_SPAN_WORDS = 8  # a quoted file name rarely runs longer
+
+
+def _is_word_char(text: str, i: int) -> bool:
+    """A letter or digit at ``i``; outside the text is not."""
+    return 0 <= i < len(text) and text[i].isalnum()
 
 
 def _is_private_word(word: str) -> bool:
@@ -98,36 +102,38 @@ def _is_private_word(word: str) -> bool:
         len(run) >= 16 and any(c.isdigit() for c in run) for run in _ALNUM_RUN_RE.findall(word)
     ):
         return True
-    # IPv6: only hex digits and two or more colons ("[fd12::42]:22", not "std::path").
-    core = re.sub(r'[^0-9A-Za-z:]', '', word)
-    return bool(_IPV6_CORE_RE.fullmatch(core)) and core.count(':') >= 2
+    # IPv6: a run of hex digits with two or more colons, not touching other
+    # letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
+    return any(
+        m.group().count(':') >= 2 and any(c != ':' for c in m.group())
+        and not _is_word_char(word, m.start() - 1) and not _is_word_char(word, m.end())
+        for m in _HEX_COLON_RUN_RE.finditer(word)
+    )
 
 
-def _quoted_span_end(words: list[str], i: int) -> int:
-    """Index of the word closing a quoted span opened at ``i``, or -1."""
-    close = _QUOTE_PAIRS.get(words[i][0])
-    if not close:
-        return -1
-    for j in range(i, min(len(words), i + _QUOTED_SPAN_WORDS)):
-        word = words[j].rstrip('.,;:!?)]')
-        if (j > i or len(word) > 1) and word.endswith(close):
-            return j
-    return -1
-
-
-def _drop_private_words(words: list[str]) -> list[str]:
-    """Drop private words, and the whole of a quoted span holding one: a quoted
-    path can contain spaces ('C:\\Users\\me\\Secret Plans.txt')."""
-    kept: list[str] = []
-    i = 0
-    while i < len(words):
-        end = _quoted_span_end(words, i)
-        if end > i and any(_is_private_word(w) for w in words[i:end + 1]):
-            i = end  # the whole span goes
-        elif not _is_private_word(words[i]):
-            kept.append(words[i])
-        i += 1
-    return kept
+def _drop_private_quoted_spans(msg: str) -> str:
+    """Remove each quoted span that holds a private word, whole: a quoted path
+    can contain spaces ('C:\\Users\\me\\Secret Plans.txt'). A quote opens a span
+    when no letter or digit comes just before it (so "Don't" opens none), and
+    the span ends at its closing quote with no letter or digit just after it,
+    or at the end of the message. One pass: a scanned span is never rescanned."""
+    parts: list[str] = []
+    kept = i = 0
+    while i < len(msg):
+        close = _QUOTE_PAIRS.get(msg[i])
+        if not close or _is_word_char(msg, i - 1):
+            i += 1
+            continue
+        j = i + 1
+        while j < len(msg) and not (msg[j] == close and not _is_word_char(msg, j + 1)):
+            j += 1
+        end = min(j + 1, len(msg))
+        if any(_is_private_word(w) for w in msg[i:end].split()):
+            parts += [msg[kept:i], ' ']
+            kept = end
+        i = end
+    parts.append(msg[kept:])
+    return ''.join(parts)
 
 
 def slugify_branch(msg: str, prefix: str) -> str:
@@ -139,7 +145,7 @@ def slugify_branch(msg: str, prefix: str) -> str:
     so words that name something private are dropped first.
     """
     import unicodedata
-    msg = ' '.join(_drop_private_words(msg.split()))
+    msg = ' '.join(w for w in _drop_private_quoted_spans(msg).split() if not _is_private_word(w))
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()
