@@ -36,6 +36,7 @@
 	import { isPendingRequest, requestId, requestStatusText } from './device-requests.svelte';
 	import { KIND_NAME } from './pairing-codes.svelte';
 	import { accountStatus } from './device-status';
+	import { heldCount } from './skill-sync';
 	import { hasShellBridge, openNativeWorkers } from '$lib/api/native-shell';
 
 	interface Props {
@@ -44,6 +45,7 @@
 	}
 
 	let { model = devicesModel }: Props = $props();
+	const heldSkills = $derived(heldCount(model.status?.prose_skills?.skills));
 
 	const CATEGORY = 'devices' as const;
 	const RECENT_MS = 10 * 60 * 1000;
@@ -124,7 +126,8 @@
 									model.status.revision,
 									model.status.version,
 									model.status.platform,
-									NETWORK_STATE_LABELS[model.uiState].toLowerCase()
+									NETWORK_STATE_LABELS[model.uiState].toLowerCase(),
+									heldSkills ? `${heldSkills} ${heldSkills === 1 ? 'skill' : 'skills'} not syncing` : ''
 								]
 									.filter(Boolean)
 									.join(', '),

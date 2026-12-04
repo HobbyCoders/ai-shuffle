@@ -11,6 +11,13 @@ never touched on any worker. A folder whose SKILL.md or totals exceed the limits
 is held: not published and not deleted, so a local edit past a limit cannot
 erase the skill elsewhere.
 
+Each refresh writes what it held or left out to a small status file
+(``<data_dir>/fluid/prose_skills_status.json``): which limit a held folder
+broke, the measured size or count against it, since when, and the extras
+skipped for size or encoding. :func:`status` serves it to the network status
+API so Settings can say why a skill is not syncing. Compiled Python
+(``__pycache__``, ``.pyc``) never syncs and is never reported.
+
 A local manifest (``<data_dir>/fluid/prose_skills_sync.json``) remembers each
 folder's state at its last publish or apply. It is what separates a local edit
 from a remote change that has reached the database but not the disk yet:
@@ -30,8 +37,9 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +52,10 @@ MAX_FILES = 32
 MAX_DEPTH = 3  # SKILL.md is depth 1; references/sub/x.md is depth 3
 SKILL_FILE = "SKILL.md"
 _SKIP_NAMES = frozenset({"__pycache__"})
+# Compiled Python can never sync (not text); leaving it out is not news.
+_COMPILED_SUFFIXES = (".pyc", ".pyo")
+# Skipped extras listed per folder in the status file; the rest are counted.
+MAX_REPORTED_SKIPS = 20
 
 # Refresh and apply both read-modify-write the manifest and the folders.
 LOCK = threading.RLock()
@@ -51,16 +63,50 @@ LOCK = threading.RLock()
 # Held folder name -> the reason already logged, so each refresh does not warn again.
 _held_logged: Dict[str, str] = {}
 
+# Limit names in Held.problems and the status file.
+LIMIT_FOLDER_BYTES = "folder_bytes"
+LIMIT_FILES = "files"
+LIMIT_SKILL_FILE_BYTES = "skill_file_bytes"
+LIMIT_SKILL_FILE_ENCODING = "skill_file_encoding"
+LIMIT_UNREADABLE = "unreadable"
+
 
 @dataclass(frozen=True)
 class Snapshot:
     content: str
     digest: str
     files: Tuple[str, ...]
+    # Extras left out: {"path", "reason": "size" | "encoding", "bytes"}.
+    skipped: Tuple[Dict[str, Any], ...] = ()
+
+
+def _kib(size: int) -> str:
+    """``size`` in KiB, rounded up to a tenth so a size just past a limit never reads as equal."""
+    tenths = -(-size * 10 // 1024)
+    return f"{tenths / 10:.1f}".rstrip("0").rstrip(".") + " KiB"
+
+
+def describe(problem: Mapping[str, Any]) -> str:
+    """One held-folder problem in plain words, for the log line."""
+    limit, measured, cap = problem.get("limit"), problem.get("measured"), problem.get("max")
+    if limit == LIMIT_FOLDER_BYTES:
+        return f"the folder is {_kib(measured)} of text and the limit is {_kib(cap)}"
+    if limit == LIMIT_FILES:
+        return f"the folder has {measured} text files and the limit is {cap}"
+    if limit == LIMIT_SKILL_FILE_BYTES:
+        return f"{SKILL_FILE} is {_kib(measured)} and the limit per file is {_kib(cap)}"
+    if limit == LIMIT_SKILL_FILE_ENCODING:
+        return f"{SKILL_FILE} is not UTF-8 text"
+    return "the folder could not be read"
 
 
 class Held(Exception):
     """The folder is a skill but exceeds a limit; leave every copy alone."""
+
+    def __init__(self, problems: List[Dict[str, Any]], skipped: Tuple[Dict[str, Any], ...] = ()):
+        self.problems = problems
+        self.skipped = skipped
+        super().__init__("; ".join(describe(p) for p in problems))
 
 
 def _name_ok(name: str) -> bool:
@@ -133,23 +179,35 @@ def snapshot(skill_dir: Path) -> Optional[Snapshot]:
     if not any(rel == SKILL_FILE for rel, _ in entries):
         return None
     files: Dict[str, str] = {}
+    skipped: List[Dict[str, Any]] = []
+    problems: List[Dict[str, Any]] = []
     total = 0
     for rel, entry in entries:
-        oversized = entry.stat(follow_symlinks=False).st_size > MAX_FILE_BYTES
+        size = entry.stat(follow_symlinks=False).st_size
+        oversized = size > MAX_FILE_BYTES
         try:
             text = None if oversized else Path(entry.path).read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             text = None
         if text is None:
             if rel == SKILL_FILE:
-                raise Held("SKILL.md is over the size limit or not UTF-8")
+                problems.append({"limit": LIMIT_SKILL_FILE_BYTES, "measured": size, "max": MAX_FILE_BYTES}
+                                if oversized else {"limit": LIMIT_SKILL_FILE_ENCODING})
+            elif not rel.endswith(_COMPILED_SUFFIXES):
+                skipped.append({"path": rel, "reason": "size" if oversized else "encoding", "bytes": size})
             continue  # binary or large extras stay local
         total += len(text.encode())
         files[rel] = text
-    if len(files) > MAX_FILES or total > MAX_TOTAL_BYTES:
-        raise Held("too many files or bytes")
+    if not problems:
+        # A bad SKILL.md holds the folder whatever the totals are.
+        if len(files) > MAX_FILES:
+            problems.append({"limit": LIMIT_FILES, "measured": len(files), "max": MAX_FILES})
+        if total > MAX_TOTAL_BYTES:
+            problems.append({"limit": LIMIT_FOLDER_BYTES, "measured": total, "max": MAX_TOTAL_BYTES})
+    if problems:
+        raise Held(problems, tuple(skipped))
     content = encode(files)
-    return Snapshot(content, _hash(content), tuple(sorted(files)))
+    return Snapshot(content, _hash(content), tuple(sorted(files)), tuple(skipped))
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +243,70 @@ def save_manifest(manifest: Mapping[str, Mapping[str, Any]]) -> None:
 # Publish side
 # ---------------------------------------------------------------------------
 
+def _status_path() -> Path:
+    from app.core.config import settings
+    return settings.effective_data_dir / "fluid" / "prose_skills_status.json"
+
+
+def _load_status() -> Dict[str, Dict[str, Any]]:
+    try:
+        doc = json.loads(_status_path().read_text(encoding="utf-8"))
+        skills = doc.get("skills") if doc.get("schema") == SCHEMA else None
+        return {k: v for k, v in (skills or {}).items() if _name_ok(k) and isinstance(v, dict)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _save_status(report: Mapping[str, Mapping[str, Any]]) -> None:
+    """Write the report only when it changed, so a quiet refresh writes nothing."""
+    if _load_status() == report:
+        return
+    from fluid.codemode.skills import atomic_write_text
+    path = _status_path()
+    try:
+        if not report and not path.exists():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, json.dumps({"schema": SCHEMA, "skills": dict(report)}, sort_keys=True))
+    except OSError:
+        log.warning("Prose skill sync status not saved", exc_info=True)
+
+
+def _entry(previous: Optional[Mapping[str, Any]], problems: Optional[List[Dict[str, Any]]],
+           skipped: Tuple[Dict[str, Any], ...]) -> Optional[Dict[str, Any]]:
+    """One folder's status row, or None when it syncs whole."""
+    if not problems and not skipped:
+        return None
+    entry: Dict[str, Any] = {"skipped": list(skipped[:MAX_REPORTED_SKIPS]), "skipped_total": len(skipped)}
+    if problems:
+        was = (previous or {}).get("held")
+        since = was.get("since") if isinstance(was, dict) and isinstance(was.get("since"), str) else None
+        entry["held"] = {"problems": problems,
+                         "since": since or datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    else:
+        entry["held"] = None
+    return entry
+
+
+def status() -> Dict[str, Any]:
+    """Skills this worker is not syncing whole, for the network status API.
+
+    ``held`` lists folders past a limit (other workers keep the last version
+    this worker published, if any); ``skipped`` lists extras left out of an
+    otherwise synced folder. Both reflect the last refresh.
+    """
+    limits = {"file_bytes": MAX_FILE_BYTES, "folder_bytes": MAX_TOTAL_BYTES,
+              "files": MAX_FILES, "depth": MAX_DEPTH}
+    with LOCK:
+        report = _load_status()
+    skills = [{"name": name, "held": entry.get("held"), "skipped": entry.get("skipped") or [],
+               "skipped_total": entry.get("skipped_total") or 0}
+              for name, entry in sorted(report.items())]
+    return {"limits": limits, "skills": skills}
+
+
 def _note_held(name: str, reason: str) -> bool:
     """Record why ``name`` is held; True only when that reason is new for it."""
     with LOCK:
@@ -202,6 +324,8 @@ def stage_publish(cur, known: Mapping[str, Mapping[str, Any]], manifest: Dict[st
     """
     base = root()
     if not base.is_dir():
+        with LOCK:
+            _save_status({})
         return False  # a missing root is not a mass deletion
     present, held = {}, set()
     try:
@@ -209,24 +333,39 @@ def stage_publish(cur, known: Mapping[str, Mapping[str, Any]], manifest: Dict[st
     except OSError:
         log.warning("Prose skills root unreadable", exc_info=True)
         return False
+    with LOCK:
+        previous = _load_status()
+    report: Dict[str, Dict[str, Any]] = {}
     for child in children:
         if not _name_ok(child.name):
             continue
+        problems, skipped = None, ()
         try:
             snap = snapshot(child)
         except Held as exc:
             held.add(child.name)
-            if _note_held(child.name, f"held: {exc}"):
-                log.warning("Prose skill %s not synced: %s", child.name, exc)
-            continue
+            problems, skipped = exc.problems, exc.skipped
+            # Dedupe on which limits, not the sizes, so each edit does not warn again.
+            if _note_held(child.name, "held: " + ",".join(p["limit"] for p in problems)):
+                log.warning("Prose skill %s not synced: %s. Other workers keep %s", child.name, exc,
+                            "its last synced version" if child.name in manifest else "no copy of it")
+            snap = None
         except OSError as exc:
             held.add(child.name)
+            problems = [{"limit": LIMIT_UNREADABLE}]
             if _note_held(child.name, f"unreadable: {exc}"):
                 log.warning("Prose skill %s unreadable", child.name, exc_info=True)
-            continue
+            snap = None
         if snap is not None:
             present[child.name] = snap
+            skipped = snap.skipped
+        entry = _entry(previous.get(child.name), problems, skipped)
+        if entry is not None:
+            if entry["held"] is not None:
+                entry["held"]["synced_before"] = child.name in manifest
+            report[child.name] = entry
     with LOCK:
+        _save_status(report)
         for name in [n for n in _held_logged if n not in held]:
             del _held_logged[name]
             if name in present:
