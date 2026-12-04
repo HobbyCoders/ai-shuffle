@@ -1558,7 +1558,9 @@ def _fluid_outcome_result(outcome: Any) -> Dict[str, Any]:
     return result
 
 
-def swarm_bridge_spec(task_contract: Any, *, workflow_guidance: bool) -> tuple:
+def swarm_bridge_spec(
+    task_contract: Any, *, workflow_guidance: bool, park_in_prompt: bool | None = None,
+) -> tuple:
     """``(description, input_schema)`` of the bridged Swarm.
 
     The same text and schema the native leg installs on fluid's Swarm
@@ -1571,8 +1573,10 @@ def swarm_bridge_spec(task_contract: Any, *, workflow_guidance: bool) -> tuple:
     from fluid.tools.fragments import SWARM_SCOPE_RULES
 
     # The bridge withholds Swarm without Task, so with workflow guidance the
-    # prompt's "# Background work" block states the park sentence.
-    description = swarm_mod.describe(park_in_prompt=workflow_guidance)
+    # prompt's "# Background work" block states the park sentence (unless the
+    # host cannot guarantee that block reaches the model: park_in_prompt).
+    park = workflow_guidance if park_in_prompt is None else park_in_prompt
+    description = swarm_mod.describe(park_in_prompt=park)
     if workflow_guidance:
         description = f"{description} {SWARM_SCOPE_RULES}"
     worker = ((task_contract.input_schema or {}).get("properties") or {}).get("worker")
@@ -1590,6 +1594,7 @@ def _swarm_bridge_tool(
     agent_registry: Optional[Dict[str, Any]],
     workflow_guidance: bool,
     filter_slot: Optional[Dict[str, Any]] = None,
+    park_in_prompt: bool | None = None,
 ) -> Any:
     """``mcp__builtins__Swarm``: fluid's Swarm handler on a per-call ctx.
 
@@ -1605,7 +1610,9 @@ def _swarm_bridge_tool(
     from fluid.tools.builtins import swarm as swarm_mod
     from fluid.tools.registry import ToolCtx, current_tool_use_id
 
-    description, schema = swarm_bridge_spec(task_contract, workflow_guidance=workflow_guidance)
+    description, schema = swarm_bridge_spec(
+        task_contract, workflow_guidance=workflow_guidance, park_in_prompt=park_in_prompt,
+    )
 
     async def swarm_tool(args: dict) -> dict:
         if not session_id:
@@ -1768,6 +1775,7 @@ def create_builtin_tools_server(
     cwd: Optional[str] = None,
     workflow_guidance: bool = False,
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
+    park_in_prompt: bool | None = None,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1794,6 +1802,10 @@ def create_builtin_tools_server(
             omit those duplicates from Task. False keeps standalone callers safe.
         runtime_model_supplier: Current applied host model/provider, including
             successful hot-swaps when this server survives pooled-client reuse.
+        park_in_prompt: Every system prompt the model sees carries the
+            "# Background work" block, so Monitor and Swarm omit its park
+            sentence. ``None`` follows ``workflow_guidance``; pass False where a
+            resumed session can gain Monitor without a new system prompt.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -2023,7 +2035,7 @@ def create_builtin_tools_server(
         tool, task_contract,
         session_id=session_id, profile_id=profile_id, provider_id=provider_id,
         cwd=cwd, agent_registry=agent_registry, workflow_guidance=workflow_guidance,
-        filter_slot=bridge_filter,
+        filter_slot=bridge_filter, park_in_prompt=park_in_prompt,
     ))
 
     # Same host-owned top-level coordination on delegated CLI legs.
@@ -2315,7 +2327,9 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "Monitor",
-        _monitor_description(park_in_prompt=workflow_guidance),
+        _monitor_description(
+            park_in_prompt=workflow_guidance if park_in_prompt is None else park_in_prompt,
+        ),
         {
             "type": "object",
             "properties": {

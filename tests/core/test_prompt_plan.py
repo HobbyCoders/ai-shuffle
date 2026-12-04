@@ -318,15 +318,17 @@ def _received(leg):
 
 
 @pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
-def test_park_sentence_lives_once_in_the_background_block(leg):
+def test_park_sentence_lives_in_the_background_block(leg):
     from fluid.tools.fragments import CI_WAIT_GUIDANCE, END_TURN_ON_BACKGROUND
 
     text, tools = _received(leg)
     block = text[text.index("# Background work"):]
     assert END_TURN_ON_BACKGROUND in block.split("\n#", 1)[0]
     assert text.count(END_TURN_ON_BACKGROUND) == 1
+    # A resumed Antigravity chat keeps its first system prompt when the tools
+    # change, so there Monitor and Swarm keep their own copy.
     for name in ("Monitor", "Swarm"):
-        assert END_TURN_ON_BACKGROUND not in tools[name], name
+        assert (END_TURN_ON_BACKGROUND in tools[name]) is (leg == "antigravity"), name
     # Monitor keeps its own trigger and CI recipe on every path.
     assert CI_WAIT_GUIDANCE in tools["Monitor"]
 
