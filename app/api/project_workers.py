@@ -100,29 +100,41 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
             return view
         if not view["online"]:
             return view
-        async with semaphore:
-            try:
-                view["status"] = await control.call(
-                    install_id, setup.ACTION, {"action": "status", "project_v2_id": project_v2_id},
-                    timeout=setup.PEER_TIMEOUT_SECONDS)
-            except control.ControlRefused as exc:
-                if setup._UNKNOWN_ACTION not in str(exc):
-                    logger.warning("Cannot read project setup state from worker %s: %s", install_id, exc)
-                else:
-                    view["unsupported"] = True
-                    try:
-                        ids = await network_git.catalog(install_id)
-                        view["status"] = {"project_ids": ids, "workspace": None, "ops": [], "projects": {}}
-                    except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                        logger.warning("Cannot read project catalog from worker %s", install_id, exc_info=True)
-            except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
-        if view["status"] is not None:
-            has = set(view["status"].get("project_ids") or []) | set((view["status"].get("projects") or {}))
+
+        async def read() -> Optional[Dict[str, Any]]:
+            """``{"status", "unsupported"}`` from the peer now; ``status`` None if unreadable."""
+            answer: Dict[str, Any] = {"status": None, "unsupported": False}
+            async with semaphore:
+                try:
+                    answer["status"] = await control.call(
+                        install_id, setup.ACTION, {"action": "status", "project_v2_id": project_v2_id},
+                        timeout=setup.PEER_TIMEOUT_SECONDS)
+                except control.ControlRefused as exc:
+                    if setup._UNKNOWN_ACTION not in str(exc):
+                        logger.warning("Cannot read project setup state from worker %s: %s", install_id, exc)
+                    else:
+                        answer["unsupported"] = True
+                        try:
+                            ids = await network_git.catalog(install_id)
+                            answer["status"] = {"project_ids": ids, "workspace": None, "ops": [], "projects": {}}
+                        except Exception:  # noqa: BLE001 - fail open: unknown, never missing
+                            logger.warning("Cannot read project catalog from worker %s", install_id, exc_info=True)
+                except Exception:  # noqa: BLE001 - fail open: unknown, never missing
+                    logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
+            if answer["status"] is None:
+                return answer
+            has = set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
             try:
                 await run_sync(setup_db.save_peer_catalog, install_id, sorted(has))
             except Exception:  # noqa: BLE001 - the cache is only for offline display
                 logger.debug("Peer catalog cache write failed for %s", install_id, exc_info=True)
+            return answer
+
+        # The overview serves a recent answer at once and refreshes it in the
+        # background; one project's detail (Workers tab) always asks now.
+        answer = await (setup.cached_peer_status(install_id, read) if project_v2_id is None else read())
+        view["status"] = answer["status"]  # None: unknown, never missing
+        view["unsupported"] = answer["unsupported"]
         return view
 
     views = await asyncio.gather(*(one(install) for install in installs))

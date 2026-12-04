@@ -93,6 +93,8 @@ What deleting the project would remove on this worker, so a confirmation can say
 
 Every project with each approved worker's state for it: `ready`, `missing`, `setting_up`, `failed` (the last setup failed), `offline_has` or `offline_missing` (offline, with or without a copy), or `unknown` (online but not answering), plus the latest setup's progress or error.
 
+Another worker's answer up to a minute old is returned at once; one older than a few seconds is also refreshed in the background, one lookup per worker at a time. A setup, cancel or removal through this worker, or a change another worker announces, clears the kept answers. If a refresh fails, the last answer stays until it is a minute old; after that the worker is asked again and shows `unknown` if it still does not answer.
+
 **Auth:** Required
 
 ### GET /api/v1/projects/workers

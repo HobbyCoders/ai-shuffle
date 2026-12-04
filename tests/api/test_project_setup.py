@@ -472,7 +472,127 @@ def network(monkeypatch, ws):
     monkeypatch.setattr(control, "call", fake_call)
     monkeypatch.setattr("app.network.git.catalog", fake_catalog)
     monkeypatch.setattr(transport, "online_devices", lambda: {PEER: 1.0} if peer["online"] else {})
-    return SimpleNamespace(peer=peer, calls=calls, state=state, control=control)
+    project_setup.invalidate_peer_status()
+    yield SimpleNamespace(peer=peer, calls=calls, state=state, control=control)
+    _drain_peer_reads()
+    project_setup.invalidate_peer_status()
+
+
+def _drain_peer_reads(timeout: float = 5.0) -> None:
+    """Wait for background peer reads started by earlier requests to finish."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while project_setup._peer_status_flights:
+        assert time.monotonic() < deadline, "peer status read did not finish"
+        time.sleep(0.01)
+
+
+def _age_peer_answer(seconds: float) -> None:
+    import time
+
+    stored_at, answer = project_setup._peer_status[PEER]
+    project_setup._peer_status[PEER] = (time.monotonic() - seconds, answer)
+
+
+def _status_calls(network) -> int:
+    return sum(1 for _, _, body in network.calls if (body or {}).get("action") == "status")
+
+
+def _overview_state(client) -> str:
+    return _worker(client.get("/api/v1/projects/overview").json()["projects"][0], PEER)["state"]
+
+
+def test_overview_serves_a_recent_peer_answer_and_refreshes_it_in_the_background(client, ws, test_db, network):
+    import threading
+
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    release = threading.Event()
+    reply = {"ids": [], "block": False}
+
+    async def peer_worker(device_id, action, body):
+        while reply["block"] and not release.is_set():
+            await asyncio.sleep(0.01)
+        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "missing"   # nothing cached: asks the peer
+    assert _overview_state(client) == "missing"   # seconds later: the same answer, no new call
+    assert _status_calls(network) == 1
+
+    _age_peer_answer(30)
+    reply.update(ids=[pv2["id"]], block=True)     # the peer has it now, but answers slowly
+    try:
+        # Served at once from the last answer while the peer hangs, and five
+        # reads start only one refresh.
+        assert [_overview_state(client) for _ in range(5)] == ["missing"] * 5
+        assert _status_calls(network) == 2
+    finally:
+        release.set()
+    _drain_peer_reads()
+    assert _overview_state(client) == "ready"
+    assert _status_calls(network) == 2
+
+
+def test_failed_peer_refresh_keeps_the_last_answer_until_it_is_too_old(client, ws, test_db, network):
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    broken = {"on": False}
+
+    async def peer_worker(device_id, action, body):
+        if broken["on"]:
+            raise network.control.RunnerUnreachable("no route")
+        return {"project_ids": [pv2["id"]], "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "ready"
+    broken["on"] = True
+    _age_peer_answer(30)
+    assert _overview_state(client) == "ready"     # served; the refresh fails
+    _drain_peer_reads()
+    assert _overview_state(client) == "ready"     # the failure did not replace it
+    _drain_peer_reads()
+    _age_peer_answer(project_setup.PEER_STATUS_MAX_AGE_SECONDS + 1)
+    assert _overview_state(client) == "unknown"   # too old: asked now, unreadable, never "missing"
+
+
+@pytest.mark.parametrize("signal", ["peer_announced", "changed_here"])
+def test_a_change_makes_the_next_overview_ask_the_peer_again(client, ws, test_db, network, signal):
+    from app.network import project_catalog
+
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    reply = {"ids": []}
+
+    async def peer_worker(device_id, action, body):
+        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "missing"
+    reply["ids"] = [pv2["id"]]
+    if signal == "peer_announced":  # the peer finished a setup and told this worker
+        asyncio.run(project_catalog.handle_changed({}, PEER))
+    else:  # a setup, cancel or removal made through this worker
+        project_setup.emit_changed()
+    assert _overview_state(client) == "ready"
+    assert _status_calls(network) == 2
+
+
+def test_a_peer_answer_superseded_while_in_flight_is_not_stored():
+    async def scenario():
+        project_setup.invalidate_peer_status()
+        gate = asyncio.Event()
+
+        async def read():
+            await gate.wait()
+            return {"status": {"project_ids": ["old"]}, "unsupported": False}
+
+        waiter = asyncio.create_task(project_setup.cached_peer_status(PEER, read))
+        await asyncio.sleep(0)
+        project_setup.invalidate_peer_status(PEER)  # a change lands mid-read
+        gate.set()
+        assert (await waiter)["status"]["project_ids"] == ["old"]  # its own reader still gets it
+        assert PEER not in project_setup._peer_status
+
+    asyncio.run(scenario())
 
 
 def test_older_peer_is_unsupported(client, ws, test_db, network):
