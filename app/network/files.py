@@ -46,8 +46,11 @@ def owner_project_scope(session: Dict[str, Any], project_id: Optional[str],
     Runs on the worker that owns ``session``. A request carrying a scope is
     served only for a chat in that project: the slug the viewer sent matches
     this chat's, or the shared id matches and this worker has the chat in a
-    project of its own, whose id then scopes the file guard. Anything else is
-    refused (403), as before, so the guard never runs unscoped for a key.
+    project of its own, whose id then scopes the file guard. That id must
+    still BE the shared project here: a relinked checkout keeps its slug while
+    the chat keeps its first shared id, and the guard reads the checkout.
+    Anything else is refused (403), as before, so the guard never runs
+    unscoped for a key.
     """
     if not project_id and not project_v2_id:
         return None
@@ -60,7 +63,7 @@ def owner_project_scope(session: Dict[str, Any], project_id: Optional[str],
             shared = (project_resolver.resolve_project_v2(session) or {}).get("id")
         except Exception:  # noqa: BLE001 — unresolved: refuse below
             shared = None
-        if shared and shared == project_v2_id:
+        if shared and shared == project_v2_id and _shared_project_id(local) == project_v2_id:
             return local
     raise HTTPException(403, OUTSIDE_PROJECT)
 

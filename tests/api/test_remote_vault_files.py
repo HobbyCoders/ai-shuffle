@@ -285,6 +285,23 @@ def test_peer_scope_follows_the_shared_project(client, monkeypatch, query, sessi
         assert request.state.is_admin is False
 
 
+def test_peer_scope_refuses_a_relinked_checkout(client, monkeypatch):
+    """The chat keeps its first shared id; the owner's slug now names another."""
+    from app.core import project_resolver
+    client.app.dependency_overrides[tokens.require_worker_device] = lambda: "viewer"
+    monkeypatch.setattr(control, "_require_owned",
+                        lambda _: {"id": "chat", "project_id": "p", "project_v2_id": "pv2-a"})
+    # The chat row resolves through its own shared id; the slug alone, by its
+    # current origin, now resolves to project B.
+    monkeypatch.setattr(project_resolver, "resolve_project_v2",
+                        lambda row: {"id": row.get("project_v2_id") or "pv2-b"})
+    access = Mock(side_effect=HTTPException(403))
+    monkeypatch.setattr(api, "require_file_access", access)
+    assert client.get("/api/files/peer/chat?path=/private&project_id=mine"
+                      "&project_v2_id=pv2-a").status_code == 403
+    access.assert_not_called()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared,expected", [
     ("pv2-shared", {"project_id": "mine", "project_v2_id": "pv2-shared"}),
