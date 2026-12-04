@@ -1083,7 +1083,7 @@ async def remove_from_worker(
                     "error_code": setup.UNSUPPORTED,
                     "error": setup.unsupported_message(target.get("device_name"))}) from exc
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except control.RunnerUnreachable as exc:  # maybe-applied: the peer announces its own catalog
+        except control.RunnerUnreachable as exc:
             raise HTTPException(status_code=409, detail={"error_code": setup.OFFLINE, "error": str(exc)}) from exc
         await run_sync(setup_db.forget_peer_project, target_id, pv2["id"])
         setup.emit_changed()
