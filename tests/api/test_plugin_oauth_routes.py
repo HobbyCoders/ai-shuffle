@@ -198,6 +198,10 @@ async def _start(client) -> tuple[dict, str]:
 
 async def test_sign_in_happy_path_saves_tokens_and_shows_none(app, store, plugin, provider, caplog):
     caplog.set_level(logging.DEBUG)
+    # httpx request lines are WARNING-only unless LOG_LEVEL=DEBUG (app.main
+    # sets that on import). Capture them anyway: with LOG_LEVEL=DEBUG they log
+    # the token request URL, and that line must hold no secrets either.
+    caplog.set_level(logging.DEBUG, logger="httpx")
     async with _client(app) as client:
         saved = await _configure(client)
         assert CLIENT_SECRET not in saved.text
