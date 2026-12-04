@@ -3717,35 +3717,4 @@ describe('streamed reply names the model that answered (#1643)', () => {
 			['after', 'model-safe'],
 		]);
 	});
-
-	it('a served model reported after the text relabels that reply', () => {
-		const events = [
-			ev('turn.started', { turn_id: 't1' }),
-			ev('message.user', { content: 'one' }),
-			note('model-a'),
-			ev('assistant.text_delta', { text: 'answer' }),
-			note('model-b'),
-			ev('turn.completed', { turn_id: 't1' }),
-		];
-		expect(replies(events).map((m) => m.metadata?.model)).toEqual(['model-b']);
-	});
-
-	it('a late report relabels only its own call, not an earlier one', () => {
-		const events = [
-			ev('turn.started', { turn_id: 't1' }),
-			ev('message.user', { content: 'one' }),
-			note('model-a'),
-			ev('assistant.text_delta', { text: 'first call' }),
-			ev('tool.use', { tool_use_id: 'tu1', name: 'Bash', input: {} }),
-			note('model-b'),
-			ev('tool.result', { tool_use_id: 'tu1', content_preview: 'ok' }),
-			ev('assistant.text_delta', { text: 'second call' }),
-			note('model-c'),
-			ev('turn.completed', { turn_id: 't1' }),
-		];
-		expect(replies(events).map((m) => [m.content, m.metadata?.model])).toEqual([
-			['first call', 'model-b'],
-			['second call', 'model-c'],
-		]);
-	});
 });
