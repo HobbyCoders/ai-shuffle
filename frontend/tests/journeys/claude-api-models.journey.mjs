@@ -92,11 +92,17 @@ async function openAnthropicApiKey(page, variant, mark = async () => {}) {
 
 async function openChatModelPicker(page, variant) {
 	if (isPhone(variant)) {
-		const backToChats = page.getByRole('button', { name: 'Back to chats', exact: true });
-		for (let i = 0; i < 4 && !(await backToChats.isVisible()); i++) {
-			const backBtn = page.getByRole('button', { name: /^Back to / }).first();
-			if (await backBtn.isVisible()) await backBtn.click();
-			else break;
+		// Walk the stacked Settings pages back to its index, judged by the
+		// address (`?settings=` with no page once there), not by what happens
+		// to be visible mid-slide: on a slow phone the index's "Back to chats"
+		// is not visible yet when the last Back lands, and the old loop then
+		// clicked it too, leaving Settings before the click below. Each Back
+		// waits for its address before the next.
+		const openPage = () => new URL(page.url()).searchParams.get('settings');
+		for (let i = 0; i < 4 && openPage(); i++) {
+			const before = page.url();
+			await page.getByRole('button', { name: /^Back to (?!chats$)/ }).filter({ visible: true }).first().click();
+			await page.waitForURL((url) => url.href !== before, { timeout: 5_000 });
 		}
 	}
 	await page.getByRole('button', { name: 'Back to chats', exact: true }).click();
