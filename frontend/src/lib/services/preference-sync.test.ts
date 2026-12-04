@@ -347,6 +347,20 @@ describe('saving only what changed', () => {
   preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
   expect(s.server.layout).toEqual({ collapsed: false, width: 377 });
  });
+ it('a preview keeps track of what another tab saved under its own local edit', async () => {
+  const s = versionedServer({ layout: { collapsed: true, width: 377 } });
+  const preview = s.tab(false), other = s.tab();
+  await Promise.all([preview.sync.hydrate(), other.sync.hydrate()]);
+  preview.edit('layout', { collapsed: false, width: 377 });
+  other.edit('layout', { collapsed: true, width: 320 }); await settle();
+  await preview.sync.reconnect(); // sees the new value, keeps its own edit on screen
+  expect(preview.state.layout).toEqual({ collapsed: false, width: 377 });
+  s.transport.allWithVersions = async () => { throw new TypeError('offline'); };
+  preview.sync.setWritable(true); await settle();
+  expect(preview.state.layout).toEqual({ collapsed: true, width: 320 });
+  preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
+  expect(s.server.layout).toEqual({ collapsed: false, width: 320 });
+ });
  it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
   const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
   const t = s.tab(); await t.sync.hydrate();

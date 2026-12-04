@@ -164,15 +164,18 @@ export class PreferenceSync {
   for (const key of Object.keys(values)) this.entry(key);
   await Promise.all([...this.entries].map(async ([key, e]) => {
    const [revision, request] = versions.get(key) ?? [e.revision, e.request];
+   const present = Object.prototype.hasOwnProperty.call(values, key);
    if (serverVersions && e.request === request) e.version = serverVersions[key] ?? null;
+   // What the server holds, even under a local-only (preview) edit; absent means
+   // nothing is known to be saved. Skipped while a write may land after this read.
+   if (e.request === request && e.revision === revision && !e.running)
+    e.saved = present ? known(values[key]) : undefined;
    if (e.pending) { await this.flush(key, e); return; }
    if (e.revision !== revision || e.request !== request) return;
-   if (Object.prototype.hasOwnProperty.call(values, key)) {
-    this.initialized(key, e); e.saved = known(values[key]); e.adapter.apply(values[key]);
+   if (present) {
+    this.initialized(key, e); e.adapter.apply(values[key]);
     return;
    }
-   // Absent on the server: nothing is known to be saved for this key.
-   e.saved = undefined;
    if (e.adapter.readOnly) {
     this.initialized(key, e); e.adapter.apply(undefined);
    } else if (!e.initialized) {
