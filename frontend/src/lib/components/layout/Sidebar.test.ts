@@ -1692,6 +1692,39 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('needs-you')).toEqual(['one']);
 	});
 
+	it('does not hold the open chat while the sidebar is collapsed to its rail', async () => {
+		layout.setSidebarCollapsed(true);
+		try {
+			const rows = [chat('one', 1), chat('two', 2)];
+			mocks.sessions.set(rows);
+			open('one');
+			render(Sidebar, { props: sidebarProps });
+			mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+			await tick();
+			layout.setSidebarCollapsed(false);
+			await tick();
+			// First time on screen: where it belongs, not where the hidden list had it.
+			expect(ids('needs-you')).toEqual(['one']);
+		} finally {
+			layout.setSidebarCollapsed(false);
+		}
+	});
+
+	it('holds the open chat under a saved No project fold that has no header to fold', async () => {
+		// Only No project chats: the lane shows no project header, so the saved
+		// fold hides nothing and the open chat is on screen in Active.
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, 'project:active:__ungrouped__': true });
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		expect(ids('needs-you')).toEqual([]);
+	});
+
 	it('moves the open chat to Settled at once when it is settled', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1782,6 +1815,23 @@ describe('Sidebar chat list keyboard', () => {
 		expect(document.activeElement).toBe(row('three'));
 	});
 
+	it('focuses a lane header when a keyboard Settle takes the last row out of sight', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1)];
+		mocks.sessions.set(rows);
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
+		row.focus();
+		await fireEvent.focusIn(row);
+		await fireEvent.keyDown(row, { key: 'ArrowRight' });
+		await fireEvent.click(document.activeElement!);
+		await vi.waitFor(() => expect(document.querySelector('[data-session-card="one"]')).toBeNull());
+		await vi.waitFor(() => expect(document.activeElement?.matches('.list button.sect')).toBe(true));
+	});
+
 	it('puts focus back on the row a keyboard Snooze moved', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1832,10 +1882,10 @@ describe('Sidebar chat list keyboard', () => {
 		}
 	});
 
-	it('closes a floating sidebar before Skip to chat moves focus behind it', async () => {
+	it.each(['floating', 'panel-overlay'])('closes a narrow sidebar (%s) before Skip to chat moves focus behind it', async (kind) => {
 		layout.setSidebarCollapsed(false);
 		const slot = document.createElement('div');
-		slot.className = 'sidebar-slot floating';
+		slot.className = `sidebar-slot ${kind}`;
 		document.body.append(slot);
 		const editor = document.createElement('div');
 		editor.setAttribute('data-message-editor', '');

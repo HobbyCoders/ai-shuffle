@@ -632,6 +632,15 @@
 	// the user is on it — the open chat, the row under the mouse or holding
 	// focus, the row whose menu is open — and moves once they leave it.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
+	// A lane with no project headers still needs its rows to say where they
+	// belong, unless the whole list is one project and it goes without saying.
+	const spansProjects = $derived(new Set(rows.map((r) => groupKey(r.session))).size > 1);
+	/** Whether a project's fold hides its rows in a lane. A fold only bites
+	 *  under a header (see byProject): one shows whenever the list spans
+	 *  projects, and a lone named project keeps its header while folded. A
+	 *  lone "No project" group has none, so its saved fold is ignored. */
+	const projectFolded = (lane: string, key: string) =>
+		(spansProjects || key !== UNGROUPED_PROJECT) && !!collapsedGroups[projectFold(lane, key)];
 	let hoveredRowId = $state<string | null>(null);
 	let focusedRowId = $state<string | null>(null);
 	// The open chat holds its row only while the chat is what the user sees:
@@ -642,6 +651,10 @@
 	);
 	// `lastShownLanes` (module scope, plain, not $state) is the derived value's
 	// own memory, read and written only inside it.
+	// The list is mounted but out of sight while the desktop sidebar is
+	// collapsed to its rail or another page owns the panel. (The phone's
+	// drawer and a narrow window's drawer unmount it instead.)
+	const listHidden = $derived(!platform.isMobile && (layout.current.sidebarCollapsed || ownsPanel));
 	const placed = $derived.by(() => {
 		const sessionOf = new Map(rows.map((r) => [r.session.id, r.session]));
 		const out = placeRows(rows, {
@@ -649,10 +662,11 @@
 			snoozeUntil: (r) => snoozeUntilMs(r.session),
 			held: heldRowIds,
 			shown: lastShownLanes,
-			// A folded lane or project shows nothing to hold.
+			// A hidden list, folded lane or folded project shows nothing to hold.
 			visible: (id, lane) => {
+				if (listHidden || collapsedGroups[lane]) return false;
 				const session = sessionOf.get(id);
-				return !collapsedGroups[lane] && !(session && collapsedGroups[projectFold(lane, groupKey(session))]);
+				return !(session && projectFolded(lane, groupKey(session)));
 			}
 		});
 		lastShownLanes = out.shown;
@@ -701,15 +715,16 @@
 	/**
 	 * Put focus back in the list when the control holding it went away (a row
 	 * action moved its row): on that row if it is still listed, else on the
-	 * list's tab stop. Does nothing once the user has put focus somewhere.
+	 * list's tab stop, else (no row left in sight) the first lane header. Does
+	 * nothing once the user has put focus somewhere.
 	 */
 	function refocusRow(preferId: string | null): boolean {
 		const current = document.activeElement;
 		if (current && current !== document.body && current.isConnected) return false;
 		const id = preferId && listedRowIds.has(preferId) ? preferId : tabStopId;
-		const row = id ? rowFrame(id) : null;
-		row?.focus();
-		return !!row;
+		const target = (id ? rowFrame(id) : null) ?? listRef?.querySelector<HTMLElement>('button.sect') ?? null;
+		target?.focus();
+		return !!target;
 	}
 	// Browsers that drop focus silently when the focused control is removed
 	// send no focusout: catch it when the rows change.
@@ -939,9 +954,6 @@
 			css: (t) => `transform: translateY(${(t ** curve - 1) * travel}px);${over}`
 		};
 	}
-	// A lane with no project headers still needs its rows to say where they
-	// belong, unless the whole list is one project and it goes without saying.
-	const spansProjects = $derived(new Set(rows.map((r) => groupKey(r.session))).size > 1);
 	const needsYouGroups = $derived(byProject('needs', needsYouRows));
 	const activeGroups = $derived(byProject('active', activeRows));
 
@@ -965,7 +977,7 @@
 		];
 		for (const [lane, groups] of lanes) {
 			for (const group of groups) {
-				if (group.label && collapsedGroups[projectFold(lane, group.key)]) {
+				if (projectFolded(lane, group.key)) {
 					for (const row of group.rows) hidden.add(row.session.id);
 				}
 			}
@@ -1018,9 +1030,10 @@
 			?? [...document.querySelectorAll<HTMLElement>(
 				'a[href], button:not(:disabled), input:not(:disabled), textarea, select, [contenteditable="true"], [tabindex="0"]'
 			)].find((el) => aside && !aside.contains(el) && !!(aside.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && el.getClientRects().length > 0);
-		// A narrow window's sidebar floats over the chat (the app layout marks
-		// its slot): close it first, or focus lands behind it.
-		if (aside?.closest('.sidebar-slot.floating')) {
+		// A narrow window's sidebar lies over the chat (the app layout marks its
+		// slot: a drawer, or the rail's panel overlay): close it first, or focus
+		// lands behind it. A docked sidebar stays open.
+		if (aside?.closest('.sidebar-slot.floating, .sidebar-slot.panel-overlay')) {
 			layout.setSidebarCollapsed(true);
 			await tick();
 		}
