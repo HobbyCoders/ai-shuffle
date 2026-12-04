@@ -529,11 +529,6 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.api_docs_enabled else None,
 )
 
-# Set on the request scope by AccessLogMiddleware when a request ended with no
-# response because its client had already disconnected.
-CLIENT_GONE_SCOPE_KEY = "ai_shuffle.client_gone"
-
-
 # Global exception handler — surface actual error details instead of generic
 # "Internal Server Error" for unhandled exceptions.  The detail is already
 # logged by the AccessLogMiddleware; this just ensures the *client* sees it too.
@@ -546,14 +541,8 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         # which stalled the loop under disk pressure (#2112).
         logger.info("Client disconnected during %s %s", request.method, request.url.path)
         return Response(status_code=400)
-    if isinstance(exc, RuntimeError) and request.scope.get(CLIENT_GONE_SCOPE_KEY):
-        # BaseHTTPMiddleware raises "No response returned." when the app below
-        # it ended without answering. AccessLogMiddleware found the client
-        # already gone (this request has no receive channel to ask), so it is
-        # a disconnect, not a server fault. Same no-traceback rule as above.
-        route = getattr(request.scope.get("route"), "path", None) or request.url.path
-        logger.info("Client disconnected before %s %s answered (%s)", request.method, route, exc)
-        return Response(status_code=400)
+    # "No response returned." after the client left never gets here:
+    # AccessLogMiddleware answers it (see its dispatch).
     logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=500,
@@ -651,13 +640,17 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
         except RuntimeError as exc:
             # "No response returned.": the app below ended without answering.
-            # Mark it when the client is gone so the exception handler logs a
-            # disconnect, not a server fault. request.is_disconnected() cannot
-            # tell here: its zero-wait read is cancelled inside the
+            # With the client gone that is a disconnect, not a server fault:
+            # log it and answer here. Re-raising would reach
+            # ServerErrorMiddleware, which re-raises after any handler so
+            # uvicorn logs an ERROR traceback anyway. request.is_disconnected()
+            # cannot tell here: its zero-wait read is cancelled inside the
             # BaseHTTPMiddleware receive above us before the disconnect
-            # arrives, and the handler's request has no receive at all.
+            # arrives, and the exception handler's request has no receive.
             if str(exc) == "No response returned." and await self._client_gone(request):
-                request.scope[CLIENT_GONE_SCOPE_KEY] = True
+                route = getattr(request.scope.get("route"), "path", None) or request.url.path
+                logger.info("Client disconnected before %s %s answered (%s)", request.method, route, exc)
+                return Response(status_code=400)
             raise
         duration_ms = (time.monotonic() - start) * 1000
 

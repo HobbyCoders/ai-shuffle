@@ -165,6 +165,34 @@ async def test_refused_on_every_route_retries_once_then_names_both_workers(netwo
     assert link.routes() == [DEAD, TUNNEL]
 
 
+async def test_unreachable_carries_every_route_failure(network):
+    """A TLS refusal on one route must stay visible when a later route was
+    merely refused: the [Queue] offline rule reads every route, not the last."""
+    from app.api.chat_ws_handler import _owner_known_offline
+
+    def bad_certificate(owner_, request):
+        raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed", request=request)
+
+    a, b, owner, interrupt = network
+    owner.rules[DEAD] = bad_certificate
+    owner.rules[TUNNEL] = refuse
+    _link(b, a, [DEAD, TUNNEL])
+    with b.active():
+        with pytest.raises(control.RunnerUnreachable) as raised:
+            await control.interrupt(a.device_id, "s-routes", "stop")
+    assert [control._route_reason(f) for f in raised.value.route_failures] == [
+        "TLS handshake failed", "connection refused"]
+    assert control._route_reason(raised.value.__cause__) == "connection refused"
+    with patch.object(transport, "online_devices", return_value={}):
+        assert _owner_known_offline(a.device_id, raised.value) is False
+    owner.rules[DEAD] = refuse
+    with b.active():
+        with pytest.raises(control.RunnerUnreachable) as raised:
+            await control.interrupt(a.device_id, "s-routes", "stop")
+    with patch.object(transport, "online_devices", return_value={}):
+        assert _owner_known_offline(a.device_id, raised.value) is True
+
+
 async def test_transient_connect_failure_recovers_on_the_second_round(network):
     a, b, owner, interrupt = network
     attempts = []

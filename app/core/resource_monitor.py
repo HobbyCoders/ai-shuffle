@@ -1103,7 +1103,7 @@ async def _monitor_loop(interval_seconds: int):
 
             metrics = await _collect_metrics()
             formatted = _format_metrics(metrics)
-            # About 8 KB every tick: DEBUG. GET /api/v1/system/diagnostics
+            # About 8 KB every tick: DEBUG. GET /api/v1/diagnostics
             # returns the same metrics on demand, and LOG_LEVEL=DEBUG logs them.
             logger.debug(f"{_PREFIX} snapshot={_snapshot_count} uptime={uptime_minutes}m {formatted}")
 

@@ -224,11 +224,11 @@ def _owner_known_offline(owner: Optional[str], exc: BaseException) -> bool:
     removed, unknown or address-less owner stay warnings."""
     from app.network import control, transport
 
+    failures = getattr(exc, "route_failures", ()) if type(exc) is control.RunnerUnreachable else ()
     return bool(
         owner
-        and type(exc) is control.RunnerUnreachable
-        and exc.__cause__ is not None
-        and control._route_reason(exc.__cause__) in _OFFLINE_ROUTE_REASONS
+        and failures
+        and all(control._route_reason(f) in _OFFLINE_ROUTE_REASONS for f in failures)
         and owner not in transport.online_devices()
     )
 

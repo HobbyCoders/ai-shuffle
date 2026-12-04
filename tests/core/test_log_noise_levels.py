@@ -70,9 +70,14 @@ async def _drive(app, *, client_leaves: bool):
         "query_string": b"", "root_path": "", "client": ("127.0.0.1", 5000), "server": ("testserver", 80),
         "headers": [(b"host", b"testserver"), (b"content-length", b"2")],
     }
-    # ServerErrorMiddleware re-raises after the handler answered.
-    with pytest.raises(RuntimeError, match="No response returned"):
+    if client_leaves:
+        # Nothing escapes to the server: uvicorn logs any exception that
+        # leaves the app as an ERROR traceback, whatever the handler logged.
         await asyncio.wait_for(app(scope, receive, send), 10)
+    else:
+        # ServerErrorMiddleware re-raises after the handler answered.
+        with pytest.raises(RuntimeError, match="No response returned"):
+            await asyncio.wait_for(app(scope, receive, send), 10)
     return [m["status"] for m in sent if m["type"] == "http.response.start"]
 
 
@@ -214,7 +219,7 @@ def test_many_asyncio_tasks_warn_only_while_the_loop_lags():
 
 @pytest.mark.asyncio
 async def test_resource_snapshot_line_is_debug(monkeypatch, caplog):
-    """About 8 KB every five minutes; /system/diagnostics has it on demand."""
+    """About 8 KB every five minutes; GET /api/v1/diagnostics has it on demand."""
     from app.core import resource_monitor as rm
 
     ticks = iter([{"rss_mb": 300.0, "asyncio_tasks": 40}])
@@ -245,11 +250,15 @@ async def test_resource_snapshot_line_is_debug(monkeypatch, caplog):
 
 # --- [Queue] load failures: INFO only while the owner is known offline ----------
 
-def _unreachable(cause):
+def _unreachable(*failures):
+    """Shaped like control.call's own (tests/core/network/test_control_routes.py
+    drives the real one): every route's failure, the last one chained."""
     from app.network import control
 
     try:
-        raise control.RunnerUnreachable("Couldn't reach Owner from Me (on all 2 routes).") from cause
+        exc = control.RunnerUnreachable("Couldn't reach Owner from Me (on all 2 routes).")
+        exc.route_failures = failures
+        raise exc from failures[-1]
     except control.RunnerUnreachable as exc:
         return exc
 
@@ -260,6 +269,7 @@ def _unreachable(cause):
     ("tunnel-530", False, logging.INFO),     # the tunnel answered for a worker that is down
     ("refused", True, logging.WARNING),      # sync still reaches it: something else is wrong
     ("auth-403", False, logging.WARNING),    # a live worker refusing us
+    ("tls-then-refused", False, logging.WARNING),  # one route's TLS fault is not "offline"
     ("maybe-applied", False, logging.WARNING),  # the request reached it and failed
     ("no-address", False, logging.WARNING),  # nothing to try: a configuration problem
 ])
@@ -272,6 +282,9 @@ async def test_queue_load_failure_is_info_only_while_the_owner_is_offline(
         "refused": lambda: _unreachable(httpx.ConnectError("[Errno 111] Connection refused")),
         "tunnel-530": lambda: _unreachable(transport.PeerError("HTTP 530 origin unreachable")),
         "auth-403": lambda: _unreachable(transport.PeerError("HTTP 403 forbidden")),
+        "tls-then-refused": lambda: _unreachable(
+            httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+            httpx.ConnectError("[Errno 111] Connection refused")),
         "maybe-applied": lambda: control.MaybeApplied("Owner did not answer in time"),
         "no-address": lambda: control.RunnerUnreachable("The owning worker has no reachable address"),
     }[failure]()
