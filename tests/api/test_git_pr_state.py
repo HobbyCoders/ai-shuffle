@@ -7,7 +7,8 @@ resolved checkout, plus GitHub's lazy ``mergeable`` verdict. Coverage:
 
 * branch→PR matching and the no-match case,
 * graceful degradation (not a repo, no GitHub remote, gh not authenticated),
-* server-side TTL cache behavior,
+* server-side TTL cache behavior: an expired answer is served at once while
+  one background refresh per branch replaces it,
 * failure-vs-empty (finding G2): a gh failure is reported as
   ``pr_lookup_failed`` and never cached as "no PR", and a previously known-good
   answer is re-served flagged ``stale`` instead of being replaced with null,
@@ -51,6 +52,14 @@ def _age(cache_key: str, seconds: float) -> None:
     entry.expires_at = time.monotonic() - 1
 
 
+def _drain_refreshes(timeout: float = 5.0) -> None:
+    """Wait for background refreshes started by earlier requests to finish."""
+    deadline = time.monotonic() + timeout
+    while gitops._pr_state_refreshes:
+        assert time.monotonic() < deadline, "pr-state refresh did not finish"
+        time.sleep(0.01)
+
+
 def _pr(number=7, url="https://github.com/o/r/pull/7", head="feat/x",
         title="Do a thing", draft=False, mergeable=True):
     return SimpleNamespace(
@@ -63,8 +72,11 @@ def _pr(number=7, url="https://github.com/o/r/pull/7", head="feat/x",
 @pytest.fixture(autouse=True)
 def _clear_pr_cache():
     gitops._pr_state_cache.clear()
+    gitops._pr_state_failures.clear()
     yield
+    _drain_refreshes()
     gitops._pr_state_cache.clear()
+    gitops._pr_state_failures.clear()
 
 
 @pytest.fixture
@@ -151,6 +163,8 @@ class TestMergedHead:
         pr_client.get("/api/v1/projects/p1/git/pr-state")
         _expire_all()
         mock_github_service.list_pulls.side_effect = [[], GitHubCliError("offline")]
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; refresh fails
+        _drain_refreshes()
         data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert data["merged_head_sha"] == self.SHA
         assert data["stale"] is True
@@ -168,6 +182,8 @@ class TestMergedHead:
         _expire_all()
         mock_github_service.list_pulls.side_effect = None
         mock_github_service.list_pulls.return_value = [_pr(number=9)]
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; refresh runs
+        _drain_refreshes()
         data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert data["open_pr"]["number"] == 9
         assert data["merged_head_sha"] is None
@@ -275,14 +291,50 @@ class TestPrStateCache:
         # list_pulls called exactly once across both requests.
         assert mock_github_service.list_pulls.call_count == 1
 
-    def test_expired_entry_refetches(self, pr_client, mock_github_service):
+    def test_ttl_is_longer_than_the_git_panel_poll(self):
+        # git.svelte.ts polls at most every 30 s; a shorter TTL misses every poll.
+        assert gitops._PR_STATE_TTL_SECONDS > 30
+
+    def test_expired_entry_is_served_then_refreshed_in_background(self, pr_client, mock_github_service):
         pr_client.get("/api/v1/projects/p1/git/pr-state")
         _expire_all()
         mock_github_service.list_pulls.return_value = []
+        served = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
+        assert served["open_pr"]["number"] == 7  # last answer, without waiting on gh
+        assert served["stale"] is False
+        _drain_refreshes()
         data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert data["open_pr"] is None
         assert data["stale"] is False
         assert data["pr_lookup_failed"] is False
+
+    def test_expired_answer_does_not_wait_for_slow_gh(self, pr_client, mock_github_service):
+        import threading
+
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+        _expire_all()
+        release = threading.Event()
+        calls = []
+
+        def slow_list(*args, **kwargs):
+            calls.append(args)
+            release.wait(10)
+            return [_pr(number=9)]
+
+        mock_github_service.list_pulls.side_effect = slow_list
+        try:
+            started = time.monotonic()
+            # Five concurrent-looking polls while gh hangs: all answered from
+            # the cache, and only one refresh is started for the branch.
+            answers = [pr_client.get("/api/v1/projects/p1/git/pr-state").json() for _ in range(5)]
+            assert time.monotonic() - started < 5
+            assert [a["open_pr"]["number"] for a in answers] == [7] * 5
+            assert len(gitops._pr_state_refreshes) == 1
+        finally:
+            release.set()
+        _drain_refreshes()
+        assert len(calls) == 1
+        assert pr_client.get("/api/v1/projects/p1/git/pr-state").json()["open_pr"]["number"] == 9
 
     def test_invalidate_helper_clears_entries(self, pr_client):
         pr_client.get("/api/v1/projects/p1/git/pr-state")
@@ -320,6 +372,8 @@ class TestStaleWhileRevalidate:
         _expire(self.KEY)
         mock_github_service.list_pulls.side_effect = GitHubCliError("gh is down")
 
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; refresh fails
+        _drain_refreshes()
         second = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert second["open_pr"]["number"] == 7      # NOT None
         assert second["stale"] is True
@@ -335,11 +389,14 @@ class TestStaleWhileRevalidate:
         _expire(self.KEY)
         mock_github_service.list_pulls.side_effect = GitHubCliError("gh is down")
         pr_client.get("/api/v1/projects/p1/git/pr-state")
+        _drain_refreshes()
 
         assert gitops._pr_state_cache.peek(self.KEY).is_fresh() is False
-        # Recovery: gh answers again and the fresh value wins immediately.
+        # Recovery: the next poll starts a refresh, and its answer wins.
         mock_github_service.list_pulls.side_effect = None
         mock_github_service.list_pulls.return_value = [_pr(number=9)]
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+        _drain_refreshes()
         third = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert third["open_pr"]["number"] == 9
         assert third["stale"] is False
@@ -366,10 +423,38 @@ class TestStaleWhileRevalidate:
 
         _expire(self.KEY)
         mock_github_service.list_pulls.side_effect = GitHubCliError("gh is down")
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+        _drain_refreshes()
         second = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
         assert second["open_pr"] is None
         assert second["stale"] is True
         assert second["pr_lookup_failed"] is True
+
+    def test_repeated_failure_logs_one_warning(self, pr_client, mock_github_service, caplog):
+        import logging
+
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+
+        def failing_poll(error):
+            _expire(self.KEY)
+            mock_github_service.list_pulls.side_effect = error
+            pr_client.get("/api/v1/projects/p1/git/pr-state")
+            _drain_refreshes()
+
+        def warnings():
+            return [r for r in caplog.records
+                    if r.levelno == logging.WARNING and "pr-state" in r.getMessage()]
+
+        with caplog.at_level(logging.DEBUG, logger="app.api.git_operations"):
+            for _ in range(3):
+                failing_poll(GitHubCliError("gh is down"))
+            assert len(warnings()) == 1
+            failing_poll(GitHubCliError("rate limited"))  # a different failure
+            assert len(warnings()) == 2
+            failing_poll(None)  # recovery clears the record...
+            assert not gitops._pr_state_failures
+            failing_poll(GitHubCliError("gh is down"))  # ...so it is news again
+            assert len(warnings()) == 3
 
 
 class TestPrStateOffLoop:
@@ -770,3 +855,28 @@ def test_create_pr_invalidates_pr_caches_only_on_success(pr_app, pr_client, pr_c
         assert (gitops._pr_state_cache.peek(header_key) is None) is success
     finally:
         _fallback_misses.invalidate(key)
+
+
+@pytest.mark.parametrize('action', ['merge', 'close'])
+@pytest.mark.parametrize('success', [False, True])
+def test_merge_close_pr_invalidate_header_cache_only_on_success(pr_app, pr_client, pr_checkout, action, success):
+    from app.api import github as github_routes
+
+    pr_app.include_router(github_routes.router)
+    header_key = f'{pr_checkout}:feat/x'
+    gitops._pr_state_cache.set(header_key, {})
+    service = MagicMock()
+    service.merge_pull.return_value = (success, None if success else 'failed')
+    service.close_pull.return_value = (success, None if success else 'failed')
+    service.get_pull.return_value = _pr()
+    with patch.object(github_routes, 'check_project_access'), \
+            patch.object(github_routes, 'resolve_forge_for_project', AsyncMock(return_value=(service, 'o/r'))), \
+            patch.object(github_routes, 'require_idle_pull_branches', AsyncMock()), \
+            patch.object(github_routes, '_broadcast_pr_changed', AsyncMock()), \
+            patch.object(github_routes, 'persist_pr_state', AsyncMock()):
+        if action == 'merge':
+            response = pr_client.post('/api/v1/projects/p1/github/pulls/7/merge', json={'method': 'squash'})
+        else:
+            response = pr_client.delete('/api/v1/projects/p1/github/pulls/7')
+    assert response.status_code == (200 if success else 400), response.text
+    assert (gitops._pr_state_cache.peek(header_key) is None) is success
