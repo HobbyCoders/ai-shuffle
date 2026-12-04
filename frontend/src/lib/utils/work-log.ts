@@ -25,6 +25,7 @@ import { createPrefixFold } from './prefix-fold';
 import { canRewindUserMessage } from './message-presentation';
 import { isNavigableUserTurn } from './transcript-navigation';
 import { isTransientProviderRetry } from '$lib/utils/provider-retry';
+import { isRefusalRetry } from '$lib/utils/provider-failure';
 import { displayToolName } from './tool-icons';
 import { isGenerationChoiceRow } from './generation-choice';
 import { isSwarmTool, parseSwarm, resolveSwarm, type SwarmSnapshot } from './swarm';
@@ -450,13 +451,18 @@ export function lastProseAsksQuestion(messages: readonly ChatMessage[]): boolean
 	return false;
 }
 
-/** A terminal retry failure folds only after recovery or supersession. */
+/**
+ * A terminal retry failure folds only after recovery or supersession. A spent
+ * rate limit or server error that took in the turn's failure is that turn's
+ * record, as the plain error row is: a later prompt does not fold it away.
+ */
 function isFoldableRetryCard(msg: ChatMessage): boolean {
 	if (msg.systemSubtype !== 'provider_retry') return false;
 	if (msg.type !== 'system' && msg.role !== 'system') return false;
 	const data = msg.systemData as Record<string, unknown> | undefined;
-	if (!data) return false;
-	return data.exhausted === true && (data.recovered === true || data.superseded === true);
+	if (!data || data.exhausted !== true) return false;
+	if (data.recovered === true) return true;
+	return data.superseded === true && !(isRefusalRetry(data) && typeof data.error === 'string' && !!data.error);
 }
 
 function isAssistantText(msg: ChatMessage): boolean {

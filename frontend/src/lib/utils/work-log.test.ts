@@ -883,6 +883,20 @@ describe('buildDisplayItems — settled turns', () => {
 				.toBe(false);
 		}
 	});
+
+	it('keeps a superseded rate-limit or server-error card that holds the failure as the turn\'s record', () => {
+		for (const refusal of [
+			{ cause: 'rate_limited', reason: 'HTTP 429' },
+			{ cause: 'provider_error', reason: 'HTTP 500' },
+		]) {
+			const failed = retryCard({ exhausted: true, superseded: true, error: 'provider returned HTTP 500', ...refusal });
+			const items = buildDisplayItems([user('go'), tool(), failed, user('next'), text('done')], SETTLED);
+			expect(collapsedVisibleMessages(items).some((message) => message.id === failed.id)).toBe(true);
+		}
+		const recovered = retryCard({ exhausted: true, recovered: true, error: 'x', cause: 'rate_limited', reason: 'HTTP 429' });
+		const items = buildDisplayItems([user('go'), tool(), recovered, text('done')], SETTLED);
+		expect(collapsedVisibleMessages(items).some((message) => message.id === recovered.id)).toBe(false);
+	});
 });
 
 describe('buildDisplayItems — live turn', () => {
