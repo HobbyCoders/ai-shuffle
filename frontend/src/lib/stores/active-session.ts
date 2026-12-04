@@ -269,6 +269,10 @@ export interface ActiveSessionState {
 	 *  acknowledged (null: none saved; undefined: not known yet). Sent beside a
 	 *  send's window so the worker can tell an outdated window from a pick (#1895). */
 	contextWindowPin?: number | null;
+	/** The open chat's stored legacy project id as `/live` reported it, with the
+	 *  chat and shared id it came with (#1725). Read by `openChatStoredProjectId`
+	 *  only while both still match, for a chat absent from the sidebar list. */
+	liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null };
 	pendingPermissions: PermissionRequestType[];
 	/** Slice B (SDK 0.1.81): permission requests the user deferred — visible as a
 	 *  "N deferred" pill below the chat. Re-broadcast on `requeue_deferred_permissions`. */

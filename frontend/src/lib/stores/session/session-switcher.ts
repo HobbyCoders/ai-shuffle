@@ -1078,6 +1078,14 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 					isRemote: metaOwner ?? getState().isRemote,
 				}));
 			}
+			// The stored id the composer's project-agent check reads when the
+			// chat has no sidebar row (#1725). Kept beside the shared id it came
+			// with: a later project change makes it stop counting, not linger.
+			if (meta.project_id !== undefined) {
+				patch.liveStoredProject = {
+					sessionId, projectV2Id: meta.project_v2_id ?? null, projectId: meta.project_id,
+				};
+			}
 			// No sidebar row (hidden child/deep link), or a reload whose saved
 			// binding predates hydration. Fill holes without replacing an unsent
 			// selection or an edit made while this request was in flight.
