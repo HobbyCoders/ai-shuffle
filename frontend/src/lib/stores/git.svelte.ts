@@ -333,6 +333,11 @@ function _isCheckoutRefused(e: unknown): boolean {
  *  this one's from before) so no diff, branch or PR poll keeps running on it. */
 function _refuseCheckout(scope: string, message: string): void {
 	_refusedScope = scope;
+	// A poll already in flight must not land over the refusal (nothing would
+	// correct it: polling stops here). Aborted requests exit silently.
+	_statusAbort?.abort();
+	_diffStatsAbort?.abort();
+	_branchesAbort?.abort();
 	_claimSeq('status', 'diffStats', 'branches', 'prState', 'changedFiles', 'commits', 'worktrees');
 	_update((s) => ({
 		...s,

@@ -429,6 +429,21 @@ describe('git store — a new worktree chat whose checkout is still being create
 		expect(mocks.getDiffStats.mock.calls.length).toBe(diffCalls);
 	});
 
+	it('a poll already in flight cannot replace the refusal when it fails late', async () => {
+		const text = "This chat's new branch could not be created on this device. Start a new chat.";
+		await git.loadRepository('p', false, 's1');
+		const branches = deferred<never>();
+		mocks.getBranches.mockReturnValueOnce(branches.promise);
+		const branchRead = git.loadBranches();
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text } } });
+		await git.refreshStatus();
+		expect(git.current.error).toBe(text);
+		branches.reject({ status: 409, detail: 'still being set up', body: { detail: { error_code: 'checkout_preparing', error: 'still being set up' } } });
+		await branchRead;
+		expect(git.current.error).toBe(text);
+		expect(git.current.checkoutState).toBeNull();
+	});
+
 	it('a plain 409 keeps the regular poll running (it may be transient)', async () => {
 		mocks.getGitStatus.mockRejectedValue(plain409);
 		await git.loadRepository('p', false, 's-new');
