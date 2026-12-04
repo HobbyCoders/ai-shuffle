@@ -31,7 +31,7 @@ from fluid.events import (
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from tests.fixtures.faulty_store import FaultyStore
-from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
+from tests.unit.test_tool_loop import ScriptedProvider, _error, _text, _tool
 
 PY = sys.executable
 
@@ -130,15 +130,16 @@ def quick_store_retry(monkeypatch):
 
 
 class _ReplyAfter(ScriptedProvider):
-    """Holds its second reply until ``ready()``, so the worker the first one
-    started ends while the foreground turn still runs."""
+    """Holds reply ``at`` (the second by default) until ``ready()``, so a
+    worker an earlier one started ends while the foreground turn still runs."""
 
-    def __init__(self, scripts, ready) -> None:
+    def __init__(self, scripts, ready, at: int = 1) -> None:
         super().__init__(scripts)
         self.ready = ready
+        self.at = at
 
     async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
-        if self.calls == 1:
+        if self.calls == self.at:
             while not self.ready():
                 await asyncio.sleep(0.005)
         async for chunk in super().stream(request):
@@ -204,6 +205,72 @@ async def test_one_shot_run_fails_when_a_worker_ending_cannot_be_saved(
     assert rc == 1
     assert "could not save the result of background task" in out.getvalue()
     assert provider.calls == 2
+
+
+class _FirstTwiceSecondOnce:
+    """Refuses the first worker's ending twice and the second's once."""
+
+    def __init__(self) -> None:
+        self.order: list[str] = []
+        self.refused: dict[str, int] = {}
+
+    def __call__(self, event) -> bool:
+        if not _worker_ending(event):
+            return False
+        if event.task_id not in self.order:
+            self.order.append(event.task_id)
+        allowed = 2 if event.task_id == self.order[0] else 1
+        if self.refused.get(event.task_id, 0) >= allowed:
+            return False
+        self.refused[event.task_id] = self.refused.get(event.task_id, 0) + 1
+        return True
+
+
+async def test_one_shot_run_keeps_reading_while_store_retries_settle(
+    tmp_path, monkeypatch, quick_store_retry,
+) -> None:
+    # Worker A's ending is refused twice; B's ending, later, saves A but is
+    # refused itself; wake A's turn end saves B, and wake B starts and fails,
+    # all before A's retry timer fires. The run must read on through wake B
+    # and exit 1 with its error, not stop after wake A's reply.
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 2.0)
+    store = FaultyStore(tmp_path / "sessions")
+    refusals = _FirstTwiceSecondOnce()
+    store.arm("append_event", "refuse", match=refusals, times=3)
+    go = tmp_path / "b-may-end"
+    b_command = (f'"{PY}" -c "import os, time; '
+                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
+                 f'print(\'b done\')"')
+    provider = _ReplyAfter([
+        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
+        _monitor_call(b_command, tuid="call-b"),
+        _text("Started both; waiting."),
+        _text("Noted A."),
+        _error("wake B blew up", {"input_tokens": 10}),
+    ], ready=lambda: bool(refusals.order), at=2)
+
+    async def release_b() -> None:
+        # B may end once the main turn's end has refused A again.
+        while not refusals.order or refusals.refused[refusals.order[0]] < 2:
+            await asyncio.sleep(0.005)
+        go.touch()
+
+    releaser = asyncio.create_task(release_b())
+    out = io.StringIO()
+    try:
+        rc = await asyncio.wait_for(
+            run_once(_config(tmp_path), store, "watch both", provider=provider,
+                     out=out, on_permission=_allow),
+            timeout=30,
+        )
+    finally:
+        releaser.cancel()
+    text = out.getvalue()
+    assert len(refusals.order) == 2, text
+    assert "Noted A." in text
+    assert "wake B blew up" in text
+    assert rc == 1
+    assert provider.calls == 5
 
 
 async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:

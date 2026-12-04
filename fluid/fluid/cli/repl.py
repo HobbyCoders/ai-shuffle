@@ -20,7 +20,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -532,21 +532,32 @@ async def stream_turn(
     start_seq = engine.bus.last_seq(session_id)
     await engine.submit(UserTurn(content=text, parent_node_id=parent_node_id))
     result = "end_turn"
+    seen = start_seq  # the last seq read
     waiting = False  # past a terminal event, waiting on background work
+
+    def watching() -> list[asyncio.Task] | None:
+        return host.engine_tasks() if waiting else None
+
+    def finished() -> bool:
+        # Nothing in flight, and every event published so far read: a wake
+        # turn that ran while this one waited may still be unread.
+        return host.settled() and engine.bus.caught_up(session_id, seen)
+
     # aclosing: leaving the loop early must unregister the subscriber now,
     # not whenever the generator is collected.
     async with contextlib.aclosing(
         engine.bus.subscribe(session_id, since_seq=start_seq, from_store=False)
     ) as subscription, contextlib.aclosing(
-        _with_idle_ticks(subscription, _BACKGROUND_IDLE_CHECK_SECONDS, lambda: waiting)
+        _with_idle_ticks(subscription, _BACKGROUND_IDLE_CHECK_SECONDS, watching)
     ) as events:
         async for event in events:
             if event is None:
-                # Quiet for a while. A worker ending the engine gave up
-                # saving publishes nothing, so look (#1769).
-                if await host.gave_up():
+                # Quiet for a while, or an engine task ended. A worker ending
+                # the engine gave up saving publishes nothing, so look (#1769).
+                if finished():
                     break
                 continue
+            seen = max(seen, event.seq)
             render_event(event, out)
             if on_event is not None:
                 on_event(event)
@@ -570,18 +581,18 @@ async def stream_turn(
                 result = "error"
             else:
                 continue
-            if watch:
-                # A worker ending awaiting a store retry is still in flight;
-                # one saved meanwhile has its wake turn still to come.
-                saved, _ = await host.settle_store()
-                if saved or host.busy():
-                    waiting = True
-                    continue
+            if watch and not finished():
+                # A job, a wake, a store retry of a worker ending or a turn
+                # is still in flight. Read on while it settles: a wake it
+                # lets through may ask for permission, and its events decide
+                # the result.
+                waiting = True
+                continue
             break
     if host is None or not host.busy():
         await engine.wait_turn()
     if watch:
-        _, unsaved = await host.settle_store()
+        unsaved = host.unsaved_endings()
         if unsaved:
             out.write(
                 f"\n[error] could not save the result of background task(s) "
@@ -597,14 +608,18 @@ _BACKGROUND_IDLE_CHECK_SECONDS = 1.0
 
 
 async def _with_idle_ticks(
-    events: AsyncIterator[Event], every: float, ticking: Callable[[], bool],
+    events: AsyncIterator[Event], every: float,
+    watching: Callable[[], Collection[asyncio.Future] | None],
 ) -> AsyncIterator[Event | None]:
     """``events``, plus a ``None`` whenever ``every`` seconds pass without one
-    while ``ticking()`` holds. Until then each event is awaited directly."""
+    or a future ``watching()`` names ends first, while it names any (an empty
+    collection: ticks only). While it returns ``None``, each event is awaited
+    directly."""
     pending: asyncio.Future | None = None
     try:
         while True:
-            if pending is None and not ticking():
+            watched = watching()
+            if pending is None and watched is None:
                 try:
                     event = await anext(events)
                 except StopAsyncIteration:
@@ -613,8 +628,11 @@ async def _with_idle_ticks(
                 continue
             if pending is None:
                 pending = asyncio.ensure_future(anext(events))
-            done, _ = await asyncio.wait({pending}, timeout=every)
-            if not done:
+            done, _ = await asyncio.wait(
+                {pending, *(watched or ())}, timeout=every,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if pending not in done:
                 yield None
                 continue
             ready, pending = pending, None

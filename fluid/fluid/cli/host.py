@@ -111,6 +111,12 @@ async def deny_permission(event: PermissionRequest) -> str:
 _REF_CHARS = 6
 _ADDRESS_RE = re.compile(r"^(?P<name>.*?)\s*\[(?P<ref>[^\[\]]+)\]$")
 
+# The parent engine's own tasks a one-shot run waits on before it exits.
+_ENGINE_TASKS = (
+    "_turn_task", "_background_wake_task", "_question_wake_task",
+    "_background_store_retry_task",
+)
+
 
 def _ref_of(task_id: str) -> str:
     """The disambiguating ref for a worker's task id."""
@@ -381,30 +387,30 @@ class CliHost:
         pending_wake = getattr(self.engine, "_background_completions", None)
         return bool(pending_wake)
 
-    async def settle_store(self) -> tuple[bool, tuple[str, ...]]:
-        """Wait out the parent engine's store retries of worker endings it
-        could not save yet. Returns whether one owing a wake was saved
-        meanwhile (its wake turn is still to come), and the task ids whose
-        ending is still unsaved once no retry is coming."""
-        wait = getattr(self.engine, "wait_background_store", None)
-        if wait is None:
-            return False, ()
-        before = getattr(self.engine, "_background_wakes_recorded", 0)
-        recorded, unsaved = await wait()
-        return recorded > before, unsaved
-
-    async def gave_up(self) -> bool:
-        """Whether all that is left in flight is worker endings the engine
-        could not save: its store retries ran out, no job runs, and no wake
-        or turn is due. Such a task stays pending; nothing more will happen."""
-        saved, unsaved = await self.settle_store()
-        if saved or not unsaved or self.busy():
-            return False
-        for name in ("_turn_task", "_background_wake_task", "_question_wake_task"):
+    def engine_tasks(self) -> list[asyncio.Task]:
+        """The parent engine's turn, wake and store-retry tasks still running."""
+        tasks = []
+        for name in _ENGINE_TASKS:
             task = getattr(self.engine, name, None)
             if task is not None and not task.done():
-                return False
-        return True
+                tasks.append(task)
+        return tasks
+
+    def _store_state(self) -> tuple[bool, tuple[str, ...]]:
+        state = getattr(self.engine, "background_store_unsettled", None)
+        return state() if state is not None else (False, ())
+
+    def settled(self) -> bool:
+        """Whether nothing is left in flight for a one-shot run: no job runs,
+        no completion awaits its wake turn, no store retry of a worker ending
+        is coming (#1769), and no turn, wake or retry task of the engine runs.
+        Never waits: the caller keeps reading events meanwhile."""
+        return not (self.busy() or self.engine_tasks() or self._store_state()[0])
+
+    def unsaved_endings(self) -> tuple[str, ...]:
+        """Ids of tasks whose ending the engine could not save. Once settled,
+        nothing more will happen to them: they stay pending."""
+        return self._store_state()[1]
 
     async def wait_idle(self) -> None:
         """Block until every job has delivered its completion."""

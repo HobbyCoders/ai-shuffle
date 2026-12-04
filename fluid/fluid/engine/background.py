@@ -48,8 +48,6 @@ _BACKGROUND_WAKE_RETRY_BASE_SECONDS = 0.5
 # holds. A store with no event log at all (NotImplementedError) settles at once.
 _BACKGROUND_STORE_MAX_ATTEMPTS = 3
 _BACKGROUND_STORE_RETRY_BASE_SECONDS = 0.5
-# How often a host about to exit looks again while a store retry is coming.
-_BACKGROUND_STORE_SETTLE_POLL_SECONDS = 0.05
 
 
 @dataclass
@@ -121,9 +119,6 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self._background_store_retry: asyncio.TimerHandle | None = None
         self._background_store_retry_task: asyncio.Task | None = None
         self._background_store_retry_owed = False
-        # Endings recorded that owe a wake, ever: a host waiting out the
-        # store retries can tell one was saved meanwhile.
-        self._background_wakes_recorded = 0
         self._background_lock = asyncio.Lock()
         self._background_wake_task: asyncio.Task | None = None
         self._background_waiting_on: asyncio.Task | None = None
@@ -347,15 +342,11 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
             or (running is not None and not running.done())
         )
 
-    async def wait_background_store(self) -> tuple[int, tuple[str, ...]]:
-        """Wait until no store retry is coming (#1769, #1812), for a host
-        about to exit. Returns how many endings owing a wake were recorded
-        so far, ever (one recorded meanwhile has its wake turn still to come),
-        and the ids of tasks whose ending is still held unsaved: those stay
-        pending in this process and in the log."""
-        while self._background_store_retrying():
-            await asyncio.sleep(_BACKGROUND_STORE_SETTLE_POLL_SECONDS)
-        return self._background_wakes_recorded, tuple(sorted(self._background_unsaved))
+    def background_store_unsettled(self) -> tuple[bool, tuple[str, ...]]:
+        """For a host about to exit (#1769, #1812): whether a store retry is
+        still coming, and the ids of tasks whose ending is held unsaved. Once
+        no retry is coming, those stay pending in this process and the log."""
+        return self._background_store_retrying(), tuple(sorted(self._background_unsaved))
 
     async def _retry_background_store(self) -> None:
         async with self._background_lock:
@@ -520,7 +511,6 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self._background_pending.pop(op.task_id, None)
         self._background_terminal.add(op.task_id)
         if op.wake:
-            self._background_wakes_recorded += 1
             self._background_completions[op.task_id] = BackgroundTaskFinished(
                 task_id=op.task_id,
                 status=op.status,
