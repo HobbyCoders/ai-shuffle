@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { generateBranchNameLocal } from './git';
 import cases from './branch-slug-cases.json';
 
+// Inputs that once made a pattern rescan from every position (the same set in
+// tests/api/test_git_ai_fake_model.py).
+const HUGE_PASTES = [
+	'A'.repeat(200_000), `"${'/'.repeat(200_000)}`, ':'.repeat(200_000), `${':'.repeat(200_000)}a`,
+	'“'.repeat(100_000), '“ '.repeat(100_000), "' ".repeat(100_000),
+];
+
 // A new chat's branch is named here, at Send, with no model call. The server's
 // `slugify_branch` (app/api/git_ai.py) passes the same cases
 // (tests/api/test_git_ai_fake_model.py), so both namers agree.
@@ -23,9 +30,7 @@ describe('generateBranchNameLocal', () => {
 	it('stays fast on a huge paste, since it runs before the checkout request', () => {
 		// A letters-only run once cost 2.5 s for 60 KB (a quadratic lookahead).
 		const started = performance.now();
-		generateBranchNameLocal('A'.repeat(200_000));
-		generateBranchNameLocal(`"${'/'.repeat(200_000)}`);
-		generateBranchNameLocal(':'.repeat(200_000));
+		for (const message of HUGE_PASTES) generateBranchNameLocal(message);
 		expect(performance.now() - started).toBeLessThan(1000);
 	});
 

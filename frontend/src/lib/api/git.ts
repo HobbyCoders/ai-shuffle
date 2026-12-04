@@ -627,25 +627,60 @@ function inferPrefix(message: string): string {
  * A word that names something private rather than the task: an email, a path or
  * URL, an IPv4 or IPv6 address, or a key/ID (16+ letters and digits unbroken
  * with a digit among them, or a UUID). Branch names are public, so these are
- * dropped before slugging, after any quoted text holding a path. Same rule as
- * `slugify_branch` in app/api/git_ai.py. Every pattern is linear: this runs on
- * Send, whatever was pasted.
+ * dropped before slugging. Same rule as `slugify_branch` in app/api/git_ai.py.
+ * Linear on any input: this runs on Send, whatever was pasted.
  */
-const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}:[0-9a-f]{0,4}:|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const QUOTED = /"[^"]*"|`[^`]*`|“[^”]*”/g;
+const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 function isPrivateWord(word: string): boolean {
-    return PRIVATE_WORD.test(word)
-        || (word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run));
+    if (PRIVATE_WORD.test(word)) return true;
+    if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
+    // IPv6: only hex digits and two or more colons ("[fd12::42]:22", not "std::path").
+    const core = word.replace(/[^0-9A-Za-z:]/g, '');
+    return /^[0-9a-f:]+$/i.test(core) && core.split(':').length > 2;
+}
+
+const QUOTE_PAIRS: Record<string, string> = { "'": "'", '"': '"', '`': '`', '“': '”', '‘': '’' };
+/** How far a quoted span is followed: a quoted file name rarely runs longer. */
+const QUOTED_SPAN_WORDS = 8;
+
+/**
+ * Drop private words, and the whole of a quoted span holding one: a quoted path
+ * can contain spaces ('C:\Users\me\Secret Plans.txt'). A span opens at a word
+ * starting with a quote and ends at the first word, at most 8 on, ending with
+ * its closing quote.
+ */
+function dropPrivateWords(words: string[]): string[] {
+    const kept: string[] = [];
+    for (let i = 0; i < words.length; i++) {
+        const end = quotedSpanEnd(words, i);
+        if (end > i && words.slice(i, end + 1).some(isPrivateWord)) {
+            i = end;  // the whole span goes
+        } else if (!isPrivateWord(words[i])) {
+            kept.push(words[i]);
+        }
+    }
+    return kept;
+}
+
+/** Index of the word closing a quoted span opened at `i`, or -1. */
+function quotedSpanEnd(words: string[], i: number): number {
+    const close = QUOTE_PAIRS[words[i][0]];
+    if (!close) return -1;
+    const last = Math.min(words.length, i + QUOTED_SPAN_WORDS) - 1;
+    for (let j = i; j <= last; j++) {
+        // Trailing punctuation after the quote ('notes.txt'.) by hand: a
+        // `[...]+$` regex rescans from every position of a long word.
+        let k = words[j].length;
+        while (k > 0 && '.,;:!?)]'.includes(words[j][k - 1])) k--;
+        if ((j > i || k > 1) && words[j][k - 1] === close) return j;
+    }
+    return -1;
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {
     const resolvedPrefix = prefix || inferPrefix(message);
-    const slug = message
-        // A quoted path can hold spaces ("C:\Users\me\Secret Plans.txt"): drop it whole.
-        .replace(QUOTED, q => (/[/\\]/.test(q) ? ' ' : q))
-        .split(/\s+/)
-        .filter(w => !isPrivateWord(w))
+    const slug = dropPrivateWords(message.split(/\s+/).filter(Boolean))
         .join(' ')
         .normalize('NFKD')
         .toLowerCase()

@@ -279,9 +279,11 @@ def test_slugify_branch_stays_linear_on_a_huge_paste():
     import time
 
     started = time.monotonic()
-    for message in ("A" * 200_000, '"' + "/" * 200_000, ":" * 200_000):
+    for message in ("A" * 200_000, '"' + "/" * 200_000, ":" * 200_000, ":" * 200_000 + "a",
+                    "“" * 100_000, "“ " * 100_000, "' " * 100_000):
         slugify_branch(message, "feat")
-    assert time.monotonic() - started < 2
+    # About 1 s here; any quadratic pattern takes minutes on these.
+    assert time.monotonic() - started < 8
 
 
 @pytest.mark.parametrize("reply", [

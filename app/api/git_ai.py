@@ -78,23 +78,56 @@ def infer_prefix(msg: str) -> str:
     return 'feat'
 
 
-# Every pattern here is linear: the composer runs the same rule on Send,
-# whatever was pasted.
+# Linear on any input: the composer runs the same rule on Send, whatever was
+# pasted.
 _PRIVATE_WORD_RE = re.compile(
-    r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}:[0-9a-f]{0,4}:'
+    r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}'
     r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
     re.ASCII | re.IGNORECASE,
 )
 _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
-_QUOTED_RE = re.compile(r'"[^"]*"|`[^`]*`|“[^”]*”')
+_IPV6_CORE_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
+_QUOTE_PAIRS = {"'": "'", '"': '"', '`': '`', '“': '”', '‘': '’'}
+_QUOTED_SPAN_WORDS = 8  # a quoted file name rarely runs longer
 
 
 def _is_private_word(word: str) -> bool:
     """An email, path or URL, IPv4 or IPv6 address, or key/ID (16+ letters
     and digits unbroken with a digit among them, or a UUID): not the task."""
-    return bool(_PRIVATE_WORD_RE.search(word)) or any(
+    if _PRIVATE_WORD_RE.search(word) or any(
         len(run) >= 16 and any(c.isdigit() for c in run) for run in _ALNUM_RUN_RE.findall(word)
-    )
+    ):
+        return True
+    # IPv6: only hex digits and two or more colons ("[fd12::42]:22", not "std::path").
+    core = re.sub(r'[^0-9A-Za-z:]', '', word)
+    return bool(_IPV6_CORE_RE.fullmatch(core)) and core.count(':') >= 2
+
+
+def _quoted_span_end(words: list[str], i: int) -> int:
+    """Index of the word closing a quoted span opened at ``i``, or -1."""
+    close = _QUOTE_PAIRS.get(words[i][0])
+    if not close:
+        return -1
+    for j in range(i, min(len(words), i + _QUOTED_SPAN_WORDS)):
+        word = words[j].rstrip('.,;:!?)]')
+        if (j > i or len(word) > 1) and word.endswith(close):
+            return j
+    return -1
+
+
+def _drop_private_words(words: list[str]) -> list[str]:
+    """Drop private words, and the whole of a quoted span holding one: a quoted
+    path can contain spaces ('C:\\Users\\me\\Secret Plans.txt')."""
+    kept: list[str] = []
+    i = 0
+    while i < len(words):
+        end = _quoted_span_end(words, i)
+        if end > i and any(_is_private_word(w) for w in words[i:end + 1]):
+            i = end  # the whole span goes
+        elif not _is_private_word(words[i]):
+            kept.append(words[i])
+        i += 1
+    return kept
 
 
 def slugify_branch(msg: str, prefix: str) -> str:
@@ -103,12 +136,10 @@ def slugify_branch(msg: str, prefix: str) -> str:
     The web UI names a new chat's branch with a port of this
     (``generateBranchNameLocal`` in frontend/src/lib/api/git.ts); both pass
     ``frontend/src/lib/api/branch-slug-cases.json``. Branch names are public,
-    so words that name something private are dropped first, after any quoted
-    text holding a path (it can hold spaces).
+    so words that name something private are dropped first.
     """
     import unicodedata
-    msg = _QUOTED_RE.sub(lambda m: ' ' if re.search(r'[/\\]', m.group()) else m.group(), msg)
-    msg = ' '.join(w for w in msg.split() if not _is_private_word(w))
+    msg = ' '.join(_drop_private_words(msg.split()))
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()
