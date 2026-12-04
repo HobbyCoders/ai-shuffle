@@ -183,8 +183,41 @@ class SessionCheckoutUnavailable(HTTPException):
 
 
 #: ``error_code`` of the 409 for a session checkout this worker is still
-#: creating (#1342). A plain 409 (no code) still means unavailable.
+#: creating (#1342).
 CHECKOUT_PREPARING = "checkout_preparing"
+#: ``error_code`` of the 409 for a session checkout that does not exist on
+#: this worker right now (often a settled chat whose checkout was reclaimed).
+#: An expected state, not a failure: the chat's next turn prepares it.
+CHECKOUT_ABSENT = "checkout_absent"
+CHECKOUT_STATES = frozenset({CHECKOUT_PREPARING, CHECKOUT_ABSENT})
+
+
+def own_worker_name() -> Optional[str]:
+    """This worker's display name in the network, or ``None`` without one."""
+    try:
+        from app.network import engine
+
+        ctx = engine.context()
+        member = ctx.member(ctx.device_id) if ctx else None
+        return (member.name or None) if member else None
+    except Exception:  # noqa: BLE001 - a name is cosmetic; never fail a read for it
+        logger.debug("Could not read this worker's display name", exc_info=True)
+        return None
+
+
+def checkout_state_detail(code: str, worker_name: Optional[str], *, fallback: str = "this device") -> dict:
+    """The structured 409 detail for an expected checkout state.
+
+    ``worker_name`` is the worker that owns the chat's checkout; ``error`` stays
+    a readable string for clients that only show text.
+    """
+    where = worker_name or fallback
+    if code == CHECKOUT_PREPARING:
+        text = f"This chat's checkout on {where} is still being set up."
+    else:
+        text = (f"This chat's checkout lives on {where}. It isn't set up there right now; "
+                "it will be prepared the next time the chat runs.")
+    return {"error_code": code, "error": text, "worker_name": worker_name}
 
 
 def _checkout_being_prepared(session: dict) -> bool:
@@ -201,8 +234,11 @@ def _checkout_being_prepared(session: dict) -> bool:
         branch = _effective_branch(session)
         if not branch:
             return False
+        # A queued op past its age limit is stuck, not coming: answer absent
+        # (the chat's next turn claims it inline) instead of a wait without end.
         return git_ops_db.find_matching(
-            settings.effective_instance_id, session.get("project_v2_id"), "ensure_worktree", branch
+            settings.effective_instance_id, session.get("project_v2_id"), "ensure_worktree", branch,
+            skip_stale_queued=True,
         ) is not None
     except Exception:  # noqa: BLE001
         logger.debug("ensure_worktree lookup failed for session %s", session.get("id"), exc_info=True)
@@ -247,24 +283,14 @@ def _resolve_working_dir(
             if cwd:
                 return cwd, True
             if session.get("project_v2_id"):
-                if _checkout_being_prepared(session):
-                    # Not a failure yet (#1342): this worker's queued
-                    # ensure_worktree op will create it. The code tells the UI
-                    # to wait; ``error`` keeps the shown text a string.
-                    raise SessionCheckoutUnavailable(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail={
-                            "error_code": CHECKOUT_PREPARING,
-                            "error": "This session's checkout is still being set up on this device.",
-                        },
-                    )
+                # Both are expected states, typed so a viewer can say where the
+                # checkout lives instead of showing an error: a live
+                # ensure_worktree op will create it (#1342), or it is absent
+                # until the chat's next turn prepares it.
+                code = CHECKOUT_PREPARING if _checkout_being_prepared(session) else CHECKOUT_ABSENT
                 raise SessionCheckoutUnavailable(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "This session's checkout is not available on this device. "
-                        "Resume it here to prepare its local checkout, or restore "
-                        "the missing checkout before retrying."
-                    ),
+                    detail=checkout_state_detail(code, own_worker_name()),
                 )
 
     return get_project_path(project_id), not session_id

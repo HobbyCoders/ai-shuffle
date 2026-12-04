@@ -46,7 +46,7 @@ vi.mock('./github.svelte', () => ({
 }));
 
 import { transformGitStatus, type GitStatus, type PrState } from '$lib/api/git';
-import { git, CHECKOUT_PREPARING_RETRY_MS } from './git.svelte';
+import { git, CHECKOUT_RETRY_DELAYS_MS, CHECKOUT_RETRY_WINDOW_MS } from './git.svelte';
 
 function status(overrides: Record<string, unknown> = {}): GitStatus {
 	return transformGitStatus({
@@ -343,14 +343,17 @@ describe('git store — a new worktree chat whose checkout is still being create
 
 		// Still preparing on the next look: still neutral, never "Git unavailable".
 		mocks.getGitStatus.mockRejectedValueOnce(preparing);
-		await vi.advanceTimersByTimeAsync(CHECKOUT_PREPARING_RETRY_MS);
+		await vi.advanceTimersByTimeAsync(CHECKOUT_RETRY_DELAYS_MS[0]);
 		expect(shown()).toBe('neutral');
+		expect(git.current.checkoutState?.code).toBe('checkout_preparing');
 
 		// The checkout exists: its own branch shows.
 		mocks.getGitStatus.mockResolvedValue(status({ current_branch: 'feature/x' }));
-		await vi.advanceTimersByTimeAsync(CHECKOUT_PREPARING_RETRY_MS);
+		await vi.advanceTimersByTimeAsync(CHECKOUT_RETRY_DELAYS_MS[1]);
 		await vi.waitFor(() => expect(shown()).toBe('feature/x'));
 		expect(git.current.hydrated).toBe(true);
+		expect(git.current.checkoutState).toBeNull();
+		expect(git.checkoutRetryPending).toBe(false);
 	});
 
 	it('a plain 409 (a real failure, or an older worker) still shows Git unavailable', async () => {
@@ -365,5 +368,85 @@ describe('git store — a new worktree chat whose checkout is still being create
 		mocks.getGitStatus.mockRejectedValueOnce(plain409);
 		await git.refreshStatus();
 		expect(shown()).toBe('Git unavailable');
+	});
+});
+
+describe('git store — a chat whose checkout lives on another worker', () => {
+	const absent = {
+		status: 409,
+		detail: "This chat's checkout lives on worker-b. It isn't set up there right now; it will be prepared the next time the chat runs.",
+		body: { detail: {
+			error_code: 'checkout_absent', worker_name: 'worker-b',
+			error: "This chat's checkout lives on worker-b. It isn't set up there right now; it will be prepared the next time the chat runs.",
+		} },
+	};
+
+	it('shows a neutral checkout state naming the owner, never an error', async () => {
+		mocks.getGitStatus.mockRejectedValue(absent);
+		await git.loadRepository('p', false, 's-remote');
+		expect(git.current.error).toBeNull();
+		expect(git.current.checkoutState).toEqual({
+			code: 'checkout_absent', workerName: 'worker-b', message: absent.body.detail.error,
+		});
+	});
+
+	it('backs off 1 s, 2 s, 5 s, then 15 s, and stops after the retry window', async () => {
+		vi.useFakeTimers();
+		mocks.getGitStatus.mockRejectedValue(absent);
+		await git.loadRepository('p', false, 's-remote');
+		const calls = () => mocks.getGitStatus.mock.calls.length;
+		expect(calls()).toBe(1);
+
+		const seen: number[] = [];
+		for (const delay of [1000, 2000, 5000, 15000, 15000]) {
+			await vi.advanceTimersByTimeAsync(delay - 1);
+			seen.push(calls());
+			await vi.advanceTimersByTimeAsync(1);
+		}
+		// Each look happens exactly at its delay, not before.
+		expect(seen).toEqual([1, 2, 3, 4, 5]);
+		expect(calls()).toBe(6);
+
+		// The regular poll does not add requests while the backoff owns retries.
+		await git.refreshStatus();
+		expect(calls()).toBe(6);
+
+		await vi.advanceTimersByTimeAsync(CHECKOUT_RETRY_WINDOW_MS);
+		const stopped = calls();
+		// Bounded: the 1/2/5 s steps, then 15 s steps inside the window.
+		expect(stopped).toBeLessThanOrEqual(3 + 1 + Math.ceil(CHECKOUT_RETRY_WINDOW_MS / 15000));
+		expect(git.checkoutRetryPending).toBe(false);
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		expect(calls()).toBe(stopped);
+		expect(git.current.checkoutState?.code).toBe('checkout_absent'); // Still neutral after stopping.
+
+		// Opening the control again (or a new turn) starts a fresh round from 1 s.
+		await git.recheckCheckout();
+		expect(calls()).toBe(stopped + 1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(calls()).toBe(stopped + 2);
+	});
+
+	it('a turn ending (forceRefresh) restarts the round, and a prepared checkout loads', async () => {
+		vi.useFakeTimers();
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.loadRepository('p', false, 's-remote');
+		expect(git.current.checkoutState).not.toBeNull();
+		mocks.getGitStatus.mockResolvedValue(status({ current_branch: 'feature/y' }));
+		git.forceRefresh();
+		await vi.waitFor(() => expect(git.current.status?.current_branch).toBe('feature/y'));
+		expect(git.current.checkoutState).toBeNull();
+		expect(git.checkoutRetryPending).toBe(false);
+	});
+
+	it('switching to another chat drops the checkout state and its retries', async () => {
+		vi.useFakeTimers();
+		mocks.getGitStatus.mockRejectedValueOnce(absent);
+		await git.loadRepository('p', false, 's-remote');
+		expect(git.checkoutRetryPending).toBe(true);
+		mocks.getGitStatus.mockResolvedValue(status());
+		await git.loadRepository('p2', false, 's-other');
+		expect(git.current.checkoutState).toBeNull();
+		expect(git.checkoutRetryPending).toBe(false);
 	});
 });

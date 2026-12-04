@@ -314,6 +314,11 @@ async def claim_once() -> int:
     try:
         from app.db import git_ops as git_ops_db
 
+        try:
+            # A queued op never claimed within its age limit is stuck: settle it.
+            await asyncio.to_thread(git_ops_db.expire_stale_queued, me)
+        except Exception:  # noqa: BLE001 - never let expiry stop the claims
+            logger.warning("git_ops: expiring stale queued ops failed", exc_info=True)
         queued = await asyncio.to_thread(git_ops_db.list_queued_for_runner, me)
     except Exception:  # noqa: BLE001
         logger.warning("git_ops: queued read failed", exc_info=True)

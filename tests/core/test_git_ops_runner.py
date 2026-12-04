@@ -625,3 +625,81 @@ def test_executor_heartbeats_updated_at_at_start(project):
 
 def test_sweep_once_reports_both_tables(mock_db):
     assert set(git_ops_runner.sweep_once()) == {"git_ops", "upload_blobs", "project_setup_requests"}
+
+
+# ═══ queued age limit ════════════════════════════════════════════════════════
+
+
+def _backdate_created(op_id: str, minutes: int):
+    from datetime import datetime, timedelta, timezone
+    from app.db.base import get_db
+
+    old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=minutes)
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE git_ops SET created_at = %s, updated_at = %s WHERE id = %s", (old, old, op_id)
+        )
+
+
+@pytest.fixture
+def up_long(monkeypatch):
+    """This process has been up longer than the queued age limit."""
+    import time
+
+    monkeypatch.setattr(git_ops_db, "_LOADED_AT", time.monotonic() - git_ops_db.QUEUED_MAX_AGE_SECONDS - 1)
+
+
+async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project, up_long):
+    old, fresh = _queue(project, branch="feat/old"), _queue(project, branch="feat/new")
+    _backdate_created(old["id"], 31)
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-new")):
+        assert await git_ops_runner.claim_once() == 1  # Only the fresh one runs.
+    expired = _got(old["id"])
+    assert expired["status"] == "error"
+    assert expired["result"]["error_code"] == git_ops_db.EXPIRED_CODE
+    assert _got(fresh["id"])["status"] == "done"
+
+
+def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(project, up_long):
+    """#2045: a chat's own new-branch op is its durable intent; a failed one
+    refuses its turns. It stays queued for the next turn to claim inline, but a
+    status read no longer waits on it."""
+    from app.db import database
+
+    database.create_session("chat-1", "default", project_v2_id=project["id"])
+    op = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                              params={"branch": "feat/x", "create_new_branch": True, "session_id": "chat-1"})
+    orphan = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                                  params={"branch": "feat/y", "session_id": "gone-chat"})
+    for row in (op, orphan):
+        _backdate_created(row["id"], 31)
+    assert [r["id"] for r in git_ops_db.expire_stale_queued(ME)] == [orphan["id"]]
+    assert _got(op["id"])["status"] == "queued"
+    # Pure reads: the intent still exists, but it is not "coming".
+    assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
+    assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x", skip_stale_queued=True) is None
+    assert git_ops_db.find_queued(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
+
+
+def test_the_age_limit_counts_only_time_this_process_was_up(project, monkeypatch):
+    """Ops queued before a restart get a full window after it, not an instant expiry."""
+    import time
+
+    op = _queue(project)
+    _backdate_created(op["id"], 120)
+    monkeypatch.setattr(git_ops_db, "_LOADED_AT", time.monotonic())
+    assert git_ops_db.expire_stale_queued(ME) == []
+    assert not git_ops_db.is_stale_queued(_got(op["id"]))
+    assert _got(op["id"])["status"] == "queued"
+
+
+async def test_a_failed_expiry_never_stops_the_claim_pass(project, monkeypatch):
+    op = _queue(project)
+    monkeypatch.setattr(git_ops_db, "expire_stale_queued", MagicMock(side_effect=RuntimeError("db hiccup")))
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-x")):
+        assert await git_ops_runner.claim_once() == 1
+    assert _got(op["id"])["status"] == "done"

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -45,6 +46,60 @@ TERMINAL_STATUSES = ("done", "error")
 # a long add is not skipped. Metadata GET must never fail these; cleanup lives
 # only in ``ensure_pending_checkout`` and only for this runner.
 STALE_RUNNING_SECONDS = 15 * 60
+
+# A ``queued`` row this old was never claimed: the claim pass takes a queued op
+# within seconds, so it is stuck, not coming. It no longer reads as "being
+# prepared" (a viewer would otherwise wait on it forever) and the claim pass
+# settles it as ``error`` with ``error_code`` ``expired``. Both only count time
+# this process has been up, so ops queued before a restart get a full window.
+QUEUED_MAX_AGE_SECONDS = 30 * 60
+EXPIRED_CODE = "expired"
+_LOADED_AT = time.monotonic()
+
+
+def _queued_age_limit_active() -> bool:
+    return time.monotonic() - _LOADED_AT >= QUEUED_MAX_AGE_SECONDS
+
+
+def is_stale_queued(row: Dict[str, Any]) -> bool:
+    """Whether a ``queued`` row is past its age limit (never claimed in time)."""
+    if row.get("status") != "queued" or not _queued_age_limit_active():
+        return False
+    created = _as_aware_utc(row.get("created_at"))
+    if created is None:
+        return False
+    return (datetime.now(timezone.utc) - created).total_seconds() > QUEUED_MAX_AGE_SECONDS
+
+
+def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
+    """Settle this runner's queued ops past the age limit as ``expired`` errors.
+
+    One conditional UPDATE, guarded on ``status = 'queued'``, so it races a
+    claim like ``cancel_queued``: a row claimed meanwhile is left alone.
+
+    An ``ensure_worktree`` op that names a chat which still exists stays
+    queued: it is that chat's durable new-branch intent, which its next turn
+    claims and runs inline (``query_options``), and a failed one refuses that
+    chat's turns (#2045). It already stops reading as "being prepared".
+    """
+    if not _queued_age_limit_active():
+        return []
+    message = "This Git operation waited too long to start and was dropped. Try again."
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+            "WHERE runner_id = %s AND status = 'queued' "
+            "AND created_at < NOW() - make_interval(secs => %s) "
+            "AND NOT (op = 'ensure_worktree' AND EXISTS "
+            "(SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id')) "
+            "RETURNING *",
+            (json.dumps({"error": message, "error_code": EXPIRED_CODE}), runner_id, QUEUED_MAX_AGE_SECONDS),
+        )
+        rows = _rows(cursor.fetchall())
+    for row in rows:
+        logger.warning("git_ops: expired queued op %s (%s), never claimed", row["id"], row.get("op"))
+    return rows
 
 
 def _row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -320,16 +375,20 @@ def find_matching(
     project_v2_id: Optional[str],
     op: str,
     branch: Optional[str] = None,
+    *,
+    skip_stale_queued: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Oldest queued or fresh-running match. Pure read — never writes.
 
     Stale ``running`` (``updated_at`` older than ``STALE_RUNNING_SECONDS``) is
     skipped so a crashed-loop zombie cannot hide a newer queued retry. Callers
     that need to fail those zombies (spawn preflight on this runner) do so
-    themselves; metadata GET must not.
+    themselves; metadata GET must not. ``skip_stale_queued`` also skips queued
+    rows past ``QUEUED_MAX_AGE_SECONDS``, for callers asking whether work is
+    actually coming rather than whether an intent exists.
     """
     for row in _matching_inflight(runner_id, project_v2_id, op, branch):
-        if _is_stale_running(row):
+        if _is_stale_running(row) or (skip_stale_queued and is_stale_queued(row)):
             continue
         return row
     return None
