@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import psutil
 import pytest
@@ -508,7 +509,7 @@ def _record_pushes(monkeypatch):
 @pytest.mark.parametrize("branch,origin_head", [("main", False), ("master", False), ("trunk", True)])
 @pytest.mark.parametrize("change", ["untracked", "tracked", "staged", "scratch"])
 def test_dirty_default_branch_refuses_without_committing_or_pushing(repositories, monkeypatch, branch, origin_head, change):
-    # "scratch" is real work next to the app's own folders: it still refuses.
+    # "scratch": files in the app's folders that the app has no record of writing.
     source, _ = repositories
     git(source, "checkout", "main")
     if branch != "main":
@@ -521,9 +522,8 @@ def test_dirty_default_branch_refuses_without_committing_or_pushing(repositories
     if change == "scratch":
         (source / "mockups").mkdir()
         (source / "uploads").mkdir()
-        (source / "mockups" / "owner.txt").write_text("owner mockup")
+        name = "mockups/owner.txt"
         (source / "uploads" / "owner.txt").write_text("owner upload")
-        name = "notes.txt"
     (source / name).write_text("owner work")
     if change == "staged":
         git(source, "add", name)
@@ -916,39 +916,90 @@ def test_change_beyond_line_endings_on_default_branch_still_refuses(repositories
     assert pushes == []
 
 
-def test_app_folders_on_default_branch_do_not_block_and_stay(repositories, tmp_path, monkeypatch):
-    """Untracked chat uploads and mockups stay on this worker without blocking."""
+def _delivered(checkout, name, data=b"attachment"):
+    """The app delivers a chat attachment into ``checkout`` the way a turn does."""
+    from app.core.upload_transfer import materialize_blobs_for_turn
+    from app.db import upload_blobs
+
+    source = "/composer/" + name
+    blob = upload_blobs.create_blob(None, None, source, name, len(data), data)
+    return Path(materialize_blobs_for_turn([blob], str(checkout))[source])
+
+
+def test_delivered_uploads_on_default_branch_do_not_block_and_stay(repositories, tmp_path, monkeypatch):
+    """Chat attachments the app delivered stay on this worker without blocking."""
+    from app.core.checkout_transfer import owner_scratch
+
     source, target = repositories
     git(source, "checkout", "main")
-    for folder in ("uploads", "mockups"):
-        (source / folder).mkdir()
-        (source / folder / "owner.png").write_text("owner file")
+    delivered = _delivered(source, "photo.png")
     pushes = _record_pushes(monkeypatch)
     state = export_checkout(source, "main", remote_identity(target))
     assert pushes == []
-    assert sorted(git(source, "status", "--porcelain", "-uall").decode().splitlines()) == [
-        "?? mockups/owner.png", "?? uploads/owner.png",
-    ]
+    assert delivered.read_bytes() == b"attachment"
+    assert owner_scratch(source) == ["uploads/photo.png"]
     assert import_checkout(target, tmp_path / "unused", state) == str(target)
     assert not (target / "uploads").exists()
 
 
-def test_receiver_app_folders_do_not_block_and_are_kept(repositories, tmp_path):
-    """The receiving worker's earlier uploads do not block the move (session audit F5)."""
+@pytest.mark.parametrize("kind", ["unrecorded", "resized", "mockup"])
+def test_files_the_app_did_not_write_in_its_folders_still_refuse(repositories, monkeypatch, kind):
+    """A folder name proves nothing: a fixture the owner put in uploads/ is work."""
+    source, _ = repositories
+    git(source, "checkout", "main")
+    if kind == "resized":
+        _delivered(source, "sample.json").write_text("edited after delivery")
+        name = "uploads/sample.json"
+    else:
+        name = "uploads/sample.json" if kind == "unrecorded" else "mockups/page.html"
+        (source / name).parent.mkdir()
+        (source / name).write_text("owner work")
+    pushes = _record_pushes(monkeypatch)
+    with pytest.raises(ValueError, match=f"default branch main with local changes \\({name}\\)"):
+        export_checkout(source, "main")
+    assert pushes == []
+    assert (source / name).exists()
+
+
+def test_ignored_uploads_are_named_as_staying(repositories):
+    """Git never lists an ignored attachment, but it stays behind too."""
+    from app.core.checkout_transfer import owner_scratch
+
+    source, _ = repositories
+    (source / ".git" / "info" / "exclude").write_text("/uploads\n")
+    _delivered(source, "a.png")
+    (source / "mockups").mkdir()
+    (source / "mockups" / "draft.html").write_text("draft")
+    assert git(source, "status", "--porcelain", "-uall").decode().splitlines() == ["?? mockups/draft.html"]
+    assert sorted(owner_scratch(source)) == ["mockups/draft.html", "uploads/a.png"]
+
+
+def test_receiver_delivered_uploads_do_not_block_and_are_kept(repositories, tmp_path):
+    """The receiving worker's earlier attachments do not block the move (session audit F5)."""
     source, target = repositories
     git(source, "checkout", "main")
     _commit(source, "owner.txt", "owner work")
     git(source, "push", "origin", "main")
     state = export_checkout(source, "main")
-    for folder in ("uploads", "mockups"):
-        (target / folder).mkdir()
-        (target / folder / "earlier.png").write_text("earlier upload")
+    first, second = _delivered(target, "earlier.png"), _delivered(target, "second.png")
     dest = import_checkout(target, tmp_path / "unused", state)
     assert dest == str(target)
     assert (target / "owner.txt").read_text() == "owner work"
-    assert (target / "uploads" / "earlier.png").read_text() == "earlier upload"
-    assert (target / "mockups" / "earlier.png").read_text() == "earlier upload"
+    assert first.read_bytes() == second.read_bytes() == b"attachment"
     assert fingerprint(target) == state["head"]
+
+
+def test_receiver_unrecorded_file_in_uploads_still_refuses(repositories, tmp_path):
+    source, target = repositories
+    git(source, "checkout", "main")
+    _commit(source, "owner.txt", "owner work")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    (target / "uploads").mkdir()
+    (target / "uploads" / "fixture.json").write_text("receiver work")
+    with pytest.raises(ValueError, match="has 1 untracked file \\(uploads/fixture.json\\)"):
+        import_checkout(target, tmp_path / "unused", state)
+    assert not (target / "owner.txt").exists()
 
 
 def test_receiver_line_ending_only_change_does_not_block_and_is_kept(repositories, tmp_path):
@@ -984,8 +1035,7 @@ def test_receiver_real_change_still_refuses_beside_app_folders(repositories, tmp
     _commit(source, "owner.txt", "owner work")
     git(source, "push", "origin", "main")
     state = export_checkout(source, "main")
-    (target / "uploads").mkdir()
-    (target / "uploads" / "earlier.png").write_text("earlier upload")
+    _delivered(target, "earlier.png")
     (target / "notes.txt").write_text("receiver notes")
     with pytest.raises(ValueError) as raised:
         import_checkout(target, tmp_path / "unused", state)
@@ -1002,12 +1052,12 @@ def test_receiver_upload_the_move_would_overwrite_still_refuses(repositories, tm
     _commit(source, "uploads/shared.png", "committed upload")
     git(source, "push", "origin", "main")
     state = export_checkout(source, "main")
-    (target / "uploads").mkdir()
-    (target / "uploads" / "shared.png").write_text("receiver's own upload")
+    # Even an attachment the app delivered: Git would refuse to overwrite it.
+    _delivered(target, "shared.png", b"receiver's own upload")
     with pytest.raises(ValueError) as raised:
         import_checkout(target, tmp_path / "unused", state)
     assert "has 1 untracked file (uploads/shared.png)" in str(raised.value)
-    assert (target / "uploads" / "shared.png").read_text() == "receiver's own upload"
+    assert (target / "uploads" / "shared.png").read_bytes() == b"receiver's own upload"
 
 
 def test_many_line_ending_candidates_count_as_changes(repositories, monkeypatch):

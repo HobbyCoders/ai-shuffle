@@ -1563,11 +1563,11 @@ def _owner_now(session_id: str) -> Optional[str]:
 
 
 def _left_here(session: Dict[str, Any]) -> str:
-    """Name the chat's uploads and mockups a move leaves in this worker's checkout.
+    """Name the files in the checkout's uploads and mockups folders a move leaves here.
 
-    A move carries committed work only; these untracked files stay where they
-    are, so say so instead of letting them vanish from view. Wording only:
-    anything unreadable says nothing.
+    A move carries committed work only; untracked and Git-ignored files there
+    (chat attachments, mockups) stay where they are, so say so instead of
+    letting them vanish from view. Wording only: anything unreadable says nothing.
     """
     try:
         from app.core import checkout_transfer, project_resolver
@@ -1584,7 +1584,7 @@ def _left_here(session: Dict[str, Any]) -> str:
         return ""
     count = "1 file" if len(files) == 1 else f"{len(files)} files"
     sample = ", ".join(files[:3]) + (", ..." if len(files) > 3 else "")
-    return f" {count} the app saved in the checkout ({sample}) stayed on {worker} in {cwd}."
+    return f" {count} in the checkout's uploads and mockups folders ({sample}) stayed on {worker} in {cwd}."
 
 
 async def _moved(session_id: str, pending: PendingHandoff, owner: str, left: str = "") -> str:
@@ -1634,9 +1634,10 @@ async def _moved(session_id: str, pending: PendingHandoff, owner: str, left: str
     return outcome
 
 
-async def _failed(session_id: str, pending: PendingHandoff, error: Any) -> str:
+async def _failed(session_id: str, pending: PendingHandoff, error: Any, left: str = "") -> str:
     """The move raised. Ownership decides what happened, not the error: a move
-    whose reply was lost may have finished on the new worker."""
+    whose reply was lost may have finished on the new worker (``left`` as in
+    ``_moved``)."""
     for attempt in itertools.count():
         try:
             owner = await asyncio.to_thread(_owner_now, session_id)
@@ -1647,7 +1648,7 @@ async def _failed(session_id: str, pending: PendingHandoff, error: Any) -> str:
         await asyncio.sleep(END_RETRY_DELAYS[min(attempt, len(END_RETRY_DELAYS) - 1)])
     if owner is not None:
         logger.warning("Move of %s raised (%s) but it now runs on %s", session_id, error, owner)
-        return await _moved(session_id, pending, owner)
+        return await _moved(session_id, pending, owner, left)
     reason = f"{_noun(pending)} to {pending.label} failed: {error}"
     sent, unsent = await _end_here(session_id, pending, reason, release=pending.holding)
     outcome = reason + _sent_here(sent)
@@ -1666,6 +1667,7 @@ async def run_pending(session_id: str) -> Optional[str]:
             return None
         _running.add(session_id)
         _waiting[session_id] = pending
+    left = ""
     try:
         idle = await _wait_idle(session_id, pending)
         if not _claim(session_id, pending):
@@ -1695,11 +1697,11 @@ async def run_pending(session_id: str) -> Optional[str]:
         try:
             await move_session_to(session_id, session or {}, pending.target_id)
         except HTTPException as exc:
-            return await _failed(session_id, pending, exc.detail)
+            return await _failed(session_id, pending, exc.detail, left)
         return await _moved(session_id, pending, pending.target_id, left)
     except Exception as exc:  # noqa: BLE001 — never break turn teardown
         logger.warning("Hand-off failed for %s", session_id, exc_info=True)
-        return await _failed(session_id, pending, exc)
+        return await _failed(session_id, pending, exc, left)
     finally:
         _retire(session_id, pending)
         with _state_lock:

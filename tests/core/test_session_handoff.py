@@ -1490,7 +1490,7 @@ async def test_moved_outcome_names_the_uploads_that_stayed_here():
     _chat()
     call, _, notes = _gaming()
     sh.request("s1", "DesktopWorker", "")
-    left = " 1 file the app saved in the checkout (uploads/a.png) stayed on ServerWorker in /checkout."
+    left = " 1 file in the checkout's uploads and mockups folders (uploads/a.png) stayed on ServerWorker in /checkout."
     with _moving(GAMING_RESUME, call), patch.object(sh, "_record", AsyncMock()), \
             patch.object(sh, "_left_here", return_value=left):
         outcome = await sh.run_pending("s1")
@@ -1498,7 +1498,24 @@ async def test_moved_outcome_names_the_uploads_that_stayed_here():
     assert notes[0]["content"] == outcome
 
 
-def test_left_here_lists_only_the_apps_untracked_files(tmp_path):
+async def test_lost_reply_move_still_names_the_uploads_that_stayed_here():
+    """The receiver took the chat but its reply was lost: the outcome still names them."""
+    _chat()
+    sh.request("s1", "DesktopWorker", "")
+    left = " 1 file in the checkout's uploads and mockups folders (uploads/a.png) stayed on ServerWorker in /checkout."
+    moved = AsyncMock(return_value="Handed off")
+    with patch.object(sh, "busy_state", return_value={"running": False, "tasks": [], "queued": 0, "wake": False}), \
+            patch.object(sh, "_open_prompt", return_value=False), \
+            patch.object(sh, "_record", AsyncMock()), \
+            patch("app.api.sessions.move_session_to", AsyncMock(side_effect=RuntimeError("reply lost"))), \
+            patch.object(sh, "_owner_now", return_value="dev-gaming"), \
+            patch.object(sh, "_left_here", return_value=left), \
+            patch.object(sh, "_moved", moved):
+        await sh.run_pending("s1")
+    assert moved.await_args.args[2:] == ("dev-gaming", left)
+
+
+def test_left_here_lists_untracked_and_ignored_files_in_the_app_folders(tmp_path):
     import subprocess
     from types import SimpleNamespace
 
@@ -1509,6 +1526,8 @@ def test_left_here_lists_only_the_apps_untracked_files(tmp_path):
     (tmp_path / "tracked.txt").write_text("one")
     git("add", "tracked.txt")
     git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init")
+    # The repository ignores /uploads, as AI Shuffle's own does: Git status never lists a.png.
+    (tmp_path / ".git" / "info" / "exclude").write_text("/uploads\n")
     (tmp_path / "uploads").mkdir()
     (tmp_path / "uploads" / "a.png").write_text("a")
     (tmp_path / "mockups").mkdir()
@@ -1519,7 +1538,7 @@ def test_left_here_lists_only_the_apps_untracked_files(tmp_path):
             patch("app.network.engine.context", return_value=context), \
             patch.object(sh, "_label", return_value="ServerWorker"):
         note = sh._left_here({"id": "s1"})
-    assert note == (f" 2 files the app saved in the checkout (mockups/m.html, uploads/a.png) "
+    assert note == (f" 2 files in the checkout's uploads and mockups folders (mockups/m.html, uploads/a.png) "
                     f"stayed on ServerWorker in {tmp_path}.")
     with patch("app.core.project_resolver.resolve_existing_cwd", return_value=None):
         assert sh._left_here({"id": "s1"}) == ""

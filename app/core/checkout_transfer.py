@@ -6,6 +6,7 @@ its own origin credentials and only fast-forwards clean local checkouts.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import signal
@@ -15,6 +16,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fluid.tools.child_env import scrub_child_env
+
+logger = logging.getLogger(__name__)
 
 
 def _run(cwd, *args, timeout=120):
@@ -142,7 +145,7 @@ def _require_clean(cwd, branch, where, head):
     the file, so name it here instead.
     """
     touched = set(git(cwd, "diff", "--no-renames", "--name-only", "-z", "HEAD", head).split(b"\0"))
-    entries = _local_changes(cwd, touched)
+    entries = _local_changes(cwd, touched, recorded_only=True)
     changed = [entry[3:].decode(errors="replace") for entry in entries]
     untracked = sum(entry.startswith(b"?? ") for entry in entries)
     if not changed:
@@ -236,8 +239,8 @@ def _status(cwd):
     return result.stdout
 
 
-# Untracked files the app itself writes into a checkout (chat uploads and
-# mockups). They stay on the worker that has them and never block a move.
+# Untracked folders a task-branch move leaves out of its commit (chat uploads
+# and mockups). They stay on the worker that has them.
 OWNER_SCRATCH = (b"?? mockups/", b"?? uploads/")
 # Past this many line-ending candidates every one counts as a change: refuse
 # rather than read a whole checkout's files during a move.
@@ -260,19 +263,26 @@ def _transfer_status(cwd):
 
 
 def owner_scratch(cwd):
-    """The app's own untracked files in ``cwd`` (uploads, mockups): a move leaves them here."""
-    return [entry[3:].decode(errors="replace") for entry in _status(cwd).split(b"\0")
-            if entry.startswith(OWNER_SCRATCH)]
+    """Untracked and Git-ignored files in ``cwd``'s uploads and mockups folders.
+
+    A move carries commits only, so these stay on this worker.
+    """
+    result = _run(cwd, "ls-files", "--others", "-z", "--", ":(top,literal)uploads", ":(top,literal)mockups")
+    if result.returncode:
+        raise ValueError("Git could not list the checkout's uploads and mockups.")
+    return [name.decode(errors="replace") for name in result.stdout.split(b"\0") if name]
 
 
-def _local_changes(cwd, touched=frozenset()):
+def _local_changes(cwd, touched=frozenset(), *, recorded_only=False):
     """Status entries that are work, without rename sources.
 
-    Owner scratch is not work, and neither is a change that is line endings
-    alone, unless its path is in ``touched`` (files the caller will update:
-    Git would refuse to overwrite them).
+    A change that is line endings alone is not work, unless its path is in
+    ``touched`` (files the caller will update: Git would refuse to overwrite
+    them). Untracked owner scratch is not work either: any file in those
+    folders, or with ``recorded_only`` only an attachment the app recorded
+    writing there (``_app_written``), since anyone can put a file in uploads/.
     """
-    entries = []
+    entries, scratch = [], []
     status = iter(_status(cwd).split(b"\0"))
     for entry in status:
         if not entry:
@@ -281,9 +291,68 @@ def _local_changes(cwd, touched=frozenset()):
             next(status, None)  # A rename or copy is followed by its source path.
         if not entry.startswith(OWNER_SCRATCH) or entry[3:] in touched:
             entries.append(entry)
+        elif recorded_only:
+            scratch.append(entry)
+    if scratch:
+        app = _app_written(cwd, scratch)
+        entries += [entry for entry in scratch if entry not in app]
     candidates = [entry[3:] for entry in entries if entry[:2] == b" M" and entry[3:] not in touched]
     eol = _line_endings_only(cwd, candidates)
     return [entry for entry in entries if entry[3:] not in eol]
+
+
+def _app_written(cwd, entries):
+    """The untracked ``entries`` that are chat attachments the app wrote itself.
+
+    Only a file the app recorded delivering into this checkout's uploads folder
+    (``upload_blobs.materialized_path``), still its recorded size, counts. Any
+    doubt (no record, another size, a link, a database error) keeps it as work.
+    """
+    from app.core.upload_transfer import UPLOADS_SUBDIR
+
+    top = _run(cwd, "rev-parse", "--show-toplevel")
+    if top.returncode:
+        return set()
+    root = Path(os.fsdecode(top.stdout.strip()))
+    try:
+        folder = (Path(cwd) / UPLOADS_SUBDIR).resolve(strict=True)
+    except OSError:
+        return set()
+    local, spellings = {}, set()
+    for entry in entries:
+        path = root / os.fsdecode(entry[3:])
+        try:
+            if path.is_symlink() or not path.is_file() or path.parent.resolve() != folder:
+                continue
+            real = path.resolve()
+            local[os.path.normcase(str(real))] = (entry, path.stat().st_size)
+        except OSError:
+            continue
+        spellings.update({str(path), str(real), str(Path(cwd) / UPLOADS_SUBDIR / path.name)})
+    if not local:
+        return set()
+    try:
+        from app.db.base import get_db
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            marks = ", ".join(["%s"] * len(spellings))
+            cursor.execute(f"SELECT materialized_path, size FROM upload_blobs WHERE materialized_path IN ({marks})",
+                           tuple(spellings))
+            rows = cursor.fetchall()
+    except Exception:  # noqa: BLE001 — unknown provenance is work
+        logger.warning("Could not read upload records during a move; treating uploads as local work",
+                       exc_info=True)
+        return set()
+    app = set()
+    for row in rows:
+        try:
+            key = os.path.normcase(str(Path(row["materialized_path"]).resolve()))
+        except OSError:
+            continue
+        if key in local and local[key][1] == row["size"]:
+            app.add(local[key][0])
+    return app
 
 
 def _line_endings_only(cwd, paths):
@@ -355,7 +424,7 @@ def _require_materialized(cwd):
 def fingerprint(cwd):
     """Only a finished checkout with no local work can finish a handoff.
 
-    Owner scratch and line-ending-only changes are not work (``_local_changes``).
+    Owner scratch folders and line-ending-only changes are not work (``_local_changes``).
     """
     from app.core.git_worktree_ops import repo_worktree_lock
 
@@ -433,9 +502,9 @@ def _export_checkout_locked(cwd, branch, expected_remote=None):
         not cached_default.returncode
         and cached_default.stdout.decode().strip() == "refs/remotes/origin/" + branch
     )
-    # Nothing is committed on the default branch: the app's own untracked
-    # folders and line-ending-only changes stay here as they are.
-    local = _local_changes(cwd) if on_default else []
+    # Nothing is committed on the default branch: attachments the app wrote
+    # and line-ending-only changes stay here as they are.
+    local = _local_changes(cwd, recorded_only=True) if on_default else []
     if local:
         names = [entry[3:].decode(errors="replace") for entry in local]
         raise ValueError(

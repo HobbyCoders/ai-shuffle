@@ -1832,6 +1832,9 @@ async def test_continue_here_names_unpublished_receiver_commit_and_keeps_owner(p
 async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, monkeypatch):
     """Session audit F5: a CRLF-only diff on the owner's main and the receiver's
     earlier uploads each refused a move. Both now move, and neither is lost."""
+    from app.core import upload_transfer
+    from app.db import upload_blobs
+
     _a, b, source, target = pair
     for checkout in (source, target):
         git(checkout, "config", "core.autocrlf", "false")
@@ -1842,10 +1845,12 @@ async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, m
     git(source, "push", "origin", "main")
     head = git(source, "rev-parse", "HEAD").decode().strip()
     (source / "Cargo.toml").write_bytes(b"[package]\r\nname = \"demo\"\r\n")
-    (source / "uploads").mkdir()
-    (source / "uploads" / "owner.png").write_bytes(b"owner upload")
-    (target / "uploads").mkdir()
-    (target / "uploads" / "earlier.png").write_bytes(b"receiver upload")
+    # Each worker's app delivered a chat attachment into its own checkout.
+    for worker, checkout, name, data in ((_a, source, "owner.png", b"owner upload"),
+                                         (b, target, "earlier.png", b"receiver upload")):
+        with worker.active():
+            blob = upload_blobs.create_blob(None, None, "/composer/" + name, name, len(data), data)
+            upload_transfer.materialize_blobs_for_turn([blob], str(checkout))
     _base_session_on_clean_main(pair, monkeypatch)
     with b.active():
         cwd = await handoff.receive(database.get_session("handoff-test"))
