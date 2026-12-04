@@ -165,11 +165,15 @@ export class PreferenceSync {
   await Promise.all([...this.entries].map(async ([key, e]) => {
    const [revision, request] = versions.get(key) ?? [e.revision, e.request];
    const present = Object.prototype.hasOwnProperty.call(values, key);
-   if (serverVersions && e.request === request) e.version = serverVersions[key] ?? null;
-   // What the server holds, even under a local-only (preview) edit; absent means
-   // nothing is known to be saved. Skipped while a write may land after this read.
-   if (e.request === request && e.revision === revision && !e.running)
+   // The version and the value it names always come from the same read (also
+   // under a local-only preview edit), so an edit based on `saved` carries its
+   // own version and a newer write elsewhere is a conflict, not overwritten.
+   // A write that lands later bumps `request` (its refresh), so this stale read
+   // is skipped then. Absent means nothing is known to be saved.
+   if (e.request === request) {
+    if (serverVersions) e.version = serverVersions[key] ?? null;
     e.saved = present ? known(values[key]) : undefined;
+   }
    if (e.pending) { await this.flush(key, e); return; }
    if (e.revision !== revision || e.request !== request) return;
    if (present) {

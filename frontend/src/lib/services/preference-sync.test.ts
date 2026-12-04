@@ -361,6 +361,21 @@ describe('saving only what changed', () => {
   preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
   expect(s.server.layout).toEqual({ collapsed: false, width: 320 });
  });
+ it('a preview edit made while its re-read is in flight still keeps what another tab saved', async () => {
+  const s = versionedServer({ layout: { collapsed: true, width: 377 } });
+  const preview = s.tab(false), other = s.tab();
+  await Promise.all([preview.sync.hydrate(), other.sync.hydrate()]);
+  other.edit('layout', { collapsed: true, width: 320 }); await settle();
+  const real = s.transport.allWithVersions!, gate = deferred<void>();
+  s.transport.allWithVersions = async () => { const snapshot = await real(); await gate.promise; return snapshot; };
+  const reading = preview.sync.reconnect(); await settle();
+  preview.edit('layout', { collapsed: false, width: 377 }); // during the read
+  gate.resolve(); await reading;
+  s.transport.allWithVersions = async () => { throw new TypeError('offline'); };
+  preview.sync.setWritable(true); await settle();
+  preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
+  expect(s.server.layout).toEqual({ collapsed: false, width: 320 });
+ });
  it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
   const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
   const t = s.tab(); await t.sync.hydrate();
