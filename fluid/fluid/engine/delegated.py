@@ -1368,6 +1368,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # save it as the resume handle: that CLI takes no further turn, so the
         # next one resumes what a restart would (see _keep_cli_conversation).
         self._conversation_unsaved: str | None = None
+        # The same, when whether the store took it is unknown: the next spawn
+        # asks the store which handle it holds (_settle_unknown_conversation).
+        self._conversation_unknown: str | None = None
         # AI Shuffle's Claude Code mod (see ``CLAUDE_MOD_SINCE``): None reads
         # the ``FLUID_CLAUDE_MOD`` switch. Per spawn: the staged copy handed
         # to --plugin-dir (None when the spawn went without it), what the
@@ -2804,6 +2807,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if self._proc_usable():
             assert self._proc is not None
             return self._proc
+        await self._settle_unknown_conversation()
         if self._proc is not None and self._proc.returncode is None:
             # stdout closed but not reaped yet, or out of step with turns
             # (``_stdout_desynced``): finish it off before the respawn, so the
@@ -3585,6 +3589,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _drop_resume_handle(self, sid: str) -> None:
         self.cli_session_id = None
+        self._conversation_unknown = None  # dropped whichever the store held
         self._spawn_resume = None
         # The retry runs on a fresh process, whose cost total starts at zero.
         self._cli_cost_total = 0.0
@@ -4147,13 +4152,32 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             outcome = await self._recorder.save_handle(session_id, reported)
         except asyncio.CancelledError:
             # Whether it landed is unknown: this CLI takes no further turn.
-            self._conversation_unsaved = reported
+            self._conversation_unsaved = self._conversation_unknown = reported
             raise
         if outcome is Outcome.COMMITTED:
             self.cli_session_id = reported
-            self._conversation_unsaved = None
+            self._conversation_unsaved = self._conversation_unknown = None
         else:
             self._conversation_unsaved = reported
+            # Unknown: the store may hold either handle. The next spawn asks it
+            # first (_settle_unknown_conversation).
+            self._conversation_unknown = reported if outcome is Outcome.UNKNOWN else None
+
+    async def _settle_unknown_conversation(self) -> None:
+        """Take the handle the store holds as ``cli_session_id`` after a handle
+        write whose outcome was unknown, so a respawn resumes what a restart
+        would. Raises when the store cannot say: the turn fails rather than
+        pick a conversation a reopened chat might not continue."""
+        if self._conversation_unknown is None or self._session is None:
+            return
+        try:
+            held = await self._recorder.stored_handle(self._session.session_id)
+        except Exception as exc:
+            raise RuntimeError(
+                "this chat could not read which Claude Code conversation it saved"
+            ) from exc
+        self._conversation_unknown = None
+        self.cli_session_id = held
 
     async def _discard_stale_stdout(self) -> None:
         """Drop frames the CLI emitted while no turn was active.

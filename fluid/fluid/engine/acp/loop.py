@@ -53,7 +53,7 @@ from fluid.engine.acp.client import (
 from fluid.engine.acp.mapping import KIND_TOOL_NAMES, TurnMapper, safe_server_name
 from fluid.context.usage import CATEGORY_COLORS, FREE_SPACE, MESSAGES
 from fluid.engine.base import EngineCaps
-from fluid.engine.recorder import Outcome, SessionRecorder
+from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     DelegatedDiagnostic,
@@ -436,6 +436,9 @@ class AcpLoop:
         self.tool_policy = tool_policy
         self.bus = bus or EventBus()
         self._recorder = SessionRecorder(self)
+        # The first event of this turn's agent updates the store did not take:
+        # the turn then ends on an error, never as complete (_record_update).
+        self._turn_unsaved: EventNotSaved | None = None
         self.system_append = system_append
         self.request_extra: dict[str, Any] = {}
         self.system: str | None = None
@@ -551,6 +554,18 @@ class AcpLoop:
         store did not take raises :class:`EventNotSaved`, unannounced (see
         :mod:`fluid.engine.recorder`)."""
         return await self._recorder.record(event)
+
+    async def _record_update(self, event: Event) -> None:
+        """Record an event mapped from the agent's own messages. These run in
+        the connection's callbacks, which log and drop an exception, so a
+        refused one is latched here instead and ends the turn on an error:
+        the stored turn is missing it."""
+        try:
+            await self._emit(event)
+        except EventNotSaved as exc:
+            if self._turn_unsaved is None:
+                self._turn_unsaved = exc
+            logger.warning("ACP session %s: %s", event.session_id, exc)
 
     async def cancel_steer(self, steer_id: str) -> bool:
         return False  # a steer is written to the agent at once
@@ -1120,6 +1135,9 @@ class AcpLoop:
         streak = (self._resume_failures, self._resume_error,
                   self._resume_versions, self._resume_extra)
         self._clear_resume_streak()
+        if previous:
+            # Keyed to the new handle: harmless if that handle is not saved.
+            await self._save_resume_state(new_sid, notice=notice)
         if (self._session is not None
                 and await self._recorder.save_handle(self._session.session_id, new_sid)
                 is not Outcome.COMMITTED):
@@ -1129,8 +1147,6 @@ class AcpLoop:
             (self._resume_failures, self._resume_error,
              self._resume_versions, self._resume_extra) = streak
             raise _SetupFailed(AcpError(-32603, "this chat could not save the agent's new conversation"))
-        if previous:
-            await self._save_resume_state(new_sid, notice=notice)
         self._context_reset = notice
         self.cli_session_id = new_sid
 
@@ -1419,10 +1435,12 @@ class AcpLoop:
             await self._emit(TurnStarted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                                          model=self.model or self._current_config("model") or "",
                                          provider=self.provider, source=op.source))
-            notice, self._context_reset = self._context_reset, None
+            notice = self._context_reset
             if notice:
                 await self._emit(DelegatedDiagnostic(session_id=sid, turn_id=turn_id,
                                                      kind=CONTEXT_RESET_KIND, message=notice))
+                # Only once shown: a refused notice is shown by the next turn.
+                self._context_reset = None
             if self._interrupted.is_set():
                 await self._emit(Interrupted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id))
                 return
@@ -1456,6 +1474,7 @@ class AcpLoop:
         mapper = TurnMapper(session_id=sid, turn_id=turn_id, bridged_name=self._bridged_name,
                             unwrap_bridged=self._unwrap_bridged)
         self._mapper = mapper
+        self._turn_unsaved = None
         self._steering_open = True
         failure: AcpError | None = None
         result: Any = None
@@ -1542,6 +1561,13 @@ class AcpLoop:
         if silent:
             await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=silent,
                                         usage=usage, cost_usd=cost))
+            return
+        unsaved, self._turn_unsaved = self._turn_unsaved, None
+        if unsaved is not None:
+            await self._emit(ErrorEvent(
+                session_id=sid, turn_id=turn_id, usage=usage, cost_usd=cost,
+                message=f"the turn stopped because this chat could not save part of it ({unsaved}).",
+            ))
             return
         await self._emit(TurnComplete(session_id=sid, node_id=parent.node_id, turn_id=turn_id,
                                       stop_reason=stop, num_model_calls=1 if mapper.text or segments else 0,
@@ -1746,7 +1772,7 @@ class AcpLoop:
         if update.get("sessionUpdate") == "current_mode_update" and update.get("currentModeId"):
             self._agent_mode = str(update["currentModeId"])
         for event in mapper.map_update(update):
-            await self._emit(event)
+            await self._record_update(event)
         if mapper.config_options is not None:
             self._config_options, mapper.config_options = mapper.config_options, None
             await self._report_models()
@@ -1799,7 +1825,7 @@ class AcpLoop:
             # The prompt's own tool card: start it now so the transcript
             # shows what is being asked about.
             for event in mapper.map_update({"sessionUpdate": "tool_call", **call}):
-                await self._emit(event)
+                await self._record_update(event)
         # Judged by the request's own payload alone: a request carrying only
         # an id names an unknown tool, never the call announced before it.
         name, data, titled = (mapper or TurnMapper(

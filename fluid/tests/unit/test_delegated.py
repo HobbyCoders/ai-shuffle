@@ -1176,6 +1176,91 @@ async def test_a_handle_the_store_does_not_save_degrades_resume() -> None:
             await loop.aclose()
 
 
+class _HandleLostInTransit(MemoryStore):
+    """Saves the first handle, then fails the call; the next ``reads_fail``
+    reads of the stored handle fail too, so whether it landed is unknown."""
+
+    def __init__(self, reads_fail: int) -> None:
+        super().__init__()
+        self.reads_fail = reads_fail
+        self.writes = 0
+
+    async def set_cli_session_id(self, session_id, cli_session_id):
+        await super().set_cli_session_id(session_id, cli_session_id)
+        self.writes += 1
+        if self.writes == 1:
+            raise RuntimeError("connection lost after commit")
+
+    async def stored_cli_session_id(self, session_id):
+        if self.reads_fail > 0:
+            self.reads_fail -= 1
+            raise RuntimeError("store unreachable")
+        meta = await self.get_session(session_id)
+        return meta.cli_session_id if meta is not None else None
+
+
+def _record_resumes(loop: DelegatedLoop) -> list[str | None]:
+    resumes: list[str | None] = []
+    build = loop._build_argv
+
+    def recording(*args, **kwargs):
+        argv = build(*args, **kwargs)
+        resumes.append(argv[argv.index("--resume") + 1] if "--resume" in argv else None)
+        return argv
+
+    loop._build_argv = recording  # type: ignore[method-assign]
+    return resumes
+
+
+async def test_a_handle_whose_save_is_unknown_resumes_what_the_store_holds() -> None:
+    """A handle write that failed and could not be read back may or may not
+    be stored. The CLI finishes its turn; the next turn asks the store which
+    handle it holds and resumes that one, as a restart would."""
+    store = _HandleLostInTransit(reads_fail=1)
+    loop = _make_loop("a", store=store)
+    resumes = _record_resumes(loop)
+    try:
+        await loop.submit(UserTurn(content="hi"))
+        await loop.wait_turn()
+        assert loop.cli_session_id is None and not loop._proc_usable()
+
+        await loop.submit(UserTurn(content="again"))
+        await loop.wait_turn()
+        events = loop.bus.log(loop.session_id)
+        assert sum(isinstance(e, TurnComplete) for e in events) == 2
+        assert not any(isinstance(e, ErrorEvent) for e in events)
+        assert resumes == [None, "cli-sess-123"]
+        assert loop.cli_session_id == "cli-sess-123" and loop._proc_usable()
+    finally:
+        await loop.aclose()
+
+
+async def test_a_handle_whose_save_stays_unknown_fails_the_turn_until_it_can_be_read() -> None:
+    """While the store cannot say which handle it holds, a turn fails rather
+    than continue a conversation a reopened chat might not; once it can, the
+    next turn resumes the stored handle."""
+    store = _HandleLostInTransit(reads_fail=2)
+    loop = _make_loop("a", store=store)
+    resumes = _record_resumes(loop)
+    try:
+        await loop.submit(UserTurn(content="hi"))
+        await loop.wait_turn()
+
+        await loop.submit(UserTurn(content="again"))
+        await loop.wait_turn()
+        errors = [e for e in loop.bus.log(loop.session_id) if isinstance(e, ErrorEvent)]
+        assert len(errors) == 1 and "could not read" in errors[0].message
+        assert resumes == [None]  # no CLI was started for the failed turn
+
+        await loop.submit(UserTurn(content="once more"))
+        await loop.wait_turn()
+        events = loop.bus.log(loop.session_id)
+        assert sum(isinstance(e, TurnComplete) for e in events) == 2
+        assert resumes == [None, "cli-sess-123"]
+    finally:
+        await loop.aclose()
+
+
 # ─── Partial streaming dedupe ────────────────────────────────────────────────
 
 

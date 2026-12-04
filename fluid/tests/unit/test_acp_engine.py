@@ -312,6 +312,41 @@ async def test_policy_denial_and_bypass_skip_the_prompt(tmp_path: Path) -> None:
         await d.close()
 
 
+class _RefusesToolResults(SerializingStore):
+    """Refuses the first ToolResult it is asked to save."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = 0
+
+    async def append_event(self, session_id, event):
+        if isinstance(event, ToolResult) and not self.refused:
+            self.refused += 1
+            raise RuntimeError("store refused the tool result")
+        await super().append_event(session_id, event)
+
+
+async def test_a_turn_whose_tool_result_was_not_saved_ends_on_an_error(tmp_path: Path) -> None:
+    """A tool result the agent streams in a session/update that the store
+    refuses is never announced, and the turn ends on an error both sides hold
+    rather than as complete with a step the reopened chat has lost."""
+    store = _RefusesToolResults()
+    d = await _driver(tmp_path, store=store, permission_mode="bypassPermissions")
+    try:
+        end = await d.turn("tool")
+        assert isinstance(end, ErrorEvent), end
+        assert "could not save" in end.message
+        assert store.refused == 1
+        assert not [e for e in d.events if isinstance(e, (ToolResult, TurnComplete))]
+        stored = [type(e).__name__ for e in await store.events_since(d.loop.session_id, 0)
+                  if isinstance(e, (ToolUse, ToolResult, *TERMINAL))]
+        assert stored == ["ToolUse", "ErrorEvent"]
+        # The next turn saves normally and completes.
+        assert isinstance(await d.turn("tool"), TurnComplete)
+    finally:
+        await d.close()
+
+
 async def test_host_tools_reach_the_agent_over_the_bundled_bridge(tmp_path: Path) -> None:
     seen: list[dict] = []
     registry = ToolRegistry()
@@ -805,6 +840,57 @@ async def test_a_gone_session_starts_fresh_and_says_so(tmp_path: Path) -> None:
         assert d.loop.cli_session_id not in (None, acp_sid)
         assert (await store.get_session("s-1")).cli_session_id == d.loop.cli_session_id
         # Said once, not on every later turn.
+        assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
+    finally:
+        await d.close()
+
+
+class _NoticeOrderStore(MemoryStore):
+    """Records the order of resume-state and handle writes; can refuse the
+    chat's context-reset warning."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writes: list[tuple[str, Any]] = []
+        self.refuse_resets = 0
+
+    async def append_event(self, session_id, event):
+        if isinstance(event, DelegatedDiagnostic):
+            if event.kind == "agent_context_reset" and self.refuse_resets:
+                self.refuse_resets -= 1
+                raise RuntimeError("store refused the warning")
+            if event.kind == "acp_resume_state" and (event.data or {}).get("notice"):
+                self.writes.append(("notice", event.data["handle"]))
+        await super().append_event(session_id, event)
+
+    async def set_cli_session_id(self, session_id, cli_session_id):
+        self.writes.append(("handle", cli_session_id))
+        await super().set_cli_session_id(session_id, cli_session_id)
+
+
+async def test_a_replaced_conversation_saves_its_warning_first_and_shows_it_once_saved(tmp_path: Path) -> None:
+    """The warning that the agent lost its context is saved, keyed to the
+    replacement, before the replacement becomes the saved handle: a restart
+    in between still shows it. A warning the store refuses is not dropped:
+    the turn fails and the next one shows it."""
+    store = _NoticeOrderStore()
+    acp_sid = await _saved_session(tmp_path, store)
+    store.writes.clear()
+    store.refuse_resets = 1
+    d = await _driver(tmp_path, store=store, session_id="s-1")
+    try:
+        assert d.loop.spec.env is not None
+        d.loop.spec.env["FAKE_ACP_RESUME_ERROR"] = json.dumps({"code": -32002, "message": "Resource not found"})
+        end = await d.turn("again")
+        assert isinstance(end, ErrorEvent), end
+        replacement = d.loop.cli_session_id
+        assert replacement not in (None, acp_sid)
+        assert store.writes == [("notice", replacement), ("handle", replacement)]
+        assert not _resets(d.events)
+
+        assert isinstance(await d.turn("more"), TurnComplete)
+        assert len(_resets(d.events)) == 1
         assert isinstance(await d.turn("more"), TurnComplete)
         assert len(_resets(d.events)) == 1
     finally:

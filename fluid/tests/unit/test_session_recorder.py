@@ -128,6 +128,87 @@ async def test_an_unknown_write_retires_its_seq(rig, monkeypatch) -> None:
     assert _announced(rig) == [("TurnComplete", 2)]
 
 
+async def test_a_cancel_while_reading_back_retires_its_seq(rig, monkeypatch) -> None:
+    """Cancelled after the write raised, while judging whether it landed: the
+    store may hold that seq, so no later event is numbered the same."""
+    rig.store.arm("append_event", "commit_then_raise")
+    reading = asyncio.Event()
+
+    async def stalls(session_id, seq):
+        reading.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(rig.store, "events_since", stalls)
+    task = asyncio.create_task(rig.recorder.record(_started(rig.sid)))
+    await asyncio.wait_for(reading.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    assert (await rig.recorder.record(_complete(rig.sid))).seq == 2
+    assert await _stored(rig) == [("TurnStarted", 1), ("TurnComplete", 2)]
+    assert _announced(rig) == [("TurnComplete", 2)]
+
+
+async def test_an_unknown_turn_complete_keeps_its_fallback_ending_out_of_the_store(
+    rig, monkeypatch, caplog,
+) -> None:
+    """The store may already hold the turn's TurnComplete: the error ending
+    the engine falls back to is announced, and never stored as a second
+    ending of the same turn."""
+    rig.store.arm("append_event", "commit_then_raise")
+
+    async def unreadable(session_id, seq):
+        raise OSError("read back failed")
+
+    monkeypatch.setattr(rig.store, "events_since", unreadable)
+    with pytest.raises(EventNotSaved) as raised:
+        await rig.recorder.record(_complete(rig.sid))
+    assert raised.value.written.outcome is Outcome.UNKNOWN
+    monkeypatch.undo()
+    with caplog.at_level(logging.WARNING, logger="fluid.engine.recorder"):
+        fallback = await rig.recorder.write(
+            ErrorEvent(session_id=rig.sid, turn_id="t1", message="could not end the turn"))
+    assert (fallback.outcome, fallback.announced) == (None, True)
+    assert "may already be stored" in caplog.text
+    # Another turn's ending is saved as usual.
+    other = await rig.recorder.write(ErrorEvent(session_id=rig.sid, turn_id="t2", message="x"))
+    assert other.outcome is Outcome.COMMITTED
+    assert await _stored(rig) == [("TurnComplete", 1), ("ErrorEvent", 3)]
+    assert _announced(rig) == [("ErrorEvent", 2), ("ErrorEvent", 3)]
+
+
+async def test_a_jsonl_line_written_before_fsync_failed_is_judged_committed(
+    tmp_path, monkeypatch,
+) -> None:
+    """With fsync on, the whole line can reach the file and fsync then fail.
+    A reopened store reads that line, so the recorder must count it as saved
+    and never give its seq to the next event."""
+    import fluid.store.jsonl as jsonl
+
+    store = jsonl.JsonlStore(tmp_path, fsync=True)
+    sid = (await store.create_session()).session_id
+    recorder = SessionRecorder(SimpleNamespace(bus=EventBus(), store=store))
+    real_fsync = jsonl.os.fsync
+    calls = {"n": 0}
+
+    def fails_once(fd):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("fsync failed")
+        real_fsync(fd)
+
+    monkeypatch.setattr(jsonl.os, "fsync", fails_once)
+    written = await recorder.write(_complete(sid))
+    assert written.outcome is Outcome.COMMITTED and written.error is not None
+    assert (await recorder.record(_started(sid))).seq == 2
+    store.close()
+    reopened = jsonl.JsonlStore(tmp_path)
+    assert [(type(e).__name__, e.seq) for e in await reopened.events_since(sid, 0)] == [
+        ("TurnComplete", 1), ("TurnStarted", 2)]
+    reopened.close()
+
+
 async def test_a_last_word_is_announced_even_when_refused(rig, caplog) -> None:
     rig.store.arm("append_event", "refuse")
     with caplog.at_level(logging.WARNING, logger="fluid.engine.recorder"):
@@ -256,6 +337,28 @@ async def test_a_handle_that_cannot_be_read_back_is_unknown(rig, monkeypatch) ->
 
     monkeypatch.setattr(rig.store, "get_session", unreadable)
     assert await rig.recorder.save_handle(rig.sid, "conv-1") is Outcome.UNKNOWN
+
+
+async def test_a_handle_write_that_raised_is_judged_by_storage_not_a_cache(rig) -> None:
+    """A store whose cache took the new handle before its write failed (the
+    database rolled back) reports what storage holds; the cache is not proof."""
+    cache = {"handle": None}
+
+    async def caches_then_fails(session_id, handle):
+        cache["handle"] = handle
+        raise OSError("update rolled back")
+
+    async def cached_meta(session_id):
+        return SimpleNamespace(cli_session_id=cache["handle"])
+
+    async def from_storage(session_id):
+        return None
+
+    rig.owner.store = SimpleNamespace(set_cli_session_id=caches_then_fails,
+                                      get_session=cached_meta,
+                                      stored_cli_session_id=from_storage)
+    assert await rig.recorder.save_handle(rig.sid, "conv-1") is Outcome.REFUSED
+    assert await rig.recorder.stored_handle(rig.sid) is None
 
 
 async def test_a_store_without_a_handle_setter_refuses_and_says_so_once(rig, caplog) -> None:

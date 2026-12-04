@@ -43,12 +43,14 @@ Durability rules:
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import logging
 import os
 import sys
 import time
 import weakref
+from collections.abc import Callable
 from itertools import chain
 from pathlib import Path
 
@@ -134,18 +136,32 @@ else:
         return os.open(path, flags, 0o644)
 
 
+class _WrittenUnsynced(OSError):
+    """The whole record is in the file, but syncing or closing it failed: a
+    reader of the file sees it, so this store's cache must too."""
+
+
 def _write_record(path: Path, record: dict, *, fsync: bool) -> None:
     """One record, one write, newline included."""
     data = (json.dumps(record) + "\n").encode("utf-8")
     fd = _open_append(path)
+    written = 0
     try:
         written = os.write(fd, data)
         if written != len(data):  # pragma: no cover - regular files write whole
             raise OSError(f"short write to {path}: {written} of {len(data)} bytes")
         if fsync:
             os.fsync(fd)
-    finally:
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        if written == len(data):
+            raise _WrittenUnsynced(*exc.args) from exc
+        raise
+    try:
         os.close(fd)
+    except OSError as exc:
+        raise _WrittenUnsynced(*exc.args) from exc
 
 
 # ─── Per-session write locks ─────────────────────────────────────────────────
@@ -380,6 +396,18 @@ class JsonlStore:
     def _append_line(self, path: Path, record: dict) -> None:
         _write_record(path, record, fsync=self._fsync)
 
+    def _append_cached(self, path: Path, record: dict, landed: Callable[[], None]) -> None:
+        """Append ``record``, then run ``landed`` to update the cache: once
+        the record is in the file, even when syncing it then failed (the
+        error still raises), so the cache never lacks what a reader of the
+        file sees."""
+        try:
+            self._append_line(path, record)
+        except _WrittenUnsynced:
+            landed()
+            raise
+        landed()
+
     def close(self) -> None:
         """Release every write lock this store holds."""
         _release_store_locks(self._dir, self._held)
@@ -578,19 +606,21 @@ class JsonlStore:
             raise KeyError(session_id)
         self._writable(session_id)
         # Node and head move in one record: a lost tail cannot leave the node
-        # on disk with the head still pointing at its parent. The file is
-        # written first throughout: a failed write leaves nothing a reader of
-        # this store would see and a reopened one would not.
-        self._append_line(self._log_path(session_id), {
+        # on disk with the head still pointing at its parent. The cache follows
+        # the file throughout (``_append_cached``): a failed write leaves
+        # nothing a reader of this store would see and a reopened one would not.
+        def landed() -> None:
+            self._nodes[session_id][node.node_id] = node
+            self._sessions[session_id].head_node_id = node.node_id
+
+        self._append_cached(self._log_path(session_id), {
             "t": "node",
             "node": {
                 "node_id": node.node_id, "parent_id": node.parent_id,
                 "ts": node.ts, "message": node.message.to_dict(),
             },
             "head": True,
-        })
-        self._nodes[session_id][node.node_id] = node
-        self._sessions[session_id].head_node_id = node.node_id
+        }, landed)
 
     async def get_node(self, session_id: str, node_id: str) -> SessionNode | None:
         self._ensure_loaded(session_id)
@@ -615,27 +645,27 @@ class JsonlStore:
             raise KeyError(session_id)
         if node_id is not None and node_id not in nodes:
             raise ValueError(f"session {session_id} has no node {node_id}")
-        self._append_line(
+        self._append_cached(
             self._log_path(session_id),
             {"t": "head", "head_node_id": node_id, "ts": time.time()},
+            lambda: setattr(self._sessions[session_id], "head_node_id", node_id),
         )
-        self._sessions[session_id].head_node_id = node_id
 
     async def set_cli_session_id(self, session_id: str, cli_session_id: str | None) -> None:
         if not self._ensure_loaded(session_id):
             return
         self._writable(session_id)
-        self._append_line(
+        self._append_cached(
             self._log_path(session_id),
             {"t": "cli_session", "cli_session_id": cli_session_id},
+            lambda: setattr(self._sessions[session_id], "cli_session_id", cli_session_id),
         )
-        self._sessions[session_id].cli_session_id = cli_session_id
 
     async def append_event(self, session_id: str, event: Event) -> None:
         self._ensure_events_loaded(session_id)
         self._writable(session_id)
-        self._append_line(self._events_path(session_id), event_to_dict(event))
-        self._events[session_id].append(event)
+        self._append_cached(self._events_path(session_id), event_to_dict(event),
+                            lambda: self._events[session_id].append(event))
 
     async def events_since(self, session_id: str, seq: int) -> list[Event]:
         self._ensure_events_loaded(session_id)
