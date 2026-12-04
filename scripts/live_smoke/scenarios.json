@@ -727,6 +727,18 @@
           "past_bug": "#1506 / #1576: the database backup rewound B's clock, so a peer kept B's pre-restore preference instead of its new write."
         },
         {
+          "id": "two-worker-smoke.restored-tail-not-resent",
+          "check": "A third worker stops resending a restored worker's pre-restore tail to a peer that already holds the new incarnation",
+          "kind": "owner",
+          "needs": [
+            "install"
+          ],
+          "two_worker": true,
+          "how": "Pair three fresh disposable candidate workers A, B and C in an isolated network. Back up A's database. On A, write a few distinct values to an unused shared owner preference key and let only C receive them (keep B offline). Stop only disposable A, restore its database (keep its device identity), restart it and let it reach B first so B holds A's new incarnation. Bring C online and let at least three normal exchanges run between C and B. Read both workers' app logs.",
+          "pass_when": "B's log shows no repeated 'stale incarnation' rejections for A's pre-restore ops across the C-B exchanges (at most one pass, none after). Record the candidate revision, A's incarnation before and after restore, and the count of those rejections per exchange.",
+          "past_bug": "A peer that already held a restored origin's new incarnation refused its old tail for good, but a third worker resent that tail on every pull and push."
+        },
+        {
           "id": "two-worker-smoke.shared-settings-rollout",
           "check": "Shared secrets, provider replacements and plugin intent survive independently keyed and mixed-version workers",
           "kind": "owner",
