@@ -114,69 +114,59 @@ def rule_key(applies_to: str, text: str) -> str:
 ALREADY_SAID = "already says this"
 
 _RULE_WORD = re.compile(r"[a-z0-9]+")
-# Words that carry no instruction. Kept short on purpose: "not", "only",
-# "before", "never" change what a rule asks, so they always count.
-_FILLER = frozenset("a an the and to of it its this that these those is are be".split())
-# The learner writes "the user" and "the owner" for the same person.
-_SAME_PERSON = {"user": "owner", "users": "owner", "owners": "owner"}
-# Joining words a merged wording may add to the rules it combines.
-_JOINERS = frozenset("also then but or".split())
 
 
-def _words(text: str) -> list[str]:
-    return [_SAME_PERSON.get(w, w) for w in _RULE_WORD.findall(text.casefold()) if w not in _FILLER]
+def _tokens(text: Any) -> tuple[str, ...]:
+    return tuple(_RULE_WORD.findall(str(text or "").casefold()))
 
 
-def _stem(word: str) -> str:
-    return word[:-1] if len(word) > 4 and word.endswith("s") else word
+def same_rule(a: Any, b: Any) -> bool:
+    """Whether two rules are the same words in the same order, case and
+    punctuation aside: the only sameness provable without a judgement, so
+    the only one that archives or drops a rule with no model asked. Any
+    other difference ("never", a word order, an extra restriction) can
+    change what a rule asks."""
+    words = _tokens(a)
+    return bool(words) and words == _tokens(b)
 
 
-def rule_parts(text: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """A "When X: do Y" rule as (the words of X, the words of Y), in order.
-    A rule without a colon has no situation."""
-    situation, colon, action = str(text or "").partition(":")
-    if not colon:
-        return (), ()
-    return tuple(_words(situation)), tuple(_stem(w) for w in _words(action))
+def rule_situation(text: Any) -> tuple[str, ...]:
+    """The words of a "When X: do Y" rule's X (case and punctuation aside);
+    empty for a rule without a colon."""
+    situation, colon, _ = str(text or "").partition(":")
+    return _tokens(situation) if colon else ()
 
 
-def _in_order(words: tuple[str, ...], within: tuple[str, ...]) -> bool:
-    rest = iter(within)
-    return all(w in rest for w in words)
+def rule_says(a: Any, b: Any) -> bool:
+    """Whether rule ``a`` already says rule ``b``: the same rule
+    (:func:`same_rule`), or the same situation with ``b``'s instruction,
+    word for word, as one whole clause of ``a``'s (the clauses
+    :func:`joined_rule` writes, split at ";"). A clause that only contains
+    ``b``'s words ("never show totals" for "show totals") does not count."""
+    if same_rule(a, b):
+        return True
+    if not rule_situation(a) or rule_situation(a) != rule_situation(b):
+        return False
+    wanted = _tokens(str(b).partition(":")[2])
+    clauses = [_tokens(c) for c in str(a).partition(":")[2].split(";")]
+    return bool(wanted) and any(c == wanted or c == ("also", *wanted) for c in clauses)
 
 
-def rule_covers(a: Any, b: Any) -> bool:
-    """Whether rule ``a`` says everything rule ``b`` says, so ``b`` can go
-    with no model asked and nothing lost: word for word the same situation
-    (articles and user/owner aside) and ``b``'s action within ``a``'s, word
-    for word in the same order ("totals before caveats" is not "caveats
-    before totals"). Many preference rules share a generic situation ("When
-    working with the owner"), so the situation alone is never enough, and an
-    extra word in ``b`` ("never", "customer") keeps it."""
-    situation_a, action_a = rule_parts(a)
-    situation_b, action_b = rule_parts(b)
-    return bool(situation_a and situation_a == situation_b and action_b
-                and _in_order(action_b, action_a))
-
-
-def rule_includes(a: Any, b: Any) -> bool:
-    """Whether rule ``a`` keeps every word of rule ``b``: each word of
-    ``b``'s situation in ``a``'s situation and each word of its action in
-    ``a``'s action. What a wording that combines rules (a model's merge, a
-    learned rule's ``replaces``) must do for each rule it replaces, so no
-    situation or instruction is dropped."""
-    situation_a, action_a = rule_parts(a)
-    situation_b, action_b = rule_parts(b)
-    return bool(situation_a and situation_b and action_b
-                and {_stem(w) for w in situation_b} <= {_stem(w) for w in situation_a}
-                and set(action_b) <= set(action_a))
-
-
-def adds_words(text: Any, sources: list[Any]) -> list[str]:
-    """The words ``text`` uses that none of ``sources`` does (joining words
-    aside): a merged wording may combine rules, not add an instruction."""
-    known = {_stem(w) for source in sources for w in _words(str(source or ""))} | _JOINERS
-    return sorted({_stem(w) for w in _words(str(text or ""))} - known)
+def joined_rule(text: Any, other: Any) -> str | None:
+    """``text`` with ``other``'s instruction added as a clause of its own,
+    for two rules with the same situation: every word of both, nothing
+    reworded, so one row says what the two said. None when the situations
+    differ or the result is longer than MAX_RULE_CHARS."""
+    base, other = " ".join(str(text or "").split()), " ".join(str(other or "").split())
+    if not rule_situation(base) or rule_situation(base) != rule_situation(other):
+        return None
+    action = other.partition(":")[2].strip()
+    if not action:
+        return None
+    joined = f"{base.rstrip('.;, ')}; also {action[0].lower()}{action[1:]}"
+    if not joined.endswith((".", "!", "?")):
+        joined += "."
+    return joined if len(joined) <= MAX_RULE_CHARS else None
 
 
 def validate_rule(text: Any) -> str:

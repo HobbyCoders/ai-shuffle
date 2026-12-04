@@ -273,18 +273,20 @@ def test_activity_shows_what_the_rule_merge_archived(world):
     from fluid.codemode import Synthesizer
 
     client, store = world
-    older = learned(store, "When a task notification arrives: stop with a brief note.")
-    newer = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")
+    older = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")
+    copy = learned(store, "when a task notification arrives - check the result then stop with a brief note")
     synth = Synthesizer(object(), "gpt-test", store, session_model="gpt-test")
-    assert asyncio.run(synth.merge_duplicate_rules()) == [f"rule:{newer.id}", f"merged-rule:{older.id}"]
+    # The copy folds with no model call; the merge is then marked done
+    # without one, since no group of two rules is left.
+    assert asyncio.run(synth.merge_duplicate_rules()) == [f"rule:{older.id}", f"merged-rule:{copy.id}"]
     body = client.get(BASE).json()
-    assert [r["id"] for r in body["rules"]] == [newer.id]
+    assert [r["id"] for r in body["rules"]] == [older.id]
     row = body["activity"][0]
     # It merged with no model call: done, not "skipped".
     assert row["kind"] == "rule-merge" and row["merged"] == 1 and row["outcome"] == "ok"
     assert row["ran"] is False
-    assert row["rules"] == [{"id": newer.id, "text": newer.text}]
-    assert row["merged_rules"] == [{"id": older.id, "text": older.text}]
+    assert row["rules"] == [{"id": older.id, "text": older.text}]
+    assert row["merged_rules"] == [{"id": copy.id, "text": copy.text}]
 
 
 def test_activity_counts_a_rule_two_merges_kept_once(world):
