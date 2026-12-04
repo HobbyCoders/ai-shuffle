@@ -188,6 +188,78 @@ def _attachment_names(text: str, known_paths: Iterable[str]) -> str:
 _SPACE_RUN = re.compile(r"[ \t]{2,}")
 _LINE_EDGE_SPACES = re.compile(r"[ \t]*\n[ \t]*")
 
+# Markdown markers a title drops so it reads as plain text in the sidebar and
+# the search palette ("## Plan: **check**" -> "Plan: check"). Deliberately
+# small: line-start quote, list and heading markers (in that order, so
+# "> ## Plan" loses both), fences, and the inline pairs a person types (bold,
+# italic with *, strike, code, links). Code, fenced or inline, loses only its
+# delimiters: what is inside stays exactly as typed. Underscore emphasis is
+# left alone: ``__init__.py`` and ``snake_case`` are far likelier in a prompt
+# than ``_emphasis_``. The client port in ``message-presentation.ts``
+# (``plainTitleText``) uses the same patterns.
+_WORD = "A-Za-z0-9_"
+# A fenced block, parked without its closing line break so the next line
+# still starts a line (LF or CRLF).
+_FENCED_CODE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^`\r\n]*(?:\r?\n|\Z)(?P<code>.*?)"
+    r"(?:(?:\r?\n)?^[ \t]*(?P=fence)[ \t]*(?=\r?\n|\Z)|\Z)",
+    re.M | re.S,
+)
+_INLINE_CODE = re.compile(r"(`+)([^`\n]+?)\1")
+_QUOTE = re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M)
+# A link destination: ``<...>``, or no spaces with parentheses balanced one
+# level deep (``https://example.com/wiki/URI_(computing)``); then an optional
+# title. An image's may also hold spaces, as it always could.
+_DEST_TITLE = r"(?:[ \t]+\"[^\"\n]*\")?"
+_LINK_DEST = rf"\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*){_DEST_TITLE}\)"
+_IMAGE_DEST = rf"\((?:<[^<>\n]*>{_DEST_TITLE}|(?:[^()\n]|\([^()\n]*\))*)\)"
+_MD_RULES = (
+    (re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.M), ""),
+    (re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M), r"\1"),
+    (re.compile(rf"!\[([^\]\n]*)\]{_IMAGE_DEST}"), r"\1"),
+    (re.compile(rf"\[([^\]\n]+)\]{_LINK_DEST}"), r"\1"),
+    (re.compile(r"\*\*(?=\S)([^\n]*?\S)\*\*"), r"\1"),
+    (re.compile(r"~~(?=\S)([^\n]*?\S)~~"), r"\1"),
+    (re.compile(rf"(?<![{_WORD}*])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?![{_WORD}*])"), r"\1"),
+)
+# Code is parked behind a private-use placeholder while the rules run.
+_PARKED = re.compile("(\\d+)")
+
+
+def plain_title_text(text: str) -> str:
+    """``text`` without the Markdown markers listed above, lines kept."""
+    parked: List[str] = []
+
+    def park(code: str) -> str:
+        parked.append(code)
+        return f"{len(parked) - 1}"
+
+    def fenced(match: "re.Match[str]") -> str:
+        return park(match.group("code"))
+
+    if "" not in text:
+        # Fences, then quote markers outside them, then the fences a quote
+        # held ("> ```"), so quoted code stays as typed too.
+        text = _QUOTE.sub("", _FENCED_CODE.sub(fenced, text))
+        text = _FENCED_CODE.sub(fenced, text)
+        text = _INLINE_CODE.sub(lambda m: park(m.group(2)), text)
+    else:
+        text = _QUOTE.sub("", text)
+    for pattern, repl in _MD_RULES:
+        text = pattern.sub(repl, text)
+    # Parked code can hold an earlier placeholder (a quoted fence that runs
+    # on past an unquoted one), so restore until none is left. Each holds
+    # only lower numbers, so this ends.
+    while parked and _PARKED.search(text):
+        text = _PARKED.sub(lambda m: parked[int(m.group(1))], text)
+    return text
+
+
+def _plain_or_typed(text: str) -> str:
+    """Plain text, unless the markers were all there was (```` ``` ````)."""
+    plain = plain_title_text(text)
+    return plain if plain.strip() else text
+
 
 def derive_session_title(
     text: str,
@@ -206,11 +278,13 @@ def derive_session_title(
     the older 50-char sites append the ellipsis to whatever the cut left.
     """
     if known_paths is None:
-        body = strip_leading_attachment_tokens(text)
+        body = _plain_or_typed(strip_leading_attachment_tokens(text))
     else:
         known = list(known_paths)
-        # Only attachments: name it by their files, never the raw paths.
-        body = _cut_known_references(text, known) or _attachment_names(text, known)
+        # Only attachments: name it by their files, never the raw paths, and
+        # never read a file name as Markdown.
+        typed = _cut_known_references(text, known)
+        body = _plain_or_typed(typed) if typed else _attachment_names(text, known)
     title = body[:max_chars].strip()
     if len(body) > max_chars:
         if word_boundary:

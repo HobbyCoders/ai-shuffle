@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse
 from app.api.auth import require_auth, get_api_user_from_request
 from app.api.sessions_helpers import require_session
 from app.network import control, tokens
-from app.network.files import forward_file
+from app.network.files import forward_file, owner_project_scope
 from app.db.async_database import run_sync
 from app.api.common import is_owner_request, require_file_access
 
@@ -148,6 +148,7 @@ async def get_file_by_path(
 async def peer_file(
     session_id: str, path: str, request: Request,
     project_id: str | None = None,
+    project_v2_id: str | None = None,
     owner_viewer: bool = False,
     _device: str = Depends(tokens.require_worker_device),
 ):
@@ -157,8 +158,8 @@ async def peer_file(
         raise HTTPException(404, "Session not found") from None
     except PermissionError:
         raise HTTPException(409, "This worker does not own the session") from None
-    if project_id and session.get("project_id") != project_id:
-        raise HTTPException(403, "Session is outside the requested project")
+    # The viewer's slug may name this project differently here (#1702).
+    project_id = await run_sync(owner_project_scope, session, project_id, project_v2_id)
     # The authenticated viewer forwards scope and whether it is the owner,
     # never its cookie or API key. A project scope always wins.
     request.state.api_user = {"project_id": project_id} if project_id else None

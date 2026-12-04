@@ -569,6 +569,9 @@ function retireAbandonedToolCards(messages) {
 function isTranscriptOnlyTurn(turnId) {
   return !!turnId && (turnId.startsWith("voice-") || turnId.startsWith("brief-"));
 }
+function answeredModel(state) {
+  return state.liveModel ? { metadata: { model: state.liveModel } } : {};
+}
 function markAttemptBoundary(state, seq) {
   return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
 }
@@ -1320,7 +1323,8 @@ function reduceInternal(state, event, observe) {
           streaming: true,
           timestamp: createdAt || void 0,
           ...logPosition(next, event),
-          ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}
+          ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {},
+          ...answeredModel(next)
         };
         return {
           ...appendMessage({ ...next, pendingPumpAck: null, pumpAckBuffer: "" }, revealMsg, seq),
@@ -1348,7 +1352,8 @@ function reduceInternal(state, event, observe) {
         streaming: true,
         timestamp: createdAt || void 0,
         ...logPosition(next, event),
-        ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}
+        ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {},
+        ...answeredModel(next)
       };
       return { ...appendMessage(next, msg, seq), openTextId: id };
     }
@@ -2381,7 +2386,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "152cdff904feae228f9aacff9a9abc5e1c502ed2b4a48d671b5c1a8fb7364440";
+var REDUCER_FINGERPRINT = "7f23372e2696f55ac7d96cdc48398466c946bcf5b83bae73b54653dd1381b138";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

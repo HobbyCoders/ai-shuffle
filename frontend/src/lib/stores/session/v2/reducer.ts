@@ -678,6 +678,17 @@ export function isTranscriptOnlyTurn(turnId: string | undefined): boolean {
 	return !!turnId && (turnId.startsWith('voice-') || turnId.startsWith('brief-'));
 }
 
+/**
+ * The model a streamed reply names as its speaker: the turn's `model_info`
+ * note, which precedes the reply's text in the log. Streamed text carries no
+ * model of its own, so without this a Fluid reply was labelled with the
+ * profile name, live and after a reload alike (#1643). A from_seq=0 replay
+ * re-applies the note before the text, so a reopened chat gets the same label.
+ */
+function answeredModel(state: V2SessionState): { metadata?: { model: string } } {
+	return state.liveModel ? { metadata: { model: state.liveModel } } : {};
+}
+
 /** Mark `seq` as the end of a model attempt's streamed output. */
 function markAttemptBoundary(state: V2SessionState, seq: number): V2SessionState {
 	return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
@@ -2037,6 +2048,7 @@ function reduceInternal(
 					timestamp: createdAt || undefined,
 					...logPosition(next, event),
 					...(next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}),
+					...answeredModel(next),
 				};
 				return {
 					...appendMessage({ ...next, pendingPumpAck: null, pumpAckBuffer: '' }, revealMsg, seq),
@@ -2065,6 +2077,7 @@ function reduceInternal(
 				timestamp: createdAt || undefined,
 				...logPosition(next, event),
 				...(next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}),
+				...answeredModel(next),
 			};
 			return { ...appendMessage(next, msg, seq), openTextId: id };
 		}

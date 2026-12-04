@@ -22,6 +22,7 @@
 	import { displayToolName } from '$lib/utils/tool-icons';
 	import { liveToolLabel, toolPreview, toolStateLabel } from '$lib/utils/tool-preview';
 	import { isDismissedQuestion, isPostedQuestion, QUESTION_DISMISSED_LABEL } from './question-outcome';
+	import { isQuestionTool, QUESTION_STEP_NAME, QUESTION_WAITING_LABEL } from './question-answer';
 	import { stripUntrustedFence } from '$lib/utils/untrusted-fence';
 	import { Download } from 'lucide-svelte';
 	import {
@@ -53,9 +54,11 @@
 		 * again here, so a picture never shows twice.
 		 */
 		hiddenMedia?: ReadonlySet<string>;
+		/** A question the reader has not answered yet: the row waits on them, whatever the call returned. */
+		awaitingAnswer?: boolean;
 	}
 
-	let { name, sessionId, input, partialInput, result, status: rawStatus, streaming = false, serverSide = false, screenshot, previewTitle, hiddenMedia }: Props = $props();
+	let { name, sessionId, input, partialInput, result, status: rawStatus, streaming = false, serverSide = false, screenshot, previewTitle, hiddenMedia, awaitingAnswer = false }: Props = $props();
 
 	// The delegated Claude engine posts a question card and then has to deny the
 	// CLI's own AskUserQuestion call (an away owner's auto-answer goes back the
@@ -102,10 +105,16 @@
 	// no "unanswered" value). Mechanically correct, but not a failure — so the
 	// row drops the error chrome for neutral, muted "dismissed" styling.
 	const dismissedQuestion = $derived(isDismissedQuestion(name, status, result));
+	// Posting a question returns at once; the step is not done until the answer
+	// comes back, so it reads as waiting on the reader rather than complete.
+	const waiting = $derived(awaitingAnswer && isQuestionTool(name) && status !== 'error');
 	const compactName = $derived(
-		status === 'running' ? liveToolLabel(name, input, partialInput) : displayToolName(name)
+		isQuestionTool(name) ? QUESTION_STEP_NAME
+			: status === 'running' ? liveToolLabel(name, input, partialInput) : displayToolName(name)
 	);
-	const stateLabel = $derived(status === 'queued' ? 'Queued' : toolStateLabel(status, dismissedQuestion));
+	const stateLabel = $derived(
+		waiting ? QUESTION_WAITING_LABEL : status === 'queued' ? 'Queued' : toolStateLabel(status, dismissedQuestion)
+	);
 	const accessibleLabel = $derived(
 		`${compactName}${preview ? `: ${preview}` : ''}. ${stateLabel}`
 	);
@@ -163,7 +172,7 @@
 		{/if}
 
 		<span class="wright">
-			{#if status !== 'complete' || dismissedQuestion}
+			{#if status !== 'complete' || dismissedQuestion || waiting}
 				<span class="wl-state" class:is-error={status === 'error' && !dismissedQuestion}>{stateLabel}</span>
 			{/if}
 			<svg class="wl-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -173,6 +182,11 @@
 				<svg class="wl-glyph is-muted" data-testid="tool-dismissed-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 					<circle cx="12" cy="12" r="9" />
 					<path stroke-linecap="round" d="M8.5 12h7" />
+				</svg>
+			{:else if waiting}
+				<svg class="wl-glyph is-muted" data-testid="tool-status-waiting" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<circle cx="12" cy="12" r="9" />
+					<path d="M12 7v5l3 2" />
 				</svg>
 			{:else if status === 'queued'}
 				<svg class="wl-glyph is-muted" data-testid="tool-status-queued" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

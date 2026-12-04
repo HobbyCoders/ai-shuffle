@@ -707,6 +707,14 @@ async def peer_control(action: str, request: Request,
         raise HTTPException(400, "Body must be an object")
     if not control.known_action(action):
         raise HTTPException(404, "Unknown control action")
+    endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
+    if action == "handoff" and body.get("phase") == "status":
+        # A status read is a long poll: it holds up to the poll wait while the
+        # transfer runs and answers as soon as it ends. Time it apart from the
+        # hand-off's own phases, and tell the access log that wait is expected.
+        from app.network import handoff
+        endpoint = "handoff-status"
+        request.state.access_log_expected_ms = handoff._POLL_WAIT_S * 1000
     # Only the real scheme or the tunnel listener's attestation counts, as for
     # the Vault UI; a forwarded-proto header on the LAN does not.
     secure = control.inbound_https.set(
@@ -743,7 +751,6 @@ async def peer_control(action: str, request: Request,
         raise
     finally:
         control.inbound_https.reset(secure)
-        endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
         request_metrics.metrics.record("control", endpoint, metric_status, time.monotonic() - started)
 
 

@@ -6,12 +6,14 @@ import { layout, viewOwnsPanel } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { viewPanel } from '$lib/stores/view-panel.svelte';
 import ViewHarness from './test-fixtures/ViewHarness.svelte';
+import { resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 import { readFileSync } from 'node:fs';
 const desktopStyles = readFileSync('src/app.css', 'utf8');
 
 const mocks = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('$app/navigation', () => ({ pushState: mocks.push, goto: vi.fn() }));
 beforeEach(() => {
+	resetAppHistoryForTests();
 	vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 	vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 	layout.setSidebarOverlay(false); platform.set('desktop'); page.state = {}; mocks.push.mockReset();

@@ -104,6 +104,12 @@ async def test_repository_scope_at_the_acp_producer(
         print(f"ACP append: {len(appendix)} chars / {len(appendix.encode())} bytes; "
               f"app guidance: {len(guidance.encode())} bytes")
         assert guidance in appendix
+        if allowlist is None or "Monitor" in allowlist:
+            # A resume can add Monitor without a new append, so the bridge keeps
+            # the park sentence on Monitor itself for Antigravity.
+            from fluid.tools.fragments import END_TURN_ON_BACKGROUND
+            described = {s.name: s.description or "" for s in adapter._registry.list_tools(loaded_only=False)}
+            assert END_TURN_ON_BACKGROUND in described[ha._bundled_registry_name("Monitor")]
         if placement == "linked":
             assert guidance.count(ha.GITHUB_BLOCK) == 1
             assert "# Repository work" not in guidance

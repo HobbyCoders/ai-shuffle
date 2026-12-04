@@ -47,6 +47,7 @@ import { createRawSnippet } from 'svelte';
 import { hotkeyPreferences } from '$lib/stores/hotkeyPreferences.svelte';
 import { triggerToggle } from '$lib/services/globalStt';
 import AppTopBar from './AppTopBar.svelte';
+import { appHistory, followOverlays, resetAppHistoryForTests, type HistoryState } from '$lib/navigation/app-history.svelte';
 import * as layoutStore from '$lib/stores/layout.svelte';
 import * as sessionStore from '$lib/stores/active-session';
 import * as notificationStore from '$lib/stores/notifications';
@@ -78,6 +79,7 @@ const drawerClosed = () => {
 };
 
 beforeEach(() => {
+	resetAppHistoryForTests();
 	activeView.set(null);
 	activeSession.set({ sessionId: null, title: '', messages: [], project: null });
 	unreadCount.set(0);
@@ -365,21 +367,22 @@ describe('AppTopBar drawer lifecycle', () => {
 		try {
 			renderBar();
 			await fireEvent.click(menuButton());
-			await tick();
+			await appHistory.settled();
 			expect(push).toHaveBeenCalledTimes(1);
 			expect(page.state.mobileDrawer).toBe(true);
 
-			// System Back: the router drops our entry and the drawer follows.
+			// System Back: the router drops our entry and the page replays it, as AppPage does.
 			page.state = {};
+			followOverlays(page.state as HistoryState);
 			await tick();
 			expect(drawerClosed()).toBe(true);
 			expect(back).not.toHaveBeenCalled();
 
 			// Closed from inside the app: our entry is popped exactly once.
 			await fireEvent.click(menuButton());
-			await tick();
+			await appHistory.settled();
 			await fireEvent.keyDown(window, { key: 'Escape' });
-			await tick();
+			await appHistory.settled();
 			expect(back).toHaveBeenCalledTimes(1);
 			expect(drawerClosed()).toBe(true);
 		} finally {
@@ -389,89 +392,58 @@ describe('AppTopBar drawer lifecycle', () => {
 		}
 	});
 
-	it('opens a Settings target only once the drawer has popped its entry, so the pop cannot undo it', async () => {
-		vi.useFakeTimers();
+	it('opens a Settings target at once; the entries it adds land only after the drawer\'s pop', async () => {
 		const nav = await import('$app/navigation');
 		const { page } = await import('$app/state');
 		const push = vi.spyOn(nav, 'pushState').mockImplementation(async (_url, state) => {
 			page.state = state as Record<string, unknown>;
 		});
-		// The real Back is asynchronous: the router hears popstate later.
+		// The real Back is asynchronous: the router applies the entry later.
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		try {
 			const { props } = renderBar();
 			await fireEvent.click(menuButton());
-			await tick();
+			await appHistory.settled();
 			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
 			expect(back).toHaveBeenCalledTimes(1);
 			expect(drawerClosed()).toBe(true);
-			expect(props.onOpenFeature).not.toHaveBeenCalled();
-
-			// A slow pop: elapsed time alone never opens it.
-			vi.advanceTimersByTime(2000);
-			expect(props.onOpenFeature).not.toHaveBeenCalled();
-			// SvelteKit 3 updates page.state some time after popstate: the
-			// event alone, with the drawer's entry still in the state, opens nothing.
-			window.dispatchEvent(new PopStateEvent('popstate'));
-			await tick();
-			expect(props.onOpenFeature).not.toHaveBeenCalled();
-			// The state change itself opens nothing yet: the router is still
-			// finishing the pop when the update is applied.
-			page.state = {};
-			flushSync();
-			expect(props.onOpenFeature).not.toHaveBeenCalled();
-			await tick();
-			await tick();
 			expect(props.onOpenFeature).toHaveBeenCalledExactlyOnceWith('settings', 'system');
+
+			// Settings asks for its entry: it waits behind the pop however slow that is.
+			const settings = appHistory.push((current) => ({ ...current, settingsOpen: true }));
+			await tick();
 			window.dispatchEvent(new PopStateEvent('popstate'));
 			await tick();
-			expect(props.onOpenFeature).toHaveBeenCalledTimes(1);
-
-			// A newer navigation calls a waiting target off: tap the target,
-			// reopen the drawer and open a chat before the slow pop lands.
-			await fireEvent.click(menuButton());
-			await tick();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
-			await fireEvent.click(menuButton());
-			await tick();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub open session' }));
+			expect(push).toHaveBeenCalledTimes(1);
+			// The pop lands; the drawer, closed by the app itself, does not hear it as Back.
 			page.state = {};
-			window.dispatchEvent(new PopStateEvent('popstate'));
-			await tick();
-			expect(props.onOpenSession).toHaveBeenCalledWith('s-2');
+			followOverlays(page.state as HistoryState);
+			expect(await settings).toBe(true);
+			expect(push).toHaveBeenCalledTimes(2);
+			expect(page.state).toEqual({ settingsOpen: true });
 			expect(props.onOpenFeature).toHaveBeenCalledTimes(1);
-
-			// Called off after the pop landed but before the target opened.
-			await fireEvent.click(menuButton());
-			await tick();
-			page.state = { mobileDrawer: true };
-			await tick();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
-			page.state = {};
-			flushSync();
-			await fireEvent.click(menuButton());
-			await tick();
-			await tick();
-			expect(props.onOpenFeature).toHaveBeenCalledTimes(1);
-			page.state = { mobileDrawer: true };
-			await tick();
-			await fireEvent.click(screen.getAllByRole('button', { name: 'Close menu' })[0]);
-			page.state = {};
-			await tick();
-			await tick();
-			expect(props.onOpenFeature).toHaveBeenCalledTimes(1);
-
-			// The drawer's entry was never pushed (router not ready): it opens at once.
-			push.mockImplementation(async () => {});
-			await fireEvent.click(menuButton());
-			await tick();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
-			expect(props.onOpenFeature).toHaveBeenCalledTimes(2);
 		} finally {
-			vi.useRealTimers();
 			push.mockRestore();
 			back.mockRestore();
 			page.state = {};
+		}
+	});
+
+	it('with no router the drawer has no entry: a Settings target opens without a Back step', async () => {
+		const nav = await import('$app/navigation');
+		const push = vi.spyOn(nav, 'pushState').mockRejectedValue(new Error('router not ready'));
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+		try {
+			const { props } = renderBar();
+			await fireEvent.click(menuButton());
+			await appHistory.settled();
+			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
+			expect(back).not.toHaveBeenCalled();
+			expect(drawerClosed()).toBe(true);
+			expect(props.onOpenFeature).toHaveBeenCalledExactlyOnceWith('settings', 'system');
+		} finally {
+			push.mockRestore();
+			back.mockRestore();
 		}
 	});
 });

@@ -33,7 +33,6 @@ from fluid.tools.builtins._util import (
     unchanged_read_note,
 )
 from fluid.tools import read_window, view
-from fluid.tools.fragments import READ_BEFORE_EDIT
 from fluid.tools.registry import (
     ContentWindow,
     ToolCtx,
@@ -67,14 +66,9 @@ def describe(tools: frozenset[str] | None = None) -> str:
         if has("Edit")
         else " (display formatting only, not file content)"
     )
-    edit_license = f"- {READ_BEFORE_EDIT}" if has("Edit") else ""
-    bash_route = " Prefer Read over cat/head/tail via Bash." if has("Bash") else ""
-    if edit_license:
-        closing = edit_license + bash_route
-    elif bash_route:
-        closing = "-" + bash_route
-    else:
-        closing = ""
+    # READ_BEFORE_EDIT is stated once, in Edit's description (which carries
+    # it whenever Read exists), next to the call it gates.
+    closing = "- Prefer Read over cat/head/tail via Bash." if has("Bash") else ""
     return (
         f"Read a file from the filesystem. {line_prefix}. Images "
         "(png/jpg/gif/webp) are returned visually so you can see them; an "

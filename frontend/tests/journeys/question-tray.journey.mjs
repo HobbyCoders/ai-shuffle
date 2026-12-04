@@ -10,6 +10,9 @@
 // Cases:
 //   answer         one question: pick an option and send it
 //   skip           one question: Skip sends at once and closes the tray
+//   answer-two     two questions: the transcript step waits on the reader,
+//                  a pick moves to the next question, the tray reads at body
+//                  size, and the answer shows as question and answer pairs
 //   skip-two       two questions: Skip moves to the next open one, undo
 //                  works, and skipping the last open one sends the batch
 //   skip-offline   while the socket is down Skip is disabled and sends
@@ -193,6 +196,46 @@ const skipCase = {
 	}
 };
 
+const answerTwoCase = {
+	name: 'answer-two',
+	setup: (ctx) => ask(ctx, 'ask-questions'),
+	async act({ page, mark, log }) {
+		await mark('the question step waits for the answer');
+		const step = page.locator('.wlrow').filter({ has: page.locator('[data-testid="tool-status-waiting"]') });
+		await step.first().waitFor({ timeout: 10_000 });
+		const stepText = await step.first().innerText();
+		expect(stepText.includes('Waiting for your answer') && stepText.includes('Question'), `the step says it waits on you (${stepText})`);
+		expect((await page.locator('.wname', { hasText: /^AskUser/ }).count()) === 0, 'the raw tool name is not shown');
+
+		await mark('the tray text is body size');
+		const sizes = await form(page).evaluate((el) => ({
+			heading: parseFloat(getComputedStyle(el.querySelector('h3')).fontSize),
+			choice: parseFloat(getComputedStyle(el.querySelector('.choices label')).fontSize)
+		}));
+		log(`sizes: ${JSON.stringify(sizes)}`);
+		expect(sizes.heading >= 14 && sizes.choice >= 14, `question and choices read at body size (${JSON.stringify(sizes)})`);
+
+		await mark('a pick moves on to the next question');
+		await form(page).getByRole('radio', { name: /^Teal/ }).check();
+		await heading(page).getByText(POSITION, { exact: true }).waitFor({ timeout: 5_000 });
+		await form(page).getByRole('radio', { name: /^Bottom/ }).check();
+		await page.waitForTimeout(300);
+		expect((await heading(page).innerText()) === POSITION, 'the last question stays put for a check');
+		await form(page).getByRole('button', { name: 'Send answers', exact: true }).click();
+		await expectTrayClosed(page);
+		const reply = await finalReply(page);
+		log(`reply: ${JSON.stringify(reply.slice(0, 300))}`);
+		expect(reply.includes(`${COLOUR}\nTeal`) && reply.includes(`${POSITION}\nBottom`), `the agent received both answers (${reply})`);
+
+		await mark('the answer reads as question and answer pairs');
+		const pairs = await page.locator('[data-testid="question-answers"]').last().evaluate((dl) =>
+			[...dl.querySelectorAll('.qa-pair')].map((pair) => [pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent]));
+		expect(JSON.stringify(pairs) === JSON.stringify([[COLOUR, 'Teal'], [POSITION, 'Bottom']]), `the answer bubble pairs each question with its answer (${JSON.stringify(pairs)})`);
+		expect((await page.getByText('Answer to your question:', { exact: false }).count()) === 0, 'the raw answer header is not shown');
+		expect((await page.locator('[data-testid="tool-status-waiting"]').count()) === 0, 'the step stops waiting once answered');
+	}
+};
+
 const skipTwoCase = {
 	name: 'skip-two',
 	setup: (ctx) => ask(ctx, 'ask-questions'),
@@ -343,6 +386,7 @@ await runJourney({
 	cases: [
 		withProbe(answerCase),
 		withProbe(skipCase),
+		withProbe(answerTwoCase),
 		withProbe(skipTwoCase),
 		withProbe(skipOfflineCase),
 		withProbe(relayOfflineCase),

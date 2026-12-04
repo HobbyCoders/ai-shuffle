@@ -45,6 +45,16 @@ it('adds and removes folders while keeping the main project in the chip', async 
 	expect(trigger.textContent).not.toContain('+1');
 });
 
+it('shortens each path in the middle, keeping its folder name, with the full path as a tooltip', async () => {
+	(activeSession as any).set({ sessionId: 'chat-a', project: 'main', workspaceProjectIds: ['docs'] });
+	const { container } = render(WorkspaceFolderSelector, { projectName: 'Main project' });
+	await fireEvent.click(screen.getByRole('button', { name: 'Workspace folders: Main project' }));
+	await fireEvent.click(screen.getByRole('button', { name: 'Add project' }));
+	const paths = [...container.querySelectorAll('.path-text')];
+	expect(paths.map((path) => path.getAttribute('title'))).toEqual(['/work/main', '/work/docs', '/work/api']);
+	expect(paths.map((path) => path.lastElementChild?.textContent)).toEqual(['/main', '/docs', '/api']);
+});
+
 it('retains folders and shows the error if saving fails', async () => {
 	(activeSession as any).set({ sessionId: 'chat-a', project: 'main', workspaceProjectIds: ['docs'] });
 	vi.mocked(activeSession.setWorkspaceProjectIds).mockRejectedValueOnce({ detail: 'Could not save folders' });

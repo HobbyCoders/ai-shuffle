@@ -92,4 +92,35 @@ describe('through the hooks', () => {
     await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
     expect(told[0]).toBe(told[1])
   })
+
+  test('the line carries nothing of the session, whatever the session says', async ($, on) => {
+    const told = engine(on)
+    // Template and shell syntax in the session's own text stays the user's.
+    const other = [{ role: 'user' as const, text: 'Something else ${HOME} `pwd`', toolUses: [] }]
+    await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
+    await $.session.compact({ trigger: 'manual', instructions: 'Keep ${PATH} and `id`.', messages: other })
+    expect(told).toEqual([FLUID_SUMMARY_NOTE, 'Keep ${PATH} and `id`.\n\n' + FLUID_SUMMARY_NOTE])
+  })
+
+  test('without a mounted route no compaction is skipped or calls the host', async ($, on) => {
+    // Every host call the mod currently makes anywhere; extend this list when
+    // a hook starts using another one. After session.start has read the
+    // environment, an unmounted compaction makes none of them.
+    let started = false
+    const host: string[] = []
+    for (const name of ['env.get', 'env.set', 'http.fetch', 'ui.log', 'clock.now', 'clock.sleep',
+      'tool.list', 'tool.check', 'session.messages']) {
+      on(name as 'env.get', () => { if (started) host.push(name); return { value: undefined } })
+    }
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    const told: (string | undefined)[] = []
+    on('session.compact', (_$, e) => { told.push(e.instructions); return KEPT })
+    await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
+    started = true
+    for (const trigger of ['manual', 'auto', 'plugin', 'precompute'] as const) {
+      expect(await $.session.compact({ trigger, messages: TRANSCRIPT })).toEqual(KEPT)
+    }
+    expect(told).toEqual([FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE])
+    expect(host).toEqual([])
+  })
 })

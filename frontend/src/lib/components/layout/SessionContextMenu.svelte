@@ -217,7 +217,7 @@
 			use:focusSelect
 			onkeydown={handleRenameKeydown}
 			onblur={() => commitRename(false)}
-			aria-label="Rename session"
+			aria-label="Rename chat"
 		/>
 	</form>
 {:else if !pendingDelete}

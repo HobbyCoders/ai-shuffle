@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 
 from fluid.tools.builtins import (
     ask_user,
@@ -86,13 +86,18 @@ def effective_surface(
     allowed: Iterable[str] | None,
     disallowed: Iterable[str] | None = (),
 ) -> frozenset[str]:
-    """The names surviving the session's allow/deny fnmatch patterns (CE12)."""
+    """The names surviving the session's allow/deny fnmatch patterns (CE12).
+
+    Case-sensitive on every platform, like the engines' request matcher
+    (``matches_tool_pattern``): plain ``fnmatch`` folds case on Windows, so the
+    same profile would describe a different tool set there.
+    """
     out = set(names)
     if allowed is not None:
         patterns = list(allowed)
-        out = {n for n in out if any(fnmatch(n, p) for p in patterns)}
+        out = {n for n in out if any(fnmatchcase(n, p) for p in patterns)}
     deny = list(disallowed or ())
-    out -= {n for n in out if any(fnmatch(n, p) for p in deny)}
+    out -= {n for n in out if any(fnmatchcase(n, p) for p in deny)}
     return frozenset(out)
 
 
@@ -102,6 +107,7 @@ def refine_builtin_descriptions(
     allowed: Iterable[str] | None = None,
     disallowed: Iterable[str] | None = (),
     monitor_budget_seconds: int | None = None,
+    park_in_prompt: bool = False,
 ) -> None:
     """Specialize registered builtin descriptions to this session.
 
@@ -114,6 +120,10 @@ def refine_builtin_descriptions(
     monitored command. Only the host knows it, and Monitor's prose about
     bounding a command is guesswork without it — pass the same number the host
     puts on ``ctx.extra["monitor_budget_seconds"]``.
+
+    ``park_in_prompt`` says the host's system prompt states the park sentence
+    (``END_TURN_ON_BACKGROUND``) in its background-work block; Monitor and
+    Swarm then leave it out instead of repeating it.
     """
     builtin_names = {
         s.name
@@ -125,7 +135,11 @@ def refine_builtin_descriptions(
         if name not in builtin_names:
             continue
         if name == "Monitor":
-            text = describe(surface, budget_seconds=monitor_budget_seconds)
+            text = describe(
+                surface, budget_seconds=monitor_budget_seconds, park_in_prompt=park_in_prompt,
+            )
+        elif name == "Swarm":
+            text = describe(surface, park_in_prompt=park_in_prompt)
         else:
             text = describe(surface)
         registry.amend_spec(name, description=text)

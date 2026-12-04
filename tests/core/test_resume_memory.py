@@ -31,6 +31,10 @@ def reset_reclaimer(monkeypatch):
     functions.cache_clear()
 
 
+def heap(free, *, in_use=96 * MIB, arena=240 * MIB, mmap=8 * MIB):
+    return SimpleNamespace(fordblks=free, uordblks=in_use, arena=arena, hblkhd=mmap)
+
+
 def allocator(monkeypatch, *, free=128 * MIB, before=400 * MIB, after=200 * MIB):
     state = SimpleNamespace(free=free, rss=before, trims=0)
     def trim(padding):
@@ -38,8 +42,7 @@ def allocator(monkeypatch, *, free=128 * MIB, before=400 * MIB, after=200 * MIB)
         state.trims += 1
         state.rss = after
         return 1
-    monkeypatch.setattr(memory, "_glibc_functions", lambda: (
-        lambda: SimpleNamespace(fordblks=state.free), trim))
+    monkeypatch.setattr(memory, "_glibc_functions", lambda: (lambda: heap(state.free), trim))
     monkeypatch.setattr(memory.psutil, "Process", lambda: SimpleNamespace(
         memory_info=lambda: SimpleNamespace(rss=state.rss)))
     return state
@@ -65,6 +68,8 @@ def test_process_wide_budget_and_unchanged_trimmed_arenas_skip(monkeypatch, capl
     assert "reclaimed_bytes=209715200" in caplog.text
     assert "free_heap_bytes=134217728" in caplog.text
     assert "trim_ms=" in caplog.text
+    # Live allocations versus fragmentation: the creep is read from these.
+    assert "heap_in_use_bytes=100663296 heap_arena_bytes=251658240 heap_mmap_bytes=8388608" in caplog.text
     for _ in range(20):
         assert not memory._trim_glibc()
     clock[0] = 60.0
@@ -106,7 +111,7 @@ async def test_cancelled_caller_cannot_allow_an_overlapping_trim(monkeypatch):
         assert release.wait(WORKER_HANG_GUARD_SECONDS)
         return 1
     monkeypatch.setattr(memory, "_glibc_functions", lambda: (
-        lambda: SimpleNamespace(fordblks=128 * MIB), trim))
+        lambda: heap(128 * MIB), trim))
     original = memory._trim_glibc
     def worker():
         try:
@@ -183,10 +188,22 @@ def test_zero_reclaim_is_observable_and_concurrent_growth_is_not_negative(monkey
         grow(padding)
         return 0
     monkeypatch.setattr(memory, "_glibc_functions", lambda: (info, trim))
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.DEBUG, logger=memory.__name__):
         assert not memory._trim_glibc()
     assert "reclaimed_bytes=0" in caplog.text
     assert "trim_ms=" in caplog.text
+
+
+@pytest.mark.parametrize(("reclaimed_mib", "level"), [
+    (0, logging.DEBUG), (99, logging.DEBUG), (100, logging.INFO), (300, logging.INFO),
+])
+def test_only_a_large_reclaim_is_logged_at_info(monkeypatch, caplog, reclaimed_mib, level):
+    # The routine minute-by-minute trim was ~1,000 INFO lines a day.
+    allocator(monkeypatch, before=500 * MIB, after=(500 - reclaimed_mib) * MIB)
+    with caplog.at_level(logging.DEBUG, logger=memory.__name__):
+        memory._trim_glibc()
+    (record,) = [r for r in caplog.records if "[MemoryReclaim]" in r.getMessage()]
+    assert record.levelno == level
 
 
 @pytest.mark.asyncio
