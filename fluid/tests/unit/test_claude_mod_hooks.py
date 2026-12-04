@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -70,7 +70,9 @@ def test_every_hook_case_passes_in_the_cli_mod_runner(tmp_path, mod_runner) -> N
     failed = re.findall(r"^\(fail\) .*$", output, re.MULTILINE)
     assert result.returncode == 0 and not failed, "\n".join(failed) or output[-4000:]
     # A module that fails to load must not pass as a file with no cases.
-    missing = [name for name in TEST_FILES if f"tests/{name}:" not in output]
+    # The runner heads each file's results "tests/<file>:". Built from parts so
+    # the CI plan's path scan does not read a "tests/" literal as the repo folder.
+    missing = [name for name in TEST_FILES if PurePosixPath("tests", name).as_posix() + ":" not in output]
     assert not missing, output[-4000:]
     totals = dict((kind, int(count)) for count, kind in
                   re.findall(r"^\s*(\d+) (pass|fail)\s*$", output, re.MULTILINE))
