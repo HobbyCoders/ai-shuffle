@@ -5,8 +5,9 @@ On a real install the WARNING "[HarnessAdapter] engine.aclose() timed out
 after 5.0s" came about 40 times a day, every one followed (median 2.9 s,
 at most 23 s later) by the learner's session-reflection pass finishing. That
 drain is shielded and has its own budget: the deadline ends only the close's
-wait. A close still stopping the CLI, or still answering a bridge request,
-keeps the WARNING.
+wait. A close that timed out on anything else (the CLI still stopping, a
+steer check, a bridge request still being answered) keeps the WARNING, even
+when reflection has already started.
 """
 
 from __future__ import annotations
@@ -115,10 +116,30 @@ async def _still_answering_a_bridge_request(caplog) -> None:
     assert [r.levelno for r in lines] == [logging.WARNING], caplog.text
 
 
+async def _reflection_started_but_close_still_busy(caplog) -> None:
+    # The close has started reflection, then times out waiting for a steer
+    # check still reading a transcript: not "only the learner is left".
+    loop = DelegatedLoop(store=MemoryStore(), model="opus", registry=ToolRegistry(), claude_cmd=["claude"])
+    loop._journal = journal = _SlowJournal(seconds=0.6)
+    scan = asyncio.create_task(asyncio.sleep(30))
+    loop._steer_scans.add(scan)
+    try:
+        await (await _adapter(loop)).disconnect_transport(grace_period=0.2)
+        assert journal._drain_task is not None and not journal._drain_task.done()
+    finally:
+        scan.cancel()
+
+    lines = _close_lines(caplog)
+    assert [r.levelno for r in lines] == [logging.WARNING], caplog.text
+
+
 @posix_only
 @pytest.mark.asyncio
 async def test_only_a_close_left_with_the_learner_drain_is_downgraded(caplog):
     caplog.set_level(logging.INFO, logger=LOGGER)
-    for scenario in (_learner_only, _still_stopping_the_cli, _still_answering_a_bridge_request):
+    for scenario in (
+        _learner_only, _still_stopping_the_cli, _still_answering_a_bridge_request,
+        _reflection_started_but_close_still_busy,
+    ):
         caplog.clear()
         await scenario(caplog)

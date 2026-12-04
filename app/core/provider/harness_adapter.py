@@ -1638,16 +1638,17 @@ class HarnessAdapter(ProviderAdapter):
             await self.disconnect_transport(session_id=session_id, grace_period=grace_period)
 
     def _close_left_only_the_learner(self, engine: Any) -> bool:
-        """After a timed-out ``engine.aclose()``: True when what it was still
-        waiting for is the learner's drain (session reflection), which both
-        engines start only once the CLI and the turn are stopped and wait for
-        last. Bridge requests still being answered are not that: the
-        delegated close waits for those too."""
+        """After a timed-out ``engine.aclose()``: True when the close had
+        reached its last step, the shielded wait for the learner's drain
+        (session reflection), and nothing else of the session is still open.
+        A timeout earlier in the close (the CLI still stopping, a steer check,
+        a bridge request still being answered) is not that, even if
+        reflection has already started."""
         try:
-            from fluid.codemode.journal import drain_running
+            from fluid.codemode.journal import close_waiting_on_drain
 
             return (
-                drain_running(getattr(engine, "_journal", None))
+                close_waiting_on_drain(getattr(engine, "_journal", None))
                 and self.bridge_work_age() is None
             )
         except Exception:  # noqa: BLE001

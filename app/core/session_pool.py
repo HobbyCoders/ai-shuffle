@@ -1236,6 +1236,7 @@ class SessionPool:
                     not state.is_streaming
                     and not state.idle_reader_active
                     and not self._has_background_work(session_id)
+                    and not self._bridge_work_holds(state)
                 ):
                     victim = (session_id, state, "lru")
                     break
