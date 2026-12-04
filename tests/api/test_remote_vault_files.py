@@ -248,3 +248,58 @@ def test_forward_scope_comes_from_authenticated_user(client, monkeypatch):
     monkeypatch.setattr(api, "forward_file", forward)
     assert client.get("/api/files/by-path?path=/file&session_id=chat&project_id=other").status_code == 200
     assert forward.await_args.args[-1] == "allowed"
+
+
+# ─── #1702: the owner may know the key's project under another slug ─────────
+
+
+def _owner_resolves(monkeypatch, shared):
+    from app.core import project_resolver
+    monkeypatch.setattr(project_resolver, "resolve_project_v2",
+                        lambda row: {"id": shared} if row.get("project_id") else None)
+
+
+@pytest.mark.parametrize("query,session,shared,status,scope", [
+    # The viewer's slug "mine" is the owner's "p": the shared id decides.
+    ("&project_id=mine&project_v2_id=pv2-shared", {"project_id": "p"}, "pv2-shared", 403, "p"),
+    # Another project: refused before the file guard, as before.
+    ("&project_id=mine&project_v2_id=pv2-other", {"project_id": "p"}, "pv2-shared", 403, None),
+    # The owner has the chat in no project of its own: nothing to scope to.
+    ("&project_id=mine&project_v2_id=pv2-shared", {"project_id": None}, "pv2-shared", 403, None),
+    # An older viewer sends only the slug: today's comparison.
+    ("&project_id=p", {"project_id": "p"}, "pv2-shared", 403, "p"),
+    ("&project_id=mine", {"project_id": "p"}, "pv2-shared", 403, None),
+])
+def test_peer_scope_follows_the_shared_project(client, monkeypatch, query, session, shared, status, scope):
+    client.app.dependency_overrides[tokens.require_worker_device] = lambda: "viewer"
+    monkeypatch.setattr(control, "_require_owned", lambda _: dict(session))
+    _owner_resolves(monkeypatch, shared)
+    access = Mock(side_effect=HTTPException(403))
+    monkeypatch.setattr(api, "require_file_access", access)
+    assert client.get("/api/files/peer/chat?path=/private&owner_viewer=1" + query).status_code == status
+    if scope is None:
+        access.assert_not_called()
+    else:
+        request = access.call_args.args[2]
+        assert request.state.api_user == {"project_id": scope}
+        assert request.state.is_admin is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared,expected", [
+    ("pv2-shared", {"project_id": "mine", "project_v2_id": "pv2-shared"}),
+    (None, {"project_id": "mine"}),  # no shared id here: the owner checks the slug
+])
+async def test_forward_sends_the_shared_project_beside_the_slug(monkeypatch, shared, expected):
+    monkeypatch.setattr(files, "_shared_project_id", lambda project_id: shared)
+    seen = []
+    client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: seen.append(request) or httpx.Response(200, content=b"x")))
+    monkeypatch.setattr(files.httpx, "AsyncClient", lambda **_: client)
+    link = SimpleNamespace(base_url="https://peer", token="device-only", authenticate=AsyncMock())
+    monkeypatch.setattr(files, "peer_link", AsyncMock(return_value=(object(), link)))
+    monkeypatch.setattr(files.transport, "note_contact", Mock())
+    await files.forward_file(Request({"type": "http", "headers": []}), "remote", "chat", "/f", "mine")
+    params = dict(seen[0].url.params)
+    params.pop("path")
+    assert params == expected
