@@ -328,10 +328,34 @@ describe('saving only what changed', () => {
   expect(s.transport.put).not.toHaveBeenCalled();
   expect(preview.state).toEqual({ theme: 'light', layout: { collapsed: true, width: 320 } });
   expect(s.server).toEqual({ theme: 'dark' });
-  // Becoming writable drops the preview's local-only edits and re-reads the account.
+  // Becoming writable drops the preview's local-only edits and re-reads the account;
+  // the layout it collapsed (absent on the server) is not uploaded as a first-boot value.
   preview.sync.setWritable(true); await settle(); await preview.sync.hydrate();
   expect(preview.state.theme).toBe('dark');
-  expect(vi.mocked(s.transport.put).mock.calls.every(([, , missing]) => missing === true)).toBe(true);
+  expect(s.server).toEqual({ theme: 'dark' });
+  // A real edit afterwards saves as usual.
+  preview.edit('layout', { collapsed: false, width: 300 }); await settle();
+  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: false, width: 300 } });
+ });
+ it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
+  const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
+  const t = s.tab(); await t.sync.hydrate();
+  vi.mocked(s.transport.put).mockClear();
+  t.edit('layout', { collapsed: false, cols: [1, 2], width: 320 }); await settle();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  // Array order is part of the value.
+  t.edit('layout', { collapsed: false, cols: [2, 1], width: 320 }); await settle();
+  expect(s.transport.put).toHaveBeenCalledTimes(1);
+ });
+ it('a key found absent on reconnect is no longer known as saved, so choosing it again is sent', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const t = s.tab(); await t.sync.hydrate();
+  delete s.server.theme; // cleared elsewhere while this tab missed the event
+  await t.sync.reconnect();
+  expect(t.state.theme).toBe('system');
+  vi.mocked(s.transport.put).mockClear();
+  t.edit('theme', 'dark'); await settle();
+  expect(s.transport.put).toHaveBeenCalledTimes(1); expect(s.server.theme).toBe('dark');
  });
  it('does not retry a refused first-boot upload at every reconnect, but retries a network failure', async () => {
   const s = versionedServer();

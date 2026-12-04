@@ -33,7 +33,12 @@ type Entry = { adapter: PreferenceAdapter; revision: number; request: number;
  version?: string | null; pending?: Edit; inDoubt?: Edit; running: boolean; initialized: boolean;
  saved?: string; refused?: boolean };
 const clone = (value: unknown) => JSON.parse(JSON.stringify(value));
-const known = (value: unknown) => value === undefined ? undefined : JSON.stringify(value);
+// Object keys sorted: the server's JSONB returns them in its own order.
+const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted)
+ : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sorted((value as Record<string, unknown>)[k])]))
+  : value;
+const known = (value: unknown) => value === undefined ? undefined : JSON.stringify(sorted(clone(value)));
 export class PreferenceSync {
  private entries = new Map<string, Entry>();
  private prefixes = new Map<string, (key: string) => PreferenceAdapter | null>();
@@ -102,12 +107,17 @@ export class PreferenceSync {
   }
  }
  /** Writes became allowed or refused without an owner change. Edits made while
-  * refused were local-only: drop them and take the server's values again. */
+  * refused were local-only: drop them and take the server's values again. A key
+  * edited then is not uploaded as a first-boot value either (`refused` stays), so
+  * the preview's choice never becomes the account's; a later real edit saves it. */
  setWritable(writable: boolean) {
   if (writable === this.writable) return;
   this.writable = writable;
   if (!writable || !this.active) return;
-  for (const e of this.entries.values()) { e.pending = undefined; e.inDoubt = undefined; e.refused = false; }
+  for (const e of this.entries.values()) {
+   e.refused = !!(e.pending || e.inDoubt);
+   e.pending = undefined; e.inDoubt = undefined;
+  }
   void this.reconnect();
  }
  save(key: string, value: unknown) {
@@ -159,7 +169,11 @@ export class PreferenceSync {
    if (e.revision !== revision || e.request !== request) return;
    if (Object.prototype.hasOwnProperty.call(values, key)) {
     this.initialized(key, e); e.saved = known(values[key]); e.adapter.apply(values[key]);
-   } else if (e.adapter.readOnly) {
+    return;
+   }
+   // Absent on the server: nothing is known to be saved for this key.
+   e.saved = undefined;
+   if (e.adapter.readOnly) {
     this.initialized(key, e); e.adapter.apply(undefined);
    } else if (!e.initialized) {
     // Uploading this browser's value needs a session allowed to write; keep
