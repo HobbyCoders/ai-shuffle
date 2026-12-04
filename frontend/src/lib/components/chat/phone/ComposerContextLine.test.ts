@@ -37,16 +37,22 @@ describe('phone context ownership', () => {
   render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
   expect(screen.getByRole('button', { name: 'Runs on: Local' })).toBeTruthy();
   cleanup();
-  rows.set([{ id: 'saved', device_name: 'abcdef012345', is_remote: false }]);
-  installs.set([{ is_self: true, device_name: 'Renamed here' }]);
+  // A rename reaches the refreshed row before the cached install list.
+  rows.set([{ id: 'saved', device_name: 'Studio', is_remote: false }]);
+  installs.set([{ is_self: true, device_name: 'Build box' }]);
   render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
-  expect(screen.getByRole('button', { name: 'Runs on: Renamed here' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Runs on: Studio' })).toBeTruthy();
  });
  it('keeps a container-id owner on another worker distinct', () => {
   installs.set([{ is_self: true, device_name: 'abcdef012345' }]);
   rows.set([{ id: 'saved', device_name: '0123456789ab', is_remote: true }]);
   render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
   expect(screen.getByRole('button', { name: 'Runs on: Worker 0123' })).toBeTruthy();
+  cleanup();
+  // The row's remote flag wins over a host name both workers happen to share.
+  rows.set([{ id: 'saved', device_name: 'abcdef012345', is_remote: true }]);
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
+  expect(screen.getByRole('button', { name: 'Runs on: Worker abcd' })).toBeTruthy();
  });
  it('reserves device intent for an unsent chat', () => {
   session.set({ sessionId: null, profile: 'agent', deviceIntent: { name: 'Picked worker' } });

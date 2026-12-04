@@ -46,9 +46,12 @@
 	// Durable ownership wins over both the connected device and stale compose intent.
 	const sessionRow = $derived($sessions.find((s) => s.id === $activeSession.sessionId));
 	const ownerName = $derived(sessionRow?.device_name ?? $activeSession.ownerDeviceName ?? null);
-	// This worker keeps the header's name ("Local" for a container ID), not "Worker abcd".
+	// This worker keeps the header's naming rule ("Local" for a container ID), not
+	// "Worker abcd". The row's flag decides; the name match is only for rows without one.
 	const ownerIsSelf = $derived(
-		sessionRow?.is_remote === false || (!!ownerName && ownerName === $workerInstalls?.find((i) => i.is_self)?.device_name)
+		typeof sessionRow?.is_remote === 'boolean'
+			? !sessionRow.is_remote
+			: !!ownerName && ownerName === $workerInstalls?.find((i) => i.is_self)?.device_name
 	);
 	const intentName = $derived(
 		$activeSession.deviceIntent?.name ? workerDisplayName($activeSession.deviceIntent.name) : null
@@ -65,7 +68,7 @@
 				$activeSession.worktreeBranch ||
 				($activeSession.project ? ($gitStatus?.current_branch ?? null) : null),
 			agentName: $profiles.find((p) => p.id === $activeSession.profile)?.name ?? null,
-			workerName: $activeSession.sessionId ? (ownerName && !ownerIsSelf ? workerDisplayName(ownerName) : selfName) : intentName ?? selfName,
+			workerName: $activeSession.sessionId ? (!ownerName ? selfName : workerDisplayName(ownerName, ownerIsSelf ? 'Local' : 'Worker')) : intentName ?? selfName,
 			pickedWorkerName: !$activeSession.sessionId && intentName !== selfName ? intentName : null
 		})
 	);
