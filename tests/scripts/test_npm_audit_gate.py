@@ -112,13 +112,19 @@ def fake_run(stdout, returncode=1):
 
 
 @pytest.fixture
+def pico_exception(monkeypatch):
+    """``main`` reads the checked-in exceptions; give it EXCEPTION instead."""
+    monkeypatch.setattr(gate, "load_exceptions", lambda: [dict(entry) for entry in EXCEPTION])
+
+
+@pytest.fixture
 def lockfile(tmp_path):
     path = tmp_path / "package-lock.json"
     path.write_text(json.dumps({"lockfileVersion": 3, "packages": DEV}))
     return path
 
 
-def test_main_exit_codes(capsys, lockfile):
+def test_main_exit_codes(capsys, lockfile, pico_exception):
     def main(stdout, returncode=1):
         return gate.main(run=fake_run(stdout, returncode), today=TODAY, lockfile=lockfile)
 
@@ -149,7 +155,7 @@ def test_main_without_a_lockfile_fails(tmp_path):
                      lockfile=tmp_path / "missing.json") == 1
 
 
-def test_shrinkwrap_decides_dev_status_like_npm(tmp_path, monkeypatch):
+def test_shrinkwrap_decides_dev_status_like_npm(tmp_path, monkeypatch, pico_exception):
     (tmp_path / "package-lock.json").write_text(json.dumps({"packages": DEV}))
     (tmp_path / "npm-shrinkwrap.json").write_text(json.dumps({"packages": lock("picomatch", dev=False)}))
     monkeypatch.chdir(tmp_path)
