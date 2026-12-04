@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 
 from app.core.config import settings
 from app.core.cors import configured_origins
@@ -532,15 +533,26 @@ app = FastAPI(
 # Global exception handler — surface actual error details instead of generic
 # "Internal Server Error" for unhandled exceptions.  The detail is already
 # logged by the AccessLogMiddleware; this just ensures the *client* sees it too.
+@app.exception_handler(ClientDisconnect)
+async def client_disconnect_handler(request: Request, exc: Exception):
+    # The client went away mid-body. Expected, not a server bug, and no
+    # traceback: formatting one stats every frame file on the event loop,
+    # which stalled the loop under disk pressure (#2112). Registered for the
+    # class itself, so the inner exception middleware answers it and nothing
+    # escapes: the Exception handler runs in ServerErrorMiddleware, which
+    # re-raises after answering, and uvicorn then logs an ERROR traceback.
+    logger.info("Client disconnected during %s %s", request.method, request.url.path)
+    # This line is the record; AccessLogMiddleware adds no "400" line for it.
+    request.state.client_disconnected = True
+    return Response(status_code=400)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    from starlette.requests import ClientDisconnect
     if isinstance(exc, ClientDisconnect):
-        # The client went away mid-body. Expected, not a server bug, and no
-        # traceback: formatting one stats every frame file on the event loop,
-        # which stalled the loop under disk pressure (#2112).
-        logger.info("Client disconnected during %s %s", request.method, request.url.path)
-        return Response(status_code=400)
+        # Raised by a middleware, outside the exception middleware: at least
+        # this handler adds no traceback of its own.
+        return await client_disconnect_handler(request, exc)
     # "No response returned." after the client left never gets here:
     # AccessLogMiddleware answers it (see its dispatch).
     logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
@@ -657,7 +669,8 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         status_code = response.status_code
 
-        if path in self.SKIP_PATHS or path.startswith(self.SKIP_PREFIXES):
+        if (path in self.SKIP_PATHS or path.startswith(self.SKIP_PREFIXES)
+                or getattr(request.state, "client_disconnected", False)):
             return response
 
         # Both lines share one template per call site, so the error log would

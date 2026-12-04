@@ -114,6 +114,68 @@ async def test_no_response_while_the_client_waits_stays_an_error(caplog):
     assert statuses == [500]
 
 
+@pytest.mark.asyncio
+async def test_a_disconnect_mid_body_is_one_info_line_and_nothing_escapes(caplog):
+    """An upload whose client leaves halfway raises ClientDisconnect in the
+    endpoint. Answered only by the Exception handler, it still escaped to
+    the server (ServerErrorMiddleware re-raises), and uvicorn logged an ERROR
+    traceback for an ordinary disconnect."""
+    from fastapi import FastAPI
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.requests import ClientDisconnect
+
+    from app import main
+    from app.main import AccessLogMiddleware
+
+    assert main.app.exception_handlers[ClientDisconnect] is main.client_disconnect_handler
+
+    class Passthrough(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            return await call_next(request)
+
+    app = FastAPI()
+    app.add_exception_handler(Exception, main.unhandled_exception_handler)
+    app.add_exception_handler(ClientDisconnect, main.client_disconnect_handler)
+
+    @app.post("/api/v1/browser/panel/control/report")
+    async def report(request: Request):
+        await request.body()
+        return {"ok": True}
+
+    app.add_middleware(Passthrough)
+    app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(Passthrough)
+
+    chunks = [{"type": "http.request", "body": b"{", "more_body": True}]
+
+    async def receive():
+        return chunks.pop(0) if chunks else {"type": "http.disconnect"}
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    path = "/api/v1/browser/panel/control/report"
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(),
+        "query_string": b"", "root_path": "", "client": ("127.0.0.1", 5000), "server": ("testserver", 80),
+        "headers": [(b"host", b"testserver"), (b"content-length", b"64")],
+    }
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="app.main"):
+        # Nothing escapes to the server: uvicorn logs any exception that
+        # leaves the app as an ERROR traceback, whatever the handler logged.
+        await asyncio.wait_for(app(scope, receive, send), 10)
+    # One line, and no access-log "400" beside it.
+    records = [r for r in caplog.records if r.name == "app.main"]
+    assert [(r.levelno, r.getMessage()) for r in records] == [
+        (logging.INFO, f"Client disconnected during POST {path}")]
+    assert not records[0].exc_info
+    assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [400]
+
+
 # --- SLOW lines on the LAN envelope name the call it carried -------------------
 
 def test_slow_lan_envelope_line_names_the_inner_call(caplog, monkeypatch):
