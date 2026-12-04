@@ -130,29 +130,30 @@ def _describe_commits(cwd, shas):
     return f"{_plural(len(shas), 'commit')} (newest: {subject})"
 
 
-def _require_clean(cwd, branch, where):
-    """Refuse a checkout with uncommitted work, naming what is uncommitted."""
-    entries = _status(cwd).decode(errors="replace").split("\0")
-    changed, untracked, skip = [], 0, False
-    for entry in entries:
-        if skip or not entry:
-            skip = False
-            continue
-        code, name = entry[:2], entry[3:]
-        # A rename or copy is followed by its source path.
-        skip = code[0] in "RC"
-        changed.append(name)
-        untracked += code == "??"
+def _sample(names):
+    return ", ".join(names[:3]) + (", ..." if len(names) > 3 else "")
+
+
+def _require_clean(cwd, branch, where, head):
+    """Refuse a checkout with uncommitted work, naming what is uncommitted.
+
+    ``head`` is the commit the import moves to. A line-ending-only change to a
+    file that the move would update still counts: Git would refuse to update
+    the file, so name it here instead.
+    """
+    touched = set(git(cwd, "diff", "--no-renames", "--name-only", "-z", "HEAD", head).split(b"\0"))
+    entries = _local_changes(cwd, touched)
+    changed = [entry[3:].decode(errors="replace") for entry in entries]
+    untracked = sum(entry.startswith(b"?? ") for entry in entries)
     if not changed:
         return
     tracked = len(changed) - untracked
     parts = [_plural(tracked, "modified file")] if tracked else []
     parts += [_plural(untracked, "untracked file")] if untracked else []
-    sample = ", ".join(changed[:3]) + (", ..." if len(changed) > 3 else "")
     raise ValueError(
         f"The receiving checkout has local changes: {where} on branch {branch} has "
-        f"{' and '.join(parts)} ({sample}). Commit and push, stash or discard them on "
-        "that worker, then try again. Nothing was changed."
+        f"{' and '.join(parts)} ({_sample(changed)}). Commit and push, stash or discard them on "
+        f"that worker, then try again.{_scratch_hint(changed)} Nothing was changed."
     )
 
 
@@ -235,17 +236,108 @@ def _status(cwd):
     return result.stdout
 
 
+# Untracked folders a task-branch move leaves out of its commit (chat uploads
+# and mockups). They stay on the worker that has them.
+OWNER_SCRATCH = (b"?? mockups/", b"?? uploads/")
+# Past this many line-ending candidates every one counts as a change: refuse
+# rather than read a whole checkout's files during a move.
+EOL_CHECK_LIMIT = 100
+# A larger file is never read for the line-ending comparison; it counts.
+EOL_CHECK_MAX_BYTES = 16 * 1024 * 1024
+
+
 def _transfer_status(cwd):
     """Owner scratch stays untracked and does not participate in a task handoff."""
     entries = iter(_status(cwd).split(b"\0"))
     kept = []
     for entry in entries:
-        if entry.startswith((b"?? mockups/", b"?? uploads/")):
+        if entry.startswith(OWNER_SCRATCH):
             continue
         kept.append(entry)
         if entry[:1] in (b"R", b"C"):
             kept.append(next(entries))  # Preserve the source path of a rename/copy.
     return b"\0".join(kept)
+
+
+def owner_scratch(cwd):
+    """Untracked and Git-ignored files in ``cwd``'s uploads and mockups folders.
+
+    A move carries commits only, so these stay on this worker.
+    """
+    result = _run(cwd, "ls-files", "--others", "-z", "--", ":(top,literal)uploads", ":(top,literal)mockups")
+    if result.returncode:
+        raise ValueError("Git could not list the checkout's uploads and mockups.")
+    return [name.decode(errors="replace") for name in result.stdout.split(b"\0") if name]
+
+
+def _local_changes(cwd, touched=frozenset(), *, scratch_is_work=True):
+    """Status entries that are work, without rename sources.
+
+    A change that is line endings alone is not work, unless its path is in
+    ``touched`` (files the caller will update: Git would refuse to overwrite
+    them). Untracked files in the uploads and mockups folders are work too,
+    unless ``scratch_is_work`` is false (a task-branch hand-off, which leaves
+    them out of its commit). A folder name does not prove the app wrote a
+    file there, so on the default branch and on the receiver they still count.
+    """
+    entries = []
+    status = iter(_status(cwd).split(b"\0"))
+    for entry in status:
+        if not entry:
+            continue
+        if entry[:1] in (b"R", b"C"):
+            next(status, None)  # A rename or copy is followed by its source path.
+        if scratch_is_work or not entry.startswith(OWNER_SCRATCH) or entry[3:] in touched:
+            entries.append(entry)
+    candidates = [entry[3:] for entry in entries if entry[:2] == b" M" and entry[3:] not in touched]
+    eol = _line_endings_only(cwd, candidates)
+    return [entry for entry in entries if entry[3:] not in eol]
+
+
+SCRATCH_HINT = (" Files in uploads/ and mockups/ count as local work there too: commit, move or "
+                "delete them first.")
+
+
+def _scratch_hint(names):
+    return SCRATCH_HINT if any(name.startswith(("uploads/", "mockups/")) for name in names) else ""
+
+
+def _line_endings_only(cwd, paths):
+    """The ``paths`` (unstaged modifications) whose change is CRLF versus LF alone.
+
+    Git's ``--ignore-cr-at-eol`` comparison still reports mode, binary and
+    content changes, in one call. It overlooks some changes, such as a removed
+    final newline, so each remaining file is then compared byte for byte with
+    its index copy, reading every CRLF as LF. Anything unexpected counts as a
+    change: when in doubt, the move refuses.
+    """
+    if not paths or len(paths) > EOL_CHECK_LIMIT:
+        return set()
+    specs = [":(top,literal)" + os.fsdecode(path) for path in paths]
+    numstat = _run(cwd, "diff", "--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol",
+                   "--no-relative", "--numstat", "-z", "--", *specs)
+    top = _run(cwd, "rev-parse", "--show-toplevel")
+    if numstat.returncode or top.returncode:
+        return set()
+    differ = {line.split(b"\t", 2)[2] for line in numstat.stdout.split(b"\0") if line.count(b"\t") >= 2}
+    root = Path(os.fsdecode(top.stdout.strip()))
+    same = set()
+    for path in paths:
+        if path in differ:
+            continue
+        local = root / os.fsdecode(path)
+        try:
+            if local.is_symlink() or not local.is_file() or local.stat().st_size > EOL_CHECK_MAX_BYTES:
+                continue
+            work = local.read_bytes()
+        except OSError:
+            continue
+        index = _run(cwd, "cat-file", "blob", ":" + os.fsdecode(path))
+        if index.returncode or b"\0" in work or b"\0" in index.stdout or work == index.stdout:
+            continue
+        if work.replace(b"\r\n", b"\n") == index.stdout.replace(b"\r\n", b"\n"):
+            same.add(path)
+    return same
 
 
 def _default_branch(cwd):
@@ -277,12 +369,15 @@ def _require_materialized(cwd):
 
 
 def fingerprint(cwd):
-    """Only a finished checkout clean apart from owner scratch can finish a handoff."""
+    """Only a finished checkout with no local work can finish a handoff.
+
+    Owner scratch folders and line-ending-only changes are not work (``_local_changes``).
+    """
     from app.core.git_worktree_ops import repo_worktree_lock
 
     with repo_worktree_lock(str(cwd)):
         _require_materialized(cwd)
-        if _transfer_status(cwd):
+        if _local_changes(cwd, scratch_is_work=False):
             raise ValueError("The owning worker's files changed during resume; ownership was not moved.")
         return git(cwd, "rev-parse", "HEAD").decode().strip()
 
@@ -354,10 +449,15 @@ def _export_checkout_locked(cwd, branch, expected_remote=None):
         not cached_default.returncode
         and cached_default.stdout.decode().strip() == "refs/remotes/origin/" + branch
     )
-    if on_default and _status(cwd):
+    # Nothing is committed on the default branch: a line-ending-only change
+    # stays here as it is; anything else is work and refuses.
+    local = _local_changes(cwd) if on_default else []
+    if local:
+        names = [entry[3:].decode(errors="replace") for entry in local]
         raise ValueError(
-            f"The owning worker's checkout is on default branch {branch} with local changes. "
-            "Move the work to a task branch before resuming elsewhere. Ownership has not moved."
+            f"The owning worker's checkout is on default branch {branch} with local changes "
+            f"({_sample(names)}). Move the work to a task branch before resuming elsewhere."
+            f"{_scratch_hint(names)} Ownership has not moved."
         )
     if not on_default and _transfer_status(cwd):
         # Include every tracked change, even inside owner scratch directories.
@@ -459,7 +559,7 @@ def _import_checkout_locked(base, destination, state):
             raise ValueError("A local checkout already exists at the destination; its files were not changed.")
         _require_materialized(dest)
         _branch(dest, branch)
-        _require_clean(dest, branch, f"the receiving worker's checkout {dest}")
+        _require_clean(dest, branch, f"the receiving worker's checkout {dest}", head)
         _preflight(dest)
         current = git(dest, "rev-parse", "HEAD").decode().strip()
         _require_published(dest, branch, current, head, published, f"the receiving worker's checkout {dest}")
