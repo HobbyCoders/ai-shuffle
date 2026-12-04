@@ -942,8 +942,14 @@ def _local_search_filter(where: str, me: Optional[str]) -> tuple[str, List[Any],
         "mirrored_ids AS MATERIALIZED (SELECT id AS mirrored_id FROM mirrored_sessions "
         "UNION SELECT sdk_session_id FROM mirrored_sessions WHERE sdk_session_id IS NOT NULL), "
     )
+    # NOT IN over the small materialized id set plans as one hashed subplan
+    # probe per row. The equivalent NOT EXISTS became a nested-loop join
+    # filter inside each per-term arm (rows x moved ids comparisons), which
+    # roughly doubled a broad native search on a large install. Both sides
+    # are NOT NULL (session_id columns; ids and non-null sdk ids), so the
+    # NULL semantics of NOT IN cannot drop a row NOT EXISTS would keep.
     return ctes, [me], (
-        f"{where} AND NOT EXISTS (SELECT 1 FROM mirrored_ids WHERE mirrored_id = session_id)"
+        f"{where} AND session_id NOT IN (SELECT mirrored_id FROM mirrored_ids)"
     )
 
 
@@ -1213,6 +1219,25 @@ def _first_readable(items: List[Any], reader: Dict[str, Any], cap: int, *, key) 
     return kept
 
 
+class SessionSearchTimedOut(RuntimeError):
+    """The search hit the statement time limit; the text says why and what to do."""
+
+
+def _timed_out_reason() -> str:
+    # Until the projection is backfilled (first start, or a rebuild) search
+    # scans raw transcripts, which cannot finish in time on a large history.
+    try:
+        with get_db() as conn:
+            rebuilding = not session_recall.ready(conn.cursor())
+    except Exception:  # noqa: BLE001 - only picks the wording
+        rebuilding = False
+    if rebuilding:
+        return ("SessionSearch timed out: its search index is still being built, so search "
+                "scans raw transcripts, which is too slow on a large history. Try again later.")
+    return ("SessionSearch timed out because the database is busy. Try again in a minute, "
+            "or search with fewer, rarer words.")
+
+
 def _search_sync(
     terms: List[str], limit: int, exclude_session_id: Optional[str]
 ) -> List[SessionSearchHit]:
@@ -1236,6 +1261,18 @@ def _search_sync(
         # raw-JSON queries (over the opt-in stored cache when present).
         indexed = session_recall.ready(cur)
         cached = not indexed and session_recall_cache_ready(cur, legacy_only=True)
+        if indexed:
+            # Transaction-local, like the cost floor below. A broad search's
+            # plans cross the JIT cost thresholds, and compiling them (hundreds
+            # of functions per arm) cost about 2 s of CPU per arm on a large
+            # install for no gain on these index-driven statements. A little
+            # more sort memory keeps the per-term candidate sorts off disk.
+            # Never lowers an operator's larger work_mem.
+            cur.execute(
+                "SELECT set_config('jit', 'off', true) AS jit, set_config('work_mem', CASE "
+                "WHEN pg_size_bytes(current_setting('work_mem')) < 16777216 THEN '16MB' "
+                "ELSE current_setting('work_mem') END, true) AS work_mem"
+            )
         if cached:
             # The heap can contain little but TOAST pointers. PG's default
             # per-tuple cost misses fetching/scanning the stored transcript,
@@ -2259,7 +2296,10 @@ class PgFluidStore:
         ``fluid/fluid/store/base.py``) — backs the SessionSearch builtin
         over both the native fluid node tree and the Claude transcript store.
         """
-        return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id)
+        try:
+            return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id)
+        except psycopg2.errors.QueryCanceled as exc:
+            raise SessionSearchTimedOut(await run_sync(_timed_out_reason)) from exc
 
     async def recent_sessions(
         self,

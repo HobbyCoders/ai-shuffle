@@ -1734,9 +1734,15 @@ def _build_memory_bridge_tools(
             session_search_mod.SPEC.input_schema,
         )
         async def session_search_tool(args: dict) -> dict:
+            from app.core.provider.fluid_pg_store import SessionSearchTimedOut
+
             try:
                 outcome = await session_search_mod.handler(args, await _session_ctx())
                 return _fluid_outcome_result(outcome)
+            except SessionSearchTimedOut as e:
+                # An expected, retryable condition with its own advice, not a crash.
+                logger.warning("SessionSearch timed out: %s", e)
+                return {"content": [{"type": "text", "text": str(e)}]}
             except Exception as e:  # noqa: BLE001
                 logger.exception("SessionSearch bridge failed")
                 return _err(f"session search failed: {e}")
