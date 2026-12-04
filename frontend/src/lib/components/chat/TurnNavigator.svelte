@@ -48,11 +48,12 @@
 	}
 
 	/** Scroll only the rail (never the transcript) so the tick is visible with
-	 *  a couple of ticks of context on each side. */
+	 *  a couple of ticks of context on each side, less when a tall draft leaves
+	 *  the rail too short for that context: the tick itself always stays in view. */
 	function revealTick(index: number) {
 		const target = tickAt(index);
 		if (!rail || !target) return;
-		const margin = target.offsetHeight * 2;
+		const margin = Math.min(target.offsetHeight * 2, Math.max(0, (rail.clientHeight - target.offsetHeight) / 2));
 		const top = target.offsetTop - margin;
 		const bottom = target.offsetTop + target.offsetHeight + margin;
 		if (top < rail.scrollTop) rail.scrollTop = Math.max(0, top);

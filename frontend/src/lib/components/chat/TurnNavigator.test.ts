@@ -642,6 +642,24 @@ describe('TurnNavigator', () => {
 		expect(rail.scrollTop).toBe(0);
 	});
 
+	it('keeps the current turn in view when a tall draft leaves the rail shorter than its context', async () => {
+		const five = Array.from({ length: 5 }, (_, i) => ({ id: String(i), label: `Prompt ${i}`, title: `Prompt ${i}`, preview: '' }));
+		const view = render(TurnNavigator, { props: { items: five, currentIndex: 0, onSelect: vi.fn() } });
+		const rail = view.container.querySelector('.turn-rail') as HTMLElement;
+		// Phone tap targets are 32px; the draft leaves the rail 55px of room.
+		Object.defineProperty(rail, 'clientHeight', { value: 55 });
+		Object.defineProperty(rail, 'scrollHeight', { value: 5 * 32 + 20 });
+		Object.defineProperty(rail, 'scrollTop', { value: 0, writable: true });
+		Array.from(rail.children).forEach((tick, index) => {
+			Object.defineProperty(tick, 'offsetTop', { value: 10 + index * 32 });
+			Object.defineProperty(tick, 'offsetHeight', { value: 32 });
+		});
+		await view.rerender({ items: five, currentIndex: 2, onSelect: vi.fn() });
+		const tickTop = 10 + 2 * 32;
+		expect(rail.scrollTop).toBeLessThanOrEqual(tickTop);
+		expect(rail.scrollTop + 55).toBeGreaterThanOrEqual(tickTop + 32);
+	});
+
 	it('selects a turn from the timeline', async () => {
 		const onSelect = vi.fn();
 		render(TurnNavigator, { props: { items, currentIndex: 1, onSelect } });
