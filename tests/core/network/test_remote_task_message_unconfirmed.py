@@ -8,6 +8,7 @@ proxy's refusal, never reached the handler) or ``down`` (connection refused,
 until the plan is cleared).
 """
 import httpx
+import pytest
 
 from app.core import agent_messaging, remote_task
 from app.core.task_registry import task_registry
@@ -235,7 +236,18 @@ def test_a_capability_refusal_of_a_new_message_is_still_not_delivered(workers, m
     assert on(a, child) == []
 
 
-def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(workers, monkeypatch, kicks):
+@pytest.mark.parametrize("older_receiver", [False, True])
+def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(
+        workers, monkeypatch, kicks, older_receiver):
+    if older_receiver:
+        # A receiver of an earlier release does not name the report a resume followed.
+        real = remote_task._message_child
+
+        async def older(msg, from_device):
+            answer = await real(msg, from_device)
+            answer.pop("resumed_after", None)
+            return answer
+        monkeypatch.setattr(remote_task, "_message_child", older)
     a, b, router = network(workers, monkeypatch)
     child = started_child(a, b)
     first = deliver(a, child)
