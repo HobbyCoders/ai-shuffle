@@ -1556,9 +1556,75 @@ def _notify(requested_by: Optional[str]) -> None:
     task.add_done_callback(_tasks.discard)
 
 
+# ---------------------------------------------------------------------------
+# Peer status answers for the Projects overview
+# ---------------------------------------------------------------------------
+# ``GET /projects/overview`` asks every online peer for its setup status, up to
+# PEER_TIMEOUT_SECONDS each. An answer at most PEER_STATUS_MAX_AGE_SECONDS old
+# is served at once; one older than PEER_STATUS_REVALIDATE_SECONDS also starts
+# a background refresh, one at a time per peer. A failed refresh keeps the last
+# answer; past the age limit the read waits for the peer as before. Every
+# change made here or announced by a peer (``emit_changed``,
+# ``project_catalog.handle_changed``) drops the answers, so the read after a
+# person's own action asks the peers again.
+PEER_STATUS_MAX_AGE_SECONDS = 60.0
+PEER_STATUS_REVALIDATE_SECONDS = 5.0
+_peer_status: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_peer_status_flights: Dict[tuple, "asyncio.Task[Dict[str, Any]]"] = {}
+_peer_status_generation = 0
+
+
+def invalidate_peer_status(install_id: Optional[str] = None) -> None:
+    """Drop cached peer answers (one peer's, or all); in-flight reads are not stored."""
+    global _peer_status_generation
+    _peer_status_generation += 1
+    if install_id is None:
+        _peer_status.clear()
+    else:
+        _peer_status.pop(install_id, None)
+
+
+def _peer_status_flight(install_id: str, read) -> "asyncio.Task[Dict[str, Any]]":
+    generation = _peer_status_generation
+    loop = asyncio.get_running_loop()
+    key = (loop, install_id, generation)
+    flight = _peer_status_flights.get(key)
+    if flight is None:
+        async def run() -> Dict[str, Any]:
+            answer = await read()
+            # A failed read (no status) is never stored; neither is an answer
+            # that a change made while it was in flight has superseded.
+            if answer.get("status") is not None and generation == _peer_status_generation:
+                _peer_status[install_id] = (time.monotonic(), answer)
+            return answer
+
+        flight = loop.create_task(run())
+        _peer_status_flights[key] = flight
+        flight.add_done_callback(lambda _done: _peer_status_flights.pop(key, None))
+    return flight
+
+
+async def cached_peer_status(install_id: str, read) -> Dict[str, Any]:
+    """A peer's overview answer: cached when recent, else read now.
+
+    *read* is an async callable returning ``{"status", ...}`` with ``status``
+    None when the peer could not be read. Callers must not mutate the answer.
+    """
+    entry = _peer_status.get(install_id)
+    if entry is not None:
+        age = time.monotonic() - entry[0]
+        if age <= PEER_STATUS_MAX_AGE_SECONDS:
+            if age > PEER_STATUS_REVALIDATE_SECONDS:
+                _peer_status_flight(install_id, read)
+            return entry[1]
+    # Shielded: a reader that disconnects does not cancel the shared read.
+    return await asyncio.shield(_peer_status_flight(install_id, read))
+
+
 def emit_changed() -> None:
     from app.core.global_events import global_events
 
+    invalidate_peer_status()
     for kind in ("admin", "api_user", "account", "paired"):
         global_events.resources_changed("projects", user_type=kind)
 
