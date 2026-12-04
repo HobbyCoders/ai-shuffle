@@ -15,7 +15,7 @@ async def forward_rewind(session: dict, operation: str, params: Optional[dict] =
         result = await control.call(owner, "rewind", {
             "session_id": session["id"], "operation": operation, "params": params or {},
         }, timeout=120.0 if operation == "execute" else 20.0)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: a repeat rewind to one point is a no-op
         raise HTTPException(503, "The device that owns this session is unreachable. "
                             "Reconnect it to rewind; the mirrored history has not been changed.") from exc
     except control.ControlRefused as exc:

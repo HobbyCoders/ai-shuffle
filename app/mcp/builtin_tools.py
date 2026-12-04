@@ -547,7 +547,7 @@ async def _app_read_on_worker(kind: str, args: Dict[str, Any], session_id: Optio
             return _err(f"{name} runs an older release that cannot share its logs; "
                         "nothing was read. Ask the owner to update it.", worker=name)
         return _err(f"{name} refused the read: {exc}", worker=name)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: a read
         return _err(f"{name} could not be reached: {exc}; nothing was read.", worker=name)
     except Exception as exc:  # noqa: BLE001
         logger.exception("%s on %s failed", tool_name, name)

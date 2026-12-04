@@ -770,7 +770,7 @@ async def change_repository(pv2_id: str, url: str, *, keep_upstream: bool = Fals
                                         "repositories; it applies the change after updating."}
                 else:
                     outcome = {"status": "error", "ok": False, "error": str(exc)[:300]}
-            except control.RunnerUnreachable:
+            except control.RunnerUnreachable:  # maybe-applied: its reconcile applies the pinned generation
                 outcome = {"status": "offline", "ok": True}
             except Exception as exc:  # noqa: BLE001 - one worker never fails the whole change
                 outcome = {"status": "error", "ok": False, "error": type(exc).__name__}

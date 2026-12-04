@@ -634,7 +634,7 @@ async def update_permission_mode(
                 "session_id": session_id, **body.model_dump(),
             })
         return await apply_permission_mode(session_id, body.permission_mode)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: "not confirmed"; setting it again is harmless
         raise HTTPException(503, "The session's device is unreachable; permissions were not confirmed.") from exc
     except (control.ControlRefused, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -686,7 +686,7 @@ async def update_away_mode(
         if owner is not None:
             return await control.call(owner, "away-mode", {"session_id": session_id, "away": body.away})
         return await apply_away_mode(session_id, body.away)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: setting it again is harmless
         raise HTTPException(503, "The session's device is unreachable; Away mode was not changed.") from exc
     except (control.ControlRefused, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
