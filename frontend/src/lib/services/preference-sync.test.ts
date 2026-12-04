@@ -243,3 +243,102 @@ describe('authoritative preference coordination', () => {
   expect(f.value()).toBe('new');
  });
 });
+// One account's server, with per-key versions, shared by several tabs or devices.
+let accounts = 0;
+function versionedServer(initial: Record<string, unknown> = {}) {
+ const server: Record<string, unknown> = { ...initial };
+ const versions: Record<string, string> = Object.fromEntries(Object.keys(server).map(k => [k, 'v1']));
+ let revision = 1;
+ // Tabs share this browser's per-account history; each test is a new account.
+ const owner = `admin:owner-${++accounts}`;
+ const transport: PreferenceTransport = {
+  all: async () => ({ ...server }),
+  allWithVersions: async () => ({ preferences: JSON.parse(JSON.stringify(server)), versions: { ...versions } }),
+  get: async key => key in server ? { value: JSON.parse(JSON.stringify(server[key])), version: versions[key] } : null,
+  put: vi.fn(async (key, value, missing, expected) => {
+   if (missing && key in server) return { value: server[key], version: versions[key] };
+   if (expected !== undefined && expected !== (versions[key] ?? null)) throw { status: 409 };
+   server[key] = value; versions[key] = `v${++revision}`; return { value, version: versions[key] };
+  })
+ };
+ // A tab: a layout and a theme store, each re-saving its whole value on any edit.
+ const tab = (writable = true) => {
+  const state: Record<string, unknown> = { layout: { collapsed: false, width: 320 }, theme: 'system' };
+  const sync = new PreferenceSync(transport);
+  for (const key of Object.keys(state)) sync.register(key, { read: () => state[key], apply: v => { state[key] = v ?? (key === 'theme' ? 'system' : { collapsed: false, width: 320 }); } });
+  sync.start(false, owner, writable);
+  return { sync, state, edit: (key: string, value: unknown) => { state[key] = value; sync.save(key, value); },
+   resaveAll: () => { for (const key of Object.keys(state)) sync.save(key, state[key]); } };
+ };
+ return { server, transport, tab };
+}
+describe('saving only what changed', () => {
+ it('two tabs change different preferences and neither reverts the other, even when one re-saves every store', async () => {
+  const s = versionedServer({ layout: { collapsed: false, width: 320 }, theme: 'system' });
+  const one = s.tab(), two = s.tab();
+  await Promise.all([one.sync.hydrate(), two.sync.hydrate()]);
+  vi.mocked(s.transport.put).mockClear();
+  one.edit('layout', { collapsed: false, width: 377 }); // A in tab 1
+  two.edit('theme', 'dark'); // B in tab 2
+  await settle();
+  expect(s.transport.put).toHaveBeenCalledTimes(2);
+  // Neither tab has heard of the other's edit yet; each re-saves everything it holds.
+  vi.mocked(s.transport.put).mockClear();
+  one.resaveAll(); two.resaveAll(); await settle();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  expect(s.server).toEqual({ layout: { collapsed: false, width: 377 }, theme: 'dark' });
+  await Promise.all([one.sync.reconnect(), two.sync.reconnect()]);
+  for (const t of [one, two]) expect(t.state).toEqual({ layout: { collapsed: false, width: 377 }, theme: 'dark' });
+ });
+ it('skips a value the server already holds, saves a real change, and still writes a clear (null)', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const t = s.tab(); await t.sync.hydrate();
+  vi.mocked(s.transport.put).mockClear();
+  t.edit('theme', 'dark'); await settle();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  t.edit('theme', 'light'); await settle();
+  t.edit('theme', 'light'); await settle();
+  expect(s.transport.put).toHaveBeenCalledTimes(1);
+  t.edit('theme', null); await settle();
+  expect(s.transport.put).toHaveBeenCalledTimes(2); expect(s.server.theme).toBeNull();
+  // Going back while a write is queued must still be sent.
+  const gate = deferred<void>(), real = vi.mocked(s.transport.put).getMockImplementation()!;
+  vi.mocked(s.transport.put).mockImplementationOnce(async (...args) => { await gate.promise; return real(...args); });
+  t.edit('theme', 'dark'); t.edit('theme', null);
+  gate.resolve(); await settle();
+  expect(vi.mocked(s.transport.put).mock.calls.map(([, value]) => value).slice(-2)).toEqual(['dark', null]);
+  expect(s.server.theme).toBeNull();
+ });
+ it('a new install uploads its defaults once; a later device or reload sends nothing', async () => {
+  const s = versionedServer();
+  const first = s.tab(); await first.sync.hydrate();
+  expect(s.transport.put).toHaveBeenCalledTimes(2);
+  expect(s.server).toEqual({ layout: { collapsed: false, width: 320 }, theme: 'system' });
+  vi.mocked(s.transport.put).mockClear();
+  const later = s.tab(); await later.sync.hydrate(); await first.sync.reconnect();
+  later.resaveAll(); first.resaveAll(); await settle();
+  expect(s.transport.put).not.toHaveBeenCalled();
+ });
+ it('an agent preview uploads nothing and keeps its own edits on screen across a reconnect', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const preview = s.tab(false); await preview.sync.hydrate();
+  expect(preview.state.theme).toBe('dark');
+  preview.edit('theme', 'light'); preview.edit('layout', { collapsed: true, width: 320 });
+  await settle(); await preview.sync.reconnect();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  expect(preview.state).toEqual({ theme: 'light', layout: { collapsed: true, width: 320 } });
+  expect(s.server).toEqual({ theme: 'dark' });
+  // Becoming writable drops the preview's local-only edits and re-reads the account.
+  preview.sync.setWritable(true); await settle(); await preview.sync.hydrate();
+  expect(preview.state.theme).toBe('dark');
+  expect(vi.mocked(s.transport.put).mock.calls.every(([, , missing]) => missing === true)).toBe(true);
+ });
+ it('does not retry a refused first-boot upload at every reconnect, but retries a network failure', async () => {
+  const s = versionedServer();
+  vi.mocked(s.transport.put).mockImplementation(async key => { if (key === 'theme') throw { status: 403 }; throw new TypeError('offline'); });
+  const t = s.tab(); await t.sync.hydrate(); await t.sync.reconnect(); await t.sync.reconnect();
+  const calls = (key: string) => vi.mocked(s.transport.put).mock.calls.filter(([k]) => k === key).length;
+  expect(calls('theme')).toBe(1); expect(calls('layout')).toBe(3);
+  expect(t.state.theme).toBe('system');
+ });
+});

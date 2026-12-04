@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),
+const m = vi.hoisted(() => ({ bindings:new Set<string>(),listener: undefined as undefined | ((s: any)=>void), start:vi.fn(),setWritable:vi.fn(),stop:vi.fn(),reconnect:vi.fn(),hydrate:vi.fn(),refresh:vi.fn(),invalidate:vi.fn(),clear:vi.fn(),handle:vi.fn(),unsubscribe:vi.fn(),check:vi.fn().mockResolvedValue(undefined),loadProjects:vi.fn(),loadClusterProjects:vi.fn(),loadProjectCatalog:vi.fn(),loadSessions:vi.fn(),
  feed:{invalidate:vi.fn(),invalidateUnverified:vi.fn(),isFeeding:vi.fn(()=>false),hasLogEpoch:vi.fn(()=>false),restart:vi.fn(),revive:vi.fn(),resyncPending:vi.fn()} }));
 vi.mock('$lib/stores/auth.svelte',()=>({auth:{current:{status:{preview_access:false}},subscribe:(fn:(s:any)=>void)=>{m.listener=fn;return m.unsubscribe;},checkAuth:m.check}}));
-vi.mock('./preferences',()=>({preferenceSync:{start:m.start,stop:m.stop,reconnect:m.reconnect,hydrate:m.hydrate,refresh:m.refresh,register:(key:string)=>m.bindings.add(key),registerPrefix:vi.fn()}}));
+vi.mock('./preferences',()=>({preferenceSync:{start:m.start,setWritable:m.setWritable,stop:m.stop,reconnect:m.reconnect,hydrate:m.hydrate,refresh:m.refresh,register:(key:string)=>m.bindings.add(key),registerPrefix:vi.fn()}}));
 vi.mock('./resource-sync', async (importOriginal) => {
  const actual = await importOriginal<typeof import('./resource-sync')>();
  const sync = new actual.ResourceSync();
@@ -171,11 +171,11 @@ describe('root authenticated live-sync lifecycle',()=>{
  });
  it('ignores loading auth polls and isolates account changes; late messages cannot update the next user',()=>{
   localStorage.setItem('ai-shuffle-preferences-owner','admin:alice');stop=startLiveSync();account('bob');
-  expect(m.start).toHaveBeenCalledWith(true,'admin:bob');const old=Socket.all[0];
+  expect(m.start).toHaveBeenCalledWith(true,'admin:bob',true);const old=Socket.all[0];
   m.listener?.({loading:true});expect(old.close).not.toHaveBeenCalled();
   account(null);expect(old.close).toHaveBeenCalled();expect(m.stop).toHaveBeenLastCalledWith(true);
   m.refresh.mockClear();old.emit({type:'preferences_changed',keys:['theme']});expect(m.refresh).not.toHaveBeenCalled();
-  account('carol');expect(Socket.all).toHaveLength(2);expect(m.start).toHaveBeenLastCalledWith(true,'admin:carol');
+  account('carol');expect(Socket.all).toHaveLength(2);expect(m.start).toHaveBeenLastCalledWith(true,'admin:carol',true);
  });
  it('defers hidden list invalidations and reconciles once on visibility',async()=>{
   Object.defineProperty(document,'hidden',{configurable:true,value:true});
@@ -237,7 +237,16 @@ describe('root authenticated live-sync lifecycle',()=>{
   m.listener?.({loading:false,status:{authenticated:true,username:'Phone',preference_identity:{user_type:'admin',user_id:'alice'}}});
   expect(m.start).not.toHaveBeenCalled();
   m.listener?.({loading:false,status:{authenticated:true,username:'alice',preference_identity:{user_type:'api_user',user_id:'alice'}}});
-  expect(m.start).toHaveBeenCalledWith(true,'api_user:alice');
+  expect(m.start).toHaveBeenCalledWith(true,'api_user:alice',true);
+ });
+ it('starts an agent preview read-only and follows a later grant change without a restart',()=>{
+  stop=startLiveSync();
+  const status=(preview:boolean)=>({loading:false,status:{authenticated:true,is_admin:true,preview_access:preview,preference_identity:{user_type:'admin',user_id:'alice'}}});
+  m.listener?.(status(true));
+  expect(m.start).toHaveBeenLastCalledWith(false,'admin:alice',false);
+  m.start.mockClear();
+  m.listener?.(status(false));
+  expect(m.start).not.toHaveBeenCalled();expect(m.setWritable).toHaveBeenLastCalledWith(true);
  });
  it('resynchronizes on return from suspension even when the socket still looks open',()=>{
   stop=startLiveSync();account('alice');m.reconnect.mockClear();m.invalidate.mockClear();
