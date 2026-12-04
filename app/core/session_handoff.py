@@ -552,12 +552,13 @@ def _set_attempted(session_id: str, entry: Dict[str, Any], attempted: bool) -> b
     False when it is no longer held (the owner removed it)."""
     from app.db import session_moves
 
-    if attempted:
-        entry[ATTEMPTED_KEY] = True
-    else:
-        entry.pop(ATTEMPTED_KEY, None)
     with _hold_lock:
-        return session_moves.mark_held(session_id, str(entry.get("id") or ""), ATTEMPTED_KEY, attempted)
+        stored = session_moves.mark_held(session_id, str(entry.get("id") or ""), ATTEMPTED_KEY, attempted)
+    if not attempted:
+        entry.pop(ATTEMPTED_KEY, None)
+    elif stored:
+        entry[ATTEMPTED_KEY] = True
+    return stored
 
 
 async def _arrived(session_id: str, target_id: str, command_ids: List[str]) -> Tuple[Set[str], bool]:

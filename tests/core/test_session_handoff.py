@@ -1031,8 +1031,8 @@ async def test_an_older_worker_gets_a_held_message_once_and_the_chat_says_it_was
     assert record.await_args.args[2]["unconfirmed"] == 1
 
 
-async def test_a_crash_between_the_move_and_the_held_messages_loses_nothing():
-    """F2: the worker dies while it sends the held messages; the next boot sends them."""
+async def _crash_while_sending_the_first_held_message():
+    """The worker dies while the first of two held messages is on its way."""
     import asyncio
     from app.db import session_moves
     _chat()
@@ -1054,15 +1054,41 @@ async def test_a_crash_between_the_move_and_the_held_messages_loses_nothing():
         with pytest.raises(asyncio.CancelledError):
             await task
     sh._delivering.clear()
-    assert [entry["prompt"] for entry in session_moves.get("s1")["held"]] == ["one", "two"]
+    held = session_moves.get("s1")["held"]
+    assert [entry["prompt"] for entry in held] == ["one", "two"]
+    return [entry["id"] for entry in held]
+
+
+async def _boot_and_deliver(found):
+    from app.db import session_moves
     submit = AsyncMock()
     with patch("app.network.control.owner_of", return_value="dev-gaming"), \
+            patch("app.network.runners.find", return_value=found), \
             patch("app.network.control.submit_turn", submit), patch.object(sh, "_record", AsyncMock()) as record:
         assert await sh.resume_queued() == 0
         assert await _settle(lambda: not sh._tasks)
-    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["one", "two"]
     assert session_moves.get("s1") is None
+    return submit, record
+
+
+async def test_a_crash_between_the_move_and_the_held_messages_loses_nothing():
+    """F2: the worker dies while it sends the held messages; the next boot sends them."""
+    ids = await _crash_while_sending_the_first_held_message()
+    submit, record = await _boot_and_deliver(GAMING_NEW)
+    # The one that was on its way goes again with its id: the new worker drops a repeat.
+    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["one", "two"]
+    assert [call.kwargs["command_id"] for call in submit.await_args_list] == ids
     record.assert_not_awaited()
+
+
+async def test_after_a_crash_mid_send_an_older_worker_is_not_sent_the_message_again():
+    """A worker that cannot drop a repeat may already have the one on its way: named, not resent."""
+    await _crash_while_sending_the_first_held_message()
+    submit, record = await _boot_and_deliver(GAMING_OLD)
+    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["two"]
+    assert record.await_args.args[1] == ("DesktopWorker did not confirm 1 of your messages: “one”. "
+                                         "Check there before sending them again.")
+    assert record.await_args.args[2]["count"] == 0 and record.await_args.args[2]["unconfirmed"] == 1
 
 
 async def test_held_messages_the_new_worker_never_takes_after_a_restart_are_named():
