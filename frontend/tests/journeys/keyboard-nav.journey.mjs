@@ -543,7 +543,28 @@ await runJourney({
 				});
 			};
 
+			// Off screen means nothing of it paints: its drop shadow reaches
+			// further than its box, and a shadow left hanging into the window
+			// draws a faint band across the top of every page.
+			const paintBottom = () => skip.evaluate((el) => {
+				const shadow = getComputedStyle(el).boxShadow;
+				let reach = 0;
+				if (shadow && shadow !== 'none') {
+					// Each shadow: [color] x y blur spread [inset]; split on commas outside color functions.
+					for (const part of shadow.split(/,(?![^(]*\))/)) {
+						if (/\binset\b/.test(part)) continue;
+						const lengths = [...part.replace(/[a-z]+\([^)]*\)/gi, '').matchAll(/-?[\d.]+px/g)].map(m => parseFloat(m[0]));
+						const [, y = 0, blur = 0, spread = 0] = lengths;
+						reach = Math.max(reach, y + blur + spread);
+					}
+				}
+				return el.getBoundingClientRect().bottom + reach;
+			});
+			const hiddenPaint = async () => { await page.waitForTimeout(400); return paintBottom(); };
+
 			expect(!(await onScreen()), 'the skip link is off screen until it has focus');
+			const before = await hiddenPaint();
+			expect(before <= 0, `nothing of the hidden skip link paints in the window, shadow included (lowest painted pixel at y=${before.toFixed(1)})`);
 			await fromTop(page.getByRole('button', { name: /^Model: / }).first());
 			expect(await skip.evaluate((el) => el === document.activeElement), `the first Tab focuses the skip link (focus: ${await focused(page)})`);
 			expect(await onScreen(), 'the focused skip link is on screen');
@@ -552,6 +573,8 @@ await runJourney({
 			log(`after Enter: ${await focused(page)}`);
 			expect((await focused(page)).includes('Message'), 'Enter puts the caret in the message editor');
 			expect(!(await onScreen()), 'the skip link hides again once focus leaves it');
+			const after = await hiddenPaint();
+			expect(after <= 0, `and leaves no shadow in the window (lowest painted pixel at y=${after.toFixed(1)})`);
 
 			if (isPhone(variant)) {
 				// From the open Chats drawer (Shift+Tab back to the link), Enter
