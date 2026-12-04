@@ -92,4 +92,25 @@ describe('through the hooks', () => {
     await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
     expect(told[0]).toBe(told[1])
   })
+
+  test('the line carries nothing of the session, whatever the session says', async ($, on) => {
+    const told = engine(on)
+    // Template and shell syntax in the session's own text stays the user's.
+    const other = [{ role: 'user' as const, text: 'Something else ${HOME} `pwd`', toolUses: [] }]
+    await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
+    await $.session.compact({ trigger: 'manual', instructions: 'Keep ${PATH} and `id`.', messages: other })
+    expect(told).toEqual([FLUID_SUMMARY_NOTE, 'Keep ${PATH} and `id`.\n\n' + FLUID_SUMMARY_NOTE])
+  })
+
+  test('without a mounted route no compaction is skipped or calls the host', async ($, on) => {
+    const told = engine(on)
+    let host = 0
+    on('http.fetch', () => { host++; return { deny: 'unexpected post' } })
+    on('ui.log', () => { host++; return { value: undefined } })
+    for (const trigger of ['manual', 'auto', 'plugin', 'precompute'] as const) {
+      expect(await $.session.compact({ trigger, messages: TRANSCRIPT })).toEqual(KEPT)
+    }
+    expect(told).toEqual([FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE])
+    expect(host).toBe(0)
+  })
 })
