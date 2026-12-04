@@ -17,7 +17,9 @@ from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.tools.registry import ToolRegistry
 
 from app.core.provider.fluid_pg_store import PgFluidStore
-from app.core.provider.fluid_transcript import fluid_transcript_entries, new_fluid_session_id
+from app.core.provider.fluid_transcript import (
+    fluid_live_messages, fluid_transcript_entries, new_fluid_session_id,
+)
 
 
 class _OneReply:
@@ -53,3 +55,7 @@ async def test_each_reply_in_the_served_transcript_names_its_model(mock_db) -> N
     assistant = [e["message"] for e in fluid_transcript_entries(sid)
                  if e["type"] == "assistant"]
     assert [m.get("model") for m in assistant] == ["claude-sonnet-5", "claude-opus-5"]
+    # The session API's own messages carry it as ``metadata.model``.
+    messages, _usage = fluid_live_messages(sid)
+    replies = [m for m in messages if m["role"] == "assistant" and m.get("type") == "text"]
+    assert [m["metadata"]["model"] for m in replies] == ["claude-sonnet-5", "claude-opus-5"]

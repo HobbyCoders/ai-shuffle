@@ -926,6 +926,9 @@ async def test_a_complete_chat_stream_without_a_usage_chunk_is_still_an_answer(
     done = _terminal(events)
     assert isinstance(done, TurnComplete) and done.stop_reason == "end_turn"
     assert stored[-1].text() == "Complete answer."
+    # Labelled with the model the stream named, not the requested one (#1643).
+    assert stored[-1].provider_meta["model"] == Chat.MODEL
+    assert server.requests[0].body["model"] != Chat.MODEL
     # Billed all the same: estimated like an interrupted call, and flagged.
     [usage] = _of(events, Usage)
     assert usage.input_tokens > 0 and usage.output_tokens > 0
@@ -1595,7 +1598,8 @@ async def test_openrouters_documented_mid_stream_error_is_an_error_not_an_answer
     assert _roles(stored) == ["user", "assistant"]
     assert stored[1].text() == "Half an ans"
     meta = dict(stored[1].provider_meta)
-    assert meta.pop("model")  # the model that answered (#1643)
+    # The model the stream named, not the requested alias (#1643).
+    assert meta.pop("model") == Chat.MODEL != server.requests[0].body["model"]
     assert meta == {"interrupted": "provider_error"}
     assert len(server.requests) == 1  # never replayed after content
 
