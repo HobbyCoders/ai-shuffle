@@ -122,7 +122,7 @@
       "module": "plaid",
       "class": "PlaidConnector",
       "files": {
-        "plaid.py": "874aebed2ee1582cfb78e83ca44ef9fa2ac909d179356c4ee2c19b4a17d0ee09"
+        "plaid.py": "fb3f18b5fd8454309c52c2a6a9376ca2519c9f4de4843ba7ba01bb91e8dd1f72"
       }
     }
   },
@@ -145,5 +145,5 @@
     ]
   },
   "sdk": 1,
-  "release": "d63e3172130e0e7c"
+  "release": "e4e7d39334ae0375"
 }

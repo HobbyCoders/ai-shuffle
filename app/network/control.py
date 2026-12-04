@@ -183,8 +183,11 @@ async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = Non
         if capped is not None:
             transport.connect_timeout.reset(capped)
     peer, me = await run_sync(_names, ctx, device_id)
-    raise RunnerUnreachable(_unreachable_message(peer, me, failures, len(tried))) from (
-        failures[-1] if failures else None)
+    unreachable = RunnerUnreachable(_unreachable_message(peer, me, failures, len(tried)))
+    # Every route's failure, not just the chained last one, for callers that
+    # judge the whole attempt (one TLS refusal among refused routes is a fault).
+    unreachable.route_failures = tuple(failures)
+    raise unreachable from (failures[-1] if failures else None)
 
 
 def _https(route: str) -> bool:
