@@ -234,7 +234,8 @@ export interface OverlayEntry {
  * `navigation`: opening it leaves what was on screen (Settings), so other
  * overlays leave first and its entry starts empty. Otherwise it covers the
  * page (the drawer, a sheet) and its entry keeps the page's state. `reopen`
- * shows the overlay again without touching history and says whether it could.
+ * shows the overlay again without touching history and says whether it could;
+ * a cover that could not, and opens later on that same entry, adopts it.
  */
 export function overlayEntry(
 	marker: string,
@@ -259,9 +260,17 @@ export function overlayEntry(
 			layers.add(self);
 			// A navigation's entry is its own page: it carries nothing of the chat under it.
 			const below = (current: HistoryState) => (navigation ? {} : current);
-			void appHistory.push((current) => ({ ...below(current), [marker]: true })).then((ok) => {
+			// A cover opening on an entry that already carries its marker (Forward
+			// landed there while it could not show) takes that entry over: a second
+			// one would leave the first as a stop where Back keeps it open.
+			let adopted = false;
+			const build = (current: HistoryState) => {
+				adopted = !navigation && !!current[marker];
+				return adopted ? null : { ...below(current), [marker]: true };
+			};
+			void appHistory.push(build).then((ok) => {
 				if (!live) return;
-				if (ok) landed = true;
+				if (ok || adopted) landed = true;
 				else {
 					live = false;
 					layers.delete(self);

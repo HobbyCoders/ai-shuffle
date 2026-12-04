@@ -155,6 +155,39 @@ const webCases = mobileShell ? [] : [{
 		expect(!(await floatingList.isVisible()), 'Back closes the chat list');
 		await backReachesChatA(page, origin, log, mark, chats);
 	}
+}, {
+	name: 'forward-onto-the-drawer-while-docked',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('open chat A, then chat B');
+		const chatA = await pick(page, SEEDED.no_project);
+		const chatB = await pick(page, SEEDED.worktree);
+		await mark('open the drawer, then Back closes it');
+		await openDrawer(page);
+		await page.waitForTimeout(400);
+		await back(page, origin, log, 'drawer open');
+		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		await mark('widen to desktop, where the sidebar docks, then Forward onto the drawer’s entry');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.waitForTimeout(800);
+		await page.goForward();
+		await page.waitForTimeout(800);
+		await mark('narrow to phone width and open the drawer');
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.waitForTimeout(800);
+		await openDrawer(page);
+		await page.waitForTimeout(400);
+		await mark('one Back closes the drawer and keeps chat B');
+		await back(page, origin, log, 'drawer open after Forward');
+		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await drawer(page).isVisible()), 'one Back closes the drawer');
+		await backReachesChatA(page, origin, log, mark, { chatA, chatB });
+	}
 }];
 
 await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [...webCases, {

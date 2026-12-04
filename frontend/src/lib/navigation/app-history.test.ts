@@ -293,6 +293,24 @@ describe('overlayEntry', () => {
 		}
 	});
 
+	it('opening on its own entry left by a Forward it could not show on takes that entry, so one Back closes it', async () => {
+		const close = vi.fn();
+		const drawer = overlayEntry('drawerOpen', close, { reopen: () => false });
+		try {
+			h.stack.push({ chatSession: 'a', drawerOpen: true });
+			readerSteps(1);
+			drawer.opened();
+			await appHistory.settled();
+			expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', drawerOpen: true }]);
+			expect(drawer.live).toBe(true);
+			readerSteps(-1);
+			expect(close).toHaveBeenCalledOnce();
+			expect(drawer.live).toBe(false);
+		} finally {
+			drawer.release();
+		}
+	});
+
 	it('leaveOverlays closes the overlay opened last first', async () => {
 		const order: string[] = [];
 		const first = overlayEntry('firstOpen', vi.fn());
