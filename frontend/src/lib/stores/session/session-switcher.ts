@@ -585,8 +585,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		return value;
 	}
 
-	// The last body this tab saved to the device key. A send used to PUT the same
-	// value twice (the immediate save and the debounced one); a repeat is skipped.
+	// The last body this tab saved to the device key. A send persisted the same
+	// value twice (message-sender saves on the new chat and again later); a
+	// repeat of what this tab last saved is skipped.
 	let lastSavedBody: string | null = null;
 
 	async function doPersist() {
