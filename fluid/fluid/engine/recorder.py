@@ -274,6 +274,11 @@ class SessionRecorder:
             return False
         return True
 
+    async def landed(self, session_id: str, seq: int) -> Outcome:
+        """Whether the store now holds ``seq``, a write that was judged
+        ``UNKNOWN``: ``UNKNOWN`` again while the store cannot say."""
+        return await self._read_back(self._owner.store, session_id, seq)
+
     async def _read_back(self, store: Any, session_id: str, seq: int) -> Outcome:
         """Whether the write of ``seq`` that raised landed anyway."""
         try:
