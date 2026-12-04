@@ -43,6 +43,7 @@
 	// Local's row id; install ids are UUID-like, so this never collides.
 	const LOCAL_ROW_ID = '__local__';
 	import { worktrees as worktreeStore, branches as branchStore, git, currentBranch as gitCurrentBranch } from '$lib/stores/git.svelte';
+	import { newChatSetupNeed } from '$lib/stores/project-setup';
 	import { ChevronDown, FolderGit2, Server, GitBranch, Monitor, MonitorOff, GitFork, Plus, Loader2, Check } from 'lucide-svelte';
 	import WorktreeGlyph from '$lib/components/ui/WorktreeGlyph.svelte';
 	import { onDestroy, untrack, type Snippet } from 'svelte';
@@ -219,6 +220,9 @@
 	// creating. So the row remembers whether it was in Auto while idle
 	// (createLatch, shared across the row swap): a create begun from Auto keeps
 	// the placeholder until it settles, while an explicitly picked branch shows.
+	// A worker still waiting for this project loads no Git at all until "Set up
+	// & send" (MainPanel clears it), so there the generic Auto label stands:
+	// a placeholder would wait for a load that never comes.
 	untrack(() => {
 		if (createLatch.idleAuto === null || !$activeSession.isCreatingWorktree) createLatch.idleAuto = isAutoMode;
 	});
@@ -230,7 +234,11 @@
 		($activeSession.isCreatingWorktree && !!createLatch.idleAuto) ||
 			(isAutoMode &&
 				($activeSession.isCreatingWorktree ||
-					(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error)))
+					(!$newChatSetupNeed &&
+						!$activeSession.worktreeBaseBranch &&
+						!$git.status?.default_branch &&
+						!$git.hydrated &&
+						!$git.error)))
 	);
 
 	// Branches valid as a fork base. Unlike `filteredBranches` this keeps main/master,

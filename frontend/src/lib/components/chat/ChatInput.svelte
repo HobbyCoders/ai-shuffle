@@ -2346,6 +2346,7 @@
 				newChat={newSession}
 				sheetOpen={mobileControlsOpen}
 				panelId={controlsPanelId}
+				{agentNeeded}
 				onOpen={(row) => controlsDockRef?.setMobileSheetOpen(true, row)}
 				onToggleControls={() => controlsDockRef?.setMobileSheetOpen(!mobileControlsOpen)}
 			/>

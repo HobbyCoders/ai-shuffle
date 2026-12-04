@@ -10,7 +10,7 @@ import type { InternalMutableState } from '$lib/stores/session/ws-message-handle
 const mocks = vi.hoisted(() => ({
 	init: vi.fn(), newChat: vi.fn(), destroy: vi.fn(), openChat: vi.fn(), ready: vi.fn(),
 	load: vi.fn(async () => {}), get: vi.fn(),
-	resolveComposerDefaultsAfterCatalog: vi.fn(), validateSelectedProfile: vi.fn(), reconcileSessionMode: vi.fn()
+	resolveComposerDefaultsAfterCatalog: vi.fn(), reconcileDraftAgent: vi.fn(), reconcileSessionMode: vi.fn()
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');

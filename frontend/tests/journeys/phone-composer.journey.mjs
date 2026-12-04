@@ -11,7 +11,8 @@
 // Cases:
 //   type-and-send        focus, type, send in an open chat; reply settles
 //   sheets               model, tool access, effort and context sheets: open, close
-//   new-chat-needs-agent tap Send with no agent: told why, text kept; pick one, send
+//   new-chat-needs-agent several agents, none picked: Send waits and the agent
+//                        word says why before any tap; pick one, send, text kept
 //   controls-pages       Chat controls: Project page fills the sheet; pick and remove
 //                        a project, then Runs on and back never shift the pages sideways
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -328,16 +329,24 @@ await runJourney({
 			async act({ page, mark, variant }) {
 				const token = `tok-${uniq()}`;
 				const text = `no agent yet ${token} ${fakeAiTag(variant)}`.trim();
-				await mark('send without an agent');
-				await typeAndSend(page, text);
-				const said = page.getByRole('region', { name: 'Alerts' }).getByText('Select an agent first.');
-				await said.waitFor({ timeout: 1500 });
+				await mark('type without an agent');
+				// The seed has several agents, so none is picked for the user:
+				// Send waits, and the agent word under the composer says why
+				// before any tap (not a toast after one).
+				await composer(page).tap();
+				await page.keyboard.type(text);
+				const reason = page.locator('.composer-context-line [data-agent-requirement]');
+				await reason.waitFor({ timeout: 5000 });
+				const said = (await reason.innerText()).trim();
+				expect(said === 'Choose an agent to send', `the agent word says why Send waits (${JSON.stringify(said)})`);
+				expect(await sendButton(page).isDisabled(), 'Send waits for an agent');
 				await waitChat(page, { surface: 'new', messages: '0' });
-				expect((await composer(page).innerText()).includes(token), 'the typed text is kept');
 
 				await mark('pick an agent and send');
 				const hero = page.getByRole('region', { name: 'New chat' });
 				await pickAgent(page, hero);
+				expect((await reason.count()) === 0, 'the reason goes once an agent is picked');
+				expect((await composer(page).innerText()).includes(token), 'the typed text is kept');
 				await sendButton(page).tap();
 				await waitTurnSettled(page, { text: `You said: “no agent yet ${token}`, messagesAtLeast: 2 });
 				expect((await countUserRows(page, token)) === 1, 'the message shows once');

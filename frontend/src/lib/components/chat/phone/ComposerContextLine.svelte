@@ -30,9 +30,11 @@
 		onToggleControls?: () => void;
 		/** The panel's DOM id, for the Controls item's `aria-controls`. */
 		panelId?: string;
+		/** Why Send waits for an agent (agentRequirement), or null. */
+		agentNeeded?: string | null;
 	}
 
-	let { newChat, sheetOpen, onOpen, onToggleControls, panelId }: Props = $props();
+	let { newChat, sheetOpen, onOpen, onToggleControls, panelId, agentNeeded = null }: Props = $props();
 
 	/** What each name is, for its button's accessible name. */
 	const ROW_LABELS: Record<ComposerSetupRow, string> = {
@@ -68,6 +70,7 @@
 				$activeSession.worktreeBranch ||
 				($activeSession.project ? ($gitStatus?.current_branch ?? null) : null),
 			agentName: $profiles.find((p) => p.id === $activeSession.profile)?.name ?? null,
+			agentNeeded,
 			workerName: $activeSession.sessionId ? (!ownerName ? selfName : workerDisplayName(ownerName, ownerIsSelf ? 'Local' : 'Worker')) : intentName ?? selfName,
 			pickedWorkerName: !$activeSession.sessionId && intentName !== selfName ? intentName : null
 		})
@@ -89,7 +92,9 @@
 				type="button"
 				class="ccl-btn"
 				class:ccl-last={index === parts.length - 1}
+				class:ccl-needed={part.row === 'agent' && !!agentNeeded}
 				data-row={part.row}
+				data-agent-requirement={part.row === 'agent' && agentNeeded ? '' : undefined}
 				aria-haspopup="dialog"
 				aria-label={`${ROW_LABELS[part.row]}: ${part.text}`}
 				onclick={() => onOpen(part.row)}
@@ -189,6 +194,8 @@
 		.ccl-btn:hover { color: var(--foreground); }
 	}
 	.ccl-btn:active { color: var(--foreground); }
+	/* Send waits for this choice: the same warning tone as the desktop row's reason. */
+	.ccl-btn.ccl-needed { color: var(--warning); }
 	.ccl-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.ccl-part { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ccl-sep { flex: none; opacity: 0.7; color: var(--muted-foreground); font-size: 13px; }

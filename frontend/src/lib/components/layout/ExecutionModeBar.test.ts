@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
 		git: store({ projectId: 'repo', worktreeId: null as string | null, sessionId: null as string | null,
 			hydrated: true, status: { is_git_repo: true } }),
 		currentBranch: store({ name: 'main' }),
+		setupNeed: store(null as Record<string, unknown> | null),
 		loadWorktrees: vi.fn().mockResolvedValue(undefined),
 		loadBranches: vi.fn().mockResolvedValue(undefined),
 		createBranch: vi.fn().mockResolvedValue(undefined),
@@ -48,6 +49,11 @@ vi.hoisted(() => {
 vi.mock('$lib/api/git', async (importOriginal) => {
 	const actual = await importOriginal<Record<string, unknown>>();
 	return { ...actual, syncWorktrees: mocks.syncWorktrees };
+});
+
+vi.mock('$lib/stores/project-setup', async (importOriginal) => {
+	const actual = await importOriginal<Record<string, unknown>>();
+	return { ...actual, newChatSetupNeed: mocks.setupNeed };
 });
 
 vi.mock('$lib/api/installs', () => ({
@@ -92,6 +98,7 @@ beforeEach(() => {
 	activeSession.setWorktreeIntent('worktree');
 	activeSession.clearWorktreeSelection();
 	activeSession.setWorktreeBaseBranch('main');
+	mocks.setupNeed.set(null);
 	mocks.worktrees.set([]);
 	mocks.branches.set([
 		{ name: 'main', current: true, remote: false },
@@ -499,6 +506,21 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
 		expect(word.getAttribute('data-pending')).toBe('true');
 		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
+	});
+
+	it('waits for the default branch only while a Git load can still answer', async () => {
+		activeSession.setWorktreeBaseBranch('');
+		mocks.git.set({ projectId: 'repo', worktreeId: null, sessionId: null, hydrated: false, status: null as never });
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		const word = () => container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word().getAttribute('data-pending')).toBe('true');
+		// A worker still waiting for this project loads no Git until "Set up &
+		// send": the generic Auto label stands instead of a placeholder forever.
+		mocks.setupNeed.set({ kind: 'setup' });
+		await tick();
+		expect(word().hasAttribute('data-pending')).toBe(false);
+		expect(word().getAttribute('aria-label')).toBe('Worktree branch: Auto from the default branch');
 	});
 
 	it('shows an explicitly picked branch while its worktree is created', async () => {

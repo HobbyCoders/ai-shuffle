@@ -129,7 +129,8 @@ function branchWordCase(name, send) {
 			const labels = [...new Set(sent.filter((w) => !w.pending).map((w) => w.text))];
 			expect(labels.length === 1, `after the send the branch word shows one final label, not ${JSON.stringify(labels)}`);
 			const widths = [...new Set(sent.filter((w) => w.pending).map((w) => w.width))];
-			expect(widths.length <= 1, `the placeholder keeps one width (${JSON.stringify(widths)})`);
+			// The create is held 1.5 s, so the placeholder must be seen, at one width.
+			expect(widths.length === 1, `the placeholder shows while the worktree is created, at one width (${JSON.stringify(widths)})`);
 		}
 	};
 }
