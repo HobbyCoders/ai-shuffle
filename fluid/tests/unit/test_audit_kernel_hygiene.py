@@ -144,15 +144,16 @@ def test_a_long_final_verdict_survives_a_trailing_blank_line() -> None:
     assert len(_CUT_MARKER.findall(payload)) == 1
 
 
-def test_a_long_final_line_arrives_whole_when_it_fits() -> None:
+@pytest.mark.parametrize("ending", ["\n", "\r\n\r\n"])
+def test_a_long_final_line_arrives_whole_when_it_fits(ending: str) -> None:
     # The verdict leads the last line; a fixed tail share would cut its start.
     rows = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
-    last = "FAILED: " + "d" * 4_900 + "\n"
+    last = "FAILED: " + "d" * 4_900 + ending
     segments = ["START\n", "L" * 6_000 + "\n", *rows, last]
     payload = fair_share_stdout(segments, 8_000).rsplit("\n", 1)[0]
     assert len(payload) <= 8_000
     assert payload.startswith("START\n" + "L" * 100)
-    assert payload.endswith("\n" + last.rstrip("\n"))
+    assert "\nFAILED: " + "d" * 4_900 in payload
 
 
 @pytest.mark.parametrize("cap", [300, 4_000])

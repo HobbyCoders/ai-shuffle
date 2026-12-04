@@ -419,7 +419,7 @@ def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
     # fits beside the first line, or beside the head's share when the first
     # line is longer than that: a verdict line must not lose its start.
     first_len = (text.find("\n") + 1) or len(text)
-    last_start = text.rstrip("\n").rfind("\n") + 1
+    last_start = text.rfind("\n", 0, len(text.rstrip())) + 1
     if len(text) - last_start <= room - min(first_len, head_share):
         tail_start = min(tail_start, last_start)
     # The first line that starts inside the tail window; earlier when the
