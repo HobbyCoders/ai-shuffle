@@ -312,3 +312,59 @@ async def test_reads_stop_after_the_bounded_tries(monkeypatch) -> None:
     await loop._background_task_started(BackgroundTaskReceipt(task_id="t1"))
     assert "t1" in loop._background_pending
     await loop.aclose()
+
+
+async def test_a_read_tried_again_keeps_the_guard_of_a_held_early_completion(
+    monkeypatch,
+) -> None:
+    # An early completion arrives while the log cannot be read: its row is
+    # saved and its op, with the host's incarnation guard, held. The host
+    # then restarts the task under the same id, so that result is stale.
+    # The read the new receipt brings must keep the held op, not rebuild an
+    # unguarded one from the row that would retire the new run.
+    store = await _store_with()
+    loop = _loop(store)
+    _failing_reads(monkeypatch, failures=1)
+    current = True
+    await loop.submit(BackgroundTaskFinished(
+        task_id="mon", summary="old result", wake=False, is_current=lambda: current))
+    assert "mon" in loop._background_early
+    assert [e.kind for e in await _stored(store, "mon")] == ["completion_pending"]
+
+    current = False
+    await loop._background_task_started(BackgroundTaskReceipt(task_id="mon"))
+
+    assert "mon" in loop._background_pending and "mon" not in loop._background_terminal
+    assert [e.kind for e in await _stored(store, "mon")] == ["completion_pending", "started"]
+    await loop.aclose()
+
+
+async def test_a_retry_due_while_the_last_pass_runs_is_run_after_it(
+    tmp_path, monkeypatch, quick_retry,
+) -> None:
+    # The timer's read recovers two completions; the store refuses both
+    # endings. Saving them again in the same pass, a is refused once more
+    # and b's write is slow: a's next try comes due meanwhile, and runs once
+    # the pass ends, with no lifecycle step to prompt it.
+    store = await _store_with(
+        _sub("a", "started"), _sub("a", "completion_pending", status="finished", wake=False),
+        _sub("b", "started"), _sub("b", "completion_pending", status="finished", wake=False),
+        store=FaultyStore(tmp_path),
+    )
+    loop = _loop(store)
+    _failing_reads(monkeypatch, failures=1)
+    refused = store.arm("append_event", "refuse", match=_ending("a"), times=2)
+    store.arm("append_event", "refuse", match=_ending("b"))
+    slow = store.arm("append_event", "hang", match=_ending("b"))
+
+    await _rehydrate(loop)
+    await asyncio.wait_for(slow.reached.wait(), timeout=2)
+    assert refused.fired == 2 and loop._background_unsaved["a"].attempts == 2
+    await asyncio.sleep(0.1)  # a's next try comes due meanwhile
+    store.release_all()
+
+    await _until(lambda: "a" in loop._background_terminal)
+    assert "b" in loop._background_terminal
+    assert [e.kind for e in await _stored(store, "a")] == [
+        "started", "completion_pending", "finished"]
+    await loop.aclose()

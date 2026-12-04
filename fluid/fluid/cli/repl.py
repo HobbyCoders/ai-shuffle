@@ -20,7 +20,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -528,15 +528,25 @@ async def stream_turn(
     watcher renders the wake turn later.
     """
     host = host_of(engine)
+    watch = wait_background and host is not None
     start_seq = engine.bus.last_seq(session_id)
     await engine.submit(UserTurn(content=text, parent_node_id=parent_node_id))
     result = "end_turn"
+    waiting = False  # past a terminal event, waiting on background work
     # aclosing: leaving the loop early must unregister the subscriber now,
     # not whenever the generator is collected.
     async with contextlib.aclosing(
         engine.bus.subscribe(session_id, since_seq=start_seq, from_store=False)
+    ) as subscription, contextlib.aclosing(
+        _with_idle_ticks(subscription, _BACKGROUND_IDLE_CHECK_SECONDS, lambda: waiting)
     ) as events:
         async for event in events:
+            if event is None:
+                # Quiet for a while. A worker ending the engine gave up
+                # saving publishes nothing, so look (#1769).
+                if await host.gave_up():
+                    break
+                continue
             render_event(event, out)
             if on_event is not None:
                 on_event(event)
@@ -560,12 +570,64 @@ async def stream_turn(
                 result = "error"
             else:
                 continue
-            if wait_background and host is not None and host.busy():
-                continue
+            if watch:
+                # A worker ending awaiting a store retry is still in flight;
+                # one saved meanwhile has its wake turn still to come.
+                saved, _ = await host.settle_store()
+                if saved or host.busy():
+                    waiting = True
+                    continue
             break
     if host is None or not host.busy():
         await engine.wait_turn()
+    if watch:
+        _, unsaved = await host.settle_store()
+        if unsaved:
+            out.write(
+                f"\n[error] could not save the result of background task(s) "
+                f"{', '.join(unsaved)}; they stay pending in this session\n"
+            )
+            result = "error"
     return result
+
+
+# How long a one-shot run waiting on background work goes without an event
+# before it looks whether anything is still in flight.
+_BACKGROUND_IDLE_CHECK_SECONDS = 1.0
+
+
+async def _with_idle_ticks(
+    events: AsyncIterator[Event], every: float, ticking: Callable[[], bool],
+) -> AsyncIterator[Event | None]:
+    """``events``, plus a ``None`` whenever ``every`` seconds pass without one
+    while ``ticking()`` holds. Until then each event is awaited directly."""
+    pending: asyncio.Future | None = None
+    try:
+        while True:
+            if pending is None and not ticking():
+                try:
+                    event = await anext(events)
+                except StopAsyncIteration:
+                    return
+                yield event
+                continue
+            if pending is None:
+                pending = asyncio.ensure_future(anext(events))
+            done, _ = await asyncio.wait({pending}, timeout=every)
+            if not done:
+                yield None
+                continue
+            ready, pending = pending, None
+            try:
+                event = ready.result()
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                await pending
 
 
 async def set_model(engine, model: str) -> None:

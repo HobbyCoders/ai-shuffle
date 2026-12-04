@@ -48,6 +48,8 @@ _BACKGROUND_WAKE_RETRY_BASE_SECONDS = 0.5
 # holds. A store with no event log at all (NotImplementedError) settles at once.
 _BACKGROUND_STORE_MAX_ATTEMPTS = 3
 _BACKGROUND_STORE_RETRY_BASE_SECONDS = 0.5
+# How often a host about to exit looks again while a store retry is coming.
+_BACKGROUND_STORE_SETTLE_POLL_SECONDS = 0.05
 
 
 @dataclass
@@ -118,6 +120,10 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self._background_unsaved: dict[str, _UnsavedEnding] = {}
         self._background_store_retry: asyncio.TimerHandle | None = None
         self._background_store_retry_task: asyncio.Task | None = None
+        self._background_store_retry_owed = False
+        # Endings recorded that owe a wake, ever: a host waiting out the
+        # store retries can tell one was saved meanwhile.
+        self._background_wakes_recorded = 0
         self._background_lock = asyncio.Lock()
         self._background_wake_task: asyncio.Task | None = None
         self._background_waiting_on: asyncio.Task | None = None
@@ -176,7 +182,11 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                             serves=event.serves,
                         )
                 elif event.kind == "completion_pending":
-                    if event.task_id not in self._background_terminal:
+                    # One this engine already holds keeps its own op: a read
+                    # retried after a failure (#1812) must not swap the host's
+                    # incarnation fence for a copy rebuilt from the row.
+                    if (event.task_id not in self._background_terminal
+                            and event.task_id not in self._background_early):
                         self._background_early[event.task_id] = BackgroundTaskFinished(
                             task_id=event.task_id,
                             status=event.status or "finished",
@@ -270,7 +280,14 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
                     continue
                 if landed is Outcome.COMMITTED:
                     # Stored after all, never announced: live clients step
-                    # over its seq and a reopened session reads it.
+                    # over its seq and a reopened session reads it. After a
+                    # failed sync (WriteNotDurable) this says the store reads
+                    # it, not that it survives a crash: nothing can confirm
+                    # that later (after a failed fsync, the next one may pass
+                    # without writing those pages), and writing it again
+                    # would store it twice. A crash first finds the task
+                    # pending, as for any write that was never synced (the
+                    # JSONL store syncs only when asked to).
                     del self._background_unsaved[task_id]
                     self._mark_background_task_finished_unlocked(held.op)
                     continue
@@ -300,12 +317,45 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
 
     def _background_store_retry_due(self) -> None:
         self._background_store_retry = None
+        self._start_background_store_retry()
+
+    def _start_background_store_retry(self) -> None:
         if self._background_closed:
             return
         running = self._background_store_retry_task
         if running is not None and not running.done():
+            # Due while the last pass still runs (awaiting another task's
+            # slow write, say): run again once it is done, not never.
+            if not self._background_store_retry_owed:
+                self._background_store_retry_owed = True
+                running.add_done_callback(self._background_store_retry_rerun)
             return
         self._background_store_retry_task = asyncio.create_task(self._retry_background_store())
+
+    def _background_store_retry_rerun(self, _done: asyncio.Task) -> None:
+        self._background_store_retry_owed = False
+        self._start_background_store_retry()
+
+    def _background_store_retrying(self) -> bool:
+        """Whether a store retry is still coming: timed, running or owed."""
+        if self._background_closed:
+            return False
+        running = self._background_store_retry_task
+        return (
+            self._background_store_retry is not None
+            or self._background_store_retry_owed
+            or (running is not None and not running.done())
+        )
+
+    async def wait_background_store(self) -> tuple[int, tuple[str, ...]]:
+        """Wait until no store retry is coming (#1769, #1812), for a host
+        about to exit. Returns how many endings owing a wake were recorded
+        so far, ever (one recorded meanwhile has its wake turn still to come),
+        and the ids of tasks whose ending is still held unsaved: those stay
+        pending in this process and in the log."""
+        while self._background_store_retrying():
+            await asyncio.sleep(_BACKGROUND_STORE_SETTLE_POLL_SECONDS)
+        return self._background_wakes_recorded, tuple(sorted(self._background_unsaved))
 
     async def _retry_background_store(self) -> None:
         async with self._background_lock:
@@ -470,6 +520,7 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
         self._background_pending.pop(op.task_id, None)
         self._background_terminal.add(op.task_id)
         if op.wake:
+            self._background_wakes_recorded += 1
             self._background_completions[op.task_id] = BackgroundTaskFinished(
                 task_id=op.task_id,
                 status=op.status,

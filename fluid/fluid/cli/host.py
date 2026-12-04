@@ -381,6 +381,31 @@ class CliHost:
         pending_wake = getattr(self.engine, "_background_completions", None)
         return bool(pending_wake)
 
+    async def settle_store(self) -> tuple[bool, tuple[str, ...]]:
+        """Wait out the parent engine's store retries of worker endings it
+        could not save yet. Returns whether one owing a wake was saved
+        meanwhile (its wake turn is still to come), and the task ids whose
+        ending is still unsaved once no retry is coming."""
+        wait = getattr(self.engine, "wait_background_store", None)
+        if wait is None:
+            return False, ()
+        before = getattr(self.engine, "_background_wakes_recorded", 0)
+        recorded, unsaved = await wait()
+        return recorded > before, unsaved
+
+    async def gave_up(self) -> bool:
+        """Whether all that is left in flight is worker endings the engine
+        could not save: its store retries ran out, no job runs, and no wake
+        or turn is due. Such a task stays pending; nothing more will happen."""
+        saved, unsaved = await self.settle_store()
+        if saved or not unsaved or self.busy():
+            return False
+        for name in ("_turn_task", "_background_wake_task", "_question_wake_task"):
+            task = getattr(self.engine, name, None)
+            if task is not None and not task.done():
+                return False
+        return True
+
     async def wait_idle(self) -> None:
         """Block until every job has delivered its completion."""
         while True:

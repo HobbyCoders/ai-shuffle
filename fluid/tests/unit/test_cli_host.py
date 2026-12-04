@@ -14,6 +14,8 @@ from collections.abc import AsyncIterator
 
 import pytest
 
+import fluid.cli.repl as repl_mod
+import fluid.engine.background as background_mod
 from fluid.cli.__main__ import run_once
 from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, CliHost, Worker
@@ -28,6 +30,7 @@ from fluid.events import (
 )
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
+from tests.fixtures.faulty_store import FaultyStore
 from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
 PY = sys.executable
@@ -114,6 +117,93 @@ async def test_monitor_receipt_park_finish_wake_in_one_shot_run(tmp_path) -> Non
     wake = provider.requests[-1].messages[-1].text()
     assert "hi from monitor" in wake
     assert "exit code 0" in wake
+
+
+def _worker_ending(event) -> bool:
+    return isinstance(event, SubagentEvent) and event.kind == "finished"
+
+
+@pytest.fixture
+def quick_store_retry(monkeypatch):
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr(repl_mod, "_BACKGROUND_IDLE_CHECK_SECONDS", 0.05)
+
+
+class _ReplyAfter(ScriptedProvider):
+    """Holds its second reply until ``ready()``, so the worker the first one
+    started ends while the foreground turn still runs."""
+
+    def __init__(self, scripts, ready) -> None:
+        super().__init__(scripts)
+        self.ready = ready
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        if self.calls == 1:
+            while not self.ready():
+                await asyncio.sleep(0.005)
+        async for chunk in super().stream(request):
+            yield chunk
+
+
+async def test_one_shot_run_waits_out_a_refused_worker_ending(
+    tmp_path, monkeypatch, quick_store_retry,
+) -> None:
+    # The worker ends during the foreground reply. The store refuses its
+    # ending then and again as the turn ends, and takes it on the timer's
+    # try. The run neither exits on the reply nor loses the result: it waits
+    # for that retry and then for the wake turn (#1769).
+    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 0.2)
+    store = FaultyStore(tmp_path / "sessions")
+    fault = store.arm("append_event", "refuse", match=_worker_ending, times=2)
+    provider = _ReplyAfter([
+        _monitor_call(f'"{PY}" -c "print(\'hi from monitor\')"'),
+        _text("Started the build; waiting."),
+        _text("The monitored command finished."),
+    ], ready=lambda: fault.fired >= 1)
+    out = io.StringIO()
+
+    rc = await asyncio.wait_for(
+        run_once(_config(tmp_path), store, "watch it", provider=provider,
+                 out=out, on_permission=_allow),
+        timeout=20,
+    )
+
+    assert fault.fired == 2
+    assert rc == 0
+    assert "[background] finished" in out.getvalue()
+    assert provider.calls == 3
+    assert "hi from monitor" in provider.requests[-1].messages[-1].text()
+
+
+@pytest.mark.parametrize("worker_first", [True, False],
+                         ids=["worker-ends-first", "turn-ends-first"])
+async def test_one_shot_run_fails_when_a_worker_ending_cannot_be_saved(
+    tmp_path, quick_store_retry, worker_first,
+) -> None:
+    # Worker first: the run must not exit 0 on the reply. Turn first: the
+    # run, waiting on the worker, must not hang once its ending is given up
+    # on (nothing is announced for it).
+    store = FaultyStore(tmp_path / "sessions")
+    fault = store.arm("append_event", "refuse", match=_worker_ending, times=99)
+    command = (f'"{PY}" -c "print(\'hi from monitor\')"' if worker_first
+               else f'"{PY}" -c "import time; time.sleep(0.5); print(\'hi from monitor\')"')
+    provider = _ReplyAfter([
+        _monitor_call(command),
+        _text("Started the build; waiting."),
+        _text("never reached"),
+    ], ready=(lambda: fault.fired >= 1) if worker_first else (lambda: True))
+    out = io.StringIO()
+
+    rc = await asyncio.wait_for(
+        run_once(_config(tmp_path), store, "watch it", provider=provider,
+                 out=out, on_permission=_allow),
+        timeout=20,
+    )
+
+    # Not a silent success: the result is not saved, and the run says so.
+    assert rc == 1
+    assert "could not save the result of background task" in out.getvalue()
+    assert provider.calls == 2
 
 
 async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:
