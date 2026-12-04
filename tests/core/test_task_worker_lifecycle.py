@@ -2155,6 +2155,100 @@ class TestAbandonedRetryStillTellsTheParent:
         assert outcome.ok is True
         assert retired == [("owner-1", "w-1")]
 
+    def test_the_owner_keeps_background_work_while_a_retry_is_pending(
+        self, mock_db, monkeypatch
+    ):
+        """A parked worker whose child waits out a re-dispatch is still working.
+
+        The failed attempt's row is terminal and the retry's row does not exist
+        until it is admitted, so without a hold the dispatching worker's park
+        probe finds nothing running and books its parking remark as its report.
+        """
+        from app.core import config as cfg
+        from app.core import worker_checkout
+
+        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
+        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
+        seen = {}
+
+        async def _reclaim(worker_id):
+            seen["before_backoff"] = pa._active_worker_background_work("owner-1")
+
+        monkeypatch.setattr(worker_checkout, "reclaim_finished_worker_checkout", _reclaim)
+
+        async def _admit(worker_id, **kwargs):
+            seen["at_admission"] = pa._active_worker_background_work("owner-1")
+            return None, 0.0
+
+        monkeypatch.setattr(td, "_reserve_admission", _admit)
+        attempts = []
+
+        async def dispatcher(**kwargs):
+            attempts.append(kwargs["worker_session_id"])
+            return WorkerOutcome(
+                ok=False, session_id=kwargs["worker_session_id"],
+                error="reset", frames_forwarded=0,
+            )
+
+        outcome = _run(td._dispatch_worker_with_retries(
+            kwargs=dict(
+                parent_session_id="root-1", context_session_id="owner-1",
+                profile_id="p1", prompt="go", label="x",
+                worker_session_id="w-1",
+            ),
+            background=True,
+            lane="native",
+            provider_id=None,
+            parent_session_id="root-1",
+            dispatcher=dispatcher,
+        ))
+
+        assert len(attempts) == 2 and outcome.ok is False
+        for phase in ("before_backoff", "at_admission"):
+            held = seen[phase]
+            assert [r["id"] for r in held] == ["w-1"], phase
+            assert held[0]["kind"] == "agent" and held[0]["status"] == "running"
+        assert pa._active_worker_background_work("owner-1") == [], "hold released"
+        assert pa._active_worker_background_work("root-1") == []
+
+    def test_a_refused_retry_releases_the_owners_hold(self, mock_db, monkeypatch):
+        from app.core import config as cfg
+
+        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
+        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
+
+        async def _announce(owner, worker, summary):
+            assert pa._active_worker_background_work(owner) == [], (
+                "the abandoned retry's wake must not meet its own hold"
+            )
+
+        monkeypatch.setattr(pa, "announce_abandoned_retry", _announce)
+
+        async def _refuse(worker_id, **kwargs):
+            return "Server is at capacity — nothing freed.", 0.0
+
+        monkeypatch.setattr(td, "_reserve_admission", _refuse)
+
+        async def dispatcher(**kwargs):
+            return WorkerOutcome(
+                ok=False, session_id=kwargs["worker_session_id"],
+                error="reset", frames_forwarded=0,
+            )
+
+        _run(td._dispatch_worker_with_retries(
+            kwargs=dict(
+                parent_session_id="root-1", context_session_id="owner-1",
+                profile_id="p1", prompt="go", label="x",
+                worker_session_id="w-1",
+            ),
+            background=True,
+            lane="native",
+            provider_id=None,
+            parent_session_id="root-1",
+            dispatcher=dispatcher,
+        ))
+        assert pa._active_worker_background_work("owner-1") == []
+
     def test_the_announcement_reaches_the_scheduler(self, worker_env, mock_db):
         task_registry.start_task("owner-1", "w-9", "agent", "stranded")
 

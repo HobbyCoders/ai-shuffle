@@ -1845,14 +1845,49 @@ def _active_worker_background_work(worker_session_id: str) -> List[Dict[str, Any
     try:
         from app.core.task_registry import task_registry
 
-        return [record for record in task_registry.get_active(worker_session_id) or []
-                if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
+        active = [record for record in task_registry.get_active(worker_session_id) or []
+                  if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
     except Exception:  # noqa: BLE001
         logger.debug(
             "ProviderAgent: background-work probe failed for worker %s",
             worker_session_id, exc_info=True,
         )
-        return []
+        active = []
+    # Read from worker threads too (the park probe): copy in one C-level step.
+    pending = list(_PENDING_RETRIES.get(worker_session_id, {}).values())
+    return active + [dict(record) for record in pending]
+
+
+#: ``{owner session: {failed attempt id: record}}`` for child Task dispatches
+#: waiting out a re-dispatch (start failure or short rate limit). In that gap
+#: the failed attempt's row is terminal and the retry's row does not exist
+#: yet, so without this a dispatching WORKER that parked on the child reads as
+#: stranded and is booked ``completed`` on its parking remark, and the retry
+#: then finds its checkout gone. In-memory like the registry rows it stands in
+#: for: a restart ends the retry loop too.
+_PENDING_RETRIES: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+
+def hold_pending_retry(owner_session_id: str, worker_session_id: str, label: Optional[str]) -> None:
+    """Count a child's pending re-dispatch as the owner's live background work."""
+    if not owner_session_id or not worker_session_id:
+        return
+    _PENDING_RETRIES.setdefault(owner_session_id, {})[worker_session_id] = {
+        "id": worker_session_id,
+        "kind": "agent",
+        "status": "running",
+        "subject": f"{label or 'Task worker'} (re-dispatch pending)",
+    }
+
+
+def release_pending_retry(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop :func:`hold_pending_retry`'s record. Never raises."""
+    held = _PENDING_RETRIES.get(owner_session_id)
+    if held is None:
+        return
+    held.pop(worker_session_id, None)
+    if not held:
+        _PENDING_RETRIES.pop(owner_session_id, None)
 
 
 def _work_task_id(record: Mapping[str, Any]) -> Optional[str]:
