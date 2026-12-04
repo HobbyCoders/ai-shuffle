@@ -560,11 +560,12 @@ def test_startup_never_cancels_unrelated_lock_holders(kind):
 def test_online_cursor_discards_backend_before_pool_handoff(monkeypatch, fail):
     from app.db.database import ONLINE_DDL_APPLICATION_NAME
 
-    with base.get_db() as conn:
-        dsn = conn._conn.dsn
     # One slot forces ordinary traffic to reuse maintenance's physical backend
     # unless it was discarded, exercising the real get_db/pool return path.
-    pool = base._RetainingThreadedConnectionPool(1, 1, dsn=dsn)
+    # Use the app's own connection settings: a live connection's .dsn masks
+    # the password, so it only reconnects where the server trusts the role.
+    pool = base._RetainingThreadedConnectionPool(
+        1, 1, **base.settings.get_database_connection())
     monkeypatch.setattr(base, "_pg_pool", pool)
     try:
         expected = pytest.raises(RuntimeError, match="test exit") if fail else nullcontext()
