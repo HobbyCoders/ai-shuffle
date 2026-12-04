@@ -959,6 +959,7 @@ _DROPPED_CALL_TOOL_TEXT = (
 
 # The events that end a reply; reply settlement runs ahead of each.
 _TURN_ENDINGS = (TurnComplete, Interrupted, ErrorEvent)
+_RESULTS_NODE_TRIES = 3  # a reply's closing results node, before its ending
 
 
 LOST_TOOL_RESULT_TEXT = (
@@ -2210,18 +2211,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             event = await self._settle_reply(event)
         if not isinstance(event, ToolResult):
             recorded = await self._recorder.record(event)
-            self._settlement.observe(recorded)
-            return recorded
-        # A cancelled result write may still land (an off-loop transaction),
-        # so it is finished and noted before the cancellation goes on: the
-        # stop path then never answers the call a second time.
-        write = asyncio.ensure_future(self._recorder.record(event))
-        try:
+        else:  # a cut caller's result write may still land: settlement joins it
+            write = asyncio.ensure_future(self._recorder.record(event))
+            self._settlement.track(event.tool_use_id, write)
             recorded = await asyncio.shield(write)
-        except asyncio.CancelledError:
-            with suppress(Exception):
-                self._settlement.observe(await asyncio.shield(write))
-            raise
         self._settlement.observe(recorded)
         return recorded
 
@@ -2233,6 +2226,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         settlement = self._settlement
         sid = ending.session_id if ending is not None else self.session_id
         text = unfinished_text(ending)
+        await settlement.join()
         for call_id, turn_id, name in settlement.unanswered():
             try:
                 await self._emit(ToolResult(
@@ -2244,25 +2238,35 @@ class NativeLoop(BackgroundLifecycleMixin):
                             exc_info=True)
         node_id, blocks = settlement.closing_blocks(text)
         if not blocks:
+            settlement.reset()
             return ending
-        try:
-            meta = await self.store.get_session(sid)
-            if meta is None or meta.head_node_id != node_id:
-                log.warning("not storing the open tool results of %s: the head moved", sid)
-                settlement.abandon_batch(self.ctx)
-                return ending
-            node = SessionNode(
-                node_id=new_id("node"), parent_id=node_id,
-                message=Message(role="user", content=blocks),
-            )
-            await self._append_node(sid, node)
-        except Exception:  # noqa: BLE001 — the request-time repair covers it
-            log.warning("could not store the open tool results of %s", sid, exc_info=True)
-            if ending is None:  # the backstop was the last try
-                settlement.abandon_batch(self.ctx)
-            return ending
-        settlement.close_batch()
-        if ending is not None and ending.node_id is not None:
+        node = SessionNode(
+            node_id=new_id("node"), parent_id=node_id,
+            message=Message(role="user", content=blocks),
+        )
+        # Every try happens here, before the ending goes out; an append that
+        # raised yet landed shows as the head on the next try.
+        stored = False
+        for attempt in range(_RESULTS_NODE_TRIES):
+            try:
+                meta = await self.store.get_session(sid)
+                head = meta.head_node_id if meta is not None else None
+                if head == node_id:
+                    await self._append_node(sid, node)
+                elif head != node.node_id:
+                    log.warning("not storing the open tool results of %s: the head moved", sid)
+                    break
+                stored = True
+                break
+            except Exception:  # noqa: BLE001 — retried, then the request-time repair
+                log.warning("could not store the open tool results of %s (try %d)",
+                            sid, attempt + 1, exc_info=True)
+                if attempt + 1 < _RESULTS_NODE_TRIES:
+                    await asyncio.sleep(0.1 * (attempt + 1))
+        if not stored:
+            settlement.abandon_batch(self.ctx)
+        settlement.reset()  # settled: the backstop is for replies with no ending
+        if stored and ending is not None and ending.node_id is not None:
             ending = replace(ending, node_id=node.node_id)
         return ending
 
@@ -2893,7 +2897,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         finally:
             self._stop_turn_watchdog()
             if self._settlement.pending():
-                # No ending went out (or it could not answer everything).
+                # No ending went out: settle with what is known.
                 await self._settle_reply(None)
             self._resume_environment = None
             # Covers early hook/Resume exits and cancellation before the
@@ -3745,9 +3749,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         demonstrably Read as unread and refuses the next Edit to it, pointing
         at a Read that is sitting right there in the history. The replay
         records exactly what the live path records: the resolved absolute path
-        of every Read or Write with a stored result that is not an error. A
-        call with no result at all (a process that died mid-dispatch)
-        authorizes nothing (#1771).
+        of every Read or Write with a stored, non-error result (#1771).
 
         Deliberately tolerant — a call with no ``file_path``, a store that
         cannot replay, or a history written before any of this simply
@@ -6577,9 +6579,9 @@ class NativeLoop(BackgroundLifecycleMixin):
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
     ) -> ToolResultBlock:
         """Answer a published ToolUse that will not run with an error result,
-        so the transcript keeps its one-result-per-use invariant. A call
-        whose result already went out (cut while its image was conditioned)
-        keeps that result instead of getting a second one."""
+        so the transcript keeps its one-result-per-use invariant (a result
+        already written, or still being written, is kept instead)."""
+        await self._settlement.join(tu["tool_use_id"])
         published = self._settlement.published_block(tu["tool_use_id"])
         if published is not None:
             return published

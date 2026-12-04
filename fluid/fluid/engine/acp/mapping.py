@@ -405,12 +405,8 @@ class TurnMapper:
         return []
 
     def finish(self) -> tuple[list[Event], list[tuple[str, list[Any]]]]:
-        """Close the turn: trailing events and the transcript segments.
-
-        A call the agent announced but never reported finished (a Stop, a
-        failed or cancelled prompt) is answered here as not completed, so its
-        card closes and the stored turn keeps one result per call (#1770).
-        """
+        """Close the turn: trailing events and the transcript segments. A call
+        the agent never reported finished is answered as not completed (#1770)."""
         out = self._finish_assistant()
         unfinished = [s for s in self.tools.values() if s.started and not s.finished]
         for state in unfinished:

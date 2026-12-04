@@ -296,22 +296,50 @@ async def test_reply_ended_while_a_result_is_being_written(tmp_path, how) -> Non
     assert not stored.is_error
 
 
+async def test_stop_then_close_while_a_result_is_being_written(tmp_path) -> None:
+    """Stop cuts the dispatch mid-write, then a close cuts the Stop's own
+    wait: the result that lands is still the call's only one."""
+    store = _SlowResultStore(tmp_path)
+    provider = Provider([_tools(("c1", "mcp__t__quick", "{}")), _text("never")])
+    loop = _loop(store, provider, tools=[_quick_tool()])
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(store.writing.wait(), 5)
+    await loop.submit(Interrupt())
+    await asyncio.sleep(0.05)
+    closing = asyncio.ensure_future(asyncio.wait_for(loop.aclose(), 10))
+    await asyncio.sleep(0.05)
+    store.gate.set()
+    await closing
+    [stored] = await _assert_settled(loop, tmp_path)
+    assert not stored.is_error
+
+
 class _RefusingResultsStore(JsonlStore):
-    """Refuses to store a tool-results node ``refusals`` times."""
+    """Refuses to store a tool-results node ``refusals`` times, and notes
+    whether one was stored when the turn's ending was written."""
 
     def __init__(self, root: Path, refusals: int) -> None:
         super().__init__(root)
         self.refusals = refusals
+        self.results_stored = False
+        self.stored_before_ending: bool | None = None
 
     async def append(self, session_id: str, node: SessionNode) -> Any:
         holds_results = any(isinstance(b, ToolResultBlock) for b in node.message.content)
         if holds_results and self.refusals > 0:
             self.refusals -= 1
             raise RuntimeError("store unavailable")
-        return await super().append(session_id, node)
+        stored = await super().append(session_id, node)
+        self.results_stored = self.results_stored or holds_results
+        return stored
+
+    async def append_event(self, session_id: str, event: Any) -> None:
+        if isinstance(event, TERMINALS) and self.stored_before_ending is None:
+            self.stored_before_ending = self.results_stored
+        await super().append_event(session_id, event)
 
 
-@pytest.mark.parametrize("refusals", [1, 99])
+@pytest.mark.parametrize("refusals", [2, 99])
 async def test_a_refused_results_node_is_retried_or_its_reads_revoked(tmp_path, refusals) -> None:
     """A Read finished and the next call was cut; the store refuses the
     results node. Settlement retries it; if it never lands, the Read (whose
@@ -332,12 +360,15 @@ async def test_a_refused_results_node_is_retried_or_its_reads_revoked(tmp_path, 
     await asyncio.wait_for(started.wait(), 5)
     await _end(loop, "close")
     _paired(loop.bus.log(sid))
-    if refusals == 1:
+    if refusals == 2:
         stored = {b.tool_use_id: b for b in await _assert_settled(loop, tmp_path / "store")}
         assert not stored["r1"].is_error and stored["c2"].is_error
         assert str(target.resolve()) in loop.ctx.read_files
+        # The retries land the results before the ending is announced.
+        assert store.stored_before_ending is True
     else:
         assert str(target.resolve()) not in loop.ctx.read_files
+        assert store.stored_before_ending is False
 
 
 # ─── during the PostToolUse hook ─────────────────────────────────────────────

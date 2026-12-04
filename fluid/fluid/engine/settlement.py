@@ -1,18 +1,13 @@
-"""Reply settlement: every tool call a reply announced gets exactly one result.
-
-A Stop, engine close, provider error, crash or hook can cut a dispatch short.
-:class:`ReplySettlement` tracks which calls were announced, which got a
-published result and which results are stored, so before the terminal event
-each open call gets an error ToolResult saying it did not complete and why,
-and the open batch gets its results node (real results where they exist).
-``repair_dangling_tool_calls`` stays for older transcripts.
-
-:class:`ReadLedgerMark` revokes what a call added to the read-before-edit
-ledger when it ends without a result: an unseen Read authorizes nothing.
+"""Reply settlement: every tool call a reply announced gets exactly one result
+(#1770). Before a reply's terminal event, each call a Stop, close, error, crash
+or hook cut short gets an error ToolResult saying why, and the open batch gets
+its results node. ``repair_dangling_tool_calls`` stays for older transcripts.
+:class:`ReadLedgerMark`: a Read with no result authorizes nothing (#1771).
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,6 +48,25 @@ class ReplySettlement:
         self._batch_ids: list[str] = []
         self._batch_mark: ReadLedgerMark | None = None
         self._kept: list[ToolResultBlock] = []
+        # call id -> its result write, which outlives a cancelled caller
+        self._writes: dict[str, asyncio.Future[Any]] = {}
+
+    def track(self, call_id: str, write: asyncio.Future[Any]) -> None:
+        """Note ``call_id``'s result when its write lands, caller or not."""
+        self._writes[call_id] = write
+
+        def landed(done: asyncio.Future[Any]) -> None:
+            if not done.cancelled() and done.exception() is None:
+                self.observe(done.result())
+
+        write.add_done_callback(landed)
+
+    async def join(self, call_id: str | None = None, timeout: float = 5.0) -> None:
+        """Wait out in-flight result writes (``call_id``'s, or all; bounded
+        for a hung store) so a call whose result lands is not answered twice."""
+        writes = [w for key, w in self._writes.items() if call_id in (None, key) and not w.done()]
+        if writes:
+            await asyncio.wait(writes, timeout=timeout)
 
     def observe(self, event: Event) -> None:
         """Note one event the engine saved and announced."""
@@ -62,8 +76,7 @@ class ReplySettlement:
             self._answered.setdefault(event.tool_use_id, event)
 
     def published_block(self, call_id: str) -> ToolResultBlock | None:
-        """The result block for the result already published for ``call_id``
-        (its text and images), or None: a call is answered once."""
+        """``call_id``'s published result (text and images) as a block, or None."""
         event = self._answered.get(call_id)
         if event is None:
             return None
@@ -84,8 +97,7 @@ class ReplySettlement:
         self._kept = []
 
     def kept(self) -> list[ToolResultBlock]:
-        """The list the dispatch appends each finished call's real result to;
-        settlement stores those if the reply ends before the batch's node."""
+        """The list the dispatch appends each finished call's real result to."""
         return self._kept
 
     def close_batch(self) -> None:
@@ -96,8 +108,7 @@ class ReplySettlement:
         self._kept = []
 
     def abandon_batch(self, ctx: Any) -> None:
-        """The batch's results node cannot be stored: no read made in the
-        batch authorizes an edit, since the model will never see its result."""
+        """The batch's results node cannot be stored: its reads authorize nothing."""
         if self._batch_mark is not None:
             self._batch_mark.revoke(ctx)
         self.close_batch()
