@@ -673,6 +673,80 @@ describe('SystemMessage — provider refusals', () => {
 		}
 	});
 
+	it('keeps a re-spent card\'s new wait to its own deadline after the card sat open', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+			const spent = (extra: Record<string, unknown>) =>
+				makeMessage({
+					systemSubtype: 'provider_retry',
+					timestamp: '2026-12-03T12:00:00Z',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
+						exhausted: true, error: 'provider returned HTTP 500: boom', api_error_status: 500, ...extra
+					}
+				});
+			const { rerender } = render(SystemMessage, { props: { message: spent({}) } });
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			expect(advice()).not.toContain('Try again after');
+			// Ten minutes later Retry meets a 503 asking for 45 s; the same row
+			// takes the new failure without a fresh mount.
+			await vi.advanceTimersByTimeAsync(600_000);
+			const failedAt = Date.now();
+			await rerender({
+				message: spent({
+					error: 'provider returned HTTP 503: busy', api_error_status: 503,
+					retry_after_seconds: 45, failed_at_ms: failedAt
+				})
+			});
+			flushSync();
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(46_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows a typed refusal that ended a turn after in-stream retries', () => {
+		const failedAt = Date.now();
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					timestamp: new Date(failedAt).toISOString(),
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'in-stream server_is_overloaded',
+						exhausted: true, error: 'provider returned HTTP 429: slow down', api_error_status: 429,
+						retry_after_seconds: 90, failed_at_ms: failedAt
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain(
+			`Try again after ${formatClock(failedAt + 90_000)}`
+		);
+		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
+	});
+
+	it('keeps Retry on a spent card that ended on a usage limit', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'usage limit reached', api_error_status: 429, usage_limit: true
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
+		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
+	});
+
 	it('drops a wait hint whose time has passed', () => {
 		render(SystemMessage, {
 			props: {

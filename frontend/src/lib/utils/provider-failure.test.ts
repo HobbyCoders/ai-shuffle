@@ -5,6 +5,7 @@ import {
 	failureRetryAt,
 	formatClock,
 	formatWait,
+	isRefusalFailure,
 	isRefusalRetry,
 	refusalRetryText
 } from './provider-failure';
@@ -105,6 +106,14 @@ describe('refusal retries', () => {
 		expect(isRefusalRetry({ cause: 'provider_error', reason: 'HTTP 500' })).toBe(true);
 		expect(isRefusalRetry({ cause: 'provider_error', reason: 'in-stream server_error' })).toBe(false);
 		expect(isRefusalRetry({ cause: 'connection_dropped' })).toBe(false);
+	});
+
+	it('lets a typed terminal refusal decide a spent card, whatever the earlier retries were about', () => {
+		const inStream = { cause: 'provider_error', reason: 'in-stream server_error' };
+		expect(isRefusalFailure(inStream)).toBe(false);
+		expect(isRefusalFailure({ ...inStream, api_error_status: 429 })).toBe(true);
+		expect(isRefusalFailure({ cause: 'connection_dropped', usage_limit: true })).toBe(true);
+		expect(isRefusalFailure({ cause: 'rate_limited', reason: 'HTTP 429' })).toBe(true);
 	});
 
 	it('counts down while live and records the re-sends once settled', () => {

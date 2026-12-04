@@ -7,7 +7,7 @@
 		isTransientProviderRetry,
 		supersededAttempt
 	} from '$lib/utils/provider-retry';
-	import { describeFailure, isRefusalRetry, refusalRetryText } from '$lib/utils/provider-failure';
+	import { describeFailure, isRefusalFailure, isRefusalRetry, refusalRetryText } from '$lib/utils/provider-failure';
 	import { Marked } from 'marked';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { parseSwarm } from '$lib/utils/swarm';
@@ -876,7 +876,7 @@
 						rawOutput: [superseded.text, toolNote].filter(Boolean).join('\n\n') || undefined
 					};
 				}
-				if (data.exhausted && isRefusalRetry(data)) {
+				if (data.exhausted && isRefusalFailure(data)) {
 					// The retries waited out a rate limit or server error. The
 					// wording comes from how the turn finally failed, never from the
 					// earlier refusals: a last attempt that timed out is not a rate
@@ -1042,7 +1042,7 @@
 	$effect(() => {
 		const at = formatted.failure?.retryAtMs;
 		if (!at) return;
-		const timer = setTimeout(() => (nowMs = Date.now()), Math.min(Math.max(0, at - nowMs) + 50, 2 ** 31 - 1));
+		const timer = setTimeout(() => (nowMs = Date.now()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
 		return () => clearTimeout(timer);
 	});
 
@@ -1085,14 +1085,7 @@
 
 	// The way back stays on offer until the session genuinely recovers, or the
 	// user moves on. A resume that fails again re-arms it.
-	// A spent usage allowance is left to the limit resume (#1831), which
-	// re-runs the chat once it resets; a Retry here would only meet the limit.
-	const canRetry = $derived(
-		retryExhausted &&
-			!retryRecovered &&
-			!retrySuperseded &&
-			(message.systemData as Record<string, unknown> | undefined)?.usage_limit !== true
-	);
+	const canRetry = $derived(retryExhausted && !retryRecovered && !retrySuperseded);
 
 	// Covers the gap between the click and turn.started arriving; from then on
 	// the reducer's `resuming` drives the disabled state.

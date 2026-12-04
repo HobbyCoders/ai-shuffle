@@ -341,6 +341,14 @@ describe('turn-error banner, shown once with its turn\'s row (#1341)', () => {
 		refused.fold([abort('t1', 4)]);
 		expect(shown(refused).banner).toBeNull();
 
+		// In-stream retries spent, then a typed HTTP refusal ended the turn:
+		// the card words that refusal, so the banner steps aside too.
+		const typed = new Chat([...prompt('t1', 1),
+			retry(3, { attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'in-stream server_error' })]);
+		typed.raise('t1');
+		typed.fold([ev('turn.aborted', 4, { turn_id: 't1', reason: 'error', message: FAILED, api_error_status: 429 })]);
+		expect(shown(typed).banner).toBeNull();
+
 		// A spent empty-response card does not show the error: the banner stays.
 		const empty = new Chat([...prompt('t1', 1), retry(3, { attempt: 3, max_attempts: 3 })]);
 		empty.raise('t1');

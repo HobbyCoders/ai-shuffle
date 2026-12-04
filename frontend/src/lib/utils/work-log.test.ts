@@ -893,6 +893,8 @@ describe('buildDisplayItems — settled turns', () => {
 		for (const refusal of [
 			{ cause: 'rate_limited', reason: 'HTTP 429' },
 			{ cause: 'provider_error', reason: 'HTTP 500' },
+			// In-stream retries spent, then a typed HTTP refusal ended the turn.
+			{ cause: 'provider_error', reason: 'in-stream server_error', api_error_status: 429 },
 		]) {
 			const failed = retryCard({ exhausted: true, superseded: true, error: 'provider returned HTTP 500', ...refusal });
 			const items = buildDisplayItems([user('go'), tool(), failed, user('next'), text('done')], SETTLED);

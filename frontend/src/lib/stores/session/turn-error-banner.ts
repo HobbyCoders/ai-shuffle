@@ -48,7 +48,7 @@ import {
 	type V2SessionState,
 	type WireEvent,
 } from './v2/reducer';
-import { isRefusalRetry } from '$lib/utils/provider-failure';
+import { isRefusalFailure } from '$lib/utils/provider-failure';
 
 /** What ties a banner to the failed turn that raised it. */
 export interface TurnErrorAnchor {
@@ -139,7 +139,7 @@ export function bannerRepeatsRow(anchor: TurnErrorAnchor, state: Pick<V2SessionS
 function foldedIntoRefusalCard(m: V2SessionState['messages'][number], message: string): boolean {
 	if (m.role !== 'system' || m.systemSubtype !== 'provider_retry') return false;
 	const data = m.systemData as Record<string, unknown> | undefined;
-	return !!data?.exhausted && data.error === message && isRefusalRetry(data);
+	return !!data?.exhausted && data.error === message && isRefusalFailure(data);
 }
 
 /** The banner text to show, or null: a held-back banner (its failed turn's

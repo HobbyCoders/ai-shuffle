@@ -154,6 +154,17 @@ export function isRefusalRetry(data: Record<string, unknown> | undefined): boole
 }
 
 /**
+ * Whether a spent retry card's failure is a provider refusal the failure row
+ * words: the retries waited out one (`isRefusalRetry`), or the terminal error
+ * folded into the card carries a typed refusal (an HTTP status or a usage
+ * limit) whatever the earlier retries were about. The failure row, the banner
+ * and the work log all decide with this one test.
+ */
+export function isRefusalFailure(data: Record<string, unknown> | undefined): boolean {
+	return isRefusalRetry(data) || positive(data?.api_error_status) !== null || data?.usage_limit === true;
+}
+
+/**
  * The row for a retry that is waiting out a refusal. Live, it reads
  * "Rate limited · Retrying in 4s (attempt 2 of 3)" (``remaining`` is the wait
  * left; at zero the request is on its way again). Settled, it records how many

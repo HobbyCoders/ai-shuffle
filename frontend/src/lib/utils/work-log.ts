@@ -25,7 +25,7 @@ import { createPrefixFold } from './prefix-fold';
 import { canRewindUserMessage } from './message-presentation';
 import { isNavigableUserTurn } from './transcript-navigation';
 import { isTransientProviderRetry } from '$lib/utils/provider-retry';
-import { isRefusalRetry } from '$lib/utils/provider-failure';
+import { isRefusalFailure } from '$lib/utils/provider-failure';
 import { displayToolName } from './tool-icons';
 import { isGenerationChoiceRow } from './generation-choice';
 import { isSwarmTool, parseSwarm, resolveSwarm, type SwarmSnapshot } from './swarm';
@@ -462,7 +462,7 @@ function isFoldableRetryCard(msg: ChatMessage): boolean {
 	const data = msg.systemData as Record<string, unknown> | undefined;
 	if (!data || data.exhausted !== true) return false;
 	if (data.recovered === true) return true;
-	return data.superseded === true && !(isRefusalRetry(data) && typeof data.error === 'string' && !!data.error);
+	return data.superseded === true && !(isRefusalFailure(data) && typeof data.error === 'string' && !!data.error);
 }
 
 function isAssistantText(msg: ChatMessage): boolean {
