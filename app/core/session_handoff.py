@@ -373,9 +373,10 @@ def hold(session_id: str, source: str, submit: Dict[str, Any]) -> Optional[str]:
     with _hold_lock:
         if not holds(session_id):
             return None
-        # Retrying a compact-first request with a lost acknowledgement must
-        # find the held message too, not just turns already admitted to the DB.
-        if submit.get("command_id") and (submit.get("payload") or {}).get("compact_first"):
+        # A retry whose first acknowledgement was lost (a forwarded message
+        # resent with its command id) finds the held copy too, not just turns
+        # already admitted to the DB: it is held once.
+        if submit.get("command_id"):
             existing = next((entry for entry in held_view(session_id)
                              if entry.get("command_id") == submit["command_id"]), None)
             if existing:
@@ -546,13 +547,17 @@ def _delivered(session_id: str, entry: Dict[str, Any]) -> None:
         session_moves.remove_held(session_id, str(entry.get("id") or ""))
 
 
-def _mark_attempted(session_id: str, entry: Dict[str, Any]) -> None:
-    """Record that a send of ``entry`` may have reached the new worker."""
+def _set_attempted(session_id: str, entry: Dict[str, Any], attempted: bool) -> bool:
+    """Record whether a send of ``entry`` may have reached the new worker.
+    False when it is no longer held (the owner removed it)."""
     from app.db import session_moves
 
-    entry[ATTEMPTED_KEY] = True
+    if attempted:
+        entry[ATTEMPTED_KEY] = True
+    else:
+        entry.pop(ATTEMPTED_KEY, None)
     with _hold_lock:
-        session_moves.mark_held(session_id, str(entry.get("id") or ""), ATTEMPTED_KEY)
+        return session_moves.mark_held(session_id, str(entry.get("id") or ""), ATTEMPTED_KEY, attempted)
 
 
 async def _arrived(session_id: str, target_id: str, command_ids: List[str]) -> Tuple[Set[str], bool]:
@@ -774,7 +779,7 @@ def _waited(deadline: float, delay: float) -> Optional[str]:
 
 
 async def _send_resume(session_id: str, target_id: str, resume: Dict[str, Any],
-                       deadline: float) -> Tuple[str, bool]:
+                       deadline: float, handoff_id: Optional[str]) -> Tuple[str, bool]:
     """Send the resume turn to ``target_id``.
 
     Returns ``(reason, unconfirmed)``: why it was not sent ("" when it was),
@@ -782,24 +787,43 @@ async def _send_resume(session_id: str, target_id: str, resume: Dict[str, Any],
     ``target_id`` could not confirm its id; an older worker that cannot be
     asked keeps the plain reason). Only a worker that drops a repeated
     ``command_id`` gets one (``resume_plan``), so a send whose reply was lost
-    is retried with the same id.
+    is retried with the same id. That a send may have arrived is stored in
+    the move row before each send (``resume_attempted``), and cleared only
+    when nothing could have arrived, so it outlives a restart here.
     """
+    from app.db import session_moves
     from app.network import control
 
+    def attempted(value: bool) -> Any:
+        return asyncio.to_thread(session_moves.set_resume_attempted, session_id, str(handoff_id or ""), value)
+
+    row = await asyncio.to_thread(session_moves.get, session_id)
+    maybe = bool((row or {}).get("resume_attempted"))
     delay = FORWARD_RETRY_S
-    maybe = False
     while True:
+        prior = maybe
+        if not prior:
+            await attempted(True)
         try:
             await control.submit_turn(target_id, session_id, **resume)
             return "", False
         except control.ControlRefused as exc:
+            if not prior:
+                await attempted(False)
             reason = f" ({exc})" if str(exc) else ""
             break
         except control.MaybeApplied:
             maybe = True
             logger.warning("No answer to the hand-off resume of %s from %s", session_id, target_id,
                            exc_info=True)
-        except Exception:  # noqa: BLE001 — nothing reached the new worker: retried
+        except control.RunnerUnreachable:
+            # Nothing reached the new worker: retried.
+            if not prior:
+                await attempted(False)
+            logger.warning("Could not send the hand-off resume of %s to %s", session_id, target_id,
+                           exc_info=True)
+        except Exception:  # noqa: BLE001 — unknown whether it left: retried, never called not sent
+            maybe = True
             logger.warning("Could not send the hand-off resume of %s to %s", session_id, target_id,
                            exc_info=True)
         waited = _waited(deadline, delay)
@@ -898,6 +922,17 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
         entry = await asyncio.to_thread(_first_held, session_id)
         if entry is None:
             break
+        prior = bool(entry.get(ATTEMPTED_KEY))
+        if prior and not resend_safe:
+            # A send before a restart here may have arrived, and an older
+            # worker cannot drop a repeat.
+            unconfirmed.append(entry)
+            await asyncio.to_thread(_delivered, session_id, entry)
+            continue
+        # Marked before the send and cleared only when nothing can have
+        # arrived, so a restart while its answer is outstanding still knows.
+        if not prior and not await asyncio.to_thread(_set_attempted, session_id, entry, True):
+            continue  # the owner removed it meanwhile
         try:
             await control.submit_turn(
                 target_id, session_id, prompt=str(entry.get("prompt") or ""),
@@ -907,6 +942,8 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
                 person_entered=entry.get("person_entered") is True,
                 command_id=_held_command_id(entry), caller=_held_caller(entry))
         except control.ControlRefused as exc:
+            if not prior:
+                await asyncio.to_thread(_set_attempted, session_id, entry, False)
             reason = f" ({exc})" if str(exc) else ""
             break
         except control.MaybeApplied:
@@ -916,10 +953,12 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
                 unconfirmed.append(entry)
                 await asyncio.to_thread(_delivered, session_id, entry)
                 continue
-            if not entry.get(ATTEMPTED_KEY):
-                # Kept across a restart: never reported as not sent from here on.
-                await asyncio.to_thread(_mark_attempted, session_id, entry)
-        except Exception:  # noqa: BLE001 — nothing reached the new worker: retried
+        except control.RunnerUnreachable:
+            # Nothing reached the new worker: retried.
+            if not prior:
+                await asyncio.to_thread(_set_attempted, session_id, entry, False)
+            logger.warning("Could not send held message of %s to %s", session_id, target_id, exc_info=True)
+        except Exception:  # noqa: BLE001 — unknown whether it left: the mark stays, retried
             logger.warning("Could not send held message of %s to %s", session_id, target_id, exc_info=True)
         else:
             await asyncio.to_thread(_delivered, session_id, entry)
@@ -950,7 +989,8 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
     if resume is not None and await asyncio.to_thread(_first_held, session_id) is None:
         # Every held message is there: the resume runs after them. The row
         # stays until it is sent, so a restart resends it (dropped there).
-        resume_reason, resume_unconfirmed = await _send_resume(session_id, target_id, resume, deadline)
+        resume_reason, resume_unconfirmed = await _send_resume(session_id, target_id, resume, deadline,
+                                                               handoff_id)
     rest = await asyncio.to_thread(_take_rest, session_id)
     unsent = [entry for entry in rest if not entry.get(ATTEMPTED_KEY)]
     unconfirmed += [entry for entry in rest if entry.get(ATTEMPTED_KEY)]

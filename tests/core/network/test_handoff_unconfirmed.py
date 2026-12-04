@@ -20,6 +20,10 @@ from tests.core.test_checkout_transfer import repositories  # noqa: F401 - fixtu
 SID = "handoff-test"
 
 
+class _Crash(BaseException):
+    """A's process ends mid-call: nothing after the send runs."""
+
+
 def notes(worker):
     with worker.active():
         return [row["payload"]["data"] for row in session_events.get_events(SID, 0)
@@ -39,8 +43,9 @@ def moved(pair, monkeypatch):  # noqa: F811
 
     Returns (a, b, pending, wire): ``wire`` decides each control call A sends
     (``"ok"``, ``"lost"`` (B applies it, the answer is a 502), ``"502"`` (B never
-    sees it), ``"down"`` (nothing sent) or ``"old"`` (B refuses it as an
-    unknown operation)) from the action and body.
+    sees it), ``"down"`` (nothing sent), ``"old"`` (B refuses it as an
+    unknown operation) or ``"crash"`` (B applies it and A's process ends
+    before the answer)) from the action and body.
     """
     a, b, _, _ = pair
     monkeypatch.setattr(sh, "_pending", {})
@@ -68,6 +73,8 @@ def moved(pair, monkeypatch):  # noqa: F811
             result = await control.handle(action, body, from_device=sender.device_id)
         if verdict == "lost":
             raise control.MaybeApplied("HTTP 502 Bad gateway")
+        if verdict == "crash":
+            raise _Crash
         return result
 
     monkeypatch.setattr(control, "call", call)
@@ -252,3 +259,112 @@ def test_an_attempt_before_a_restart_still_counts_when_the_window_ends_after_it(
     note = notes(b)[-1]
     assert note["status"] == "held_failed" and note["count"] == 0 and note["unconfirmed"] == 1
     assert "may already have arrived" in note["content"]
+
+
+def crash_before_the_answer(a, b, pending, wire, sends):
+    """B applies the send ``sends`` matches and A's process ends before its answer."""
+    wire["rule"] = lambda action, body: "crash" if sends(action, body) else "ok"
+    with a.active(), pytest.raises(_Crash):
+        asyncio.run(sh._moved(SID, pending, b.device_id))
+
+
+def forget_moves(monkeypatch):
+    """The move state of a fresh process (both workers share this module here)."""
+    for name, empty in (("_pending", {}), ("_running", set()), ("_waiting", {}), ("_moving", {}),
+                        ("_delivering", set()), ("_tasks", set())):
+        monkeypatch.setattr(sh, name, empty)
+
+
+def boot(a, monkeypatch):
+    """A starts again (``resume_queued``) with nothing in memory, and its deliveries finish."""
+    forget_moves(monkeypatch)
+
+    async def run():
+        await sh.resume_queued()
+        await asyncio.gather(*list(sh._tasks))
+    with a.active():
+        asyncio.run(run())
+        assert session_moves.get(SID) is None
+
+
+def test_a_restart_while_a_held_send_is_unanswered_never_reports_it_as_not_sent(moved, monkeypatch):
+    a, b, pending, wire = moved
+    crash_before_the_answer(a, b, pending, wire, held_send)
+    with a.active():
+        [entry] = session_moves.get(SID)["held"]
+        assert entry[sh.ATTEMPTED_KEY] is True
+    # B is down for the whole window after the restart, and cannot be asked.
+    wire["rule"] = lambda action, body: "down" if held_send(action, body) or by_id(action, body) else "ok"
+    boot(a, monkeypatch)
+    assert len(queued_on(b, "one")) == 1
+    note = notes(b)[-1]
+    assert note["status"] == "held_failed" and note["count"] == 0 and note["unconfirmed"] == 1
+    assert "may already have arrived; check there before sending it again" in note["content"]
+
+
+def test_after_a_restart_the_new_worker_confirms_a_held_send_whose_answer_never_came(moved, monkeypatch):
+    a, b, pending, wire = moved
+    crash_before_the_answer(a, b, pending, wire, held_send)
+    wire["rule"] = lambda action, body: "down" if held_send(action, body) else "ok"
+    boot(a, monkeypatch)
+    assert len(queued_on(b, "one")) == 1
+    assert [note["status"] for note in notes(b)] == ["moved"]
+
+
+def test_a_send_that_never_left_clears_its_mark(moved):
+    a, b, pending, wire = moved
+    wire["rule"] = lambda action, body: "down" if held_send(action, body) else "ok"
+    marks = []
+    real = session_moves.mark_held
+
+    def spy(session_id, held_id, key, on=True):
+        marks.append(on)
+        return real(session_id, held_id, key, on)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(session_moves, "mark_held", spy)
+        deliver(a, b, pending)
+    # Each send is marked before it leaves and cleared once it is known not to have.
+    assert marks and marks[0] is True and marks[-1] is False
+    assert marks == [True, False] * (len(marks) // 2)
+    assert notes(b)[-1]["count"] == 1
+
+
+def test_a_restart_while_the_resume_is_unanswered_never_reports_it_as_failed(resumed, monkeypatch):
+    a, b, pending, wire = resumed
+    crash_before_the_answer(a, b, pending, wire, resume_send)
+    with a.active():
+        row = session_moves.get(SID)
+        assert row["held"] == [] and row["resume_attempted"]
+    wire["rule"] = lambda action, body: "down" if resume_send(action, body) else "ok"
+    boot(a, monkeypatch)
+    assert len(resume_turns(b)) == 1
+    assert [note["status"] for note in notes(b)] == ["moved"]
+
+
+def test_after_a_restart_a_resume_the_new_worker_cannot_confirm_may_already_be_running(resumed, monkeypatch):
+    a, b, pending, wire = resumed
+    crash_before_the_answer(a, b, pending, wire, resume_send)
+    wire["rule"] = lambda action, body: "down" if resume_send(action, body) or by_id(action, body) else "ok"
+    boot(a, monkeypatch)
+    note = notes(b)[-1]
+    assert note["status"] == "resume_failed" and note["unconfirmed"] == 1
+    assert "It may already be running; check there before sending a message." in note["content"]
+
+
+def test_a_resent_message_the_new_owner_holds_for_its_own_move_is_held_once(moved, monkeypatch):
+    a, b, pending, wire = moved
+    deliver(a, b, pending)
+    forget_moves(monkeypatch)
+    monkeypatch.setattr(sh, "_workers", lambda: {"runners": [
+        {"device_id": a.device_id, "device_name": "A", "online": True, "is_self": False},
+    ]})
+    with b.active():
+        sh.request(SID, a.device_id)  # B's own move waits: what arrives now is held there
+    with a.active():
+        first, again = (asyncio.run(control.submit_turn(
+            b.device_id, SID, prompt="two", source="user", profile_id="default", command_id="cmd-two"))
+            for _ in range(2))
+    assert first["turn_id"].startswith(sh.HELD_PREFIX) and again["turn_id"] == first["turn_id"]
+    with b.active():
+        assert [entry["prompt"] for entry in session_moves.get(SID)["held"]] == ["two"]
+        assert sh._held_present(SID, ["cmd-two"]) == ["cmd-two"]
