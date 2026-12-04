@@ -267,6 +267,9 @@ async def _collect_metrics() -> dict:
     try:
         from app.core.session_pool import _session_pool
         pooled = {id(state.adapter) for state in _session_pool._pool.values()} if _session_pool else set()
+        # Every adapter the pool does not hold, store or not: a disconnected
+        # adapter kept alive by a leftover reference has no store (#2082).
+        metrics["harness_adapters_outside_pool"] = sum(id(a) not in pooled for a in adapters)
         metrics["harness_stored_adapters_outside_pool"] = sum(
             a._store is not None and id(a) not in pooled for a in adapters)
     except Exception as e:
