@@ -1829,6 +1829,36 @@ async def test_continue_here_names_unpublished_receiver_commit_and_keeps_owner(p
 
 
 @pytest.mark.asyncio
+async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, monkeypatch):
+    """Session audit F5: a CRLF-only diff on the owner's main and the receiver's
+    earlier uploads each refused a move. Both now move, and neither is lost."""
+    _a, b, source, target = pair
+    for checkout in (source, target):
+        git(checkout, "config", "core.autocrlf", "false")
+    git(source, "checkout", "main")
+    (source / "Cargo.toml").write_bytes(b"[package]\nname = \"demo\"\n")
+    git(source, "add", "Cargo.toml")
+    git(source, "commit", "-m", "add manifest")
+    git(source, "push", "origin", "main")
+    head = git(source, "rev-parse", "HEAD").decode().strip()
+    (source / "Cargo.toml").write_bytes(b"[package]\r\nname = \"demo\"\r\n")
+    (source / "uploads").mkdir()
+    (source / "uploads" / "owner.png").write_bytes(b"owner upload")
+    (target / "uploads").mkdir()
+    (target / "uploads" / "earlier.png").write_bytes(b"receiver upload")
+    _base_session_on_clean_main(pair, monkeypatch)
+    with b.active():
+        cwd = await handoff.receive(database.get_session("handoff-test"))
+        assert cwd == str(target)
+        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
+    assert checkout_transfer.fingerprint(target) == head
+    assert git(source, "rev-parse", "HEAD").decode().strip() == head
+    assert (source / "Cargo.toml").read_bytes() == b"[package]\r\nname = \"demo\"\r\n"
+    assert (source / "uploads" / "owner.png").read_bytes() == b"owner upload"
+    assert (target / "uploads" / "earlier.png").read_bytes() == b"receiver upload"
+
+
+@pytest.mark.asyncio
 async def test_source_branch_switch_at_same_commit_refuses_ownership(pair, monkeypatch):
     a, b, source, target = pair
     async def call(device, action, body, **kwargs):

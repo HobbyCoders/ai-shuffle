@@ -508,6 +508,7 @@ def _record_pushes(monkeypatch):
 @pytest.mark.parametrize("branch,origin_head", [("main", False), ("master", False), ("trunk", True)])
 @pytest.mark.parametrize("change", ["untracked", "tracked", "staged", "scratch"])
 def test_dirty_default_branch_refuses_without_committing_or_pushing(repositories, monkeypatch, branch, origin_head, change):
+    # "scratch" is real work next to the app's own folders: it still refuses.
     source, _ = repositories
     git(source, "checkout", "main")
     if branch != "main":
@@ -520,8 +521,9 @@ def test_dirty_default_branch_refuses_without_committing_or_pushing(repositories
     if change == "scratch":
         (source / "mockups").mkdir()
         (source / "uploads").mkdir()
-        name = "mockups/owner.txt"
+        (source / "mockups" / "owner.txt").write_text("owner mockup")
         (source / "uploads" / "owner.txt").write_text("owner upload")
+        name = "notes.txt"
     (source / name).write_text("owner work")
     if change == "staged":
         git(source, "add", name)
@@ -860,3 +862,162 @@ def test_receiver_commit_ahead_of_upstream_refuses_and_names_it(repositories, tm
     assert "Push them from that worker" in message
     assert _head(target, "refs/heads/main") == mine
     assert not (tmp_path / "unused").exists()
+
+
+# --- State that is not work: line endings and the app's own folders ---------
+
+
+def _no_autocrlf(*paths):
+    # The comparison must not depend on the machine's global Git settings.
+    for path in paths:
+        git(path, "config", "core.autocrlf", "false")
+
+
+def test_line_ending_only_change_on_default_branch_does_not_block(repositories, tmp_path, monkeypatch):
+    """A main checkout whose only change is CRLF line endings moves (session audit F5)."""
+    source, target = repositories
+    git(source, "checkout", "main")
+    _no_autocrlf(source, target)
+    (source / "file.txt").write_bytes(b"original\r\n")
+    assert git(source, "status", "--porcelain").decode().split() == ["M", "file.txt"]
+    pushes = _record_pushes(monkeypatch)
+    state = export_checkout(source, "main", remote_identity(target))
+    assert pushes == []
+    assert state["head"] == _head(source, "origin/main")
+    # The file stays as it was on this worker: nothing is committed or reset.
+    assert (source / "file.txt").read_bytes() == b"original\r\n"
+    assert import_checkout(target, tmp_path / "unused", state) == str(target)
+
+
+@pytest.mark.parametrize("change", ["final_newline", "content", "binary", "staged", "mode"])
+def test_change_beyond_line_endings_on_default_branch_still_refuses(repositories, monkeypatch, change):
+    source, _ = repositories
+    git(source, "checkout", "main")
+    _no_autocrlf(source)
+    if change == "binary":
+        _commit(source, "data.bin", "a\0b\n")
+        git(source, "push", "origin", "main")
+        (source / "data.bin").write_bytes(b"a\0b\r\n")
+        name = "data.bin"
+    elif change == "mode":
+        if os.name == "nt":
+            pytest.skip("Windows checkouts do not track the executable bit")
+        (source / "file.txt").chmod(0o755)
+        name = "file.txt"
+    else:
+        body = {"final_newline": b"original", "content": b"changed\r\n", "staged": b"original\r\n"}[change]
+        (source / "file.txt").write_bytes(body)
+        if change == "staged":
+            git(source, "add", "file.txt")
+        name = "file.txt"
+    pushes = _record_pushes(monkeypatch)
+    with pytest.raises(ValueError, match=f"default branch main with local changes \\({name}\\).*task branch"):
+        export_checkout(source, "main")
+    assert pushes == []
+
+
+def test_app_folders_on_default_branch_do_not_block_and_stay(repositories, tmp_path, monkeypatch):
+    """Untracked chat uploads and mockups stay on this worker without blocking."""
+    source, target = repositories
+    git(source, "checkout", "main")
+    for folder in ("uploads", "mockups"):
+        (source / folder).mkdir()
+        (source / folder / "owner.png").write_text("owner file")
+    pushes = _record_pushes(monkeypatch)
+    state = export_checkout(source, "main", remote_identity(target))
+    assert pushes == []
+    assert sorted(git(source, "status", "--porcelain", "-uall").decode().splitlines()) == [
+        "?? mockups/owner.png", "?? uploads/owner.png",
+    ]
+    assert import_checkout(target, tmp_path / "unused", state) == str(target)
+    assert not (target / "uploads").exists()
+
+
+def test_receiver_app_folders_do_not_block_and_are_kept(repositories, tmp_path):
+    """The receiving worker's earlier uploads do not block the move (session audit F5)."""
+    source, target = repositories
+    git(source, "checkout", "main")
+    _commit(source, "owner.txt", "owner work")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    for folder in ("uploads", "mockups"):
+        (target / folder).mkdir()
+        (target / folder / "earlier.png").write_text("earlier upload")
+    dest = import_checkout(target, tmp_path / "unused", state)
+    assert dest == str(target)
+    assert (target / "owner.txt").read_text() == "owner work"
+    assert (target / "uploads" / "earlier.png").read_text() == "earlier upload"
+    assert (target / "mockups" / "earlier.png").read_text() == "earlier upload"
+    assert fingerprint(target) == state["head"]
+
+
+def test_receiver_line_ending_only_change_does_not_block_and_is_kept(repositories, tmp_path):
+    source, target = repositories
+    git(source, "checkout", "main")
+    _no_autocrlf(source, target)
+    _commit(source, "owner.txt", "owner work")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    (target / "file.txt").write_bytes(b"original\r\n")
+    assert import_checkout(target, tmp_path / "unused", state) == str(target)
+    assert (target / "owner.txt").read_text() == "owner work"
+    assert (target / "file.txt").read_bytes() == b"original\r\n"
+    assert fingerprint(target) == state["head"]
+
+
+def test_receiver_line_ending_change_to_a_file_the_move_updates_refuses_and_names_it(repositories, tmp_path):
+    source, target = repositories
+    git(source, "checkout", "main")
+    _no_autocrlf(source, target)
+    _commit(source, "file.txt", "updated by the owner\n")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    (target / "file.txt").write_bytes(b"original\r\n")
+    with pytest.raises(ValueError, match="receiving checkout has local changes.*1 modified file \\(file.txt\\)"):
+        import_checkout(target, tmp_path / "unused", state)
+    assert (target / "file.txt").read_bytes() == b"original\r\n"
+
+
+def test_receiver_real_change_still_refuses_beside_app_folders(repositories, tmp_path):
+    source, target = repositories
+    git(source, "checkout", "main")
+    _commit(source, "owner.txt", "owner work")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    (target / "uploads").mkdir()
+    (target / "uploads" / "earlier.png").write_text("earlier upload")
+    (target / "notes.txt").write_text("receiver notes")
+    with pytest.raises(ValueError) as raised:
+        import_checkout(target, tmp_path / "unused", state)
+    message = str(raised.value)
+    assert "has 1 untracked file (notes.txt)" in message
+    assert "earlier.png" not in message
+    assert not (target / "owner.txt").exists()
+
+
+def test_receiver_upload_the_move_would_overwrite_still_refuses(repositories, tmp_path):
+    """An app folder file the incoming commits add is named, not overwritten."""
+    source, target = repositories
+    git(source, "checkout", "main")
+    _commit(source, "uploads/shared.png", "committed upload")
+    git(source, "push", "origin", "main")
+    state = export_checkout(source, "main")
+    (target / "uploads").mkdir()
+    (target / "uploads" / "shared.png").write_text("receiver's own upload")
+    with pytest.raises(ValueError) as raised:
+        import_checkout(target, tmp_path / "unused", state)
+    assert "has 1 untracked file (uploads/shared.png)" in str(raised.value)
+    assert (target / "uploads" / "shared.png").read_text() == "receiver's own upload"
+
+
+def test_many_line_ending_candidates_count_as_changes(repositories, monkeypatch):
+    """Past the check's limit every candidate counts: refuse rather than guess."""
+    import app.core.checkout_transfer as transfer
+
+    source, _ = repositories
+    git(source, "checkout", "main")
+    _no_autocrlf(source)
+    monkeypatch.setattr(transfer, "EOL_CHECK_LIMIT", 0)
+    (source / "file.txt").write_bytes(b"original\r\n")
+    with pytest.raises(ValueError, match="default branch main with local changes"):
+        export_checkout(source, "main")

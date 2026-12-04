@@ -1485,6 +1485,46 @@ RESUME_PROMPT = ("[hand-off] Moved from ServerWorker to DesktopWorker, as you re
                  "steps or invent new work; if nothing is left, say so in one line.")
 
 
+async def test_moved_outcome_names_the_uploads_that_stayed_here():
+    """Uploads never block the move and never vanish silently (session audit F5)."""
+    _chat()
+    call, _, notes = _gaming()
+    sh.request("s1", "DesktopWorker", "")
+    left = " 1 file the app saved in the checkout (uploads/a.png) stayed on ServerWorker in /checkout."
+    with _moving(GAMING_RESUME, call), patch.object(sh, "_record", AsyncMock()), \
+            patch.object(sh, "_left_here", return_value=left):
+        outcome = await sh.run_pending("s1")
+    assert outcome == "Handed off to DesktopWorker. This chat continues there on the same branch." + left
+    assert notes[0]["content"] == outcome
+
+
+def test_left_here_lists_only_the_apps_untracked_files(tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "tracked.txt").write_text("one")
+    git("add", "tracked.txt")
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init")
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "uploads" / "a.png").write_text("a")
+    (tmp_path / "mockups").mkdir()
+    (tmp_path / "mockups" / "m.html").write_text("m")
+    (tmp_path / "notes.txt").write_text("real work is not the app's")
+    context = SimpleNamespace(device_id="dev-server")
+    with patch("app.core.project_resolver.resolve_existing_cwd", return_value=str(tmp_path)), \
+            patch("app.network.engine.context", return_value=context), \
+            patch.object(sh, "_label", return_value="ServerWorker"):
+        note = sh._left_here({"id": "s1"})
+    assert note == (f" 2 files the app saved in the checkout (mockups/m.html, uploads/a.png) "
+                    f"stayed on ServerWorker in {tmp_path}.")
+    with patch("app.core.project_resolver.resolve_existing_cwd", return_value=None):
+        assert sh._left_here({"id": "s1"}) == ""
+
+
 async def test_2012_an_agent_hand_off_resumes_the_chat_there_with_its_note():
     """(a) No held messages: exactly one resume turn, carrying the note."""
     from app.db import session_moves
