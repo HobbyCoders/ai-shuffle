@@ -120,6 +120,17 @@ def test_summary_command_fallback_and_prompt_truncation():
     assert result == {"is_sidechain": False, "command_fallback": "/clear",
                       "first_prompt": "a" * 200 + "…", "first_prompt_locked": True}
 
+def test_first_prompt_title_fallback_drops_markdown_but_custom_titles_stay():
+    key = {"session_id": "s", "project_key": "p"}
+    prompt = {"type": "user", "message": {"content": "> ## Plan: **check**\n- `a **b**`"}}
+    assert cs.fold_session_summary(None, key, [prompt])["data"]["first_prompt"] == "Plan: check a **b**"
+    named = cs.fold_session_summary(None, key, [prompt, {"type": "custom-title", "customTitle": "## mine **as typed**"},
+                                                {"type": "summary", "summary": "**summary**"}])["data"]
+    assert (named["custom_title"], named["summary_hint"]) == ("## mine **as typed**", "**summary**")
+    markers_only = cs.fold_session_summary(None, key, [{"type": "user", "message": {"content": "```"}}])
+    assert markers_only["data"]["first_prompt"] == "```"
+
+
 @pytest.mark.parametrize("sidechain", [False, True])
 def test_message_chain_crosses_system_records_but_hides_sidechains(transcript, sidechain):
     sid, path, records = transcript
