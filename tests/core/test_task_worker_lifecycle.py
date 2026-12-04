@@ -1712,6 +1712,39 @@ class TestNestedWorkerOwnership:
         # Nothing is left holding the owner's park gate.
         assert task_registry.has_unresolved_background_launches("owner-1") is False
 
+    def test_a_failed_worker_still_passes_the_owners_wake_gate(
+        self, worker_env, mock_db, monkeypatch
+    ):
+        """A worker's worker that FAILS must wake its owner with the failure.
+
+        Seen on a real install: two nested Reviewer workers died on a database
+        lock timeout and their owners, parked "waiting for the review verdict",
+        were never woken. The owner's launch id was purged before the wake
+        ran, so ``on_task_terminal``'s ownership gate suppressed the wake as
+        "not the parent's background work".
+        """
+        from app.core import turn_scheduler as ts_mod
+
+        monkeypatch.setattr(pa, "final_turn_outcome", lambda sid: {
+            "usage": {}, "error": "LockNotAvailable: canceling statement due to lock timeout",
+            "interrupted": False, "terminal_found": True,
+        })
+        gate = []
+
+        async def _on_task_terminal(session_id, frame):
+            gate.append((session_id, frame["status"], task_registry.is_own_background_task(
+                session_id, frame["task_id"])))
+
+        monkeypatch.setattr(ts_mod, "on_task_terminal", _on_task_terminal)
+
+        outcome = self._dispatch_nested()
+
+        assert outcome.ok is False
+        assert ("owner-1", "error", True) in gate
+        # The park gate is still released for the dead child.
+        assert task_registry.has_unresolved_background_launches("owner-1") is False
+        assert task_registry.was_background_launch("owner-1", outcome.session_id) is False
+
     def test_a_depth_one_dispatch_is_unchanged(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
             parent_session_id="root-1",

@@ -1968,6 +1968,7 @@ def _settle_owner_row(
     report_path: Optional[str] = None,
     report_chars: Optional[int] = None,
     notify: bool = True,
+    purge_launch: bool = True,
 ) -> None:
     """Terminate the OWNER's copy of a nested worker's registry row.
 
@@ -1975,6 +1976,11 @@ def _settle_owner_row(
     "running" would park the dispatching worker forever on a child that is
     already gone. Never raises: this is bookkeeping beside an outcome that is
     already decided.
+
+    ``purge_launch=False`` leaves the launch id for the caller to drop with
+    :func:`_purge_owner_launch` once the owner has been woken: the wake's
+    ownership gate reads that id, so purging first turned every failed nested
+    worker's wake into "not the parent's background work".
     """
     from app.core.task_registry import task_registry
 
@@ -1993,10 +1999,20 @@ def _settle_owner_row(
             "ProviderAgent: owner registry completion failed for worker %s",
             worker_session_id,
         )
+    if purge_launch:
+        _purge_owner_launch(owner_session_id, worker_session_id, launch_key, status)
+
+
+def _purge_owner_launch(
+    owner_session_id: str, worker_session_id: str, launch_key: str, status: str,
+) -> None:
+    """Drop a failed nested worker's launch id from the owner's park gate."""
+    from app.core.task_registry import task_registry
+
     if status in _REGISTRY_FAILURE_STATUSES:
         # A failed/killed worker must not keep the owner's park gate armed. The
-        # gate counts UNRESOLVED launches and ``complete_task`` above resolves
-        # this one, but a row that never existed (registry cleared mid-flight)
+        # gate counts UNRESOLVED launches and ``complete_task`` resolves this
+        # one, but a row that never existed (registry cleared mid-flight)
         # would leave the launch id behind — so discard it outright, exactly as
         # the supervisor does for the routing parent.
         try:
@@ -3743,6 +3759,7 @@ async def _dispatch_worker(
                     report_path=report_path,
                     report_chars=report_chars,
                     notify=not retry_pending,
+                    purge_launch=False,  # after the wake below: its gate reads it
                 )
             # The worker session's OWN row records the verdict. Only the
             # ``"error"`` status — the worker ran and did not deliver — is
@@ -3793,14 +3810,20 @@ async def _dispatch_worker(
             # routing parent is the ROOT, which never launched this worker and
             # whose ``is_own_background_task`` gate (correctly) suppresses
             # the frame anyway.
-            if background and not retry_pending:
-                await emit_shielded(_notify_caller_terminal(
-                    owner_session_id,
-                    worker_session_id,
-                    launch_key,
-                    status,
-                    terminal_summary or preview,
-                ))
+            try:
+                if background and not retry_pending:
+                    await emit_shielded(_notify_caller_terminal(
+                        owner_session_id,
+                        worker_session_id,
+                        launch_key,
+                        status,
+                        terminal_summary or preview,
+                    ))
+            finally:
+                if nested:
+                    _purge_owner_launch(
+                        owner_session_id, worker_session_id, launch_key, status,
+                    )
             # Attribution: the authoritative per-provider numbers, recorded
             # while the record is still live so the parent's turn can read them.
             provider_agent_supervisor.record_usage(
