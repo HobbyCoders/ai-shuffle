@@ -35,7 +35,6 @@ from pydantic import BaseModel, Field
 
 from app.core.git_service import git_service
 from app.core.github_service import (
-    CACHE_MISS,
     GitHubCliError,
     TTLCache,
     github_service,
@@ -1217,16 +1216,27 @@ async def get_operation(
 
 _pr_state_refreshes: dict[tuple, asyncio.Task] = {}
 _pr_state_generation = 0
-_PR_STATE_TTL_SECONDS = 15.0
-# How long a *known-good* answer may still be served after it expired, when the
-# refresh fails (stale-while-revalidate). Beyond this the client is told the
-# state is unknown rather than being shown something arbitrarily old.
+# Longer than the Git panel's 30 s poll, so at most every other poll starts a
+# refresh (a 15 s TTL made every poll miss and wait on gh).
+_PR_STATE_TTL_SECONDS = 45.0
+# How long a *known-good* answer may still be served after it expired: it is
+# answered at once while one background refresh per branch replaces it
+# (stale-while-revalidate). Beyond this the poll waits for gh, and on failure
+# the client is told the state is unknown rather than something arbitrarily old.
 _PR_STATE_STALE_MAX_SECONDS = 300.0
+# The same lookup failure is logged at WARNING once per this long per branch.
+_PR_STATE_FAILURE_LOG_SECONDS = 3600.0
 
 # key ("<working_dir>:<branch>") -> response dict. Bounded + thread-safe; the
-# entries survive expiry so a failed refresh can serve the last good value.
+# entries survive expiry so they can be served while (or after) a refresh fails.
 _pr_state_cache = TTLCache(
     ttl=_PR_STATE_TTL_SECONDS, max_entries=128, name="pr-state"
+)
+# key -> text of the last failed lookup. Present means the newest refresh for
+# that key failed (cleared by a success); it flags served answers stale and
+# keeps one WARNING per distinct failure instead of one per poll.
+_pr_state_failures = TTLCache(
+    ttl=_PR_STATE_FAILURE_LOG_SECONDS, max_entries=256, name="pr-state-failures"
 )
 
 
@@ -1242,9 +1252,11 @@ def _invalidate_pr_state_cache(working_dir: Optional[str] = None) -> None:
     invalidate_checkout_pr_fallback_cache(working_dir)
     if working_dir is None:
         _pr_state_cache.invalidate()
+        _pr_state_failures.invalidate()
     else:
         prefix = f"{working_dir}:"
         _pr_state_cache.invalidate_where(lambda k: str(k).startswith(prefix))
+        _pr_state_failures.invalidate_where(lambda k: str(k).startswith(prefix))
 
 
 def _stale_pr_state(cache_key: str) -> Optional[Dict[str, Any]]:
@@ -1258,6 +1270,42 @@ def _stale_pr_state(cache_key: str) -> Optional[Dict[str, Any]]:
     if entry is None or entry.age() > _PR_STATE_STALE_MAX_SECONDS:
         return None
     return entry.value
+
+
+def _note_pr_state_failure(cache_key: str, message: str) -> None:
+    """Record a failed lookup; WARNING only when it is new for this key."""
+    prior = _pr_state_failures.peek(cache_key)
+    if prior is not None and prior.value == message and prior.is_fresh():
+        logger.debug(message)
+        return
+    logger.warning(message)
+    _pr_state_failures.set(cache_key, message)
+
+
+def _start_pr_state_refresh(working_dir: str, branch: str, cache_key: str, project_id: str,
+                            session_id: Optional[str]) -> asyncio.Task:
+    """The running refresh for *cache_key*, or a new one: one at a time per key.
+
+    Shared, not a failure cache. The task is shielded by waiters, so one
+    disconnected poll cannot cancel the lookup for every other waiter, and it
+    keeps running after a poll that did not wait for it has been answered.
+    """
+    generation = _pr_state_generation
+    flight_key = (asyncio.get_running_loop(), cache_key, generation)
+    flight = _pr_state_refreshes.get(flight_key)
+    if flight is None:
+        flight = asyncio.create_task(
+            _read_pr_state(working_dir, branch, cache_key, project_id, generation, session_id)
+        )
+        _pr_state_refreshes[flight_key] = flight
+
+        def _done(done: asyncio.Task) -> None:
+            _pr_state_refreshes.pop(flight_key, None)
+            if not done.cancelled() and done.exception() is not None:
+                logger.debug("pr-state refresh for %s failed", cache_key, exc_info=done.exception())
+
+        flight.add_done_callback(_done)
+    return flight
 
 
 @router.get("/pr-state", response_model=PrStateResponse)
@@ -1281,10 +1329,16 @@ async def get_pr_state(
     upstream and a PR containing its own commits, as sidebar reconciliation
     does. Degrades gracefully: no git repo or remote yields ``has_github=False``.
 
+    Answers never wait on gh while a known-good answer is at most
+    ``_PR_STATE_STALE_MAX_SECONDS`` old: an expired one is served at once and
+    one background refresh per branch replaces it for the next poll. Commit,
+    push, PR creation and merge through the app drop the checkout's entries,
+    so the poll after a person's own action waits for a fresh lookup.
+
     Failure is reported, never invented. If GitHub cannot be
     reached the response carries ``pr_lookup_failed=True`` and — when a recent
     known-good answer exists — that answer with ``stale=True``. A failed lookup
-    is never written to the cache, so the next poll retries immediately.
+    is never written to the cache, so the next poll retries.
     """
     check_project_access(request, project_id)
 
@@ -1297,24 +1351,20 @@ async def get_pr_state(
         return PrStateResponse(current_branch=None, has_github=False, open_pr=None)
 
     cache_key = f"{working_dir}:{branch}" + (f":session:{session_id}" if session_id else "")
-    cached = _pr_state_cache.get_or_miss(cache_key)
-    if cached is not CACHE_MISS:
+    entry = _pr_state_cache.peek(cache_key)
+    if entry is not None and entry.age() <= _PR_STATE_STALE_MAX_SECONDS:
+        cached = dict(entry.value)
+        if not entry.is_fresh():
+            _start_pr_state_refresh(working_dir, branch, cache_key, project_id, session_id)
+        if _pr_state_failures.peek(cache_key) is not None:
+            # The newest refresh failed: say so, as the waiting path does.
+            cached.update(pr_lookup_failed=True, stale=True)
         # Repair the sidebar on the owning worker, even on header-cache hits.
         if session_id and cached.get("has_github"):
             schedule_session_pr_reconcile(session_id)
         return PrStateResponse(**cached)
 
-    # Share only an active refresh, not a failure cache. Shielding means one
-    # disconnected poll cannot cancel the lookup for every other waiter.
-    generation = _pr_state_generation
-    flight_key = (asyncio.get_running_loop(), cache_key, generation)
-    flight = _pr_state_refreshes.get(flight_key)
-    if flight is None:
-        flight = asyncio.create_task(
-            _read_pr_state(working_dir, branch, cache_key, project_id, generation, session_id)
-        )
-        _pr_state_refreshes[flight_key] = flight
-        flight.add_done_callback(lambda done: _pr_state_refreshes.pop(flight_key, None))
+    flight = _start_pr_state_refresh(working_dir, branch, cache_key, project_id, session_id)
     answer = await asyncio.shield(flight)
     if session_id and answer.has_github:
         schedule_session_pr_reconcile(session_id)
@@ -1334,6 +1384,8 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
     }
 
     lookup_ok = True
+    failure = ""
+    signed_out = False
     try:
         # Both of these shell out (git remote / gh auth status) — keep them off
         # the event loop. is_authenticated is cached inside github_service, so
@@ -1354,6 +1406,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
         # asks for THAT account and a GitLab sign-in cannot enable Create PR
         # on a GitHub checkout.
         result["provider"] = "gitlab" if isinstance(forge, GitLabService) else "github"
+        signed_out = bool(repo) and not authenticated
         if repo and authenticated:
             result["has_github"] = True
             try:
@@ -1377,9 +1430,7 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
                 # Couldn't ask gh — PR state is unknown for this cycle. has_github
                 # stays True because the repo IS known: a PR hiccup must not take
                 # the whole git UI down with it.
-                logger.warning(
-                    "pr-state: gh lookup failed for %s (%s): %s", project_id, branch, e
-                )
+                failure = f"pr-state: gh lookup failed for {project_id} ({branch}): {e}"
                 lookup_ok = False
             else:
                 if pr is not None and pr.state.lower() == "merged":
@@ -1394,21 +1445,39 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
                         "mergeable": getattr(pr, "mergeable", None),
                     }
     except Exception as e:  # noqa: BLE001
-        logger.warning("pr-state lookup failed for %s (%s): %s", project_id, branch, e)
+        failure = f"pr-state lookup failed for {project_id} ({branch}): {e}"
         result["has_github"] = False
         lookup_ok = False
 
+    if lookup_ok and signed_out and _stale_pr_state(cache_key) is not None:
+        # "Not signed in" is also what a timed-out ``gh auth status`` reports,
+        # so a known answer is kept, flagged stale, rather than dropped. A
+        # sign-in or sign-out through the app clears it at once.
+        lookup_ok = False
+        failure = f"pr-state: GitHub CLI not signed in or not answering for {project_id} ({branch})"
+
+    current = generation == _pr_state_generation
     if lookup_ok:
-        # Only a complete, authoritative answer is cached. "No GitHub remote" /
-        # "not signed in" stay uncached so they cost nothing to correct.
-        if result["has_github"]:
+        _pr_state_failures.invalidate(cache_key)
+        # Only a complete, authoritative answer is cached. "No remote" / "not
+        # signed in" stay uncached so they cost nothing to correct, and "no
+        # remote" evicts an older answer, which polls would otherwise serve.
+        if not result["has_github"]:
+            if current:
+                _pr_state_cache.invalidate(cache_key)
+        else:
             # A create/merge may invalidate while gh is running. An older
             # flight may answer its waiters, but must not repopulate the cache.
-            if generation == _pr_state_generation:
+            if current:
                 _pr_state_cache.set(cache_key, dict(result))
         return PrStateResponse(**result)
 
     # --- failed refresh: never cache, serve the last good value if we have one
+    if current:
+        _note_pr_state_failure(cache_key, failure)
+    else:
+        # Superseded by a push/merge/PR creation: a newer lookup decides.
+        logger.debug(failure)
     result["pr_lookup_failed"] = True
     stale = _stale_pr_state(cache_key)
     if stale is not None:

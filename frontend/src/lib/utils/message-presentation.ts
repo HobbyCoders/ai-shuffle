@@ -69,6 +69,58 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
 	return pyStrip(cutKnownReferences(prompt, uploadPaths ?? []));
 }
 
+// Port of `plain_title_text` in `app/core/session_title.py`: the Markdown
+// markers a title drops (line-start quote, list and heading markers, in that
+// order; fences; bold, *italic*, strike, code and links). Code keeps its
+// contents exactly as typed. Underscore emphasis stays.
+const FENCED_CODE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\r\n]*(?:\r?\n|(?![\s\S]))(?<code>[\s\S]*?)(?:(?:\r?\n)?^[ \t]*\k<fence>[ \t]*(?=\r?\n|(?![\s\S]))|(?![\s\S]))/gm;
+const INLINE_CODE = /(`+)([^`\n]+?)\1/g;
+const QUOTE = /^[ \t]{0,3}(?:>[ \t]?)+/gm;
+const DEST_TITLE = String.raw`(?:[ \t]+"[^"\n]*")?`;
+const LINK_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)${DEST_TITLE}\)`;
+const IMAGE_DEST = String.raw`\((?:<[^<>\n]*>${DEST_TITLE}|(?:[^()\n]|\([^()\n]*\))*)\)`;
+const MD_TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
+	[/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gm, ''],
+	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
+	[new RegExp(String.raw`!\[([^\]\n]*)\]` + IMAGE_DEST, 'g'), '$1'],
+	[new RegExp(String.raw`\[([^\]\n]+)\]` + LINK_DEST, 'g'), '$1'],
+	[/\*\*(?=\S)([^\n]*?\S)\*\*/g, '$1'],
+	[/~~(?=\S)([^\n]*?\S)~~/g, '$1'],
+	[/(?<![A-Za-z0-9_*])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?![A-Za-z0-9_*])/g, '$1'],
+];
+const PARKED = /(\d+)/g;
+
+function plainTitleText(text: string): string {
+	const parked: string[] = [];
+	const park = (code: string): string => `${parked.push(code) - 1}`;
+	const fenced = (...match: unknown[]): string => park((match[match.length - 1] as { code: string }).code);
+	let out = text;
+	if (!out.includes('')) {
+		// Fences, then quote markers outside them, then the fences a quote held.
+		out = out
+			.replace(FENCED_CODE, fenced)
+			.replace(QUOTE, '')
+			.replace(FENCED_CODE, fenced)
+			.replace(INLINE_CODE, (_all, _ticks, code: string) => park(code));
+	} else {
+		out = out.replace(QUOTE, '');
+	}
+	out = MD_TITLE_RULES.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), out);
+	// Parked code can hold an earlier placeholder (a quoted fence that runs on
+	// past an unquoted one), so restore until none is left. Each holds only
+	// lower numbers, so this ends.
+	while (parked.length && out.search(PARKED) !== -1) {
+		out = out.replace(PARKED, (_all, index: string) => parked[Number(index)]);
+	}
+	return out;
+}
+
+/** Plain text, unless the markers were all there was ("```"). */
+function plainOrTyped(text: string): string {
+	const plain = plainTitleText(text);
+	return plain.trim() ? plain : text;
+}
+
 /**
  * A first message's chat title. A port of the server's `derive_session_title`
  * (`app/core/session_title.py`, the definition) for a caller that knows the
@@ -79,7 +131,9 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
  */
 export function deriveSessionTitle(prompt: string, uploadPaths: readonly string[] | undefined, maxChars = 100): string {
 	const known = uploadPaths ?? [];
-	const body = [...(cutKnownReferences(prompt, known) || attachmentNames(prompt, known))];
+	// Only attachments: titled by their file names, never read as Markdown.
+	const typed = cutKnownReferences(prompt, known);
+	const body = [...(typed ? plainOrTyped(typed) : attachmentNames(prompt, known))];
 	let title = pyStrip(body.slice(0, maxChars).join(''));
 	if (body.length > maxChars) {
 		const space = title.lastIndexOf(' ');

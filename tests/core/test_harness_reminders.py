@@ -142,6 +142,17 @@ def test_fluid_native_reminder_blocks_are_removed():
     assert strip_harness_reminders("\n".join([PROMPT, *blocks])) == PROMPT
 
 
+def test_restart_stop_note_is_removed(monkeypatch):
+    from app.core import turn_scheduler
+    from app.db import background_tasks
+
+    monkeypatch.setattr(background_tasks, "owed_restart_notes", lambda _sid: [
+        {"task_id": "t1", "kind": "shell", "title": "npm run build"}])
+    note, task_ids = turn_scheduler.restart_stop_note("s1")
+    assert task_ids == ["t1"]
+    assert strip_harness_reminders(_note(MEMORY, note)) == PROMPT
+
+
 def test_held_peer_block_is_kept():
     # The chat UI renders this block as the delivered peer messages.
     from app.core.turn_scheduler import _held_peer_block

@@ -43,7 +43,9 @@ draft skips. Which of them a run starts depends on the files the change touches
   `downloads.claude.ai`, verifies the vendor manifest's checksum and size,
   and runs it with isolated configuration against a scripted local Messages
   API. This adds a network fixture fetch, not live provider calls or user
-  credentials; it never installs or updates a production CLI.
+  credentials; it never installs or updates a production CLI. Each job also
+  runs the Claude mod's hook tests (`claude_mod/tests/*.test.ts`) with that
+  CLI's `claude plugin test` (skipped below 2.1.287, which never loads the mod).
 - `ci-frontend.yml`: four full frontend Vitest shards, production build (including
   mobile postbuild), frontend/mobile typechecks, mobile tests, contracts/docs/audit,
   tools/WebCrypto vectors, Browser MCP, `Select UI journeys` with the

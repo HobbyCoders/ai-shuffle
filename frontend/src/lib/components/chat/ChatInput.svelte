@@ -53,7 +53,7 @@
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 	import { getInitGeneration, tabRestoreTarget } from '$lib/stores/session/session-init';
 	import { appData, clusterProjects, profiles, projects, sessions } from '$lib/stores/app-data.svelte';
-	import { agentProjectOnThisWorker } from '$lib/stores/session/session-project';
+	import { agentProjectOnThisWorker, openChatStoredProjectId } from '$lib/stores/session/session-project';
 	import { newChatSetup, newChatSetupNeed, type NewChatSetupNeed } from '$lib/stores/project-setup';
 	import { hasStoppableWork } from './stoppable-work';
 	import { agentGate, anyCredential } from '$lib/stores/auth.svelte';
@@ -143,10 +143,11 @@
 	);
 	const mentionsAvailable = $derived(!!mentionProjectId);
 	// Project agents are this worker's own (#1659: never by the legacy id of a
-	// chat another worker runs).
+	// chat another worker runs). The stored id comes from the open chat's own
+	// record when the sidebar list lacks it (#1725).
 	const subagentProjectId = $derived(agentProjectOnThisWorker(
 		$activeSession,
-		$sessions.find(session => session.id === $activeSession.sessionId)?.project_id,
+		openChatStoredProjectId($sessions, $activeSession),
 		$projects,
 		$clusterProjects
 	));

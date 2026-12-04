@@ -1,7 +1,8 @@
 // Adding an item from a Settings draft form on a phone (#1895): the saved
 // item's page takes the draft's place, so the page's Back and the system Back
-// both return to that collection's list (with the new row), and one more Back
-// reaches the Settings index. Covers MCP servers, hooks and API users, and a
+// both return to that collection's list (with the new row), one more Back
+// reaches the Settings index, and the system Back from there closes Settings
+// onto the chat without leaving the app. Covers MCP servers, hooks and API users, and a
 // server named like the MCP draft's old id (`new-mcp-server`). A save
 // the server refuses keeps the draft open. A desktop guard keeps the split
 // layout's behaviour: the saved item opens beside the list.
@@ -133,6 +134,15 @@ function phoneCase(key, back) {
 			if (back === 'page') await button(page, 'Back to Settings').click();
 			else await page.goBack();
 			await visible(settingsNav(page).getByRole('button', { name: kind.category, exact: true })).waitFor({ timeout: 10_000 });
+
+			await mark('the system Back from the index closes Settings onto the chat');
+			const origin = new URL(page.url()).origin;
+			await page.goBack();
+			await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+			expect(new URL(page.url()).origin === origin, `Back from the Settings index stays in the app (now on ${page.url()})`);
+			expect(!(await visible(settingsNav(page)).isVisible()), `Back from the Settings index closes Settings (${await where(page)})`);
+			// The app opened on a new chat: Settings closes back onto it.
+			await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 10_000 });
 		}
 	};
 }

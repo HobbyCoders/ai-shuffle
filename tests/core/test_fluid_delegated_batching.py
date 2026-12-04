@@ -200,7 +200,9 @@ async def test_delegated_cancelled_turn_flushes_tail_without_terminal(mock_db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("committed", [False, True])
-async def test_delegated_transient_commit_failure_surfaces_and_retries_batch(mock_db, monkeypatch, committed):
+async def test_delegated_transient_commit_failure_retries_batch_and_finishes_the_turn(
+    mock_db, monkeypatch, committed,
+):
     store = _store()
     original = module._append_events_sync
     failures = []
@@ -223,12 +225,15 @@ async def test_delegated_transient_commit_failure_surfaces_and_retries_batch(moc
         await loop.aclose()
 
     assert failures
-    assert isinstance(published[-1], ErrorEvent)  # Surfaced: the turn ended on it.
-    assert "commit rejected" in published[-1].message
+    # Streaming deltas may be skipped, so a delta batch the store did not
+    # acknowledge never costs the turn: it finishes as on a healthy store.
+    assert isinstance(published[-1], TurnComplete)
+    assert not any(isinstance(e, ErrorEvent) for e in published)
     replay = await _durable(sid)
-    # The rejected batch stayed queued and rode the terminal write: no loss, no gap.
+    # The rejected batch stayed queued and rode the next durable write: no
+    # loss, no gap, no duplicate of a batch that had landed.
     assert [e.seq for e in replay] == [e.seq for e in published]
-    assert isinstance(replay[-1], ErrorEvent)
+    assert isinstance(replay[-1], TurnComplete)
     assert not store._pending_events
 
 
@@ -248,14 +253,17 @@ async def test_delegated_persistent_commit_failure_leaves_no_phantom_events(mock
     loop = _loop(store)
     try:
         await loop.submit(UserTurn(content="go"))
-        with pytest.raises(RuntimeError, match="database unavailable"):
-            await asyncio.wait_for(loop.wait_turn(), 30)
+        # The turn ends on its failure like any failed turn, without raising.
+        await asyncio.wait_for(loop.wait_turn(), 30)
         sid = loop.session_id
         published = loop.bus.log(sid)
     finally:
         await loop.aclose()
 
-    assert isinstance(published[-1], ErrorEvent)  # Live clients still saw the failure.
+    # Live clients still saw the failure, and no terminal the store refused.
+    assert isinstance(published[-1], ErrorEvent)
+    assert "database unavailable" in published[-1].message
+    assert not any(isinstance(e, TurnComplete) for e in published)
     first_delta = next(e.seq for e in published if isinstance(e, TextDelta))
     committed = [e.seq for e in await _durable(sid)]
     assert committed == list(range(1, first_delta))

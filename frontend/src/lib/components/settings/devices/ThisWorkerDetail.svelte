@@ -37,6 +37,7 @@
 	import Switch from '../rows/Switch.svelte';
 	import { JoinFlow } from './join-flow.svelte';
 	import WorkerMachineSettings from './WorkerMachineSettings.svelte';
+	import SkillSyncRows from './SkillSyncRows.svelte';
 	import type { DevicesModel } from './devices-model.svelte';
 
 	interface Props {
@@ -308,6 +309,7 @@
 				/>
 			</SettingRow>
 		</RowGroup>
+		<SkillSyncRows status={status.prose_skills} />
 		{#if aliases}
 			<RowGroup title="Advertised addresses">
 				{#key aliasesRev}

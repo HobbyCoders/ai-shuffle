@@ -16,6 +16,7 @@ const result = (id: string) => ({ role: 'user' as const, text: '', handle: `r-${
 const GROUP = [ROWS[0], call('a'), call('b'), result('a'), result('b'), ROWS[1]]
 const THREE = [ROWS[0], call('a'), call('b'), call('c'), result('a'), result('b'), result('c'), ROWS[1]]
 const BUILT = [{ role: 'user' as const, text: 'Recovered through HistoryExpand("node_abc")', toolUses: [] }]
+const NOTHING_MORE = { skip: 'Nothing more to compact: the context is already as small as it gets' }
 const ENV = { FLUID_CLAUDE_MOD_URL: 'http://127.0.0.1:50123/claude-mod/usage',
   FLUID_CLAUDE_MOD_TOKEN: 'mod-token', FLUID_CLAUDE_MOD_COMPACT_URL: 'http://127.0.0.1:50123/claude-mod/compact' }
 function engine(on: On, log: () => void = () => {}) {
@@ -61,6 +62,22 @@ describe('mechanical compaction', () => {
     expect(JSON.stringify(rows).length).toBeLessThan(JSON.stringify(GROUP).length / 2)
   })
 
+  test('a kept row is answered as the engine\'s row, a rebuilt one as Fluid sent it', () => {
+    const rows = postedRows(GROUP)
+    const built = { role: 'user' as const, text: 'Fluid digest', toolUses: [] }
+    const answer = compactionAnswer({ messages: [built, rows[1], rows[2], rows[3], rows[4], rows[5]] }, rows, GROUP)
+    expect(answer).toEqual({ messages: [built, GROUP[1], GROUP[2], GROUP[3], GROUP[4], GROUP[5]] })
+  })
+
+  test('a group with one call rebuilt (its old input shortened) goes back as one row', () => {
+    const rows = postedRows(THREE)
+    const { handle: _cut, ...shortened } = rows[2]
+    shortened.toolUses = [{ ...shortened.toolUses[0], input: { file_path: 'b.py', limit: 1 } }]
+    const answer = compactionAnswer({ messages: [rows[0], rows[1], shortened, rows[3], ...rows.slice(4)] }, rows, THREE)
+    expect(answer).toEqual({ messages: [THREE[0], { role: 'assistant', text: '', toolUses: [
+      rows[1].toolUses[0], shortened.toolUses[0], rows[3].toolUses[0]] }, ...THREE.slice(4)] })
+  })
+
   test('a parallel group kept as the engine\'s own rows is accepted, calls then results', () => {
     const rows = postedRows(GROUP)
     const answer = [rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]]
@@ -81,7 +98,7 @@ describe('mechanical compaction', () => {
     })
   }
 
-  test('the hook posts and checks the slim rows, never the engine\'s duplicated outcomes', async ($, on) => {
+  test('the hook posts and checks the slim rows, and hands kept rows back as the engine\'s own', async ($, on) => {
     const calls = engine(on)
     mock.env(on, ENV)
     mock.clock(on, { now: 0 })
@@ -92,7 +109,9 @@ describe('mechanical compaction', () => {
       return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ messages: kept }) } }
     })
     await $.session.start(START)
-    expect(await $.session.compact({ trigger: 'manual', messages: GROUP })).toEqual({ messages: kept })
+    // Claude Code keeps a row's messages only when the row equals its own;
+    // the slim copy would be rebuilt, one message per call.
+    expect(await $.session.compact({ trigger: 'manual', messages: GROUP })).toEqual({ messages: GROUP })
     expect(calls.length).toBe(0)
     expect(body).not.toContain('"result"')
     expect(JSON.parse(body)).toEqual({ v: 1, trigger: 'manual', messages: kept })
@@ -215,6 +234,30 @@ describe('mechanical compaction', () => {
     expect(calls.length).toBe(1)
   })
 
+  for (const trigger of ['manual', 'auto', 'precompute'] as const) {
+    test(`a subagent's ${trigger} compaction reaches Claude Code unchanged when mounted`, async ($, on) => {
+      let host = 0
+      const calls = engine(on, () => { host++ })
+      mock.env(on, ENV)
+      on('http.fetch', () => { host++; throw new Error('unexpected') })
+      await $.session.start(START)
+      const event = { trigger, agentId: 'agent-1', instructions: 'Theirs.', messages: ROWS }
+      expect(await $.session.compact(event)).toEqual({ messages: ROWS })
+      expect(calls).toEqual([event])
+      expect(host).toBe(0)
+    })
+  }
+
+  test("a subagent's compaction passes before the bridge is read, even when reading it fails", async ($, on) => {
+    let host = 0
+    const calls = engine(on, () => { host++ })
+    on('env.get', () => { host++; throw new Error('environment unavailable') })
+    const event = { trigger: 'manual' as const, agentId: 'agent-1', messages: ROWS }
+    expect(await $.session.compact(event)).toEqual({ messages: ROWS })
+    expect(calls).toEqual([event])
+    expect(host).toBe(0)
+  })
+
   test('an automatic compaction falls back to the unchanged next event on a transport failure', async ($, on) => {
     const calls = engine(on)
     mock.env(on, ENV)
@@ -315,4 +358,55 @@ describe('mechanical compaction', () => {
     expect(calls).toEqual([event])
     expect(logs).toBe(1)
   })
+})
+
+// Every way out of the mounted branch, for every trigger: only an automatic
+// compaction at the context limit reaches Claude Code's summarizer, and then
+// with the event exactly as the CLI made it. Anything the owner started
+// (/compact, the app's Compact, a plugin's request) is skipped instead.
+describe('only an automatic compaction reaches the summarizer when Fluid cannot compact', () => {
+  const ok = (text: string) => () => ({ value: { status: 200, ok: true, headers: {}, text } })
+  const failures: { name: string; fetch?: () => unknown; hang?: true; initError?: true; messages?: unknown }[] = [
+    { name: 'a bridge that fails to initialize', initError: true },
+    { name: 'a transport failure', fetch: () => { throw new Error('connection refused') } },
+    { name: 'HTTP 500', fetch: () => ({ value: { status: 500, ok: false, headers: {}, text: '' } }) },
+    { name: 'HTTP 400', fetch: () => ({ value: { status: 400, ok: false, headers: {}, text: '' } }) },
+    { name: 'a body that is not JSON', fetch: ok('bad json') },
+    { name: 'an empty answer', fetch: ok('{"messages":[]}') },
+    { name: 'a foreign handle', fetch: ok(JSON.stringify({ messages: [{ ...ROWS[0], handle: 'foreign' }] })) },
+    { name: 'an empty skip', fetch: ok('{"skip":""}') },
+    { name: 'a hung bridge', hang: true },
+    { name: 'rows it cannot read', fetch: ok(JSON.stringify({ messages: BUILT })),
+      messages: [{ role: 'user', text: 'no tool list' }] },
+    { name: 'nothing more to compact', fetch: ok(JSON.stringify(NOTHING_MORE)) },
+  ]
+  for (const failure of failures) {
+    for (const trigger of ['manual', 'plugin', 'auto'] as const) {
+      test(`${trigger}: ${failure.name}`, async ($, on) => {
+        const calls = engine(on)
+        const clock = mock.clock(on, { now: 0 })
+        if (failure.initError) {
+          on('env.get', () => { throw new Error('environment unavailable') })
+        } else {
+          mock.env(on, ENV)
+          on('http.fetch', failure.hang ? () => new Promise(() => {}) : failure.fetch!)
+          await $.session.start(START)
+        }
+        const event = { trigger, instructions: 'Keep this', messages: failure.messages ?? ROWS }
+        const pending = $.session.compact(event as Parameters<typeof $.session.compact>[0])
+        if (failure.hang) {
+          await clock.settle()
+          await clock.advance(COMPACT_TIMEOUT_MS)
+        }
+        const answer = await pending
+        if (trigger === 'auto') {
+          expect(calls).toEqual([event])
+          expect(answer).toEqual({ messages: ROWS })
+        } else {
+          expect(calls).toEqual([])
+          expect('skip' in answer && typeof answer.skip === 'string' && answer.skip.length > 0).toBe(true)
+        }
+      })
+    }
+  }
 })

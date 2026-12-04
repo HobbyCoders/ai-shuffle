@@ -174,7 +174,7 @@ def test_corpus_size_and_guidance_budget():
         text = refusal(case["command"], {"Read", "Grep", "Glob", "Write", "Edit"})
         if text:
             assert len(text) <= 75
-            assert "or a pipeline" in text
+            assert "or another command" in text
             assert "\n" not in text  # one routing sentence, no repeated prompt paragraphs
 
 

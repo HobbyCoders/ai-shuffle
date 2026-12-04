@@ -495,3 +495,64 @@ async def test_interaction_waiter_registry_reports_a_blocked_session():
     finally:
         interaction_wait.unregister_waiter("iw1", event)
     assert interaction_wait.has_waiters("iw1") is False
+
+
+# ─── Work the tool bridge is still doing for the session ─────────────────
+
+
+def _bridge_state(age, *, idle_seconds: float = 3600.0) -> SessionState:
+    state = _make_state(idle_seconds=idle_seconds)
+    state.adapter.bridge_work_age = MagicMock(return_value=age)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_bridge_is_answering_a_request_is_not_idle():
+    """Seen on a real install: the pool stopped a Claude Code CLI 70 ms before
+    Fluid answered the compaction its mod had asked for (idle 62s, detached,
+    past the 60s floor). A request in flight on the session's behalf is work."""
+    pool = _pool(TEST_POLICY, compacting=_bridge_state(0.07, idle_seconds=62))
+    pool._pool["compacting"].detached_since = (
+        datetime.now(timezone.utc) - timedelta(seconds=600)
+    )
+
+    assert await pool.evict_idle() == []
+    assert pool.idle_seconds_remaining("compacting") is None
+
+    # Answered: the bridge reports nothing, and the normal deadlines apply.
+    pool._pool["compacting"].adapter.bridge_work_age.return_value = None
+    assert await pool.evict_idle() == ["compacting"]
+
+    # An adapter with nothing readable to say is not held (mocks, odd values,
+    # a raising accessor), so the hold can only come from a real request.
+    for odd in (MagicMock(), "1", True, RuntimeError):
+        state = _make_state(idle_seconds=3600)
+        state.adapter.bridge_work_age = (
+            MagicMock(side_effect=odd) if odd is RuntimeError
+            else MagicMock(return_value=odd)
+        )
+        pool = _pool(TEST_POLICY, s=state)
+        assert await pool.evict_idle() == ["s"], odd
+
+
+@pytest.mark.asyncio
+async def test_bridge_work_hold_has_a_backstop_so_a_wedged_call_cannot_pin():
+    pool = _pool(
+        TEST_POLICY,
+        wedged=_bridge_state(SessionPool.BRIDGE_WORK_HOLD_SECONDS + 1),
+    )
+
+    assert await pool.evict_idle() == ["wedged"]
+
+
+@pytest.mark.asyncio
+async def test_bridge_work_keeps_the_watchdog_on_a_short_timer():
+    """Every other busy guard parks the watchdog with no timer; the bridge has
+    no way to wake it, so while it holds a session the pool looks again soon."""
+    pool = _pool(TEST_POLICY, compacting=_bridge_state(1.0))
+
+    assert pool.next_idle_deadline() == SessionPool.BRIDGE_WORK_RECHECK_SECONDS
+
+    pool._pool["compacting"].adapter.bridge_work_age.return_value = None
+    assert pool.next_idle_deadline() <= 0  # due now that the request is answered
+

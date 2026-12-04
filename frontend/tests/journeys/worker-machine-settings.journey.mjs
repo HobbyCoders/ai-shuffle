@@ -108,6 +108,15 @@ await runJourney({
 		},
 		async verify({ page, variant }) {
 			if (variant.viewport !== 'phone') return;
+			// Settings is one Back step of its own: Back from its index returns to
+			// the automation form it was opened from, without leaving the app.
+			await page.goBack();
+			await page.locator('div.settings-shell[data-view]').waitFor({ state: 'hidden', timeout: 10_000 });
+			await page.getByRole('button', { name: 'Open Claude settings', exact: true }).waitFor({ timeout: 10_000 });
+			expect(page.url() !== 'about:blank', 'Back from the Settings index returns to the automation form without leaving the app');
+			// The form is the page's own step: Back shows the list.
+			await page.goBack();
+			await page.getByPlaceholder('Search automations').waitFor({ timeout: 10_000 });
 			// Leaving the document is checked after the in-app recording stops.
 			await page.goBack();
 			await page.waitForURL((url) => url.href === 'about:blank');

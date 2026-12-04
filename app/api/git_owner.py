@@ -155,6 +155,17 @@ def _check_project(session, project_id):
     raise HTTPException(403, "Project does not belong to this session")
 
 
+def _unconfirmed_detail(who, method, exc):
+    """The text for a forwarded Git call whose answer never came back, or
+    ``None`` when it never reached the worker. Such a write may have run there
+    (``control.MaybeApplied``), so it must not read as unreachable."""
+    if not control.may_have_applied(exc):
+        return None
+    if method == "GET":
+        return f"The {who} did not answer this Git read. Try again in a moment."
+    return f"The {who} did not confirm this Git action, so it may have run there. Refresh before trying again."
+
+
 def session_git_action(endpoint):
     """Runs after FastAPI authentication and input validation, before any Git IO."""
     signature = inspect.signature(endpoint)
@@ -200,7 +211,8 @@ def session_git_action(endpoint):
                 "action": endpoint.__name__, "session_id": session_id, "params": params,
             }, timeout=20.0 if request.method == "GET" else 300.0)
         except control.RunnerUnreachable as exc:
-            detail = "Owning worker is unreachable. Reconnect it to use Git actions."
+            detail = _unconfirmed_detail("owning worker", request.method, exc) or (
+                "Owning worker is unreachable. Reconnect it to use Git actions.")
             _warn_forward_failure(owner, endpoint.__name__, values, 503, detail)
             raise HTTPException(503, detail) from exc
         except control.ControlRefused as exc:
@@ -319,7 +331,9 @@ async def _route_project_git(endpoint, values, worker_id, branch):
                   await control.call(target, "project-git", payload,
                                      timeout=20.0 if values["request"].method == "GET" else 300.0))
     except control.RunnerUnreachable as exc:
-        detail = "Selected worker is unreachable. No local Git action was run."
+        unconfirmed = _unconfirmed_detail("selected worker", values["request"].method, exc)
+        detail = (f"{unconfirmed} No local Git action was run." if unconfirmed
+                  else "Selected worker is unreachable. No local Git action was run.")
         _warn_forward_failure(target, endpoint.__name__, values, 503, detail)
         raise HTTPException(503, detail) from exc
     except control.ControlRefused as exc:

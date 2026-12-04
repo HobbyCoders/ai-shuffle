@@ -89,9 +89,11 @@ describe('universal search', () => {
    match_type: 'content', match_snippet: 'Earlier <b>orchid</b> and **orchid** <img src=x onerror=alert(1)>' }] });
   const p = props(); render(SpotlightSearch, { props: p }); await search('orchid');
   const result = screen.getByText('Historical result').closest('button')!;
-  expect(result.textContent).toContain('Earlier orchid and orchid <img src=x onerror=alert(1)>');
+  // Plain text: the marks, the Markdown and the HTML all go.
+  expect(result.textContent).toContain('Earlier orchid and orchid');
   expect(result.querySelector('b, img, script')).toBeNull();
   expect(result.textContent).not.toContain('**');
+  expect(result.textContent).not.toContain('<img');
   await fireEvent.click(result);
   expect(p.onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'old-session' }));
  });
@@ -207,6 +209,16 @@ describe('settings in search', () => {
   await fireEvent.keyDown(window, { key: 'Enter' });
   expect(onOpenSetting).toHaveBeenCalledWith({ category: 'general', anchor: 'general.timezone' });
   expect(p.onClose).toHaveBeenCalled();
+ });
+ it('shows Hooks once: one Settings row, no App pages twin, no "Hooks, Hooks"', async () => {
+  const p = { ...props(), onOpenSetting: vi.fn() };
+  await import('$lib/settings/search');
+  render(SpotlightSearch, { props: p });
+  await vi.waitFor(async () => { await search('hooks'); expect(screen.getByRole('region', { name: 'Settings' })).toBeTruthy(); }, { timeout: 5000 });
+  const rows = [...document.querySelectorAll('.spotlight-item')].map(row => row.textContent ?? '');
+  expect(rows.filter(text => text.trim().startsWith('Hooks'))).toHaveLength(1);
+  expect(rows.join('\n')).not.toContain('Hooks, Hooks');
+  expect(screen.queryByRole('region', { name: 'App pages' })?.textContent ?? '').not.toContain('Hooks');
  });
  it('leaves settings out when the page cannot open one', async () => {
   render(SpotlightSearch, { props: props() });

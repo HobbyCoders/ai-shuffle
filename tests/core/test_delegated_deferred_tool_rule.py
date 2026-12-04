@@ -158,9 +158,10 @@ def test_line_states_both_conditions():
 
 @pytest.mark.asyncio
 async def test_every_harness_named_tool_is_a_deferred_bridged_tool(delegated_registry):
-    """The tools the mid-conversation producers name (trimmed-result
-    placeholders, compaction digests, the memory reminder) are bridged tools
-    the CLI defers, so the general rule covers them."""
+    """The tools the mid-conversation producers name are bridged tools. The
+    history tools every placeholder and digest names are always loaded, so a
+    call right after a compaction needs no ToolSearch; the memory reminder's
+    tools stay deferred and the general rule covers them."""
     from fluid.context.trim import _placeholder
     from fluid.engine import claude_mod_compaction
 
@@ -173,7 +174,11 @@ async def test_every_harness_named_tool_is_a_deferred_bridged_tool(delegated_reg
     ha.register_recall_tools(registry, claude_mod=True, claude_mod_compaction=True)
     names = {spec.name for spec in registry.list_tools(loaded_only=False)}
     # (Plan is checked on the full owner fixture above.)
-    for tool in ("HistoryExpand", "Recall", "Remember", "Forget"):
+    for tool in ("HistoryExpand", "HistorySearch"):
+        assert tool in ha._HARNESS_NAMED_TOOLS
+        assert ha._bundled_registry_name(tool) in names
+        assert not deferred(ha._bundled_registry_name(tool))
+    for tool in ("Recall", "Remember", "Forget"):
         assert tool in ha._HARNESS_NAMED_TOOLS
         assert ha._bundled_registry_name(tool) in names
         assert deferred(ha._bundled_registry_name(tool))
