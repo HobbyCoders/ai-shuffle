@@ -37,6 +37,8 @@
 		headline: string;
 		advice: string;
 		detail?: string;
+		/** The provider's "try again after" time the advice names (epoch ms). */
+		retryAtMs?: number | null;
 	}
 
 	// Ticks only while a retry is waiting out a rate limit or server error, so
@@ -891,7 +893,7 @@
 						title: headline,
 						content: advice,
 						badgeColor: data.recovered ? 'green' : 'red',
-						failure: { headline, advice, detail: error || undefined }
+						failure: { headline, advice, detail: error || undefined, retryAtMs: wording?.retryAtMs ?? null }
 					};
 				}
 				if (data.exhausted) {
@@ -988,7 +990,7 @@
 						title: wording.headline,
 						content: wording.advice,
 						badgeColor: 'red',
-						failure: { headline: wording.headline, advice: wording.advice, detail: errorMessage }
+						failure: { headline: wording.headline, advice: wording.advice, detail: errorMessage, retryAtMs: wording.retryAtMs }
 					};
 				}
 				// Nothing recognisable: the message itself is the line, and only a
@@ -1034,6 +1036,15 @@
 	}
 
 	const formatted = $derived(getFormattedContent());
+
+	// A failure row that names a time to try again after redraws once that time
+	// passes, so a chat left open does not keep naming yesterday's time.
+	$effect(() => {
+		const at = formatted.failure?.retryAtMs;
+		if (!at) return;
+		const timer = setTimeout(() => (nowMs = Date.now()), Math.min(Math.max(0, at - nowMs) + 50, 2 ** 31 - 1));
+		return () => clearTimeout(timer);
+	});
 
 	// Background-task state patches render their collapsed header with the
 	// tool-card convention (three-way status icon + bot icon + status chip)

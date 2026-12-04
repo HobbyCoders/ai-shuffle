@@ -7,6 +7,7 @@
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
+import { flushSync } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
 import { formatClock } from '$lib/utils/provider-failure';
 
@@ -617,6 +618,31 @@ describe('SystemMessage — provider refusals', () => {
 			'Request timed out before the provider answered'
 		);
 		expect(screen.queryByText(/Rate limited/)).toBeNull();
+	});
+
+	it('drops the wait hint when its time passes while the row stays on screen', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T15:00:00Z'));
+			render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'error',
+						timestamp: '2026-12-03T15:00:00Z',
+						content: 'provider returned HTTP 429: slow down',
+						systemData: { api_error_status: 429, retry_after_seconds: 300 }
+					})
+				}
+			});
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(301_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+			expect(advice()).toContain('Wait a minute and try again');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('drops a wait hint whose time has passed', () => {
