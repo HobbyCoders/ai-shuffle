@@ -203,6 +203,14 @@ class GitBranchMixin:
             return ref[len(prefix):len(ref) - len(suffix)]
         return None
 
+    @staticmethod
+    def _plausible_ref(name: str) -> bool:
+        """The path rules of ``git check-ref-format`` an empty ``*`` capture
+        can break: no empty, dot-led or ``.lock`` component, no trailing dot."""
+        parts = name.split("/")
+        return not name.endswith(".") and all(
+            part and not part.startswith(".") and not part.endswith(".lock") for part in parts)
+
     @classmethod
     def _remote_ref_owner(cls, refname: str, remotes: Dict[str, Dict[str, List[tuple]]]) -> tuple:
         """(remote, branch on that remote) for a remote-tracking ref, or
@@ -217,6 +225,10 @@ class GitBranchMixin:
                 if capture is None:
                     continue
                 source = src.replace("*", capture)
+                # An empty capture can spell a name Git would never fetch
+                # (refs/pull//head): that source did not write the ref.
+                if not cls._plausible_ref(source):
+                    continue
                 if any(cls._refspec_match(ex, source) is not None for ex in entry["excludes"]):
                     continue
                 if source.startswith("refs/heads/"):

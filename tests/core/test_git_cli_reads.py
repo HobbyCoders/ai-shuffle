@@ -630,6 +630,23 @@ def test_list_branches_remote_refspec_empty_capture_and_ambiguous_source(svc, tm
     assert owner["origin/pr/7"] == ("origin", None)
 
 
+def test_list_branches_remote_refspec_ignores_impossible_empty_capture(svc, tmp_path, repo):
+    """#1920 review: an exact mapping and a wildcard both reach origin/pr, but
+    the wildcard's empty capture spells refs/pull//head, which Git never
+    fetches, so the branch name from the exact mapping stands."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "push", "-q", str(src), "main:refs/heads/integration")
+    git(repo, "remote", "add", "origin", str(src))
+    git(repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/pr")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr*")
+    git(repo, "fetch", "-q", "origin")
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["origin/pr"] == ("origin", "integration")
+
+
 def test_commit_graph_refs_filter_and_limit(svc, repo):
     first = git(repo, "rev-parse", "HEAD")
     git(repo, "tag", "v1")
