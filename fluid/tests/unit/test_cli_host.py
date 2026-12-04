@@ -21,6 +21,7 @@ from fluid.cli.config import host_of, make_engine
 from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, CliHost, Worker
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
+from fluid.engine.native import NativeLoop
 from fluid.events import (
     PermissionRequest,
     SessionParked,
@@ -274,6 +275,74 @@ async def test_one_shot_run_keeps_reading_while_store_retries_settle(
     assert len(refusals.order) == 2, text
     assert f"wake {failing} blew up" in text
     assert ("Noted B." if failing == "A" else "Noted A.") in text
+    assert rc == 1
+    assert provider.calls == 5
+
+
+class _SilentAt(ScriptedProvider):
+    """Call ``at`` starts its reply and then goes silent until cancelled."""
+
+    def __init__(self, scripts, at: int) -> None:
+        super().__init__(scripts)
+        self.at = at
+        self.cancelled = asyncio.Event()
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        if self.calls != self.at:
+            async for chunk in super().stream(request):
+                yield chunk
+            return
+        self.requests.append(request)
+        self.calls += 1
+        yield StreamChunk("message_start", {"usage": {"input_tokens": 10}})
+        try:
+            await asyncio.sleep(60)
+        finally:
+            self.cancelled.set()
+
+
+async def test_one_shot_run_fails_when_an_earlier_wake_was_cancelled(
+    tmp_path, monkeypatch,
+) -> None:
+    # Wake A goes silent and the turn watchdog cancels it, which reports an
+    # error and then TurnComplete(stop_reason="error") for A. Wake B then
+    # succeeds. A's failure still decides the exit code.
+    start_watchdog = NativeLoop._start_turn_watchdog
+
+    def short_watchdog(self) -> None:
+        self.turn_watchdog_seconds = 0.5
+        start_watchdog(self)
+
+    monkeypatch.setattr(NativeLoop, "_start_turn_watchdog", short_watchdog)
+    go = tmp_path / "b-may-end"
+    b_command = (f'"{PY}" -c "import os, time; '
+                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
+                 f'print(\'b done\')"')
+    provider = _SilentAt([
+        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
+        _monitor_call(b_command, tuid="call-b"),
+        _text("Started both; waiting."),
+        [],  # wake A: the silent call
+        _text("Noted B."),
+    ], at=3)
+
+    async def release_b() -> None:
+        await provider.cancelled.wait()
+        go.touch()
+
+    releaser = asyncio.create_task(release_b())
+    out = io.StringIO()
+    try:
+        rc = await asyncio.wait_for(
+            run_once(_config(tmp_path), MemoryStore(), "watch both", provider=provider,
+                     out=out, on_permission=_allow),
+            timeout=30,
+        )
+    finally:
+        releaser.cancel()
+    text = out.getvalue()
+    assert "turn watchdog" in text, text
+    assert "Noted B." in text
     assert rc == 1
     assert provider.calls == 5
 

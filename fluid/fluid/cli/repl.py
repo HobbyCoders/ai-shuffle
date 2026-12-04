@@ -579,7 +579,12 @@ async def stream_turn(
                 continue
             if isinstance(event, TurnComplete):
                 result = event.stop_reason
-                failed_turns.discard(event.turn_id)
+                if event.stop_reason == "error":
+                    # A cancelled turn (the watchdog) reports its error, then
+                    # completes with stop_reason "error": still a failure.
+                    failed_turns.add(event.turn_id)
+                else:
+                    failed_turns.discard(event.turn_id)
             elif isinstance(event, Interrupted):
                 result = "interrupted"
             elif isinstance(event, ErrorEvent):
