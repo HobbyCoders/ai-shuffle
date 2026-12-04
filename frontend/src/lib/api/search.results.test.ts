@@ -81,7 +81,9 @@ describe('chatSnippet', () => {
 		expect(snippet).not.toContain('*');
 		// Marks inside code stay, even in a highlighted (clipped) excerpt.
 		expect(chatSnippet('the <b>unique</b> <b>needle</b> in `a ** b` code', 'unique needle')).toBe('the unique needle in a ** b code');
-		expect(dropOrphanDelimiters('needle** and `x ** y`')).toBe('needle and `x ** y`');
+		expect(dropOrphanDelimiters('needle** and `x ** y`', { cutStart: true })).toBe('needle and `x ** y`');
+		// Uncut, the same text is the message's own: nothing is a cut half.
+		expect(dropOrphanDelimiters('needle** and more')).toBe('needle** and more');
 	});
 
 	it('drops a clipped closer at the left edge and keeps a later whole pair', () => {
@@ -102,6 +104,23 @@ describe('chatSnippet', () => {
 		expect(dropOrphanDelimiters('x is 2**3 and 4 ** 5 here', { cutStart: true, cutEnd: true })).toBe('x is 2**3 and 4 ** 5 here');
 		// A strict opener whose closer fell past the cut goes.
 		expect(dropOrphanDelimiters('read the **unique needle', { cutEnd: true })).toBe('read the unique needle');
+	});
+
+	it('reads a closer before punctuation as a closer', () => {
+		const message = `${'Background text that runs on for a while. '.repeat(2)}**the setting called the extremely long option name**, then the unique needle and **retry** later.`;
+		const raw = serverWindow(message, 'unique needle');
+		expect(raw).toMatch(/option name\*\*, then/);
+		const snippet = chatSnippet(raw, 'unique needle');
+		expect(snippet).toContain('option name, then the unique needle and retry later.');
+		expect(snippet).not.toContain('*');
+	});
+
+	it('never removes the searched-for text or marks in a message end that was not cut', () => {
+		const message = `${'The repository layout notes ran on for a good while first. '.repeat(2)}Use **/src or **/tests.`;
+		const snippet = chatSnippet(serverWindow(message, '**/tests'), '**/tests');
+		expect(snippet).toContain('Use **/src or **/tests.');
+		// Cut at the end, the last lone opener is the match itself: it stays, and nothing else goes.
+		expect(dropOrphanDelimiters('Use **/src or **/tests', { cutEnd: true, query: '**/tests' })).toBe('Use **/src or **/tests');
 	});
 
 	it('flattens a table and keeps code text', () => {
