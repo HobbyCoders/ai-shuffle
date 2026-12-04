@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
-	import { approvalSummary } from './permission-summary';
+	import { approvalSummary, appToolName } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -173,7 +173,9 @@
 	function getShortSummary(req: PermissionRequestData): string {
 		const input = req.tool_input;
 		if (isGuardrailRequest(req)) return guardrailSummary(req);
-		switch (req.tool_name) {
+		// Same classification as the prompt, so `mcp__builtins__Task` is a Task
+		// and a foreign server's `Bash` gets no snippet.
+		switch (appToolName(req.tool_name)) {
 			case 'Bash':
 				return String(input.command || '').split(' ')[0];
 			case 'Read':

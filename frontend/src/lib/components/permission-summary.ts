@@ -60,12 +60,8 @@ export interface ApprovalSummary {
 	relayed: boolean;
 }
 
-/**
- * MCP servers that are the app's own (the bundled servers, and `fluid`, the
- * harness's own tools as Claude Code sees them); any other server is named in
- * the label and gets only the generic arguments view.
- */
-const APP_SERVERS = new Set(['fluid_bundled', 'builtins', 'fluid']);
+/** MCP servers that are the app's own; any other server is named in the label and gets only the generic arguments view. */
+const APP_SERVERS = new Set(['fluid_bundled', 'builtins']);
 /** The longest command or path the headline repeats verbatim. */
 const HEADLINE_MAX = 100;
 /**
@@ -94,6 +90,14 @@ function foreignServer(toolName: string): string | null {
 	if (!name.startsWith('mcp__')) return null;
 	const server = name.split('__')[1] ?? '';
 	return server && !APP_SERVERS.has(server) ? server : null;
+}
+
+/**
+ * The app's own tool a request names (`Bash`, `Task`…), whichever server
+ * prefix the harness used; null for a tool from any other MCP server.
+ */
+export function appToolName(toolName: string): string | null {
+	return foreignServer(toolName) ? null : displayToolName(toolName ?? '');
 }
 
 function str(value: unknown): string {
@@ -155,6 +159,12 @@ export function approvalSummary(request: ApprovalSummaryInput): ApprovalSummary 
 	const relayedId = request.provider_agent?.remote_approval_id;
 	const relayed = Boolean(relayedId);
 	const summary = summarise(request);
+	// A relayed request's arguments are a copy: show what arrived, even where
+	// the local view would show none (a Read's path is only in the headline).
+	if (relayed && summary.body === null && request.tool_name !== 'ModelSwitch' && Object.keys(request.tool_input ?? {}).length) {
+		summary.body = JSON.stringify(request.tool_input, null, 2);
+		summary.bodyLabel = 'Arguments';
+	}
 	const title = request.title?.trim() ?? '';
 	// Wherever it came from, nothing on the prompt may display differently
 	// from what runs: hidden characters are written out, and a body that had
@@ -206,7 +216,9 @@ function summarise(request: ApprovalSummaryInput): Summary {
 			const what = background ? 'Run a shell command in the background' : 'Run a shell command';
 			const why = unsummarisable(command, { shell: true });
 			// Settings such as a working directory change what the command does.
-			const extra = extraFields(input, ['command', 'description', 'timeout', 'run_in_background', 'wait_seconds', 'serves']);
+			// Only fields the headline accounts for (`description` is the model's
+			// label, not something that runs); a timeout or a directory opens it.
+			const extra = extraFields(input, ['command', 'description', 'run_in_background', 'serves']);
 			const also = extra.length ? `It also sets ${extra.join(', ')}.` : null;
 			return {
 				...base,
@@ -249,7 +261,7 @@ function summarise(request: ApprovalSummaryInput): Summary {
 			// The fields each folded body accounts for; anything else (Edit's
 			// replace_all, say) is shown open with every argument.
 			const known: Record<string, string[]> = {
-				Read: ['file_path', 'offset', 'limit'],
+				Read: ['file_path'],
 				Write: ['file_path', 'content'],
 				Edit: ['file_path', 'old_string', 'new_string']
 			};
@@ -267,7 +279,8 @@ function summarise(request: ApprovalSummaryInput): Summary {
 				...base,
 				headline: why ? `${fileVerb[bare]}: read the path below` : `${fileVerb[bare]} ${path}`,
 				caution: [why, also].filter(Boolean).join(' ') || null,
-				body: why ? `${path}${content ? `\n\n${content}` : ''}` : content || null,
+				// Quoted, so edge spaces and the like are visible.
+				body: why ? `Path: ${JSON.stringify(path)}${content ? `\n\n${content}` : ''}` : content || null,
 				bodyLabel: !known[bare] || extra.length ? 'Arguments' : bare === 'Write' ? 'New contents' : bare === 'Read' ? 'Path' : 'Change',
 				bodyOpen: Boolean(why || also),
 				shell: true
@@ -285,8 +298,11 @@ function summarise(request: ApprovalSummaryInput): Summary {
 			const why = unsummarisable(value) || (folder ? unsummarisable(folder) : null);
 			const where = folder ? ` in ${folder}` : '';
 			const headline = why ? `${verb.replace(/:$/, '')}: read it in full below` : `${verb} ${value}${where}`;
-			// The folded body is every argument, so nothing is left unseen.
-			return { ...base, headline, caution: why, body: allArgs, bodyLabel: 'Request', bodyOpen: Boolean(why), shell: true };
+			// Folded only when the headline holds every argument.
+			const known = bare === 'Glob' || bare === 'Grep' ? ['pattern', 'path'] : bare === 'WebFetch' ? ['url'] : ['query'];
+			const extra = extraFields(input, known);
+			const also = extra.length ? `It also sets ${extra.join(', ')}.` : null;
+			return { ...base, headline, caution: [why, also].filter(Boolean).join(' ') || null, body: allArgs, bodyLabel: 'Request', bodyOpen: Boolean(why || also), shell: true };
 		}
 		// Starting a subagent: its instructions are what it will act on, and a
 		// model-written description of them is not shown as the headline. A

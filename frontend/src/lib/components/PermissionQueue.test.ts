@@ -419,4 +419,15 @@ describe('PermissionQueue with a provider safety check queued', () => {
 		expect(screen.getByText('Safety check')).toBeTruthy();
 		expect(screen.queryByText('ModelGuardrail')).toBeNull();
 	});
+
+	it('a queued Task through an MCP prefix names its agent; a foreign server gets no snippet', async () => {
+		const task = (id: string, agent: string) => ({ request_id: id, tool_name: 'mcp__builtins__Task', tool_input: { agent, prompt: 'go' } });
+		const foreign = { request_id: 'f-1', tool_name: 'mcp__other__Bash', tool_input: { command: 'curl example.com' } };
+		render(PermissionQueue, { props: { requests: [bash, task('t-1', 'engineer'), task('t-2', 'reviewer'), foreign], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const chips = [...document.querySelectorAll('.queue-item')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
+		expect(chips).toEqual(['2 Task engineer', '3 Task reviewer', '4 Bash · other']);
+	});
 });

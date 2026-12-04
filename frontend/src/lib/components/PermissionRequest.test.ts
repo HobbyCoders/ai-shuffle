@@ -540,7 +540,7 @@ describe('PermissionRequest — Python cells and multi-line descriptions', () =>
 	const code = ['import os', 'for name in os.listdir("."):', '    print(name)', ...Array.from({ length: 17 }, (_, i) => `x${i} = ${i}`)].join('\n');
 	const full = code + '\nmore = "not in the preview"';
 	const pythonCell = (over: Partial<PermissionRequestData> = {}) => makeRequest({
-		tool_name: 'mcp__fluid__run_python',
+		tool_name: 'run_python',
 		tool_input: { code: full },
 		title: 'Run Python code',
 		description: `${REASON}\n\n${code}\n… (1 more line not shown)`,
@@ -563,7 +563,7 @@ describe('PermissionRequest — Python cells and multi-line descriptions', () =>
 		expect(container.textContent).not.toContain('{"code"');
 		expect(container.querySelector('.enrichment-description')).toBeNull();
 		expect(screen.getByRole('heading', { name: /Run Python code/ })).toBeTruthy();
-		expect(container.textContent).not.toMatch(/mcp__fluid__run_python/);
+		expect(container.textContent).not.toMatch(/run_python/);
 	});
 
 	it('shows a Python cell as code by its tool name, bare or MCP-prefixed, whatever the title', () => {

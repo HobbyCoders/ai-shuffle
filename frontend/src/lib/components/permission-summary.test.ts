@@ -71,6 +71,29 @@ describe('approvalSummary — shell commands', () => {
 		expect(s.bodyOpen).toBe(true);
 	});
 
+	it('opens a command whose timeout or other setting the headline leaves out', () => {
+		const s = approvalSummary({ tool_name: 'Bash', tool_input: { command: 'npm test', timeout: 600 } });
+		expect(s.caution).toBe('It also sets timeout.');
+		expect(s.bodyOpen).toBe(true);
+		const grep = approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO', glob: '*.ts' } });
+		expect(grep.caution).toBe('It also sets glob.');
+		expect(grep.bodyOpen).toBe(true);
+		const read = approvalSummary({ tool_name: 'Read', tool_input: { file_path: 'a.log', offset: 10, limit: 5 } });
+		expect(read.caution).toBe('It also sets offset, limit.');
+		expect(read.body).toContain('"offset": 10');
+	});
+
+	it('shows the arguments of a relayed request the local view has no body for', () => {
+		const s = approvalSummary({ tool_name: 'Read', tool_input: { file_path: 'logs/build.log' }, provider_agent: { worker_name: 'Build box', remote_approval_id: 'r2' } });
+		expect(s.caution).toMatch(/shortened copy/);
+		expect(s.body).toContain('logs/build.log');
+		expect(s.bodyOpen).toBe(true);
+	});
+
+	it('names a server called fluid like any other', () => {
+		expect(approvalSummary({ tool_name: 'mcp__fluid__run_python', tool_input: { code: 'print(1)' } }).headline).toBe('Use run_python (from the fluid tool server)');
+	});
+
 	it('marks a relayed copy as shortened and never folds it', () => {
 		const relay = { worker_name: 'Build box', remote_approval_id: 'r1' };
 		const short = approvalSummary({ tool_name: 'Bash', tool_input: { command: 'ls' }, provider_agent: relay });
@@ -165,7 +188,7 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 	it('opens a path with spacing a headline would hide', () => {
 		const s = approvalSummary({ tool_name: 'Write', tool_input: { file_path: 'report.md ', content: 'hi' } });
 		expect(s.headline).toBe('Write file: read the path below');
-		expect(s.body).toBe('report.md \n\nhi');
+		expect(s.body).toBe('Path: "report.md "\n\nhi');
 		expect(s.bodyOpen).toBe(true);
 	});
 
@@ -173,7 +196,7 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		const path = `/tmp/${'d/'.repeat(60)}x.txt`;
 		const s = approvalSummary({ tool_name: 'Write', tool_input: { file_path: path, content: 'hi' } });
 		expect(s.headline).toBe('Write file: read the path below');
-		expect(s.body).toBe(`${path}\n\nhi`);
+		expect(s.body).toBe(`Path: "${path}"\n\nhi`);
 		expect(s.bodyOpen).toBe(true);
 	});
 
