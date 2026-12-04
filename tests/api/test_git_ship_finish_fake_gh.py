@@ -9,6 +9,7 @@ test pins what the docs promise (docs/content/api-reference/miscellaneous.md,
 what state a failure at each step leaves behind.
 """
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -663,6 +664,12 @@ def test_pr_state_lookup_failure_serves_last_known_answer_as_stale(env):
     for entry in git_operations._pr_state_cache._entries.values():
         entry.expires_at = 0.0  # past the TTL, still inside the stale window
     env.gh.on("pr", "list", code=1, stderr="API rate limit exceeded")
+    served = env.client.get(f"{BASE}/pr-state").json()  # answered from cache
+    assert served["open_pr"]["number"] == 7 and served["stale"] is False
+    deadline = time.monotonic() + 5  # the background refresh then fails
+    while git_operations._pr_state_refreshes:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
     data = env.client.get(f"{BASE}/pr-state").json()
 
     assert data["pr_lookup_failed"] is True and data["stale"] is True

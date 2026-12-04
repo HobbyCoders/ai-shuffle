@@ -20,10 +20,11 @@ vi.mock('$lib/api/project-workers', async (importOriginal) => ({
 	startProjectSetup: vi.fn(),
 	cancelProjectSetup: vi.fn(),
 	changeWorkerFolder: vi.fn(),
-	getProjectRemovalPreview: vi.fn()
+	getProjectRemovalPreview: vi.fn(),
+	removeProjectFromWorker: vi.fn()
 }));
 import ProjectWorkersTab from './ProjectWorkersTab.svelte';
-import { cancelProjectSetup, changeWorkerFolder, getProjectRemovalPreview, getProjectWorkers, startProjectSetup } from '$lib/api/project-workers';
+import { cancelProjectSetup, changeWorkerFolder, getProjectRemovalPreview, getProjectWorkers, removeProjectFromWorker, startProjectSetup } from '$lib/api/project-workers';
 import { watchResources } from '$lib/services/watch-resources';
 import { appData } from '$lib/stores/app-data.svelte';
 
@@ -472,6 +473,25 @@ describe('Remove project and chats from a worker', () => {
 		await askRemove();
 		await screen.findByText(/Remove Demo from Tower\? This removes no chats\./);
 		expect(removeButton().disabled).toBe(false);
+	});
+
+	it('does not call a removal that may have finished there a failure; a refusal still is one', async () => {
+		vi.mocked(getProjectWorkers).mockResolvedValue(stale);
+		const unconfirmed = 'Tower did not confirm the removal. It may have finished there; reload to check before trying again.';
+		vi.mocked(removeProjectFromWorker)
+			.mockRejectedValueOnce({ status: 409, detail: unconfirmed })
+			.mockRejectedValueOnce({ status: 409, detail: 'Tower is offline' });
+		render(ProjectWorkersTab, { projectRef: ref, projectName: 'Demo', localProjectId: 'demo' });
+
+		await askRemove();
+		await waitFor(() => expect(removeButton().disabled).toBe(false));
+		await fireEvent.click(removeButton());
+		const banner = await within(details('Tower')).findByText(unconfirmed);
+		expect(banner.textContent).not.toMatch(/Couldn't remove/);
+
+		await waitFor(() => expect(removeButton().disabled).toBe(false));
+		await fireEvent.click(removeButton());
+		expect(await within(details('Tower')).findByText("Couldn't remove it from Tower: Tower is offline")).toBeTruthy();
 	});
 
 	it("puts this worker's removal in its own details, behind the same fresh count", async () => {

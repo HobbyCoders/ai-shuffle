@@ -367,7 +367,12 @@
 			onChanged?.();
 			void load();
 		} catch (e) {
-			failed(w.install_id, `Couldn't remove it from ${w.device_name}: ${errMessage(e, 'unknown error')}`);
+			const detail = errMessage(e, 'unknown error');
+			// A lost answer from the worker is not a refusal: the server says the
+			// removal may have finished there (app/api/project_workers.py,
+			// remove_from_worker), so "Couldn't remove it" in front would be wrong.
+			const unconfirmed = (e as { status?: unknown }).status === 409 && detail.includes('did not confirm the removal');
+			failed(w.install_id, unconfirmed ? detail : `Couldn't remove it from ${w.device_name}: ${detail}`);
 		} finally {
 			busy = { ...busy, [w.install_id]: false };
 		}

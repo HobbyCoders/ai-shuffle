@@ -184,7 +184,9 @@ class LanSettings(BaseModel):
 # Status and administration
 # ---------------------------------------------------------------------------
 
-def _status() -> dict:
+def _status(owner: bool = False) -> dict:
+    """Network status. ``owner`` adds this worker's local skill sync report
+    (skill names and file paths that never leave this machine)."""
     ctx = engine.context()
     ident = identity_mod.load()
     base = {"device": ident.public_summary(), "enrolled": ctx is not None,
@@ -210,7 +212,18 @@ def _status() -> dict:
         "startup_sync": _startup_sync_status(),
         "blobs": _blob_status(),
     })
+    if owner:
+        base["prose_skills"] = _prose_skill_status()
     return base
+
+
+def _prose_skill_status() -> dict | None:
+    try:
+        from app.network import prose_skills
+        return prose_skills.status()
+    except Exception:  # noqa: BLE001 - a status read must not fail the page
+        logger.warning("Prose skill sync status unreadable", exc_info=True)
+        return None
 
 
 def _blob_status() -> dict:
@@ -261,9 +274,18 @@ def _fingerprint(row: dict) -> Optional[str]:
         return None
 
 
+def _owner_request(request: Request) -> bool:
+    """Whether the caller holds an owner credential; status stays open to any user."""
+    try:
+        require_admin(request)
+        return True
+    except HTTPException:
+        return False
+
+
 @router.get("/status")
-async def network_status(_: str = Depends(require_auth)) -> dict:
-    return await run_sync(_status)
+async def network_status(_: str = Depends(require_auth), owner: bool = Depends(_owner_request)) -> dict:
+    return await run_sync(_status, owner)
 
 
 class AbandonTransfer(BaseModel):
@@ -685,6 +707,14 @@ async def peer_control(action: str, request: Request,
         raise HTTPException(400, "Body must be an object")
     if not control.known_action(action):
         raise HTTPException(404, "Unknown control action")
+    endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
+    if action == "handoff" and body.get("phase") == "status":
+        # A status read is a long poll: it holds up to the poll wait while the
+        # transfer runs and answers as soon as it ends. Time it apart from the
+        # hand-off's own phases, and tell the access log that wait is expected.
+        from app.network import handoff
+        endpoint = "handoff-status"
+        request.state.access_log_expected_ms = handoff._POLL_WAIT_S * 1000
     # Only the real scheme or the tunnel listener's attestation counts, as for
     # the Vault UI; a forwarded-proto header on the LAN does not.
     secure = control.inbound_https.set(
@@ -717,7 +747,6 @@ async def peer_control(action: str, request: Request,
         raise
     finally:
         control.inbound_https.reset(secure)
-        endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
         request_metrics.metrics.record("control", endpoint, metric_status, time.monotonic() - started)
 
 
@@ -998,6 +1027,8 @@ async def peer_lan_call(request: Request) -> Response:
             logger.debug("LAN call refused: %s", exc)
             raise HTTPException(401, "LAN session refused") from exc
     endpoint = _lan_metric_endpoint(call)
+    # The access log names the call this envelope carried (a route shape, never a raw path).
+    request.state.access_log_inner = endpoint
     started, status_code = time.monotonic(), 500
     try:
         status_code, media_type, raw = await _dispatch_lan(call, session.device_id)

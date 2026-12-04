@@ -50,6 +50,7 @@
 	import { swarms } from '$lib/stores/swarms';
 	import type { SwarmSnapshot } from '$lib/utils/swarm';
 	import { forkOfferedSessionHere } from './fork-here';
+	import { questionAnswersAt, questionAnswersFor } from './question-answer';
 	import { profiles, sessions } from '$lib/stores/app-data.svelte';
 	import type { ChatMessage, TodoItem } from '$lib/stores/types';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
@@ -675,6 +676,10 @@
 	const promptOccurrence = $derived(transcript.promptOccurrence);
 	const rewindEligible = $derived(transcript.rewindEligible);
 	const midTurnUserIds = $derived(transcript.midTurnUserIds);
+	// Question steps whose question is still open in the tray.
+	const awaitingQuestionToolIds = $derived(new Set(
+		($activeSession.pendingQuestions ?? []).map((q) => q.tool_use_id).filter((id): id is string => !!id)
+	));
 
 	// What this column should DRAW right now (PERFORMANCE_REVIEW §3.1 S3).
 	// ChatView already suppresses its own hero while history loads, but the
@@ -3126,6 +3131,7 @@
 							ownerName={$activeSession.isRemote ? $activeSession.ownerDeviceName : null}
 							onRemove={(id) => liveActiveSession.unsendQueuedMessage(id)}
 							onInterrupt={() => liveActiveSession.interruptForQueuedMessages()}
+							questionAnswersFor={(content) => questionAnswersFor(content, projectedMessages)}
 						/>
 					{/if}
 				</div>
@@ -3234,6 +3240,7 @@
 			uploadPaths={Array.isArray(message.metadata?.upload_paths) ? message.metadata.upload_paths as string[] : []}
             uploadReferences={Array.isArray(message.metadata?.upload_references) ? message.metadata.upload_references as import('$lib/api/rewind').UploadReference[] : []}
 			midTurn={!!message.id && midTurnUserIds.has(message.id)}
+			questionAnswers={questionAnswersAt(projectedMessages, messageIndex)}
 			onRewindComplete={presentedRewindComplete}
 		/>
 	{:else if message.type === 'thinking' && chatPrefs?.showThinkingBlocks !== false}
@@ -3351,6 +3358,7 @@
 				serverSide={message.serverSide ?? message.server_side ?? false}
 				screenshot={message.toolScreenshot}
 				{hiddenMedia}
+				awaitingAnswer={!!message.toolId && awaitingQuestionToolIds.has(message.toolId)}
 			/>
 			{#if saved}<GenerationSavedChoice {saved} />{/if}
 		{/if}

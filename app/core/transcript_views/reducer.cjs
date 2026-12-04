@@ -569,6 +569,9 @@ function retireAbandonedToolCards(messages) {
 function isTranscriptOnlyTurn(turnId) {
   return !!turnId && (turnId.startsWith("voice-") || turnId.startsWith("brief-"));
 }
+function answeredModel(state) {
+  return state.liveModel ? { metadata: { model: state.liveModel } } : {};
+}
 function markAttemptBoundary(state, seq) {
   return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
 }
@@ -1119,11 +1122,11 @@ function reduceInternal(state, event, observe) {
             break;
           }
         }
-        if (target !== -1 && !msgs[target].content.endsWith("[Stopped]")) {
+        if (target !== -1 && !msgs[target].metadata?.stopped) {
           const marked = [...msgs];
           marked[target] = {
             ...marked[target],
-            content: marked[target].content + "\n\n[Stopped]"
+            metadata: { ...marked[target].metadata, stopped: true }
           };
           next = { ...next, messages: marked };
         } else if (target === -1 && !recorded) {
@@ -1332,7 +1335,8 @@ function reduceInternal(state, event, observe) {
           streaming: true,
           timestamp: createdAt || void 0,
           ...logPosition(next, event),
-          ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}
+          ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {},
+          ...answeredModel(next)
         };
         return {
           ...appendMessage({ ...next, pendingPumpAck: null, pumpAckBuffer: "" }, revealMsg, seq),
@@ -1360,7 +1364,8 @@ function reduceInternal(state, event, observe) {
         streaming: true,
         timestamp: createdAt || void 0,
         ...logPosition(next, event),
-        ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}
+        ...next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {},
+        ...answeredModel(next)
       };
       return { ...appendMessage(next, msg, seq), openTextId: id };
     }
@@ -2393,7 +2398,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "7332ac5bf6f6f89236732d680856aa0f4696547b1dfd0a8c12633bff4ba3cf66";
+var REDUCER_FINGERPRINT = "bf6794c5f93327343d3265b22f45a7b927fe18d6770c0cdec9276da9b1dc9c1b";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

@@ -1,0 +1,8 @@
+{
+  "description": "One tool-swarm worker's reply: plain text with no scenario tag, so a dependent worker's prompt (which quotes it) still plays this scenario.",
+  "steps": [
+    {
+      "text": "Swarm step done."
+    }
+  ]
+}

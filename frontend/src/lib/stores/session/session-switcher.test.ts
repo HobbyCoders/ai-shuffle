@@ -7,6 +7,7 @@ import {
 	withoutBorrowedComposeProject,
 	type SessionSwitcherDeps,
 } from './session-switcher';
+import { openChatStoredProjectId } from './session-project';
 import { feedController } from './v2/feed-controller';
 import { pendingQueue } from './pending-queue';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
@@ -1007,6 +1008,55 @@ describe('session-switcher · a chat another worker runs holds the shared projec
 		resolve({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true } });
 		await vi.waitFor(() => expect(getState().project).toBe(''));
 		expect(getState()).toMatchObject({ projectV2Id: 'pv2-theirs', isRemote: true });
+		switcher.destroy();
+	});
+
+	it('a deep-linked chat with no row keeps its stored project id from /live for the agent check (#1725)', async () => {
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		const { switcher, getState } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
+		await switcher.switchSession('session-B', 'app', null, null, 'pv2-theirs');
+		await vi.waitFor(() => expect(getState().isRemote).toBe(true));
+		expect(getState()).toMatchObject({ project: '', projectV2Id: 'pv2-theirs' });
+		expect(openChatStoredProjectId([], getState())).toBe('app');
+		// A project attached later moves the shared id: the old report stops counting.
+		expect(openChatStoredProjectId([], { ...getState(), projectV2Id: 'pv2-new' })).toBeUndefined();
+		switcher.destroy();
+	});
+
+	it('a row-less chat moved to a worker that stores the same project under another id stops offering the old one (#1725)', async () => {
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		const { switcher, getState } = makeSwitcher(fullState({ project: 'proj-A', projectV2Id: 'pv2-A' }));
+		await switcher.switchSession('session-B', 'app', null, null, 'pv2-theirs');
+		await vi.waitFor(() => expect(openChatStoredProjectId([], getState())).toBe('app'));
+
+		// The move: the new owner keeps the shared project as 'app-2'. A slow read
+		// asked first answers last, with what the chat had before.
+		let resolveOld!: (value: unknown) => void;
+		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolveOld = done));
+		const older = switcher.revalidateStoredProject('session-B');
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
+		resolveOld({ session_meta: { project_id: 'app', project_v2_id: 'pv2-theirs', is_remote: true } });
+		await older;
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
+
+		// Unconfirmed: no project agents rather than another checkout's.
+		vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'));
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBeUndefined();
+		// The next sessions change checks it again, without reopening the chat.
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: {
+			project_id: 'app-2', project_v2_id: 'pv2-theirs', is_remote: true,
+		} });
+		await switcher.revalidateStoredProject('session-B');
+		expect(openChatStoredProjectId([], getState())).toBe('app-2');
 		switcher.destroy();
 	});
 

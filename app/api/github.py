@@ -545,6 +545,10 @@ async def merge_pull_request(
         f"pr=#{number} method={method} total={t_total_ms:.0f}ms gh_cli={t_gh_ms:.0f}ms"
     )
 
+    from app.api.git_operations import _invalidate_pr_state_cache
+    # Any checkout of this repo may show the PR: drop every header answer so
+    # the next poll looks again instead of serving "open" from the cache.
+    _invalidate_pr_state_cache()
     await _broadcast_pr_changed(request, project_id, f"pr-#{number}-merged")
     head = None
     url = None
@@ -598,6 +602,8 @@ async def close_pull_request(
             detail=f"Failed to close pull request #{number}: {error or 'unknown error'}"
         )
 
+    from app.api.git_operations import _invalidate_pr_state_cache
+    _invalidate_pr_state_cache()
     head = None
     url = None
     try:

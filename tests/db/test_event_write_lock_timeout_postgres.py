@@ -1477,3 +1477,68 @@ def test_an_install_on_the_previous_schema_upgrades_and_a_stop_cancels_its_wake(
             assert cursor.fetchone()["stops"] == 0
     finally:
         conn.close()
+
+
+# ─── Transcript nodes behind a table lock longer than lock_timeout ────────────
+# Seen on a real install: one connection held a SHARE-class lock on
+# fluid_session_nodes for about 25 s, longer than the 5 s lock_timeout, and every
+# turn that saved a message meanwhile ended on LockNotAvailable.
+
+@contextmanager
+def held_nodes_table(connect, seconds: float):
+    """Hold a lock that blocks every INSERT into fluid_session_nodes for ``seconds``."""
+    holder = connect()
+    holder.cursor().execute("LOCK TABLE fluid_session_nodes IN SHARE MODE")
+    timer = threading.Timer(seconds, holder.rollback)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.join()
+        holder.close()
+
+
+def _fluid_session_id() -> str:
+    return "ses_lock_" + uuid4().hex[:12]
+
+
+async def test_node_append_outlasts_a_table_lock_longer_than_lock_timeout(connect):
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.messages.content import Message, Text
+    from fluid.store.base import SessionNode
+
+    sid = _fluid_session_id()
+    store = PgFluidStore()
+    await store.create_session(sid)
+    node = SessionNode(node_id="node_held", parent_id=None,
+                       message=Message(role="user", content=[Text(text="saved after the lock")]))
+    started = time.monotonic()
+    with held_nodes_table(connect, LOCK_TIMEOUT_SECONDS * 1.5):
+        await store.append(sid, node)
+    assert time.monotonic() - started >= LOCK_TIMEOUT_SECONDS
+    reopened = PgFluidStore()
+    assert [n.node_id for n in await reopened.load_path(sid)] == ["node_held"]
+    assert (await reopened.get_session(sid)).head_node_id == "node_held"
+
+
+async def test_native_turn_survives_a_table_lock_longer_than_lock_timeout(connect):
+    from app.core.provider.fluid_pg_store import PgFluidStore
+    from fluid.engine.native import NativeLoop
+    from fluid.events import UserTurn
+    from fluid.events.model import ErrorEvent, TurnComplete
+    from tests.db.native_crash_producer import scripted_provider
+
+    sid = _fluid_session_id()
+    loop = NativeLoop(provider=scripted_provider(4), store=PgFluidStore(),
+                      model="scripted-native", session_id=sid)
+    try:
+        with held_nodes_table(connect, LOCK_TIMEOUT_SECONDS * 1.5):
+            await loop.submit(UserTurn(content="go"))
+            await asyncio.wait_for(loop.wait_turn(), 60)
+        events = loop.bus.log(sid)
+    finally:
+        await loop.aclose()
+    assert not [e for e in events if isinstance(e, ErrorEvent)]
+    assert [e.stop_reason for e in events if isinstance(e, TurnComplete)] == ["end_turn"]
+    path = await PgFluidStore().load_path(sid)
+    assert [n.message.role for n in path] == ["user", "assistant"]

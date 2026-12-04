@@ -36,6 +36,7 @@
 	import { isPendingRequest, requestId, requestStatusText } from './device-requests.svelte';
 	import { KIND_NAME } from './pairing-codes.svelte';
 	import { accountStatus } from './device-status';
+	import { heldCount } from './skill-sync';
 	import { hasShellBridge, openNativeWorkers } from '$lib/api/native-shell';
 
 	interface Props {
@@ -44,6 +45,7 @@
 	}
 
 	let { model = devicesModel }: Props = $props();
+	const heldSkills = $derived(heldCount(model.status?.prose_skills?.skills));
 
 	const CATEGORY = 'devices' as const;
 	const RECENT_MS = 10 * 60 * 1000;
@@ -120,7 +122,9 @@
 							{
 								id: 'self',
 								name: model.workerLabel,
+								// The held-skill warning leads: the summary is one ellipsized line.
 								summary: [
+									heldSkills ? `${heldSkills} ${heldSkills === 1 ? 'skill' : 'skills'} not syncing` : '',
 									model.status.revision,
 									model.status.version,
 									model.status.platform,

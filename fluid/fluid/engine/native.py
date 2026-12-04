@@ -135,6 +135,8 @@ from fluid.engine.guardrail import (
     prompt_input,
     same_model,
 )
+from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
+from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -240,14 +242,12 @@ from fluid.providers.pricing import estimate_cost as estimate_cost_from_table
 LOCAL_PROVIDER_NAME = "local"
 from fluid.providers.windows import context_window_for
 from fluid.store.base import (
-    RECONSTRUCTIBLE_EVENTS,
     SessionMeta,
     SessionNode,
     SessionStore,
     claim_session,
     iter_events_of_class,
     new_id,
-    persist_event,
     replay_source,
 )
 from fluid.tools.builtins._util import resolve as resolve_tool_path
@@ -957,6 +957,11 @@ _DROPPED_CALL_TOOL_TEXT = (
 )
 
 
+# The events that end a reply; reply settlement runs ahead of each.
+_TURN_ENDINGS = (TurnComplete, Interrupted, ErrorEvent)
+_RESULTS_NODE_TRIES = 3  # a reply's closing results node, before its ending
+
+
 LOST_TOOL_RESULT_TEXT = (
     "[interrupted: this tool call never completed (e.g. the server restarted "
     "mid-call); its result was lost]"
@@ -1295,6 +1300,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         self.provider = provider
         self.store = store
         self.bus = bus or EventBus()
+        self._recorder = SessionRecorder(self, on_dropped=self._note_dropped_event)
         # A subscriber asking for events older than the bus's in-memory ring
         # gets them from the store. A bus shared between engines keeps the
         # source the first engine attached.
@@ -1417,6 +1423,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         # loop still bills what it spent.
         self._turn_usage: dict[str, Any] = {}
         self._tool_deliveries = []  # Includes nested code-mode tool completions.
+        # One result per announced tool call, whatever ends the reply.
+        self._settlement = ReplySettlement()
         # Per session: ids of the tool results its latest request carried
         # verbatim (fluid.tools.view; set before each model call).
         self._request_views: dict[str, frozenset[str]] = {}
@@ -2185,26 +2193,83 @@ class NativeLoop(BackgroundLifecycleMixin):
         return content
 
     async def _emit(self, event: Event) -> Event:
-        """Publish to the bus (assigns seq) and persist for durable replay.
+        """Save, then announce, one event through the session recorder.
 
-        The bus is never optional — live clients render from it. Persistence
-        is, for one class of event: the streaming deltas. They exist to make a
-        reply visible while it is written, and every one of them is
-        reconstructible from the assistant node the turn goes on to store, so
-        a store that refuses a single ``ToolArgsDelta`` INSERT costs a gap in
-        the replay log and nothing else, never the turn. Load-bearing events (ToolUse, ToolResult, Usage, and
-        every lifecycle event) still surface their failures — losing one of
-        those really does corrupt the record.
+        The bus is never optional — live clients render from it — but they
+        are told only what the store holds: a load-bearing event (ToolUse,
+        ToolResult, Usage, every lifecycle event) is saved first, and one the
+        store does not take raises :class:`EventNotSaved` into the turn
+        unannounced. Streaming deltas are the exception: they are announced
+        first and saved best-effort, because each is reconstructible from the
+        assistant node the turn goes on to store, so a store that refuses a
+        single ``ToolArgsDelta`` costs a gap in the replay log and nothing
+        else, never the turn (``_note_dropped_event``). The policies are in
+        :mod:`fluid.engine.recorder`.
         """
         self._turn_progress_at = time.monotonic()
-        sequenced = await self.bus.publish(event)
-        try:
-            await persist_event(self.store, sequenced)
-        except Exception as exc:
-            if not isinstance(event, RECONSTRUCTIBLE_EVENTS):
-                raise
-            self._note_dropped_event(event, exc)
-        return sequenced
+        if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
+            event = await self._settle_reply(event)
+        if not isinstance(event, ToolResult):
+            recorded = await self._recorder.record(event)
+        else:  # a cut caller's result write may still land: settlement joins it
+            write = asyncio.ensure_future(self._recorder.record(event))
+            self._settlement.track(event.tool_use_id, write)
+            recorded = await asyncio.shield(write)
+        self._settlement.observe(recorded)
+        return recorded
+
+    async def _settle_reply(self, ending: Event | None) -> Any:
+        """Answer every call this reply left open, ahead of ``ending`` (None
+        from the ``_run_turn`` backstop); see :mod:`fluid.engine.settlement`.
+        Returns ``ending`` re-anchored on the stored results node. Never
+        raises, cancellation aside: the ending must still go out."""
+        settlement = self._settlement
+        sid = ending.session_id if ending is not None else self.session_id
+        text = unfinished_text(ending)
+        await settlement.join()
+        for call_id, turn_id, name in settlement.unanswered():
+            for _ in range(_RESULTS_NODE_TRIES):  # a refusal is retried
+                try:
+                    await self._emit(ToolResult(
+                        session_id=sid, turn_id=turn_id or None, tool_use_id=call_id,
+                        name=name, output=text, is_error=True,
+                    ))
+                    break
+                except Exception as exc:  # noqa: BLE001 — the ending still goes out
+                    log.warning("could not answer tool call %s at reply end", call_id,
+                                exc_info=True)
+                    if not isinstance(exc, EventNotSaved) or exc.written.outcome is not Outcome.REFUSED:
+                        break  # it may have landed: never write it twice
+        node_id, blocks = settlement.closing_blocks(text)
+        if not blocks:
+            settlement.reset()
+            return ending
+        node = SessionNode(node_id=new_id("node"), parent_id=node_id,
+                           message=Message(role="user", content=blocks))
+        # Tried before the ending goes out; a raised append that landed is the head.
+        stored = False
+        for attempt in range(_RESULTS_NODE_TRIES):
+            try:
+                meta = await self.store.get_session(sid)
+                head = meta.head_node_id if meta is not None else None
+                if head == node_id:
+                    await self._append_node(sid, node)
+                elif head != node.node_id:
+                    log.warning("not storing the open tool results of %s: the head moved", sid)
+                    break
+                stored = True
+                break
+            except Exception:  # noqa: BLE001 — retried, then the request-time repair
+                log.warning("could not store the open tool results of %s (try %d)",
+                            sid, attempt + 1, exc_info=True)
+                if attempt + 1 < _RESULTS_NODE_TRIES:
+                    await asyncio.sleep(0.1 * (attempt + 1))
+        if not stored:
+            settlement.abandon_batch(self.ctx)
+        settlement.reset()  # settled: the backstop is for replies with no ending
+        if stored and ending is not None and ending.node_id is not None:
+            ending = replace(ending, node_id=node.node_id)
+        return ending
 
     def _note_dropped_event(self, event: Event, exc: BaseException) -> None:
         """Count a delta the store refused, logging once per turn.
@@ -2736,6 +2801,9 @@ class NativeLoop(BackgroundLifecycleMixin):
     # ─── Turn lifecycle ──────────────────────────────────────────────────
 
     async def _emit_terminal_with_park(self, event: Event) -> Event:
+        if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
+            # Before parking or peer delivery moves the head off the batch.
+            event = await self._settle_reply(event)
         if isinstance(event, (TurnComplete, Interrupted, ErrorEvent)):
             # Every terminal path closes admission before its first await,
             # including provider failures and turns blocked before a prompt
@@ -2777,6 +2845,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._turn_progress_at = time.monotonic()
         self._turn_served_model = None
         self._turn_guardrail_prompts = 0
+        self._settlement.reset()
         self._start_turn_watchdog()
         try:
             await self._run_turn_inner(op)
@@ -2818,8 +2887,19 @@ class NativeLoop(BackgroundLifecycleMixin):
                         self._active_turn_id = None
                         return
             raise
+        except Exception as exc:
+            # A failure before the agent loop owned the turn's end — a
+            # TurnStarted or user message the store did not take, a TurnStart
+            # hook that raised — still ends the turn, once, where the user
+            # sees it: the host waits on a terminal event, not on this task.
+            if self._active_turn_id and not self._background_turn_terminal:
+                await self._end_failed_turn(self._active_turn_id, exc)
+            raise
         finally:
             self._stop_turn_watchdog()
+            if self._settlement.pending():
+                # No ending went out: settle with what is known.
+                await self._settle_reply(None)
             self._resume_environment = None
             # Covers early hook/Resume exits and cancellation before the
             # agent loop starts, as well as its normal terminal paths. Stop
@@ -2832,6 +2912,21 @@ class NativeLoop(BackgroundLifecycleMixin):
             if restore is not None and self.model == restore[1]:
                 # An approved guardrail retry lasts for its own turn only.
                 self.model = restore[0]
+
+    async def _end_failed_turn(self, turn_id: str, exc: BaseException) -> None:
+        """End ``turn_id`` on an ErrorEvent for ``exc``; never masks ``exc``."""
+        transient = _is_transient_error(exc)
+        partial, cost = self._partial_usage(self._turn_usage)
+        try:
+            await self._emit_terminal_with_park(ErrorEvent(
+                session_id=self.session_id, turn_id=turn_id,
+                message=_describe_engine_failure(exc, transient=transient),
+                retriable=transient, usage=partial, cost_usd=cost,
+                num_model_calls=self._turn_model_calls,
+            ))
+        except Exception:  # noqa: BLE001 — the turn's own failure is what propagates
+            log.warning("could not end turn %s after %s", turn_id, type(exc).__name__,
+                        exc_info=True)
 
     def _start_turn_watchdog(self) -> None:
         limit = self.turn_watchdog_seconds
@@ -3655,7 +3750,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         demonstrably Read as unread and refuses the next Edit to it, pointing
         at a Read that is sitting right there in the history. The replay
         records exactly what the live path records: the resolved absolute path
-        of every Read or Write whose result was not an error.
+        of every Read or Write with a stored, non-error result (#1771).
 
         Deliberately tolerant — a call with no ``file_path``, a store that
         cannot replay, or a history written before any of this simply
@@ -3668,15 +3763,18 @@ class NativeLoop(BackgroundLifecycleMixin):
             nodes = await self.store.load_path(sid, head_node_id)
         except Exception:  # a store that cannot replay just re-Reads
             return
+        calls: dict[str, tuple[str, tuple[int, int | None] | None]] = {}
         seen: dict[str, tuple[str, tuple[int, int | None] | None]] = {}
         for node in nodes:
             for block in node.message.content:
                 if isinstance(block, ToolUseBlock):
                     path = _read_ledger_path(block, self.ctx)
                     if path is not None:
-                        seen[block.id] = (path, _read_ledger_window(block))
-                elif isinstance(block, ToolResultBlock) and block.is_error:
-                    seen.pop(block.tool_use_id, None)
+                        calls[block.id] = (path, _read_ledger_window(block))
+                elif isinstance(block, ToolResultBlock):
+                    call = calls.pop(block.tool_use_id, None)
+                    if call is not None and not block.is_error:
+                        seen[block.tool_use_id] = call
         for path, window in seen.values():
             self.ctx.read_files.add(path)
             if window is None:
@@ -4933,6 +5031,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 node_id=new_id("node"), parent_id=parent.node_id, message=result.message
             )
             await self._append_node(sid, node)
+            self._settlement.open_batch(node, self.ctx)
             # One durable Usage event per logical model call. The call index and
             # provider-request attempt metadata in ``raw`` make retries and
             # interrupted turns auditable without inferring from tool events.
@@ -5070,7 +5169,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                 and num_calls >= self.max_model_calls_per_turn
             )
 
-            blocks: list[Any] = []
+            # Settlement stores what is in here if the reply ends mid-batch.
+            blocks: list[Any] = self._settlement.kept()
             if call_cap_reached:
                 # ToolUse events were already emitted by _stream_once. Pair
                 # every one with a deterministic ToolResult before stopping, so
@@ -5110,6 +5210,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 message=Message(role="user", content=blocks),
             )
             await self._append_node(sid, tr_node)
+            self._settlement.close_batch()
             await self._mark_questions_delivered(a.request_id for a in answers)
             parent = tr_node
             if call_cap_reached:
@@ -5962,6 +6063,10 @@ class NativeLoop(BackgroundLifecycleMixin):
         stop_reason = "end_turn"
         native_stop_reason: str | None = None
         served_model: str | None = None
+        # The model a provider named on a reply that ended without the usage
+        # chunk carrying ``served_model`` (an error, a bare ``[DONE]``). It
+        # labels the stored reply only; no live model event (#1643).
+        reply_model: str | None = None
         stop_details: dict[str, Any] | None = None
         interrupted = False
         arg_abort: tuple[int, str] | None = None
@@ -6132,6 +6237,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                 if isinstance(late_served, str) and late_served:
                     served_model = late_served
                     await self._note_served_model(sid, turn_id, request.model, late_served)
+                if isinstance(payload.get("reply_model"), str) and payload["reply_model"]:
+                    reply_model = payload["reply_model"]
                 if payload.get("stop_reason"):
                     # A finished call; the Responses lane names the tier it ran on.
                     self._note_call_speed(request, payload.get("service_tier"))
@@ -6180,8 +6287,11 @@ class NativeLoop(BackgroundLifecycleMixin):
                         )
                 provider_message = payload.get("provider_message")
                 retry_after = payload.get("retry_after_seconds")
+                if isinstance(payload.get("reply_model"), str) and payload["reply_model"]:
+                    reply_model = payload["reply_model"]
                 return _CallResult(
-                    message=self._assemble_message(blocks, request.model),
+                    message=self._assemble_message(
+                        blocks, request.model, served_model or reply_model),
                     tool_uses=tool_uses,
                     usage=usage_totals,
                     stop_reason="error",
@@ -6292,7 +6402,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                     "signature": "", "tool_name": None, "tool_use_id": None,
                 }
 
-        message = self._assemble_message(blocks, request.model)
+        message = self._assemble_message(blocks, request.model, served_model or reply_model)
         cleaned = sanitize_assistant_history([message])[0]
         if cleaned is not message and not self._turn_sanitized_noticed:
             # Quoting still applies to every call; the notice is shown once
@@ -6470,7 +6580,12 @@ class NativeLoop(BackgroundLifecycleMixin):
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
     ) -> ToolResultBlock:
         """Answer a published ToolUse that will not run with an error result,
-        so the transcript keeps its one-result-per-use invariant."""
+        so the transcript keeps its one-result-per-use invariant (a result
+        already written, or still being written, is kept instead)."""
+        await self._settlement.join(tu["tool_use_id"])
+        published = self._settlement.published_block(tu["tool_use_id"])
+        if published is not None:
+            return published
         await self._emit(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
             name=tu["name"], output=text, is_error=True,
@@ -6498,13 +6613,11 @@ class NativeLoop(BackgroundLifecycleMixin):
                     {dispatch, interrupt_wait}, return_when=asyncio.FIRST_COMPLETED
                 )
             except asyncio.CancelledError:
+                # The turn itself is being cancelled: reply settlement answers
+                # this call ahead of the turn's ending.
                 dispatch.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await dispatch
-                await self._emit(ToolResult(
-                    session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
-                    name=tu["name"], output="Tool cancelled: engine closed.", is_error=True,
-                ))
                 raise
             finally:
                 interrupt_wait.cancel()
@@ -6548,6 +6661,18 @@ class NativeLoop(BackgroundLifecycleMixin):
         )
 
     async def _dispatch_tool(
+        self, sid: str, turn_id: str, tu: dict[str, Any]
+    ) -> ToolResultBlock:
+        """Run one tool call; what it adds to the read-before-edit ledger
+        stands only if the call returns its result block (#1771)."""
+        mark = ReadLedgerMark.take(self.ctx)
+        try:
+            return await self._run_tool_call(sid, turn_id, tu)
+        except BaseException:
+            mark.revoke(self.ctx)
+            raise
+
+    async def _run_tool_call(
         self, sid: str, turn_id: str, tu: dict[str, Any]
     ) -> ToolResultBlock:
         tool_use_id = tu["tool_use_id"]
@@ -7037,6 +7162,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 message=Message(
                     role="assistant", content=content,
                     provider_meta={
+                        **result.message.provider_meta,
                         INTERRUPTED_META_KEY: (
                             "transport_failure" if transport else "provider_error"
                         ),
@@ -7472,7 +7598,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             totals[key] = totals.get(key, 0) + value
 
     def _assemble_message(
-        self, blocks: dict[int, dict[str, Any]], model: str
+        self, blocks: dict[int, dict[str, Any]], model: str,
+        served: str | None = None,
     ) -> Message:
         content: list[Any] = []
         for index in sorted(blocks):
@@ -7494,7 +7621,9 @@ class NativeLoop(BackgroundLifecycleMixin):
                     content.append(Reasoning(
                         origin=self.provider.name, raw=opaque, model=model,
                     ))
-        return Message(role="assistant", content=content)
+        # The model that answered, read back as the message's model (#1643).
+        return Message(role="assistant", content=content,
+                       provider_meta={"model": served or model})
 
     @staticmethod
     def _opaque_block(block: dict[str, Any]) -> dict[str, Any] | None:

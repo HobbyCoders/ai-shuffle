@@ -362,6 +362,12 @@ DELEGATED_LOADED_TOOLS: frozenset[str] = frozenset({
     "mcp__builtins__Monitor",
     # app.core.attachment_read.DELEGATED_READ: the chat lane's only reader.
     "mcp__attachments__Read",
+    # Every trimmed result, digest and compaction stub tells the model to call
+    # these. Deferred, the first call after a compaction failed and cost a
+    # ToolSearch round trip (16 of 131 delegated tool errors in the 2026-12-02
+    # audit were HistoryExpand). Both cost ~380 estimator tokens.
+    "HistoryExpand",
+    "HistorySearch",
 })
 
 # The Google Antigravity (ACP) leg's always-loaded tier. ACP has no deferral of

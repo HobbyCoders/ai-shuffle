@@ -4,8 +4,11 @@ One row per session whose move waits for its turn and background work to end
 (``app.core.session_handoff``). The row outlives a restart of the owning
 worker, which resumes the move on boot. ``held`` lists the owner's messages
 sent while the move waits, oldest first; they are delivered after the move,
-or on this worker when it is cancelled, fails or expires. Times are unix
-epochs (DOUBLE PRECISION), as in ``pending_wakeups``.
+or on this worker when it is cancelled, fails or expires. A held message
+whose send may have reached the new worker carries ``maybe_sent``, and
+``resume_attempted`` says the same of an agent hand-off's resume turn, so a
+restart never reports either as not sent. Times are unix epochs (DOUBLE
+PRECISION), as in ``pending_wakeups``.
 """
 
 from __future__ import annotations
@@ -46,7 +49,9 @@ def save(session_id: str, *, target_id: str, label: str, note: str, requested_by
             "label=EXCLUDED.label, note=EXCLUDED.note, requested_by=EXCLUDED.requested_by, "
             "requested_at=EXCLUDED.requested_at, expires_at=EXCLUDED.expires_at, "
             "resume_exported=CASE WHEN session_moves.handoff_id=EXCLUDED.handoff_id "
-            "THEN session_moves.resume_exported ELSE FALSE END, handoff_id=EXCLUDED.handoff_id, "
+            "THEN session_moves.resume_exported ELSE FALSE END, "
+            "resume_attempted=CASE WHEN session_moves.handoff_id=EXCLUDED.handoff_id "
+            "THEN session_moves.resume_attempted ELSE FALSE END, handoff_id=EXCLUDED.handoff_id, "
             "stop_seq=EXCLUDED.stop_seq",
             (session_id, target_id, label, note or "", requested_by,
              float(requested_at), float(expires_at), handoff_id or str(uuid.uuid4()), stop_seq),
@@ -102,6 +107,43 @@ def set_wake_token(session_id: str, token: str) -> None:
         cursor = get_cursor(conn)
         cursor.execute(f"UPDATE session_moves SET wake_token={ph()} WHERE session_id={ph()}",
                        (token, session_id))
+
+
+def set_resume_attempted(session_id: str, handoff_id: str, attempted: bool) -> None:
+    """Record whether a send of the resume of move ``handoff_id`` may have arrived."""
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(f"UPDATE session_moves SET resume_attempted={ph()} "
+                       f"WHERE session_id={ph()} AND handoff_id={ph()}",
+                       (bool(attempted), session_id, handoff_id))
+
+
+def mark_held(session_id: str, held_id: str, key: str, on: bool = True) -> bool:
+    """Set (or with ``on`` False, clear) ``key`` on one held message. False
+    when it is not held.
+
+    Read-modify-write: the caller holds the session_handoff hold lock, as for
+    ``append_held``."""
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(f"SELECT held FROM session_moves WHERE session_id={ph()}", (session_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
+        held = parse_jsonb(row["held"])
+        held = held if isinstance(held, list) else []
+        entry = next((entry for entry in held if isinstance(entry, dict) and entry.get("id") == held_id), None)
+        if entry is None:
+            return False
+        if (entry.get(key) is True) == on:
+            return True
+        if on:
+            entry[key] = True
+        else:
+            entry.pop(key, None)
+        cursor.execute(f"UPDATE session_moves SET held={ph()} WHERE session_id={ph()}",
+                       (json.dumps(held), session_id))
+        return cursor.rowcount > 0
 
 
 def remove_held(session_id: str, held_id: str) -> bool:
