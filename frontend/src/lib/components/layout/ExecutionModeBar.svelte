@@ -206,10 +206,19 @@
 	// branch, or the repository's default branch has not loaded. One
 	// fixed-width placeholder holds the place instead of a stand-in label that
 	// relabels twice (product review 2026-12-02).
+	// The sender writes a provisional name before the worker confirms it (and a
+	// suffixed one if that name is taken), so a create that STARTED in Auto
+	// keeps the placeholder until it settles; an explicitly picked branch shows.
+	let autoNaming = $state(false);
+	$effect.pre(() => {
+		if (!$activeSession.isCreatingWorktree) autoNaming = false;
+		else if (isAutoMode) autoNaming = true;
+	});
 	const branchPending = $derived(
-		isAutoMode &&
-			($activeSession.isCreatingWorktree ||
-				(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error))
+		autoNaming ||
+			(isAutoMode &&
+				($activeSession.isCreatingWorktree ||
+					(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error)))
 	);
 
 	// Branches valid as a fork base. Unlike `filteredBranches` this keeps main/master,

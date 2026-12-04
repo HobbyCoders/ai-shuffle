@@ -452,6 +452,41 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		expect(screen.queryByText('Base branch')).toBeNull();
 	});
 
+	it('holds one placeholder through a first send whose generated name collides', async () => {
+		const { container } = render(ExecutionModeBar);
+		const word = () => container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		// The first send starts in Auto (a direct write, then a notifying setter).
+		Object.assign(activeSession.current, { isCreatingWorktree: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		// The sender stages its candidate, the worker refuses it as taken, the
+		// sender stages a suffixed retry: no label until the worker confirms.
+		activeSession.setWorktreeBranch('feat/auto-name');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		activeSession.setWorktreeBranch('feat/auto-name-2');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, selectedWorktreeBranch: 'feat/auto-name-2' });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		expect(word().hasAttribute('data-pending')).toBe(false);
+		expect(word().getAttribute('aria-label')).toBe('Worktree branch: feat/auto-name-2');
+	});
+
+	it('shows an explicitly picked branch while its worktree is created', async () => {
+		activeSession.setWorktreeBranch('feat-x');
+		const { container } = render(ExecutionModeBar);
+		Object.assign(activeSession.current, { isCreatingWorktree: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.hasAttribute('data-pending')).toBe(false);
+		expect(word.getAttribute('aria-label')).toBe('Worktree branch: feat-x');
+		Object.assign(activeSession.current, { isCreatingWorktree: false });
+	});
+
 	it('keeps the merge in sheetMode instead of stacking Auto and from-main rows', () => {
 		const { container } = render(ExecutionModeBar, { props: { sheetMode: true } });
 
