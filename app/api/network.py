@@ -209,8 +209,18 @@ def _status() -> dict:
         "hub": _hub_status(),
         "startup_sync": _startup_sync_status(),
         "blobs": _blob_status(),
+        "prose_skills": _prose_skill_status(),
     })
     return base
+
+
+def _prose_skill_status() -> dict | None:
+    try:
+        from app.network import prose_skills
+        return prose_skills.status()
+    except Exception:  # noqa: BLE001 - a status read must not fail the page
+        logger.warning("Prose skill sync status unreadable", exc_info=True)
+        return None
 
 
 def _blob_status() -> dict:
