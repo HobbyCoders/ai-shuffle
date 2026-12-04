@@ -58,3 +58,52 @@ async def test_query_producer_reports_only_reached_stages(tmp_path, caplog):
         await collect(qe._stream_to_websocket_impl("hi", "timing-session", "claude-code"))
     records = [r.getMessage() for r in caplog.records if r.name == "app.core.startup_timing"]
     assert [r.split("stage=")[1].split()[0] for r in records] == ["options_built", "adapter_ready"]
+
+
+def test_options_build_phases_are_recorded_only_inside_the_block():
+    from unittest.mock import patch
+
+    import app.core.query_options as qo
+    from tests.core.helpers import query_profile
+
+    with patch.object(qo, "get_security_instructions", return_value=""):
+        with qo.time_options_build() as timing:
+            qo.build_options_from_profile(profile=query_profile())
+        # Outside the block the build marks nothing and keeps working.
+        qo.build_options_from_profile(profile=query_profile())
+    assert list(timing.phases) == [
+        "session_row", "cwd", "lane", "prompt", "model", "limits", "tools",
+        "env", "mcp_servers", "assemble", "stamps", "agents",
+    ]
+    assert all(ms >= 0 for ms in timing.phases.values())
+    assert timing.summary().startswith("session_row:")
+
+
+def test_options_build_timing_accumulates_repeated_phase():
+    from app.core.query_options import OptionsBuildTiming
+
+    ticks = iter([0.0, 0.010, 0.025, 0.030])
+    timing = OptionsBuildTiming(clock=lambda: next(ticks))
+    timing.mark("cwd")
+    timing.mark("tools")
+    timing.mark("cwd")
+    assert timing.summary() == "cwd:15.0,tools:15.0"
+
+
+@pytest.mark.asyncio
+async def test_query_producer_splits_the_options_stage(tmp_path, caplog):
+    from app.core import query_engine as qe
+    from app.core.provider.events import ResultMessage
+    from tests.core.engine_harness import collect
+    from tests.core.query_engine_flow_harness import engine_patches, fresh_adapter
+
+    with caplog.at_level(logging.INFO, logger="app.core.query_engine"), ExitStack() as stack:
+        engine_patches(stack, cwd=str(tmp_path), adapter=fresh_adapter([ResultMessage(subtype="success")]))
+        await collect(qe._stream_to_websocket_impl("private prompt marker", "timing-session", "claude-code"))
+    lines = [r.getMessage() for r in caplog.records if "perf.agent_startup.options" in r.getMessage()]
+    assert len(lines) == 1
+    fields = dict(part.split("=", 1) for part in lines[0].split()[1:])
+    assert fields["session"] == "timing-session"
+    for key in ("prelude_ms", "checkout_ms", "reread_ms", "queue_ms", "build_ms", "resume_ms"):
+        assert float(fields[key]) >= 0
+    assert "private prompt marker" not in lines[0]
