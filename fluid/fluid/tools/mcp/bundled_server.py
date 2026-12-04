@@ -244,8 +244,7 @@ async def serve_registry_socket(
                 if not isinstance(req, dict):
                     continue
                 if token is not None and not _token_ok(token, req.get("token")):
-                    writer.write((json.dumps(_UNAUTHORIZED) + "\n").encode())
-                    await writer.drain()
+                    await _send(writer, (json.dumps(_UNAUTHORIZED) + "\n").encode())
                     return
                 call_ctx = ctx
                 if req.get("op") == "call" and agent_id_for_tool is not None:
@@ -259,8 +258,13 @@ async def serve_registry_socket(
                     on_stop=on_stop, deferred=deferred, call_through=call_through,
                     on_input_required=on_input_required,
                 )
-                writer.write((json.dumps(resp) + "\n").encode())
-                await writer.drain()
+                if not await _send(writer, (json.dumps(resp) + "\n").encode()):
+                    # The CLI (or its tool server) went while the call ran, e.g.
+                    # a stopped session. A call has had its effect: only the
+                    # answer is lost, and nothing here runs it again.
+                    logger.info("bridge client left before the answer to %s %s",
+                                req.get("op"), req.get("name") or "")
+                    return
         finally:
             writer.close()
 
@@ -286,17 +290,38 @@ def _peer_is_local(writer: asyncio.StreamWriter) -> bool:
         return False
 
 
+async def _send(writer: asyncio.StreamWriter, data: bytes) -> bool:
+    """Write ``data`` and drain it; False when the client has already gone.
+
+    A client can close its end at any point (a stopped CLI). The stdlib loop
+    then raises ``ConnectionError`` from ``drain``; uvloop also refuses a write
+    to the transport that closed, with ``RuntimeError``, hence the check first.
+    """
+    if writer.is_closing():
+        return False
+    writer.write(data)
+    try:
+        await writer.drain()
+    except ConnectionError:
+        return False
+    return True
+
+
 async def _respond_http(
-    writer: asyncio.StreamWriter, status: int, body: dict[str, Any] | None = None,
+    writer: asyncio.StreamWriter, status: int, body: bytes | None = None,
 ) -> None:
+    """Answer ``status`` with ``body`` (JSON already encoded), then return.
+
+    A client that has gone gets one INFO line, never an exception.
+    """
     reason = _HTTP_REASONS.get(status, "")
-    raw = json.dumps(body, ensure_ascii=False, allow_nan=False).encode() if body is not None else b""
+    raw = body if body is not None else b""
     content_type = "Content-Type: application/json\r\n" if body is not None else ""
-    writer.write(
-        (f"HTTP/1.1 {status} {reason}\r\nContent-Length: {len(raw)}\r\n"
-         f"{content_type}Connection: close\r\n\r\n").encode() + raw
-    )
-    await writer.drain()
+    if not await _send(writer, (
+        f"HTTP/1.1 {status} {reason}\r\nContent-Length: {len(raw)}\r\n"
+        f"{content_type}Connection: close\r\n\r\n"
+    ).encode() + raw):
+        logger.info("bridge client left before its HTTP %d answer", status)
 
 
 async def _serve_http(
@@ -368,12 +393,14 @@ async def _serve_http(
     except (ValueError, UnicodeDecodeError):
         await _respond_http(writer, 400)
         return
+    answer: bytes | None = None
     try:
         if isinstance(handler, JsonHttpRoute):
-            answer = await handler.handler(body)
-            await _respond_http(writer, 200, answer)
-            return
-        await handler(body)
+            answer = json.dumps(
+                await handler.handler(body), ensure_ascii=False, allow_nan=False,
+            ).encode()
+        else:
+            await handler(body)
     except ValueError as exc:
         logger.debug("bridge refused a %s body: %s", target, exc)
         await _respond_http(writer, 400)
@@ -385,6 +412,11 @@ async def _serve_http(
             await _respond_http(writer, 500)
             return
         logger.warning("bridge route %s failed", target, exc_info=True)
+    # Written outside the handler's try: a client that left while the handler
+    # ran is not the handler's failure (no 500 to a closed connection).
+    if answer is not None:
+        await _respond_http(writer, 200, answer)
+        return
     await _respond_http(writer, 204)
 
 
@@ -952,8 +984,18 @@ def _tool_from_spec(types_mod: Any, spec: dict[str, Any]) -> Any:
     return types_mod.Tool(**fields)
 
 
+_NO_REPLY = ("The tool server closed the connection before it answered. The call may have "
+             "run: check its effect before calling it again.")
+
+
 def _reply_result(types_mod: Any, data: dict[str, Any]) -> Any:
-    """The ``CallToolResult`` for one ``{"op":"call"}`` reply from the parent."""
+    """The ``CallToolResult`` for one ``{"op":"call"}`` reply from the parent.
+
+    No reply at all (the parent closed the socket first) is an error, never
+    an empty success: the call may have had its effect.
+    """
+    if not data:
+        return _call_result(types_mod, _NO_REPLY, True)
     text = data.get("text", "")
     images = data.get("images")
     return _call_result(
