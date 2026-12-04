@@ -742,7 +742,7 @@ async def peer_control(action: str, request: Request,
             from app.network.handoff import log_reason, peer_reason
             logger.warning("Refused %s control for session %s: %s", action, body.get("session_id"),
                            log_reason(exc))
-            detail = peer_reason(exc, device_id)
+            detail = peer_reason(exc, body)
         code = 404 if isinstance(exc, LookupError) else 409 if isinstance(exc, PermissionError) else 400
         metric_status = code
         raise HTTPException(code, detail) from exc

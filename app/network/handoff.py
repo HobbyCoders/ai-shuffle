@@ -251,20 +251,21 @@ UNNAMED_REFUSAL = ("This chat's background work is still running on its current 
                    "to finish, or stop it from the chat's background tasks there. Nothing was moved.")
 
 
-def peer_reason(error, peer_device_id):
-    """``error`` as sent to ``peer_device_id``: task names only for a peer that keeps them out of its logs.
+def peer_reason(error, request):
+    """``error`` as the reply to ``request``: task names only when that request
+    says its sender keeps them out of its logs (``named_refusal``, added by
+    ``control.call``).
 
-    A worker without ``handoff_named_refusal`` logs a refusal it receives
-    verbatim, so it gets the refusal without the task subjects.
+    An older worker logs a refusal it receives verbatim, so it gets the refusal
+    without the task subjects. The request decides, not the peer's advertised
+    capabilities: a worker rolled back to an older release can still look
+    updated in the cached directory.
     """
-    from app.network import runners
-
     text = str(error)
     at = text.find(BACKGROUND_REFUSAL)
     if at < 0:
         return text
-    capabilities = (runners.find(peer_device_id) or {}).get("capabilities") or {}
-    if int(capabilities.get("handoff_named_refusal") or 0) >= 1:
+    if isinstance(request, dict) and request.get("named_refusal") == 1:
         return text
     return text[:at] + UNNAMED_REFUSAL
 
@@ -1305,7 +1306,7 @@ async def handle(payload, peer_device_id):
         if task.cancelled():
             return {"error": "Hand-off was interrupted. Check ownership before retrying."}
         error = task.exception()
-        return {"error": peer_reason(error, peer_device_id)} if error is not None else task.result()
+        return {"error": peer_reason(error, payload)} if error is not None else task.result()
     if payload.get("deferred") is True and payload.get("phase") in ("receive", "begin"):
         if len(_operations) >= _OPERATION_LIMIT:
             raise ValueError("Too many hand-offs are pending. Try again later.")
