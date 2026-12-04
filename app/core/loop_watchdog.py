@@ -5,8 +5,10 @@ unanswered for LOOP_STALL_THRESHOLD_S (default 10 s), it captures every
 thread's stack, marking the event-loop thread. A continuing stall gets one
 more dump at 45 s; recovery includes the duration and a bounded thread/task
 census. Successful loop ticks are persisted every five seconds in the instance
-log directory, exclusively from the watchdog thread. An unclean restart reports
-the last tick, not a claimed stall duration (the process end time is unknown).
+log directory, off the event loop: from the watchdog thread, plus one write when
+a supervisor announces a deliberate kill (note_exit_expected). An unclean restart
+reports the last tick, not a claimed stall duration (the process end time is
+unknown).
 
 Unlike resource_monitor's coroutine-based lag metric, this captures the
 blocking frame while the loop is stuck. The raw dump goes to file_logging's
@@ -40,6 +42,11 @@ DEFAULT_SECOND_THRESHOLD_S = 45.0
 FREEZE_DUMP_TIMEOUT_S = 30.0
 FREEZE_DUMP_REARM_S = 5.0
 HEARTBEAT_INTERVAL_S = 5.0
+# How long an expected exit (note_exit_expected) stays the recorded end of
+# this run. The desktop and Docker supervisors end the process seconds after
+# asking; one still ticking past this was not stopped by that request, so its
+# heartbeat goes back to reporting a later unclean end as one.
+EXIT_EXPECTED_TTL_S = 60.0
 RECOVERY_THREAD_LIMIT = 5
 
 
@@ -91,6 +98,10 @@ class LoopStallWatchdog:
         self._heartbeat_written_tick: Optional[float] = None
         self._heartbeat_last_write = float("-inf")
         self._heartbeat_failed = False
+        # Serializes heartbeat writes: the watchdog thread and note_exit_expected
+        # (run off-loop by the stop-sessions request) share one temporary file.
+        self._heartbeat_write_lock = threading.Lock()
+        self._exit_expected_at: Optional[float] = None
         self._pending_heartbeat_warning: Optional[functools.partial] = None
         # Observability for tests / the resource monitor.
         self.stall_count = 0
@@ -236,34 +247,55 @@ class LoopStallWatchdog:
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             self._heartbeat_warning("Could not read previous loop heartbeat", exc_info=True)
 
-    def _write_heartbeat(self, now: float, *, stopped_at: Optional[float] = None) -> None:
+    def note_exit_expected(self) -> bool:
+        """Persist now as this run's end: the process is about to be killed on purpose.
+
+        Windows desktop quits end the worker with ``taskkill /F``, so ``_run``'s
+        final write never happens and every ordinary quit read as an unclean
+        exit at the next boot. Blocking file I/O: call off the event loop.
+        True when the heartbeat file now carries the end time.
+        """
+        stopped_at = time.time()
+        with self._lock:
+            self._exit_expected_at = stopped_at
+        return self._write_heartbeat(time.monotonic(), stopped_at=stopped_at)
+
+    def _write_heartbeat(self, now: float, *, stopped_at: Optional[float] = None) -> bool:
         path = self._heartbeat_path
         with self._lock:
             tick = self._last_tick
+            expected = self._exit_expected_at
         if path is None or tick is None:
-            return
-        if stopped_at is None and (
-            now - self._heartbeat_last_write < HEARTBEAT_INTERVAL_S
-            or tick == self._heartbeat_written_tick
-        ):
-            return
-        self._heartbeat_last_write = now
-        temporary = path.with_suffix(f".{os.getpid()}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8") as stream:
-                json.dump({"last_tick": tick, "stopped_at": stopped_at}, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
-            self._heartbeat_written_tick = tick
-        except OSError:
-            if not self._heartbeat_failed:
-                self._heartbeat_failed = True
-                self._heartbeat_warning("Could not persist loop heartbeat", exc_info=True)
+            return False
+        with self._heartbeat_write_lock:
+            if stopped_at is None and (
+                now - self._heartbeat_last_write < HEARTBEAT_INTERVAL_S
+                or tick == self._heartbeat_written_tick
+            ):
+                return False
+            if stopped_at is None and expected is not None and time.time() - expected <= EXIT_EXPECTED_TTL_S:
+                # Keep the expected end through the seconds before the kill;
+                # a periodic write must not erase it.
+                stopped_at = expected
+            self._heartbeat_last_write = now
+            temporary = path.with_suffix(f".{os.getpid()}.tmp")
             try:
-                temporary.unlink(missing_ok=True)
+                with temporary.open("w", encoding="utf-8") as stream:
+                    json.dump({"last_tick": tick, "stopped_at": stopped_at}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+                self._heartbeat_written_tick = tick
+                return True
             except OSError:
-                pass  # A failed cleanup must not stop stall detection.
+                if not self._heartbeat_failed:
+                    self._heartbeat_failed = True
+                    self._heartbeat_warning("Could not persist loop heartbeat", exc_info=True)
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass  # A failed cleanup must not stop stall detection.
+                return False
 
     def _recovery_context(self) -> str:
         threads = threading.enumerate()
@@ -422,6 +454,12 @@ def start_loop_watchdog(
     _freeze_timer = FreezeDumpTimer(target_loop)
     _freeze_timer.start()
     return _watchdog
+
+
+def note_exit_expected() -> bool:
+    """Record that this process is about to be ended on purpose (blocking I/O; run off-loop)."""
+    watchdog = _watchdog
+    return watchdog.note_exit_expected() if watchdog is not None else False
 
 
 def stop_loop_watchdog() -> None:

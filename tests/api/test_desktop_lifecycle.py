@@ -87,6 +87,39 @@ async def test_lifecycle_routes_work_through_full_app_middleware(monkeypatch):
             assert stopped.json() == {"stopped": True}
 
 
+async def test_clean_stop_records_the_expected_exit_before_the_kill(monkeypatch, tmp_path):
+    """Windows quits run taskkill /F right after this answer, skipping the
+    watchdog's clean-exit write; the route records the end first. A failed
+    stop records nothing, so the next boot still reports it as unclean."""
+    import json
+    from starlette.requests import Request
+    from app.core import file_logging, loop_watchdog
+    monkeypatch.setattr(file_logging, "get_log_dir", lambda: tmp_path)
+    monkeypatch.setenv("SHUFFLE_DESKTOP_LIFECYCLE_TOKEN", "secret")
+    monkeypatch.setattr(internal, "_shutdown_task", None)
+    request = Request({"type": "http", "shuffle.ingress": "local", "headers": [(b"authorization", b"Bearer secret")]})
+    heartbeat = tmp_path / "loop-heartbeat.json"
+    watchdog = loop_watchdog.LoopStallWatchdog(asyncio.get_running_loop(), ping_interval_s=0.01)
+    monkeypatch.setattr(loop_watchdog, "_watchdog", watchdog)
+    watchdog.start()
+    try:
+        for _ in range(1000):
+            if heartbeat.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert json.loads(heartbeat.read_text())["stopped_at"] is None
+        with patch("app.core.desktop_lifecycle.stop_running_sessions", new=AsyncMock(side_effect=RuntimeError("saving"))):
+            with pytest.raises(RuntimeError):
+                await internal.desktop_stop_sessions(request)
+        assert json.loads(heartbeat.read_text())["stopped_at"] is None
+        with patch("app.core.desktop_lifecycle.stop_running_sessions", new=AsyncMock()):
+            assert await internal.desktop_stop_sessions(request) == {"stopped": True}
+        # Read before stop(): its own final write would set stopped_at anyway.
+        assert json.loads(heartbeat.read_text())["stopped_at"] is not None
+    finally:
+        watchdog.stop()
+
+
 async def test_source_lease_route_is_removed():
     app = FastAPI()
     app.include_router(internal.router)
