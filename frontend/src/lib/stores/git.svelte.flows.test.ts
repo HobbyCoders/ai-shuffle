@@ -383,6 +383,52 @@ describe('git store — a new worktree chat whose checkout is still being create
 		expect(shown()).toBe('feat/x');
 	});
 
+	it('switching from a healthy chat to a refused one drops the old repo state and every poll', async () => {
+		const text = "This chat's new branch could not be created on this device. Start a new chat.";
+		const refused = { status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text } } };
+		await git.loadRepository('p', false, 's1');
+		expect(shown()).toBe('feat/x');
+		mocks.getGitStatus.mockRejectedValue(refused);
+		await git.loadRepository('p', false, 's-refused');
+		expect(git.current.status).toBeNull();
+		expect(git.current.diffStats).toBeNull();
+		expect(git.current.error).toBe(text);
+		expect(shown()).toBe('Git unavailable');
+		const before = {
+			status: mocks.getGitStatus.mock.calls.length,
+			diff: mocks.getDiffStats.mock.calls.length,
+			pr: mocks.getPrState.mock.calls.length,
+			branches: mocks.getBranches.mock.calls.length,
+			files: mocks.getChangedFiles.mock.calls.length
+		};
+		await git.refreshStatus();
+		await git.refreshDiffStats();
+		await git.refreshPrState(true);
+		await git.loadBranches();
+		await git.refreshChangedFiles();
+		expect({
+			status: mocks.getGitStatus.mock.calls.length,
+			diff: mocks.getDiffStats.mock.calls.length,
+			pr: mocks.getPrState.mock.calls.length,
+			branches: mocks.getBranches.mock.calls.length,
+			files: mocks.getChangedFiles.mock.calls.length
+		}).toEqual(before);
+	});
+
+	it('a refusal on a status poll drops the repo state already on screen', async () => {
+		const text = "This chat's new branch could not be created on this device. Start a new chat.";
+		await git.loadRepository('p', false, 's1');
+		expect(shown()).toBe('feat/x');
+		mocks.getGitStatus.mockRejectedValueOnce({ status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text } } });
+		await git.refreshStatus();
+		expect(git.current.status).toBeNull();
+		expect(git.current.error).toBe(text);
+		expect(git.checkoutRefused).toBe(true);
+		const diffCalls = mocks.getDiffStats.mock.calls.length;
+		await git.refreshDiffStats();
+		expect(mocks.getDiffStats.mock.calls.length).toBe(diffCalls);
+	});
+
 	it('a plain 409 keeps the regular poll running (it may be transient)', async () => {
 		mocks.getGitStatus.mockRejectedValue(plain409);
 		await git.loadRepository('p', false, 's-new');

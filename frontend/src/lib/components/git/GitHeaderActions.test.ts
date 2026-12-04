@@ -557,7 +557,7 @@ describe('GitHeaderActions panel rows', () => {
 			checkoutState: { code: 'checkout_absent', workerName: 'worker-b', message: 'x' }
 		});
 		const { container } = renderHeader({ compact });
-		const sentence = "This chat's checkout lives on worker-b. It isn't set up there right now and will be prepared the next time the chat runs.";
+		const sentence = "This chat's checkout lives on worker-b. It isn't set up there right now; the next time the chat runs, it will try to set it up.";
 		expect(screen.getByRole('status').textContent).toBe(sentence);
 		if (!compact) expect(screen.getByText('Checkout on worker-b')).toBeTruthy();
 		expect(screen.queryByText('Git unavailable · Retry')).toBeNull();

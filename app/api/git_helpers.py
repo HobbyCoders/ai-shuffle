@@ -219,7 +219,7 @@ def checkout_state_detail(code: str, worker_name: Optional[str], *, fallback: st
         text = f"This chat's checkout on {where} is still being set up."
     else:
         text = (f"This chat's checkout lives on {where}. It isn't set up there right now; "
-                "it will be prepared the next time the chat runs.")
+                "the next time the chat runs, it will try to set it up.")
     return {"error_code": code, "error": text, "worker_name": worker_name}
 
 

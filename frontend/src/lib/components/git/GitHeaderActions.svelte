@@ -132,7 +132,7 @@
 		: checkoutState.code === 'checkout_preparing'
 			? `This chat's checkout on ${checkoutWorker ?? 'the worker that runs this chat'} is being set up.`
 			: `This chat's checkout lives on ${checkoutWorker ?? 'the worker that runs this chat'}. `
-				+ "It isn't set up there right now and will be prepared the next time the chat runs.");
+				+ "It isn't set up there right now; the next time the chat runs, it will try to set it up.");
 	// A new turn prepares the checkout on its owner: look again from the start.
 	let wasStreaming = false;
 	$effect(() => {

@@ -317,10 +317,35 @@ function _checkoutStateOf(e: unknown): CheckoutState | null {
  *  any new load clears it. */
 let _refusedScope: string | null = null;
 
+/** Whether the loaded context's checkout was refused for good (polls skip it). */
+function _refused(): boolean {
+	return _refusedScope !== null && _refusedScope === _loadedScope;
+}
+
 function _isCheckoutRefused(e: unknown): boolean {
 	if (!isApiError(e) || e.status !== 409) return false;
 	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
 	return !!detail && typeof detail === 'object' && (detail as { error_code?: unknown }).error_code === 'checkout_refused';
+}
+
+/** The owner refused this scope's checkout for good: show the refusal with its
+ *  manual Retry, and drop any repo state still on screen (another chat's, or
+ *  this one's from before) so no diff, branch or PR poll keeps running on it. */
+function _refuseCheckout(scope: string, message: string): void {
+	_refusedScope = scope;
+	_claimSeq('status', 'diffStats', 'branches', 'prState', 'changedFiles', 'commits', 'worktrees');
+	_update((s) => ({
+		...s,
+		..._cacheableSlice(EMPTY_STATE),
+		loading: false,
+		stale: false,
+		hydrated: true,
+		error: message
+	}));
+	if (_loadedKey) {
+		_cache.delete(_loadedKey);
+		_lastPrStateFetch.delete(_loadedKey);
+	}
 }
 
 function _stopCheckoutRetry(): void {
@@ -737,7 +762,11 @@ async function _loadCore(
 			return;
 		}
 		_leaveCheckoutState();
-		if (_isCheckoutRefused(e)) _refusedScope = scope;
+		if (_isCheckoutRefused(e)) {
+			const refusal = e as { detail?: string; message?: string };
+			_refuseCheckout(scope, refusal.detail || refusal.message || 'Failed to load repository');
+			return;
+		}
 		// A 404 on the initial load means the worktree's folder is gone (cleaned-up
 		// / reused worktree session). _checkWorktreeGone clears state to a definitive
 		// no-repo status so the header hides Ship It rather than showing stale controls.
@@ -897,7 +926,7 @@ function _tabHidden(): boolean {
 async function _bgRefreshTick(): Promise<void> {
 	if (_bgRefreshHolders === 0 || _tabHidden()) return;
 	// Never compete with a user-initiated operation or a dead/backing-off context.
-	if (_operationInProgress || _worktreeGone || _isBackingOff()) return;
+	if (_operationInProgress || _worktreeGone || _refused() || _isBackingOff()) return;
 
 	const projectId = _state.projectId;
 	if (!projectId || _state.status?.is_git_repo !== true || _state.status.enclosing_repository_root) return;
@@ -1149,14 +1178,11 @@ export const git = {
 	async refreshStatus() {
 		if (!_state.projectId) return;
 		if (_statusInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
 		// The chat's checkout is absent or being prepared on its owner: the
 		// backoff in _awaitCheckout owns the retries, not the regular poll.
 		if (_state.checkoutState) return;
-		// The owner refused this chat's checkout for good: the same answer
-		// would come back every cycle. A manual Retry asks again.
-		if (_refusedScope !== null && _refusedScope === _loadedScope) return;
 		// Status alone cannot hydrate the header after an initial owner/network
 		// failure. Retry the coherent load (including branches and PR state),
 		// preserving the session target and the load's overlap/stale-response guards.
@@ -1231,7 +1257,10 @@ export const git = {
 			if (_isServerError(e)) { _recordServerError(); return; }
 			const checkout = _checkoutStateOf(e);
 			if (checkout) { _awaitCheckout(checkout); return; }
-			if (_isCheckoutRefused(e)) _refusedScope = scope;
+			if (_isCheckoutRefused(e)) {
+				_refuseCheckout(scope, (e as { detail?: string }).detail || 'Failed to refresh status');
+				return;
+			}
 			const error = e as { detail?: string };
 			_update((s) => ({ ...s, error: error.detail || 'Failed to refresh status' }));
 		} finally {
@@ -1244,7 +1273,7 @@ export const git = {
 	async loadBranches() {
 		if (!_state.projectId) return;
 		if (_branchesInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		const scope = _loadedScope ?? _scopeKey(_state.projectId, _state.worktreeId, _state.sessionId);
 		const key = _identityFor(scope);
 
@@ -1497,7 +1526,7 @@ export const git = {
 	async refreshDiffStats() {
 		if (!_state.projectId) return;
 		if (_diffStatsInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
 		const key = _loadedKey;
 
@@ -1552,7 +1581,7 @@ export const git = {
 	async refreshPrState(force: boolean = false): Promise<boolean | undefined> {
 		if (!_state.projectId) return undefined;
 		if (_prStateInFlight) return undefined;
-		if (_worktreeGone) return undefined; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return undefined; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return undefined;
 		const key = _loadedKey;
 		if (!key) return undefined;
@@ -1678,7 +1707,7 @@ export const git = {
 	async refreshChangedFiles() {
 		if (!_state.projectId) return;
 		if (_changedFilesInFlight) return;
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
 		const key = _loadedKey;
 
@@ -1846,7 +1875,7 @@ export const git = {
 
 	/** Whether automatic polling is stopped by a `checkout_refused` answer (for tests). */
 	get checkoutRefused() {
-		return _refusedScope !== null && _refusedScope === _loadedScope;
+		return _refused();
 	},
 
 	/** Whether a round of checkout retries is scheduled (for tests). */
