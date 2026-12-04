@@ -35,6 +35,7 @@ import time
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+import psycopg2.errors
 import psycopg2.extensions
 from psycopg2.extras import Json
 
@@ -94,6 +95,15 @@ def _as_dict(value: Any) -> Dict[str, Any]:
 # Inside the 60s connect budget, so a stuck writer fails the connect cleanly
 # rather than leaving this update queued behind a caller that has gone.
 _CLAIM_LOCK_TIMEOUT_MS = 15_000
+
+# Waits between re-sends of a node append that PostgreSQL refused with a lock
+# timeout (55P03). That is the server saying the whole transaction rolled back,
+# so a re-send cannot duplicate the node, and each attempt re-checks the writer
+# generation. The schedule is the event recorder's: about 43 s with a 5 s
+# lock_timeout, longer than the server's 30 s statement limit lets one lock
+# holder last. Before this, one ~25 s table lock ended every turn that saved a
+# message during it.
+_NODE_LOCK_RETRY_DELAYS_SECONDS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
 
 
 class _ClaimAbandoned(Exception):
@@ -1937,10 +1947,21 @@ class PgFluidStore:
     async def append(self, session_id: str, node: SessionNode) -> None:
         await self.flush_events(session_id)
         await self._ensure_loaded(session_id)
-        size = await run_sync(
-            _append_node_sync, session_id, node, measure_bytes=self.cache_nodes,
-            generation=self._generations.get(session_id),
-        )
+        for delay in (*_NODE_LOCK_RETRY_DELAYS_SECONDS, None):
+            try:
+                size = await run_sync(
+                    _append_node_sync, session_id, node, measure_bytes=self.cache_nodes,
+                    generation=self._generations.get(session_id),
+                )
+                break
+            except psycopg2.errors.LockNotAvailable:
+                if delay is None:
+                    raise
+                logger.warning(
+                    "lock timeout saving node %s of %s; rolled back, retrying in %.2fs",
+                    node.node_id, session_id, delay,
+                )
+                await asyncio.sleep(delay)
         if size is None:
             self._note_replaced(session_id)
             # Not saved, but the old engine's turn still builds its next prompt
