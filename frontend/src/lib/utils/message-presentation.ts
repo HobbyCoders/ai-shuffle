@@ -73,14 +73,15 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
 // markers a title drops (line-start quote, list and heading markers, in that
 // order; fences; bold, *italic*, strike, code and links). Code keeps its
 // contents exactly as typed. Underscore emphasis stays.
-const FENCED_CODE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\n]*(?:\n|(?![\s\S]))(?<code>[\s\S]*?)(?:^[ \t]*\k<fence>[ \t]*$\n?|(?![\s\S]))/gm;
+const FENCED_CODE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\r\n]*(?:\r?\n|(?![\s\S]))(?<code>[\s\S]*?)(?:(?:\r?\n)?^[ \t]*\k<fence>[ \t]*(?=\r?\n|(?![\s\S]))|(?![\s\S]))/gm;
 const INLINE_CODE = /(`+)([^`\n]+?)\1/g;
-const LINK_DEST = String.raw`\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"\n]*")?\)`;
+const QUOTE = /^[ \t]{0,3}(?:>[ \t]?)+/gm;
+const LINK_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:[ \t]+"[^"\n]*")?\)`;
+const IMAGE_DEST = String.raw`\((?:<[^<>\n]*>|(?:[^()\n]|\([^()\n]*\))*)\)`;
 const MD_TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
-	[/^[ \t]{0,3}(?:>[ \t]?)+/gm, ''],
 	[/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gm, ''],
 	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
-	[new RegExp(String.raw`!\[([^\]\n]*)\]` + LINK_DEST, 'g'), '$1'],
+	[new RegExp(String.raw`!\[([^\]\n]*)\]` + IMAGE_DEST, 'g'), '$1'],
 	[new RegExp(String.raw`\[([^\]\n]+)\]` + LINK_DEST, 'g'), '$1'],
 	[/\*\*(?=\S)([^\n]*?\S)\*\*/g, '$1'],
 	[/~~(?=\S)([^\n]*?\S)~~/g, '$1'],
@@ -91,11 +92,17 @@ const PARKED = /(\d+)/g;
 function plainTitleText(text: string): string {
 	const parked: string[] = [];
 	const park = (code: string): string => `${parked.push(code) - 1}`;
+	const fenced = (...match: unknown[]): string => park((match[match.length - 1] as { code: string }).code);
 	let out = text;
 	if (!out.includes('')) {
+		// Fences, then quote markers outside them, then the fences a quote held.
 		out = out
-			.replace(FENCED_CODE, (...match) => park((match[match.length - 1] as { code: string }).code))
+			.replace(FENCED_CODE, fenced)
+			.replace(QUOTE, '')
+			.replace(FENCED_CODE, fenced)
 			.replace(INLINE_CODE, (_all, _ticks, code: string) => park(code));
+	} else {
+		out = out.replace(QUOTE, '');
 	}
 	out = MD_TITLE_RULES.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), out);
 	return parked.length ? out.replace(PARKED, (_all, index: string) => parked[Number(index)]) : out;
