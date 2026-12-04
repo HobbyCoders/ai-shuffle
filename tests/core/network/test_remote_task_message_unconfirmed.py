@@ -3,19 +3,21 @@
 Two in-process workers over the real signed control endpoint (``network``):
 ServerWorker runs the child, Windows runs the parent chat. The target's
 ``task-message`` answers are replaced per request: ``lost`` (applied there,
-the answer is an HTTP 502), ``502`` (never reached the handler) or ``down``
-(connection refused, until the plan is cleared).
+the answer is an HTTP 502), ``502`` (never reached the handler), ``403`` (a
+proxy's refusal, never reached the handler) or ``down`` (connection refused,
+until the plan is cleared).
 """
 import httpx
 
 from app.core import agent_messaging, remote_task
+from app.core.task_registry import task_registry
 from app.db import remote_tasks
 from app.db.base import get_db
 from tests.core.network.test_remote_task_control import (  # noqa: F401 — fixtures
-    UNRAID_URL, WINDOWS_URL, kicks, network, started_child,
+    UNRAID_URL, WINDOWS_URL, kicks, network, started_child, wakes,
 )
 from tests.core.network.test_remote_task_messaging import (  # noqa: F401 — fixtures
-    MESSAGE_PATH, _clean_tracking, message_turns, send,
+    MESSAGE_PATH, _clean_tracking, deliver, finish_turn, finish_wake, message_turns, send,
 )
 
 TEXT = "Also check the logs."
@@ -38,6 +40,8 @@ def answers(router, monkeypatch, base, *plan):
                 return httpx.Response(502, json={"detail": "Bad gateway"})
             if verdict == "502":
                 return httpx.Response(502, json={"detail": "Bad gateway"})
+            if verdict == "403":
+                return httpx.Response(403, json={"detail": "Blocked by the proxy"})
         return real(request)
     monkeypatch.setattr(served, "handler", handler)
     return plan
@@ -163,16 +167,65 @@ def test_the_record_of_an_unconfirmed_message_is_kept_until_it_is_known(workers,
         assert remote_tasks.unconfirmed_message_id(*key) is None
 
 
-def test_an_expired_record_is_not_reused(workers, monkeypatch, kicks):
+def test_a_resend_after_the_worker_was_away_for_days_is_still_delivered_once(workers, monkeypatch, kicks):
     a, b, router = network(workers, monkeypatch)
     child = started_child(a, b)
-    answers(router, monkeypatch, UNRAID_URL, "502", "502")
+    plan = answers(router, monkeypatch, UNRAID_URL, "lost", "down")
     unconfirmed(send(b, child, TEXT))
     with b.active(), get_db() as conn:
-        conn.cursor().execute("UPDATE remote_task_unconfirmed_messages SET created_at=%s",
-                              (1.0,))
-    assert send(b, child, TEXT).text == QUEUED
+        conn.cursor().execute("UPDATE remote_task_unconfirmed_messages SET created_at=%s", (1.0,))
+    plan.clear()
+    again = send(b, child, TEXT)
+    assert not again.is_error and "already arrived" in again.text
+    assert len(on(a, child)) == 1
+
+
+def test_a_refused_retry_after_a_lost_answer_is_unconfirmed(workers, monkeypatch, kicks):
+    """A proxy's own 4xx comes before the receiver's repeat check: it shows nothing."""
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "403")
+    text = unconfirmed(send(b, child, TEXT))
+    assert "A retry was refused" in text
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
+
+
+def test_a_refused_resend_of_an_unconfirmed_message_stays_unconfirmed(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    plan = answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    plan.append("403")
+    text = unconfirmed(send(b, child, TEXT))
+    assert "refused this send" in text and "earlier send of this message may have arrived" in text
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
+
+
+def test_a_repeated_resume_after_its_run_reported_does_not_reopen_the_task(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    first = deliver(a, child)
     with b.active():
-        key = (child, "caller", remote_task.TO_CHILD, remote_tasks.message_digest(TEXT))
-        # The answered send was a new id; the expired row is left for the next write to drop.
-        assert remote_tasks.unconfirmed_message_id(*key) is None
+        [wake] = wakes()
+    finish_wake(a, b, wake)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, "Now clean the cache."))
+    with a.active():
+        [resumed] = message_turns(child)
+    finish_turn(a, child, resumed["id"], "Cache cleaned.")
+    with b.active():
+        assert remote_tasks.get_dispatch(child)["completion_id"] == resumed["id"]
+        assert len(wakes()) == 2
+    again = send(b, child, "Now clean the cache.")
+    assert not again.is_error, again.text
+    assert "had already resumed" in again.text and "its report already came back" in again.text
+    with a.active():
+        assert len(message_turns(child)) == 1
+    with b.active():
+        record = remote_tasks.get_dispatch(child)
+        assert record["completion_id"] == resumed["id"]
+        assert remote_tasks.past_completions(child) == [first["id"]]
+        assert task_registry.get_task("caller", child)["status"] == "completed"
+        assert len(wakes()) == 2

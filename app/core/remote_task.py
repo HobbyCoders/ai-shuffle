@@ -2860,7 +2860,9 @@ async def _send_message(device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     The receiver applies a message id once, so the retry is safe; it turns
     "may have arrived" into a definite answer whenever the link recovers. A
     retry that cannot reach the worker leaves the first send unknown, so the
-    first error (``MaybeApplied``) is what is raised.
+    first error (``MaybeApplied``) is what is raised. So does a refused
+    retry: a refusal can come before the receiver's repeat check (a proxy or
+    tunnel in the way, sign-in), so it does not show the first send missed.
     """
     from app.network import control
 
@@ -2880,6 +2882,8 @@ async def _send_message(device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
         logger.info("remote_task: message %s unconfirmed, retrying once: %s", body["message_id"], exc)
     try:
         return await control.call(device_id, TASK_MESSAGE_ACTION, body, timeout=MESSAGE_TIMEOUT)
+    except control.ControlRefused as exc:
+        raise control.MaybeApplied(f"{str(first).rstrip('.')}. A retry was refused: {exc}") from exc
     except control.RunnerUnreachable as exc:
         if control.may_have_applied(exc):
             raise
@@ -2901,17 +2905,20 @@ async def _send_tracked(device_id: str, body: Dict[str, Any], key: Tuple[str, st
     ``key`` names the message (who sends what to whom) and ``earlier`` is the
     id of an unanswered earlier send of it, which ``body`` carries again. An
     answer clears that record. A send that may have applied records its id and
-    raises :class:`_Unconfirmed`, as does a send that never left while an
-    earlier one is unanswered. A refusal is raised as it is: the receiver
-    answers a repeated id before it refuses anything, so a refused id was
-    never applied, and reusing it later is harmless.
+    raises :class:`_Unconfirmed`, as does a send that never left or was
+    refused while an earlier one is unanswered: a refusal can come before the
+    receiver's repeat check, so it says nothing of the earlier send. The
+    record stays, so a later resend still carries that id. A refusal with no
+    earlier send is raised as it is: nothing of this message arrived.
     """
     from app.db import remote_tasks
     from app.network import control
 
     try:
         answer = await _send_message(device_id, body)
-    except control.ControlRefused:
+    except control.ControlRefused as exc:
+        if earlier:
+            raise _Unconfirmed(exc) from exc
         raise
     except Exception as exc:  # noqa: BLE001 — unknown or unreachable: say which
         if control.may_have_applied(exc):
@@ -2947,11 +2954,26 @@ def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
     reason = str(exc.cause).rstrip(".")
     if control.may_have_applied(exc.cause):
         head = f"Could not confirm delivery to {who}: {reason}. It may have arrived."
+    elif isinstance(exc.cause, control.ControlRefused):
+        head = (f"Could not confirm delivery to {who}: {where} refused this send ({reason}), and an "
+                "earlier send of this message may have arrived.")
     else:
         head = (f"Could not confirm delivery to {who}: {where} is not answering ({reason}), and an "
                 "earlier send of this message may have arrived.")
     return (f"{head} Do not assume either way. To find out, send the same message again, word for word, "
             "when that worker answers: it keeps its id, so it is delivered at most once.")
+
+
+def _resume_reported(worker_session_id: str, turn_id: Any) -> bool:
+    """Whether the resumed run ``turn_id`` already reported here (its report
+    is the current completion or an earlier one)."""
+    from app.db import remote_tasks
+
+    if not isinstance(turn_id, str) or not turn_id:
+        return False
+    dispatch = remote_tasks.get_dispatch(worker_session_id) or {}
+    return (dispatch.get("completion_id") == turn_id
+            or turn_id in remote_tasks.past_completions(worker_session_id))
 
 
 def _with_repeat(text: str, answer: Mapping[str, Any]) -> str:
@@ -3087,6 +3109,13 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
         return {"text": _message_refusal(exc, who=who, where=where), "is_error": True}
     status = answer.get("status") if isinstance(answer, dict) else None
     if status == RESUMED:
+        turn_id = answer.get("turn_id")
+        if answer.get("duplicate") is True and await asyncio.to_thread(_resume_reported, worker_id, turn_id):
+            # The earlier send's resume already ran and reported: reopening
+            # now would track a run that is not there and owes no report.
+            return {"text": (f"The earlier send of this message had already resumed {who} (turn {turn_id}), "
+                             "and that run has finished; its report already came back. It was not "
+                             "delivered twice."), "is_error": False}
         if known:
             await reopen(dispatch, known)
         for sid, order in admitted.items():
