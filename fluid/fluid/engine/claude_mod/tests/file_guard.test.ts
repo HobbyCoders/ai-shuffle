@@ -122,7 +122,7 @@ describe('effective replacement permission and real user intent', () => {
       const text = refusal(c.command, ['Read', 'Grep', 'Glob', 'Write', 'Edit'])
       if (text) {
         expect(text.length <= 75).toBe(true)
-        expect(text).toContain('or a pipeline')
+        expect(text).toContain('or another command')
       }
     }
     expect(replacementInput(classify('cd src && cat f')!)).toEqual({ file_path: 'src/f' })
