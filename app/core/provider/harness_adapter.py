@@ -453,9 +453,11 @@ class HarnessAdapter(ProviderAdapter):
         self._working_record_held: Optional[str] = None
         self._working_record_turn: Optional[str] = None
         self._working_record_pending: Optional[str] = None
-        # Tasks a server shutdown stopped that this turn's note names; cleared
-        # in the database once the engine accepts the turn (restart_stop_note).
+        # Tasks a server shutdown stopped that this turn's note names
+        # (restart_stop_note). Pending once the engine accepts the turn and
+        # cleared in the database only when that turn reaches the model.
         self._restart_note_turn: list[str] = []
+        self._restart_note_pending: list[str] = []
         # Stable delegated guidance: once per CLI segment, acknowledged only
         # by model output or a whole compaction-hook receipt. Process-local:
         # reconnect/resume starts conservatively, never assumes CLI history.
@@ -2100,9 +2102,7 @@ class HarnessAdapter(ProviderAdapter):
         self._pending_away_turn = None
         # Held only once the model is seen reading this turn (see receive_events).
         self._working_record_pending, self._working_record_turn = self._working_record_turn, None
-        restart_told, self._restart_note_turn = self._restart_note_turn, []
-        if restart_told:
-            await self._clear_restart_note(restart_told)
+        self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -2568,7 +2568,8 @@ class HarnessAdapter(ProviderAdapter):
         """Which background tasks a server shutdown stopped, once (restart_stop_note).
 
         Blocking (a database read); never raises. The task ids wait in
-        ``_restart_note_turn`` until the engine accepts the turn.
+        ``_restart_note_turn`` until the engine accepts the turn, then in
+        ``_restart_note_pending`` until the turn reaches the model.
         """
         self._restart_note_turn = []
         try:
@@ -3329,11 +3330,14 @@ class HarnessAdapter(ProviderAdapter):
         # external agents get a fresh one after it (the note's header says
         # earlier copies may be stale). None on native, which renders its own.
         env_note = await run_sync(self._env_note)
+        restart_note = await run_sync(self._restart_note)
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),
-            context_note="\n\n".join(n for n in (env_note, memory_note, scratch_note) if n) or None,
+            context_note="\n\n".join(
+                n for n in (env_note, restart_note, memory_note, scratch_note) if n) or None,
         ))
+        self._restart_note_pending, self._restart_note_turn = self._restart_note_turn, []
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -3470,7 +3474,7 @@ class HarnessAdapter(ProviderAdapter):
             if self._is_live(event):
                 self._observe_memory_event(event)
             if (
-                (self._working_record_pending or self._scratch_pending)
+                (self._working_record_pending or self._scratch_pending or self._restart_note_pending)
                 and self._pending_away_turn == getattr(event, "turn_id", None)
                 and (type(event).__name__ == "BlockStart" or (
                     type(event).__name__ == "TurnComplete"
@@ -3485,6 +3489,9 @@ class HarnessAdapter(ProviderAdapter):
                 if self._scratch_pending:
                     self._scratch_held = self._scratch_pending
                 self._scratch_pending = None
+                restart_told, self._restart_note_pending = self._restart_note_pending, []
+                if restart_told:
+                    await self._clear_restart_note(restart_told)
             if (
                 self._pending_away_note
                 and self._pending_away_turn == getattr(event, "turn_id", None)

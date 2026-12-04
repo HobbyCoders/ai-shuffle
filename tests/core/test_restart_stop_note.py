@@ -18,6 +18,8 @@ from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fix
     Messages,
     NativeRun,
     _isolated_home,
+    _resume,
+    fps,
 )
 
 provider = native_fixture.provider
@@ -77,6 +79,48 @@ async def test_the_next_turn_names_a_shutdown_stopped_task_once(monkeypatch, tmp
     assert "id user-1" not in first and "flaky-suite-run" not in first
     assert NOTE not in second
     assert background_tasks.owed_restart_notes(chat) == []
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_never_reached_the_model_leaves_the_note_owed(
+    monkeypatch, tmp_path, provider, chat
+):
+    """Accepting the turn is not delivery: a request the provider refused
+    (or a CLI that never started) must not use the note up."""
+    _stopped_by_shutdown(chat, "build-1")
+    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)], Messages.text("ok"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra["app_session_id"] = chat
+        failed = await run.turn("is the build done?")
+        assert failed[-1].is_error
+        assert [r["task_id"] for r in background_tasks.owed_restart_notes(chat)] == ["build-1"]
+        await run.turn("try again")
+
+    assert NOTE in _user_text(provider.requests[-1].body["messages"][-1])
+    assert background_tasks.owed_restart_notes(chat) == []
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_the_restart_carries_the_note(monkeypatch, tmp_path, provider, chat):
+    """A turn failed before the restart; the update stopped a task; the
+    user's Retry replays the saved request and must still learn of it."""
+    provider.script(*[fps.error_reply(529, "Overloaded") for _ in range(3)], Messages.text("ok"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra["app_session_id"] = chat
+        failed = await run.turn("start the build")
+        assert failed[-1].is_error
+        _stopped_by_shutdown(chat, "build-1")
+        await _resume(run)
+
+    assert NOTE in str(provider.requests[-1].body["messages"])
+    assert NOTE not in str(provider.requests[0].body["messages"])
+    assert background_tasks.owed_restart_notes(chat) == []
+
+
+def test_every_owed_task_is_named_at_once(chat):
+    for n in range(64):
+        _stopped_by_shutdown(chat, f"worker-{n}")
+    assert len(background_tasks.owed_restart_notes(chat)) == 64
 
 
 def test_only_a_shutdown_stop_owes_the_note_and_a_resumed_task_drops_it(chat):

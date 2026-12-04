@@ -60,7 +60,7 @@ def _ended_by_shutdown(snapshot: Dict[str, Any]) -> bool:
     return snapshot.get("status") == "killed" and snapshot.get("reason") == SERVER_SHUTDOWN_REASON
 
 
-def owed_restart_notes(session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+def owed_restart_notes(session_id: str, limit: int = 500) -> List[Dict[str, Any]]:
     """The session's tasks a server shutdown stopped that it was not told of yet."""
     _ph = ph()
     with get_db() as conn:
