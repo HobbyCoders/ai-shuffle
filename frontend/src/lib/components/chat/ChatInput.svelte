@@ -52,7 +52,7 @@
 	import PromptStashMenu from './PromptStashMenu.svelte';
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 	import { getInitGeneration, tabRestoreTarget } from '$lib/stores/session/session-init';
-	import { appData, clusterProjects, profiles, projects, sessions } from '$lib/stores/app-data.svelte';
+	import { appData, clusterProjects, profiles, profilesLoaded, projects, sessions } from '$lib/stores/app-data.svelte';
 	import { agentProjectOnThisWorker } from '$lib/stores/session/session-project';
 	import { newChatSetup, newChatSetupNeed, type NewChatSetupNeed } from '$lib/stores/project-setup';
 	import { hasStoppableWork } from './stoppable-work';
@@ -65,7 +65,7 @@
 	import { isAdmin } from '$lib/stores/auth.svelte';
 	import { acknowledge, acknowledgedTokens, coldSendText, shouldWarn } from './cold-send';
 	import { notify, type NotificationSeverity } from '$lib/stores/notifications';
-	import { evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON } from './submit-guards';
+	import { agentRequirement, evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON } from './submit-guards';
 	import { attachmentBlockReason, composerUploadTarget, UPLOAD_CHAT_CHANGED, UPLOAD_OWNER_UNKNOWN } from './attach-disable';
 	// Collapse / gesture / sheet behaviour is the mobile app's; the web build
 	// gets the desktop no-op defaults (see composer-shell.ts).
@@ -415,13 +415,25 @@
 		if (isRecording || isTranscribing) return 'composer-dictation';
 		return null;
 	}));
+	// A new chat with exactly one agent uses it; with several and none chosen,
+	// Send waits and the row says why (NewSessionSentence), not a toast after.
+	$effect(() => {
+		if ($profilesLoaded && !$activeSession.sessionId && !$activeSession.profile) activeSession.adoptOnlyAgent($profiles);
+	});
+	const agentNeeded = $derived(agentRequirement({
+		hasProfile: !!$activeSession.profile,
+		profileCount: $profiles.length,
+		profilesLoaded: $profilesLoaded,
+		isBoundSession: !!$activeSession.sessionId
+	}));
 	const availableSendState = $derived(sendButtonState({
 		hasContent: hasMessageContent,
 		hasCredential: $anyCredential,
 		isUploading,
 		isRecording,
 		isTranscribing,
-		autoBranch: $activeSession.worktreeIntent === 'worktree' && !$activeSession.worktreeId
+		autoBranch: $activeSession.worktreeIntent === 'worktree' && !$activeSession.worktreeId,
+		agentNeeded
 	}));
 	const sendState = $derived(compacting
 		? { ...availableSendState, disabled: true, title: 'Starting compaction…' }

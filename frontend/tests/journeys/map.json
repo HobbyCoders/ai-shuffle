@@ -601,6 +601,16 @@
 			]
 		},
 		{
+			"why": "the new-chat row holds still: the Worktree switch stays under the pointer and the branch word settles once",
+			"journeys": ["new-chat-row"],
+			"globs": [
+				"frontend/tests/journeys/new-chat-row.journey.mjs",
+				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
+				"frontend/src/lib/components/layout/ExecutionModeBar.svelte",
+				"frontend/src/lib/components/chat/BranchSelector.svelte"
+			]
+		},
+		{
 			"why": "a cold reload paints the composer where the chat will settle",
 			"journeys": ["composer-reload"],
 			"globs": [

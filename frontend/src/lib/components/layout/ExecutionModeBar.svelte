@@ -71,6 +71,12 @@
 		 */
 		between?: Snippet;
 		/**
+		 * Sentence variant only: the local-mode branch word (the checkout
+		 * branch), shown after the worktree switch where worktree mode shows its
+		 * own branch word.
+		 */
+		checkoutBranch?: Snippet;
+		/**
 		 * `sentence`: the new-session row's branch and worktree controls instead
 		 * of chips. The branch one opens the same branch menu, dropped down
 		 * under it; the worktree one toggles the worktree. The runner is never
@@ -81,7 +87,7 @@
 		runnerMenuHost?: HTMLElement | null;
 	}
 
-	let { sheetMode = false, between, runnerMenuHost = null, variant = 'chips' }: Props = $props();
+	let { sheetMode = false, between, checkoutBranch, runnerMenuHost = null, variant = 'chips' }: Props = $props();
 	const sentence = $derived(variant === 'sentence' && !sheetMode);
 	let branchTriggerRef = $state<HTMLButtonElement | null>(null);
 	/** The open branch menu; the sentence variant floats it to <body>, outside dropdownRef. */
@@ -196,6 +202,15 @@
 	// worker uses the repository's own default branch (not always 'main').
 	const baseBranch = $derived($activeSession.worktreeBaseBranch || $git.status?.default_branch || 'the default branch');
 	const branchChipLabel = $derived(isAutoMode ? `Auto from ${baseBranch}` : currentBranch);
+	// No final word yet: the first send is creating the worktree and naming its
+	// branch, or the repository's default branch has not loaded. One
+	// fixed-width placeholder holds the place instead of a stand-in label that
+	// relabels twice (product review 2026-12-02).
+	const branchPending = $derived(
+		isAutoMode &&
+			($activeSession.isCreatingWorktree ||
+				(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error))
+	);
 
 	// Branches valid as a fork base. Unlike `filteredBranches` this keeps main/master,
 	// the checked-out branch, and branches that already have worktrees (any branch is a
@@ -603,28 +618,10 @@
 {/snippet}
 
 {#if sentence}
-<!-- The new-session row: the parent supplies the project (and, in local mode,
-     the checkout branch) as `between`. -->
+<!-- The new-session row: the parent supplies the project as `between`. The
+     worktree switch comes before the branch word, so pressing it never moves
+     it: only the word after it changes (product review 2026-12-02). -->
 {@render between?.()}
-{#if $activeSession.worktreeIntent === 'worktree'}
-	<span class="branch-selector sentence-part" bind:this={dropdownRef}><button
-		bind:this={branchTriggerRef}
-		type="button"
-		class="sentence-tok"
-		class:open={showBranchDropdown}
-		onclick={toggleDropdown}
-		aria-label="Worktree branch: {isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}"
-		aria-haspopup="dialog"
-		aria-expanded={showBranchDropdown}
-		title={isAutoMode ? `A new branch from ${baseBranch}, named from your message.` : `Branch: ${currentBranch}`}
-	><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" /><span class="sentence-tok-label">{isAutoMode ? `New branch from ${baseBranch}` : currentBranch}</span></button>{#if showBranchDropdown}<div
-			class="branch-dropdown sentence-menu"
-			role="dialog"
-			aria-label="Worktree branch"
-			bind:this={branchMenuRef}
-			use:floatingMenu={{ anchor: branchTriggerRef, align: 'start' }}
-		>{@render branchMenu()}</div>{/if}</span>
-{/if}
 {#if isGitRepo}
 	<button
 		type="button"
@@ -634,6 +631,28 @@
 		aria-label={worktreeOn ? 'Runs in a worktree. Switch to the main checkout' : 'Runs in the main checkout. Switch to a worktree'}
 		title={worktreeOn ? 'Runs in an isolated git worktree. Click for the main checkout.' : 'Runs in the main checkout. Click for an isolated worktree.'}
 	><WorktreeGlyph on={worktreeOn} /><span class="sentence-tok-label">Worktree</span></button>
+{/if}
+{#if $activeSession.worktreeIntent === 'worktree'}
+	<span class="branch-selector sentence-part" bind:this={dropdownRef}><button
+		bind:this={branchTriggerRef}
+		type="button"
+		class="sentence-tok"
+		class:open={showBranchDropdown}
+		onclick={toggleDropdown}
+		data-pending={branchPending || undefined}
+		aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${isAutoMode ? `a new branch from ${baseBranch}` : currentBranch}`}
+		aria-haspopup="dialog"
+		aria-expanded={showBranchDropdown}
+		title={branchPending ? undefined : isAutoMode ? `A new branch from ${baseBranch}, named from your message.` : `Branch: ${currentBranch}`}
+	><GitBranch size={14} strokeWidth={1.75} aria-hidden="true" />{#if branchPending}<span class="sentence-tok-label branch-pending" aria-hidden="true"></span>{:else}<span class="sentence-tok-label">{isAutoMode ? `New branch from ${baseBranch}` : currentBranch}</span>{/if}</button>{#if showBranchDropdown}<div
+			class="branch-dropdown sentence-menu"
+			role="dialog"
+			aria-label="Worktree branch"
+			bind:this={branchMenuRef}
+			use:floatingMenu={{ anchor: branchTriggerRef, align: 'start' }}
+		>{@render branchMenu()}</div>{/if}</span>
+{:else}
+	{@render checkoutBranch?.()}
 {/if}
 {:else}
 <div class="execution-mode-bar" class:sheet-mode={sheetMode}>
@@ -700,13 +719,14 @@
 				class:auto-mode={isAutoMode}
 				class:open={showBranchDropdown}
 				onclick={toggleDropdown}
-				aria-label="Worktree branch: {branchChipLabel}"
+				data-pending={branchPending || undefined}
+				aria-label={branchPending ? 'Worktree branch: loading' : `Worktree branch: ${branchChipLabel}`}
 				aria-haspopup="menu"
 				aria-expanded={showBranchDropdown}
-				title={isAutoMode ? `Auto from ${baseBranch}. Branch will be auto-generated from your message.` : `Current branch: ${currentBranch}`}
+				title={branchPending ? undefined : isAutoMode ? `Auto from ${baseBranch}. Branch will be auto-generated from your message.` : `Current branch: ${currentBranch}`}
 			>
 				<GitBranch size={12} strokeWidth={1.6} />
-				<span class="ctx-chip-label branch-name">{branchChipLabel}</span>
+				{#if branchPending}<span class="ctx-chip-label branch-name branch-pending" aria-hidden="true"></span>{:else}<span class="ctx-chip-label branch-name">{branchChipLabel}</span>{/if}
 				<ChevronDown size={12} strokeWidth={1.5} />
 			</button>
 
@@ -769,6 +789,14 @@
 	}
 
 	.sentence-part { display: inline-flex; position: static; }
+	/* The branch word before its final value: one quiet bar of one width. */
+	.branch-pending {
+		display: inline-block;
+		width: 7.5rem;
+		height: 0.625rem;
+		border-radius: 999px;
+		background: color-mix(in oklch, var(--muted-foreground) 18%, transparent);
+	}
 	/* floatingMenu owns its position; it drops down from the word. */
 	.branch-dropdown.sentence-menu {
 		background: var(--popover);

@@ -1238,3 +1238,32 @@ describe('a reload after a new chat is sent', () => {
 		expect(sessionStorage.getItem(SKIP)).toBeNull();
 	});
 });
+
+describe('adoptOnlyAgent', () => {
+	const agent = (id: string) => ({ id, name: id }) as unknown as Parameters<typeof activeSession.adoptOnlyAgent>[0][number];
+	beforeEach(() => {
+		activeSession.current.sessionId = null;
+		activeSession.current.profile = '';
+	});
+
+	it('picks the only agent for a new chat that has none', () => {
+		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(true);
+		expect(activeSession.current.profile).toBe('assistant');
+	});
+
+	it('leaves the choice to the user when there are several or none', () => {
+		expect(activeSession.adoptOnlyAgent([agent('a'), agent('b')])).toBe(false);
+		expect(activeSession.adoptOnlyAgent([])).toBe(false);
+		expect(activeSession.current.profile).toBe('');
+	});
+
+	it('never replaces a chosen agent or an open chat\'s own', () => {
+		activeSession.current.profile = 'mine';
+		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(false);
+		expect(activeSession.current.profile).toBe('mine');
+		activeSession.current.profile = '';
+		activeSession.current.sessionId = 'open-chat';
+		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(false);
+		expect(activeSession.current.profile).toBe('');
+	});
+});

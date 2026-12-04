@@ -9,7 +9,7 @@
  * composer stays silent.
  */
 import { describe, it, expect } from 'vitest';
-import { evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON, type SubmitGuardInput } from './submit-guards';
+import { agentRequirement, evaluateSubmitGuards, gateBlocksComposer, projectRulesLane, sendButtonState, NO_CREDENTIAL_REASON, type SubmitGuardInput } from './submit-guards';
 import { attachmentBlockReason } from './attach-disable';
 
 /** A fully-ready send: prompt typed, nothing uploading, profile + project set. */
@@ -158,6 +158,35 @@ describe('sendButtonState', () => {
 
 	it('puts the missing credential first, since nothing else can be fixed without it', () => {
 		expect(sendButtonState({ ...ready, hasCredential: false, hasContent: false, isUploading: true }).title).toBe(NO_CREDENTIAL_REASON);
+	});
+
+	// Send used to look ready and then toast "Select an agent first."
+	it('waits visibly for an agent before the message, not after', () => {
+		expect(sendButtonState({ ...ready, agentNeeded: 'Choose an agent to send' })).toEqual({ disabled: true, title: 'Choose an agent to send' });
+		expect(sendButtonState({ ...ready, hasContent: false, agentNeeded: 'Choose an agent to send' }).title).toBe('Choose an agent to send');
+		expect(sendButtonState({ ...ready, agentNeeded: null }).disabled).toBe(false);
+	});
+});
+
+describe('agentRequirement', () => {
+	const base = { hasProfile: false, profileCount: 2, profilesLoaded: true, isBoundSession: false };
+
+	it('asks for a choice when several agents exist and none is chosen', () => {
+		expect(agentRequirement(base)).toBe('Choose an agent to send');
+	});
+
+	it('asks for an agent when none exist', () => {
+		expect(agentRequirement({ ...base, profileCount: 0 })).toBe('Create an agent to start');
+	});
+
+	it('says nothing when the only agent will be picked for the user', () => {
+		expect(agentRequirement({ ...base, profileCount: 1 })).toBeNull();
+	});
+
+	it('says nothing once chosen, for an open chat, or before the agents load', () => {
+		expect(agentRequirement({ ...base, hasProfile: true })).toBeNull();
+		expect(agentRequirement({ ...base, isBoundSession: true })).toBeNull();
+		expect(agentRequirement({ ...base, profilesLoaded: false, profileCount: 0 })).toBeNull();
 	});
 });
 

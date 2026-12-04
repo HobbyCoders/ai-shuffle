@@ -1286,6 +1286,20 @@ export const activeSession = {
 	},
 
 	/**
+	 * A new chat with no agent chosen and exactly one agent to choose: choose
+	 * it. A fresh install has one (setup's first run makes "Assistant"), and
+	 * refusing the first message with "Select an agent first" left nothing to
+	 * decide (product review 2026-12-02). Local like the fallback above: it
+	 * writes no preference, so a second agent made later is not outvoted.
+	 */
+	adoptOnlyAgent(profilesList: Profile[]): boolean {
+		if (_state.profile || _state.sessionId || profilesList.length !== 1) return false;
+		const only = profilesList[0].id;
+		_update(s => (s.profile || s.sessionId ? s : { ...s, profile: only }));
+		return _state.profile === only;
+	},
+
+	/**
 	 * Re-derive the open session's lane from its row once the session list has
 	 * loaded, and report the lane the surface settled in.
 	 *
