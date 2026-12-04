@@ -32,7 +32,8 @@ vi.mock('$lib/stores/active-session', async () => {
 	return {
 		activeSession: {
 			subscribe: active.store.subscribe,
-			switchSession: (id: string, ...rest: unknown[]) => { active.switches.push([id, ...rest]); active.store.set({ sessionId: id }); }
+			switchSession: (id: string, ...rest: unknown[]) => { active.switches.push([id, ...rest]); active.store.set({ sessionId: id }); },
+			newChat: () => active.store.set({ sessionId: null })
 		}
 	};
 });
@@ -86,14 +87,49 @@ describe('sidebar chat switches and browser history (#953)', () => {
 		expect(openChat()).toBe('chat-b');
 	});
 
-	it('picking the open chat or opening one from New chat adds no entry', async () => {
-		openSessionFromList('chat-a'); // from New chat
+	it('the first pick from New chat puts New chat under it: Back opens New chat, Forward the chat', async () => {
+		openSessionFromList('chat-a'); // the app opened on New chat
 		await settled();
-		expect(h.stack).toHaveLength(1);
-		openSessionFromList('chat-a'); // already open
+		expect(h.stack).toEqual([{ newChat: true }, { chatSession: 'chat-a' }]);
+
+		land(-1);
+		expect(openChat()).toBeNull();
+		land(+1);
+		expect(openChat()).toBe('chat-a');
+	});
+
+	it('picking the open chat adds no entry', async () => {
+		openSession('chat-a');
+		openSessionFromList('chat-a');
 		await settled();
 		expect(h.stack).toHaveLength(1);
 		expect(openChat()).toBe('chat-a');
+	});
+
+	it('a pick from New chat pressed over a chat keeps that chat one Back below New chat', async () => {
+		openSession('chat-a');
+		openSessionFromList('chat-b');
+		await settled();
+		active.store.set({ sessionId: null }); // New chat: no entry of its own
+		openSessionFromList('chat-c');
+		await settled();
+		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }, { newChat: true }, { chatSession: 'chat-c' }]);
+
+		land(-1);
+		expect(openChat()).toBeNull();
+		land(-1);
+		expect(openChat()).toBe('chat-b');
+	});
+
+	it('a pick from the New chat Back returned to takes the place of the chat after it', async () => {
+		openSessionFromList('chat-a');
+		await settled();
+		land(-1);
+		openSessionFromList('chat-c');
+		await settled();
+		expect(h.stack).toEqual([{ newChat: true }, { chatSession: 'chat-c' }]);
+		land(-1);
+		expect(openChat()).toBeNull();
 	});
 
 	it('a pick from the drawer leaves the drawer entry first, so the chat entry takes its place', async () => {
