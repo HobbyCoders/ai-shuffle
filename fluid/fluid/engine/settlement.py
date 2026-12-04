@@ -61,12 +61,12 @@ class ReplySettlement:
 
         write.add_done_callback(landed)
 
-    async def join(self, call_id: str | None = None, timeout: float = 5.0) -> None:
-        """Wait out in-flight result writes (``call_id``'s, or all; bounded
-        for a hung store) so a call whose result lands is not answered twice."""
+    async def join(self, call_id: str | None = None) -> None:
+        """Wait out in-flight result writes (``call_id``'s, or all), unbounded: a
+        synthetic result would queue behind them on the recorder lock anyway."""
         writes = [w for key, w in self._writes.items() if call_id in (None, key) and not w.done()]
         if writes:
-            await asyncio.wait(writes, timeout=timeout)
+            await asyncio.wait(writes)
 
     def observe(self, event: Event) -> None:
         """Note one event the engine saved and announced."""
@@ -156,8 +156,7 @@ class ReadLedgerMark:
         )
 
     def revoke(self, ctx: Any) -> None:
-        """Forget every path touched since the mark, whole (conservative: the
-        next Edit to it needs a fresh Read)."""
+        """Forget every path touched since the mark, whole: its next Edit needs a fresh Read."""
         touched = {path for path in ctx.read_files if path not in self.files}
         touched |= {
             path for path, spans in ctx.read_windows.items()

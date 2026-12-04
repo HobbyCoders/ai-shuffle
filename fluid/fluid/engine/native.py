@@ -135,7 +135,7 @@ from fluid.engine.guardrail import (
     prompt_input,
     same_model,
 )
-from fluid.engine.recorder import SessionRecorder
+from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
 from fluid.events.bus import EventBus
 from fluid.events.model import (
@@ -2228,24 +2228,25 @@ class NativeLoop(BackgroundLifecycleMixin):
         text = unfinished_text(ending)
         await settlement.join()
         for call_id, turn_id, name in settlement.unanswered():
-            try:
-                await self._emit(ToolResult(
-                    session_id=sid, turn_id=turn_id or None, tool_use_id=call_id,
-                    name=name, output=text, is_error=True,
-                ))
-            except Exception:  # noqa: BLE001 — the ending still goes out
-                log.warning("could not answer tool call %s at reply end", call_id,
-                            exc_info=True)
+            for _ in range(_RESULTS_NODE_TRIES):  # a refusal is retried
+                try:
+                    await self._emit(ToolResult(
+                        session_id=sid, turn_id=turn_id or None, tool_use_id=call_id,
+                        name=name, output=text, is_error=True,
+                    ))
+                    break
+                except Exception as exc:  # noqa: BLE001 — the ending still goes out
+                    log.warning("could not answer tool call %s at reply end", call_id,
+                                exc_info=True)
+                    if not isinstance(exc, EventNotSaved) or exc.written.outcome is not Outcome.REFUSED:
+                        break  # it may have landed: never write it twice
         node_id, blocks = settlement.closing_blocks(text)
         if not blocks:
             settlement.reset()
             return ending
-        node = SessionNode(
-            node_id=new_id("node"), parent_id=node_id,
-            message=Message(role="user", content=blocks),
-        )
-        # Every try happens here, before the ending goes out; an append that
-        # raised yet landed shows as the head on the next try.
+        node = SessionNode(node_id=new_id("node"), parent_id=node_id,
+                           message=Message(role="user", content=blocks))
+        # Tried before the ending goes out; a raised append that landed is the head.
         stored = False
         for attempt in range(_RESULTS_NODE_TRIES):
             try:

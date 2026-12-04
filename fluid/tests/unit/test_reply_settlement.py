@@ -314,6 +314,47 @@ async def test_stop_then_close_while_a_result_is_being_written(tmp_path) -> None
     assert not stored.is_error
 
 
+async def test_stop_while_a_result_write_outlasts_any_cutoff(tmp_path) -> None:
+    """A slow database commit (past the 5 s settlement once allowed) is
+    still the call's only result: no synthetic one queues behind it."""
+    store = _SlowResultStore(tmp_path)
+    provider = Provider([_tools(("c1", "mcp__t__quick", "{}")), _text("never")])
+    loop = _loop(store, provider, tools=[_quick_tool()])
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(store.writing.wait(), 5)
+    await loop.submit(Interrupt())
+    await asyncio.sleep(5.3)
+    store.gate.set()
+    await asyncio.wait_for(loop.wait_turn(), 5)
+    [stored] = await _assert_settled(loop, tmp_path)
+    assert not stored.is_error
+
+
+class _RefusesOneSyntheticResult(JsonlStore):
+    """Refuses the first synthetic (error) result event once."""
+
+    refused = False
+
+    async def append_event(self, session_id: str, event: Any) -> None:
+        if isinstance(event, ToolResult) and event.is_error and not self.refused:
+            self.refused = True
+            raise RuntimeError("store unavailable")
+        await super().append_event(session_id, event)
+
+
+async def test_a_refused_synthetic_result_is_retried(tmp_path) -> None:
+    store = _RefusesOneSyntheticResult(tmp_path)
+    started = asyncio.Event()
+    provider = Provider([_tools(("c1", "mcp__t__hang", "{}")), _text("never")])
+    loop = _loop(store, provider, tools=[_hang_tool(started)])
+    await loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(started.wait(), 5)
+    await _end(loop, "close")
+    assert store.refused
+    [stored] = await _assert_settled(loop, tmp_path)
+    assert stored.is_error
+
+
 class _RefusingResultsStore(JsonlStore):
     """Refuses to store a tool-results node ``refusals`` times, and notes
     whether one was stored when the turn's ending was written."""
