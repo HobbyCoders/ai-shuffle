@@ -664,6 +664,51 @@ def test_a_background_read_begun_before_a_removal_does_not_restore_the_offline_c
     assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
 
 
+def test_a_delayed_catalog_write_from_before_a_removal_does_not_restore_it(
+        client, ws, test_db, network, monkeypatch):
+    """The read's generation check passed, but its database write is slow:
+    the removal's catalog update must still come last."""
+    import threading
+
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    reply = {"ids": [pv2["id"]]}
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            reply["ids"] = []
+            return {"removed": ["demo-copy"]}
+        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    assert _overview_state(client) == "ready"
+
+    real_save = setup_db.save_peer_catalog
+    armed, entered, release = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_save(device_id, ids):
+        if armed.is_set():
+            armed.clear()  # only the background refresh's write is slow
+            entered.set()
+            release.wait(5)
+        real_save(device_id, ids)
+
+    monkeypatch.setattr(setup_db, "save_peer_catalog", slow_save)
+    _age_peer_answer(30)
+    armed.set()
+    timer = threading.Timer(0.3, release.set)
+    try:
+        _overview_state(client)  # served at once; its refresh reads the pre-removal list
+        assert entered.wait(5), "the background refresh never wrote the catalog"
+        timer.start()  # the old write lands while the removal is under way
+        assert client.delete(f"/api/v1/projects/workers/{PEER}",
+                             params={"project_v2_id": pv2["id"]}).status_code == 200
+    finally:
+        release.set()
+        timer.cancel()
+    _drain_peer_reads()
+    assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
+
+
 def test_older_peer_is_unsupported(client, ws, test_db, network):
     pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
 

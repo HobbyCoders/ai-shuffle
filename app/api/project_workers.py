@@ -84,7 +84,6 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
 
     *cached* (the overview only): a peer's answer up to a minute old is used.
     """
-    from app.db import project_setup as setup_db
     from app.network import control, engine, git as network_git
 
     networked = engine.context() is not None
@@ -127,14 +126,12 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
                     logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
             if answer["status"] is None:
                 return answer
-            if generation != setup.peer_status_generation(install_id):
-                # A removal or announced change happened while this read was
-                # out (it may finish in the background): its answer predates
-                # that change and must not undo it in the offline catalog.
-                return answer
-            has =set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
+            has = set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
             try:
-                await run_sync(setup_db.save_peer_catalog, install_id, sorted(has))
+                # Skipped if a removal or announced change happened while this
+                # read was out (it may finish in the background): its answer
+                # predates that change and must not undo it.
+                await run_sync(setup.save_peer_catalog_if_current, install_id, sorted(has), generation)
             except Exception:  # noqa: BLE001 - the cache is only for offline display
                 logger.debug("Peer catalog cache write failed for %s", install_id, exc_info=True)
             return answer
@@ -1110,7 +1107,7 @@ async def remove_from_worker(
         # First, so a status read of that peer still out cannot write its
         # pre-removal catalog back after this forgets the project.
         setup.invalidate_peer_status(target_id)
-        await run_sync(setup_db.forget_peer_project, target_id, pv2["id"])
+        await run_sync(setup.forget_peer_project, target_id, pv2["id"])
         setup.emit_changed()
     await run_sync(setup_db.delete_requests_for, pv2["id"], target_id)
     # ``kept``: rows another worker claimed during the removal (left as they are).
