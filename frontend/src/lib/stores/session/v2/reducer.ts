@@ -217,7 +217,7 @@ export interface V2SessionState {
 
 /** The neutral transcript record a user stop leaves when nothing was said since
  *  the last delivered message (the turn's own, or one steered into it), so
- *  there is no reply text below it to mark with "[Stopped]" (#1340). */
+ *  there is no reply text below it to mark as stopped (#1340). */
 export const STOPPED_BEFORE_REPLY = 'Stopped before a reply';
 
 /** One failed turn, as the log recorded it: a `turn.aborted` with reason
@@ -1674,8 +1674,9 @@ function reduceInternal(
 								: m
 					),
 				};
-				// Append the "[Stopped]" marker to the truncated assistant text
-				// (mirrors the legacy end_streaming(interrupted=True) append).
+				// Mark the truncated assistant text as stopped. It is metadata,
+				// not text: the reply renders a badge, and Copy takes only what
+				// the model wrote.
 				// Only mark output produced by THIS turn — scan back no further
 				// than the last user message so a stop-before-first-output never
 				// stamps a previous turn's response. A not-sent row is no barrier:
@@ -1694,11 +1695,11 @@ function reduceInternal(
 						break;
 					}
 				}
-				if (target !== -1 && !msgs[target].content.endsWith('[Stopped]')) {
+				if (target !== -1 && !msgs[target].metadata?.stopped) {
 					const marked = [...msgs];
 					marked[target] = {
 						...marked[target],
-						content: marked[target].content + '\n\n[Stopped]',
+						metadata: { ...marked[target].metadata, stopped: true },
 					};
 					next = { ...next, messages: marked };
 				} else if (target === -1 && !recorded) {

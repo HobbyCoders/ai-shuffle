@@ -185,7 +185,7 @@ function stopReadingPosition({ scrolled, queued = 3, overflows = false, rounds =
 				for (const text of texts) {
 					await page.locator('[data-not-sent="true"]').filter({ hasText: text }).waitFor({ timeout: 5000 });
 				}
-				await page.getByText('[Stopped]', { exact: false }).first().waitFor({ timeout: 5000 });
+				await page.locator('[data-testid="reply-stopped"]').first().waitFor({ timeout: 5000 });
 				await page.waitForTimeout(PAST_SETTLEMENT_MS);
 				await mark('late height change');
 				await growTranscriptOnePixel(page);

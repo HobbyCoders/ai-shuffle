@@ -1107,11 +1107,11 @@ function reduceInternal(state, event, observe) {
             break;
           }
         }
-        if (target !== -1 && !msgs[target].content.endsWith("[Stopped]")) {
+        if (target !== -1 && !msgs[target].metadata?.stopped) {
           const marked = [...msgs];
           marked[target] = {
             ...marked[target],
-            content: marked[target].content + "\n\n[Stopped]"
+            metadata: { ...marked[target].metadata, stopped: true }
           };
           next = { ...next, messages: marked };
         } else if (target === -1 && !recorded) {
@@ -2381,7 +2381,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "b3d5d28987cd563eaa92fbb6bf04ea1cde3cbb5231f40b89d4518fb7de3cc85e";
+var REDUCER_FINGERPRINT = "152cdff904feae228f9aacff9a9abc5e1c502ed2b4a48d671b5c1a8fb7364440";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {
