@@ -227,6 +227,7 @@ interface RawBranch {
     name: string;
     is_current: boolean;
     is_remote: boolean;
+    remote?: string | null;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -241,6 +242,8 @@ export interface Branch {
     name: string;
     current: boolean;
     remote: boolean;
+    /** The remote a remote-tracking ref belongs to ("origin", "upstream", ...). */
+    remoteName?: string;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -263,12 +266,28 @@ function deduplicateBranches(branches: Branch[]): Branch[] {
     });
 }
 
+/**
+ * A remote-tracking ref split into its remote and its branch: "upstream/feat"
+ * is remote "upstream", branch "feat". The worker names the remote (#1920; a
+ * remote's name may hold a slash); an older worker does not, so the first
+ * segment stands in.
+ */
+export function remoteRefParts(branch: Pick<Branch, 'name' | 'remoteName'>): { remote: string; shortName: string } {
+    const named = branch.remoteName;
+    if (named && branch.name.startsWith(`${named}/`)) return { remote: named, shortName: branch.name.slice(named.length + 1) };
+    const slash = branch.name.indexOf('/');
+    return slash > 0
+        ? { remote: branch.name.slice(0, slash), shortName: branch.name.slice(slash + 1) }
+        : { remote: named || 'remote', shortName: branch.name };
+}
+
 // Transform raw branch to frontend format
 function transformBranch(raw: RawBranch): Branch {
     return {
         name: raw.name,
         current: raw.is_current,
         remote: raw.is_remote,
+        remoteName: raw.remote ?? undefined,
         upstream: raw.upstream,
         ahead: raw.ahead,
         behind: raw.behind,

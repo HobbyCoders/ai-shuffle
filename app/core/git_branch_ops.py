@@ -191,6 +191,17 @@ class GitBranchMixin:
                 logger.warning(f"Failed to list branches: {result.stderr}")
                 return []
 
+            # A remote's name may hold "/" (refs/remotes/team/fork/main), so a
+            # remote ref's owner is the longest configured remote that prefixes it.
+            remote_names: List[str] = []
+            if include_remote:
+                remotes = self._run_git(working_dir, ["remote"], timeout=5)
+                if remotes.returncode == 0:
+                    remote_names = sorted(
+                        (r.strip() for r in remotes.stdout.splitlines() if r.strip()),
+                        key=len, reverse=True,
+                    )
+
             branches = []
             for line in result.stdout.strip().split("\n"):
                 if not line:
@@ -211,12 +222,20 @@ class GitBranchMixin:
                 track_info = parts[5]
                 message = parts[6] if len(parts) > 6 else ""
 
-                # Skip HEAD reference and bare remote names
-                if name == "origin/HEAD" or name == "origin":
-                    continue
-
                 # Determine local vs remote from the full ref path
                 is_remote = refname.startswith("refs/remotes/")
+
+                # Skip each remote's HEAD pointer (short name "<remote>/HEAD",
+                # or the bare remote name on newer git).
+                if is_remote and (refname.endswith("/HEAD") or name in remote_names):
+                    continue
+
+                remote = None
+                if is_remote:
+                    tail = refname[len("refs/remotes/"):]
+                    remote = next((r for r in remote_names if tail.startswith(f"{r}/")), None)
+                    if remote is None and "/" in tail:
+                        remote = tail.split("/", 1)[0]
 
                 # Parse ahead/behind from track info like "[ahead 1, behind 2]"
                 ahead = 0
@@ -280,6 +299,7 @@ class GitBranchMixin:
                     "name": name,
                     "is_current": is_current,
                     "is_remote": is_remote,
+                    "remote": remote,
                     "commit": commit,
                     "commit_message": message[:100],
                     "upstream": effective_upstream,

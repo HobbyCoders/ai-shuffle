@@ -524,6 +524,28 @@ def test_list_branches_upstreams_and_ordering(svc, tmp_path, repo):
     remote_msg = by_name["origin/pushed"]["commit_message"]
     assert remote_msg == "pushed work | with pipe"
     assert [b["name"] for b in svc.list_branches(str(repo), include_remote=False)] == local
+    assert by_name["origin/main"]["remote"] == "origin"
+    assert by_name["main"]["remote"] is None
+
+
+def test_list_branches_names_each_refs_remote(svc, tmp_path, repo):
+    """#1920: a ref from a second remote names that remote, not "origin",
+    including a remote whose name holds a slash; no remote's HEAD is listed."""
+    make_origin(tmp_path, repo)
+    for name in ("upstream", "team/fork"):
+        bare = tmp_path / f"{name.replace('/', '-')}.git"
+        git(tmp_path, "init", "-q", "--bare", str(bare))
+        git(repo, "remote", "add", name, str(bare))
+        git(repo, "push", "-q", name, "main:feature")
+        git(repo, "fetch", "-q", name)
+        git(repo, "remote", "set-head", name, "feature")
+
+    by_name = {b["name"]: b for b in svc.list_branches(str(repo))}
+
+    assert by_name["upstream/feature"]["remote"] == "upstream"
+    assert by_name["team/fork/feature"]["remote"] == "team/fork"
+    assert by_name["origin/main"]["remote"] == "origin"
+    assert not [n for n in by_name if n.endswith("/HEAD") or n in {"upstream", "team/fork", "origin"}]
 
 
 def test_commit_graph_refs_filter_and_limit(svc, repo):
