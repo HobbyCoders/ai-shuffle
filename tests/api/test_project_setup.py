@@ -1046,6 +1046,25 @@ def test_a_removal_whose_answer_was_lost_clears_this_workers_setup_rows(client, 
     assert _worker(body, PEER)["state"] == "missing"
 
 
+def test_an_unconfirmed_removal_keeps_a_setup_still_waiting_to_be_sent(client, ws, test_db, network):
+    # A start whose send failed to connect is kept as queued_offline even with
+    # the worker listed online; a removal answered with a 5xx before the peer
+    # removed anything must not drop it, or nothing is sent when it recovers.
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    setup_db.insert_request("op-wait", pv2["id"], PEER, {}, setup_db.REQUEST_QUEUED_OFFLINE)
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            raise network.control.MaybeApplied("HTTP 502 Bad gateway")
+        return {"project_ids": [], "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    response = client.delete(f"/api/v1/projects/workers/{PEER}", params={"project_v2_id": pv2["id"]})
+    assert response.status_code == 409
+    assert "did not confirm the removal" in response.json()["detail"]
+    assert [row["id"] for row in setup_db.list_requests(project_v2_id=pv2["id"])] == ["op-wait"]
+
+
 def test_a_removal_that_never_reached_the_peer_keeps_this_workers_setup_rows(client, ws, test_db, network):
     pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
     setup_db.insert_request("op-old", pv2["id"], PEER, {}, setup_db.REQUEST_ERROR,
