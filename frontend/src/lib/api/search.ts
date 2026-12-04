@@ -205,32 +205,49 @@ export function chatSnippet(raw: string, query: string): string {
 		const partial = /^[\p{L}\p{N}_]+/u.exec(text);
 		if (partial && (at < 0 || partial[0].length <= at)) text = text.slice(partial[0].length);
 	}
-	if (marked || cutStart || cutEnd) text = dropOrphanDelimiters(text);
+	if (marked || cutStart || cutEnd) text = dropOrphanDelimiters(text, { cutStart, cutEnd });
 	return wordSnippet(markdownToPlainText(text), query, { radius: 110, cutStart, cutEnd });
 }
 
-/** Pairing Markdown delimiters, longest first so a fence isn't read as three code ticks. */
-const DELIMITERS: [RegExp, number][] = [
-	[/```/g, 3], [/(?<!`)`(?!`)/g, 1], [/\*\*/g, 2], [/__/g, 2], [/~~/g, 2]
-];
+/** Code marks, longest first so a fence isn't read as three code ticks. */
+const TICKS: [RegExp, number][] = [[/```/g, 3], [/(?<!`)`(?!`)/g, 1]];
+const EMPHASIS: [RegExp, string][] = [[/\*\*/g, '**'], [/__/g, '__'], [/~~/g, '~~']];
 
 /**
  * An excerpt cut out of a message can hold one half of a pair (`needle** and
- * more`), which the Markdown reader then shows as literal text. With an odd
- * count, the lone half goes: the first when it closes (it follows a non-space,
- * its opener was cut off), else the last (its closer was cut off).
+ * more`), which the Markdown reader then shows as literal text. Code ticks
+ * pair by count: with an odd count, the first goes when it follows text (its
+ * opener was cut off), else the last. Emphasis pairs as Markdown does: a mark
+ * followed by text can open, one after text can close, and a cut edge counts
+ * as text. Only a lone mark that can strictly open or strictly close goes; one
+ * between two words (`2**3`, `DATABASE__HOST`) or between spaces stays, as
+ * Markdown shows it too. Marks inside code are never touched.
  */
-export function dropOrphanDelimiters(text: string): string {
-	for (const [pattern, size] of DELIMITERS) {
-		// Emphasis marks inside code are literal text: blank code out first.
-		const code = size === 3 || pattern.source.includes('`');
-		const scanned = code ? text : text.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
-		const hits = [...scanned.matchAll(pattern)].map(m => m.index ?? 0);
+export function dropOrphanDelimiters(text: string, edges: { cutStart?: boolean; cutEnd?: boolean } = {}): string {
+	for (const [pattern, size] of TICKS) {
+		const hits = [...text.matchAll(pattern)].map(m => m.index ?? 0);
 		if (hits.length % 2 === 0) continue;
 		const first = hits[0];
-		const closes = first > 0 && !/\s/.test(text[first - 1]);
+		const closes = first > 0 ? !/\s/.test(text[first - 1]) : !!edges.cutStart;
 		const at = closes ? first : hits[hits.length - 1];
 		text = text.slice(0, at) + text.slice(at + size);
+	}
+	for (const [pattern, mark] of EMPHASIS) {
+		const scanned = text.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
+		const before = (i: number) => (i > 0 ? text[i - 1] : edges.cutStart ? 'x' : ' ');
+		const after = (i: number) => (i + 2 < text.length ? text[i + 2] : edges.cutEnd ? 'x' : ' ');
+		const open: { at: number; strict: boolean }[] = [];
+		const lone: number[] = [];
+		for (const { index: at = 0 } of scanned.matchAll(pattern)) {
+			const [b, a] = [before(at), after(at)];
+			const canClose = !/\s/.test(b) && !(mark === '__' && WORD_CHAR.test(a));
+			const canOpen = !/\s/.test(a) && !(mark === '__' && WORD_CHAR.test(b));
+			if (canClose && open.length) open.pop();
+			else if (canOpen) open.push({ at, strict: !canClose });
+			else if (canClose) lone.push(at);
+		}
+		const drop = [...lone, ...open.filter(o => o.strict).map(o => o.at)].sort((x, y) => y - x);
+		for (const at of drop) text = text.slice(0, at) + text.slice(at + 2);
 	}
 	return text;
 }

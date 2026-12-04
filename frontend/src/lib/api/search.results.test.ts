@@ -84,6 +84,26 @@ describe('chatSnippet', () => {
 		expect(dropOrphanDelimiters('needle** and `x ** y`')).toBe('needle and `x ** y`');
 	});
 
+	it('drops a clipped closer at the left edge and keeps a later whole pair', () => {
+		const message = `${'Background text that runs on for a while. '.repeat(2)}**CrossPlatformConfigurationLoaderFactoryProviderService** then the unique needle and **retry** later.`;
+		const raw = serverWindow(message, 'unique needle');
+		// The window starts inside the bold word: its closer is the first mark.
+		expect(raw).toMatch(/^[a-z]+\*\* then/i);
+		const snippet = chatSnippet(raw, 'unique needle');
+		expect(snippet).toContain('then the unique needle and retry later.');
+		expect(snippet).not.toContain('*');
+	});
+
+	it('keeps marks that are literal text, as Markdown shows them', () => {
+		const message = `${'The deploy notes ran on for a good while first. '.repeat(2)}Set DATABASE__HOST to the replica address before restarting.`;
+		const snippet = chatSnippet(serverWindow(message, 'DATABASE__HOST'), 'DATABASE__HOST');
+		expect(snippet).toContain('Set DATABASE__HOST to the replica');
+		// Between two words or between spaces a mark opens and closes nothing.
+		expect(dropOrphanDelimiters('x is 2**3 and 4 ** 5 here', { cutStart: true, cutEnd: true })).toBe('x is 2**3 and 4 ** 5 here');
+		// A strict opener whose closer fell past the cut goes.
+		expect(dropOrphanDelimiters('read the **unique needle', { cutEnd: true })).toBe('read the unique needle');
+	});
+
 	it('flattens a table and keeps code text', () => {
 		const raw = '| Name | Path |\n| --- | --- |\n| hooks | `/api/v1/hooks` |';
 		expect(chatSnippet(raw, 'hooks')).toBe('Name Path hooks /api/v1/hooks');
