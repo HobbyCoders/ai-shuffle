@@ -470,6 +470,12 @@ def start_drain(journal: Any) -> asyncio.Task:
     return task
 
 
+def drain_running(journal: Any) -> bool:
+    """True while the drain :func:`start_drain` started for ``journal`` runs."""
+    task = getattr(journal, "_drain_task", None)
+    return task is not None and not task.done()
+
+
 async def _drain(journal: Any) -> None:
     try:
         await journal.aclose()
