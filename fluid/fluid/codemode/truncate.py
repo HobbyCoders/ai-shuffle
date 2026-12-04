@@ -413,11 +413,20 @@ def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
     if room <= 0:
         return _lines_cut_marker(total_lines, len(text))[:cap], 0, total_lines
 
-    tail_start = len(text) - (room - int(room * _HEAD_SHARE))
+    head_share = int(room * _HEAD_SHARE)
+    tail_start = len(text) - (room - head_share)
+    # The last line (and any blank lines after it) arrives whole whenever it
+    # fits beside the first line, or beside the head's share when the first
+    # line is longer than that: a verdict line must not lose its start.
+    first_len = (text.find("\n") + 1) or len(text)
+    last_start = text.rstrip("\n").rfind("\n") + 1
+    if len(text) - last_start <= room - min(first_len, head_share):
+        tail_start = min(tail_start, last_start)
     # The first line that starts inside the tail window; earlier when the
-    # window already starts on a line.
+    # window already starts on a line. Never onto blank lines alone.
     newline = text.find("\n", tail_start - 1, len(text) - 1)
-    if newline != -1 and newline + 1 - tail_start <= _SNAP_MAX:
+    if (newline != -1 and newline + 1 - tail_start <= _SNAP_MAX
+            and text[newline + 1:].strip()):
         tail_start = newline + 1
     # The head takes whatever the tail left, snapping happens there too.
     head_end = room - (len(text) - tail_start)

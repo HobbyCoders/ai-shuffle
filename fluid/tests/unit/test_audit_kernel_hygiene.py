@@ -144,6 +144,26 @@ def test_a_long_final_verdict_survives_a_trailing_blank_line() -> None:
     assert len(_CUT_MARKER.findall(payload)) == 1
 
 
+def test_a_long_final_line_arrives_whole_when_it_fits() -> None:
+    # The verdict leads the last line; a fixed tail share would cut its start.
+    rows = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    last = "FAILED: " + "d" * 4_900 + "\n"
+    segments = ["START\n", "L" * 6_000 + "\n", *rows, last]
+    payload = fair_share_stdout(segments, 8_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 8_000
+    assert payload.startswith("START\n" + "L" * 100)
+    assert payload.endswith("\n" + last.rstrip("\n"))
+
+
+@pytest.mark.parametrize("cap", [300, 4_000])
+def test_the_tail_never_snaps_onto_blank_lines_alone(cap: int) -> None:
+    segments = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    segments.append("v" * 6_000 + " SUMMARY: SUCCESS\n\n")
+    payload = fair_share_stdout(segments, cap).rsplit("\n", 1)[0]
+    assert len(payload) <= cap
+    assert payload.rstrip("\n").endswith("SUMMARY: SUCCESS")
+
+
 def test_a_handful_of_long_prints_keeps_the_fair_share() -> None:
     # Shares wide enough to read keep the per-print fair share: something from
     # every print, each with its own counted marker.
