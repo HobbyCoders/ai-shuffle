@@ -1829,12 +1829,8 @@ async def test_continue_here_names_unpublished_receiver_commit_and_keeps_owner(p
 
 
 @pytest.mark.asyncio
-async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, monkeypatch):
-    """Session audit F5: a CRLF-only diff on the owner's main and the receiver's
-    earlier uploads each refused a move. Both now move, and neither is lost."""
-    from app.core import upload_transfer
-    from app.db import upload_blobs
-
+async def test_line_endings_do_not_block_a_move_and_stay(pair, monkeypatch):
+    """Session audit F5: a CRLF-only diff on the owner's main refused a move."""
     _a, b, source, target = pair
     for checkout in (source, target):
         git(checkout, "config", "core.autocrlf", "false")
@@ -1845,12 +1841,6 @@ async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, m
     git(source, "push", "origin", "main")
     head = git(source, "rev-parse", "HEAD").decode().strip()
     (source / "Cargo.toml").write_bytes(b"[package]\r\nname = \"demo\"\r\n")
-    # Each worker's app delivered a chat attachment into its own checkout.
-    for worker, checkout, name, data in ((_a, source, "owner.png", b"owner upload"),
-                                         (b, target, "earlier.png", b"receiver upload")):
-        with worker.active():
-            blob = upload_blobs.create_blob(None, None, "/composer/" + name, name, len(data), data)
-            upload_transfer.materialize_blobs_for_turn([blob], str(checkout))
     _base_session_on_clean_main(pair, monkeypatch)
     with b.active():
         cwd = await handoff.receive(database.get_session("handoff-test"))
@@ -1859,7 +1849,26 @@ async def test_line_endings_and_app_uploads_do_not_block_a_move_and_stay(pair, m
     assert checkout_transfer.fingerprint(target) == head
     assert git(source, "rev-parse", "HEAD").decode().strip() == head
     assert (source / "Cargo.toml").read_bytes() == b"[package]\r\nname = \"demo\"\r\n"
-    assert (source / "uploads" / "owner.png").read_bytes() == b"owner upload"
+
+
+@pytest.mark.asyncio
+async def test_an_upload_on_the_receiver_refuses_naming_it_and_the_way_out(pair, monkeypatch):
+    """Session audit F5: two files in the receiver's uploads/ refused with no way
+    forward. A folder name does not prove the app wrote them, so they still
+    refuse, but the refusal names them and says what to do."""
+    a, b, source, target = pair
+    git(source, "checkout", "main")
+    (target / "uploads").mkdir()
+    (target / "uploads" / "earlier.png").write_bytes(b"receiver upload")
+    _base_session_on_clean_main(pair, monkeypatch)
+    with b.active():
+        with pytest.raises(ValueError) as raised:
+            await handoff.receive(database.get_session("handoff-test"))
+    message = str(raised.value)
+    assert "1 untracked file (uploads/earlier.png)" in message
+    assert "Files in uploads/ and mockups/ count as local work there too: commit, move or delete them" in message
+    with a.active():
+        assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
     assert (target / "uploads" / "earlier.png").read_bytes() == b"receiver upload"
 
 

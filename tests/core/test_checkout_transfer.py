@@ -509,7 +509,6 @@ def _record_pushes(monkeypatch):
 @pytest.mark.parametrize("branch,origin_head", [("main", False), ("master", False), ("trunk", True)])
 @pytest.mark.parametrize("change", ["untracked", "tracked", "staged", "scratch"])
 def test_dirty_default_branch_refuses_without_committing_or_pushing(repositories, monkeypatch, branch, origin_head, change):
-    # "scratch": files in the app's folders that the app has no record of writing.
     source, _ = repositories
     git(source, "checkout", "main")
     if branch != "main":
@@ -916,47 +915,20 @@ def test_change_beyond_line_endings_on_default_branch_still_refuses(repositories
     assert pushes == []
 
 
-def _delivered(checkout, name, data=b"attachment"):
-    """The app delivers a chat attachment into ``checkout`` the way a turn does."""
-    from app.core.upload_transfer import materialize_blobs_for_turn
-    from app.db import upload_blobs
-
-    source = "/composer/" + name
-    blob = upload_blobs.create_blob(None, None, source, name, len(data), data)
-    return Path(materialize_blobs_for_turn([blob], str(checkout))[source])
-
-
-def test_delivered_uploads_on_default_branch_do_not_block_and_stay(repositories, tmp_path, monkeypatch):
-    """Chat attachments the app delivered stay on this worker without blocking."""
-    from app.core.checkout_transfer import owner_scratch
-
-    source, target = repositories
-    git(source, "checkout", "main")
-    delivered = _delivered(source, "photo.png")
-    pushes = _record_pushes(monkeypatch)
-    state = export_checkout(source, "main", remote_identity(target))
-    assert pushes == []
-    assert delivered.read_bytes() == b"attachment"
-    assert owner_scratch(source) == ["uploads/photo.png"]
-    assert import_checkout(target, tmp_path / "unused", state) == str(target)
-    assert not (target / "uploads").exists()
-
-
-@pytest.mark.parametrize("kind", ["unrecorded", "resized", "mockup"])
-def test_files_the_app_did_not_write_in_its_folders_still_refuse(repositories, monkeypatch, kind):
-    """A folder name proves nothing: a fixture the owner put in uploads/ is work."""
+@pytest.mark.parametrize("name", ["uploads/photo.png", "mockups/page.html"])
+def test_files_in_the_app_folders_refuse_on_default_branch_and_say_what_to_do(repositories, monkeypatch, name):
+    """A folder name does not prove the app wrote a file (a fixture the owner
+    saved in uploads/ is work), so these still refuse, named, with the way out."""
     source, _ = repositories
     git(source, "checkout", "main")
-    if kind == "resized":
-        _delivered(source, "sample.json").write_text("edited after delivery")
-        name = "uploads/sample.json"
-    else:
-        name = "uploads/sample.json" if kind == "unrecorded" else "mockups/page.html"
-        (source / name).parent.mkdir()
-        (source / name).write_text("owner work")
+    (source / name).parent.mkdir()
+    (source / name).write_text("maybe the owner's work")
     pushes = _record_pushes(monkeypatch)
-    with pytest.raises(ValueError, match=f"default branch main with local changes \\({name}\\)"):
+    with pytest.raises(ValueError) as raised:
         export_checkout(source, "main")
+    message = str(raised.value)
+    assert f"default branch main with local changes ({name})" in message
+    assert "Files in uploads/ and mockups/ count as local work there too: commit, move or delete them" in message
     assert pushes == []
     assert (source / name).exists()
 
@@ -967,29 +939,15 @@ def test_ignored_uploads_are_named_as_staying(repositories):
 
     source, _ = repositories
     (source / ".git" / "info" / "exclude").write_text("/uploads\n")
-    _delivered(source, "a.png")
+    (source / "uploads").mkdir()
+    (source / "uploads" / "a.png").write_text("attachment")
     (source / "mockups").mkdir()
     (source / "mockups" / "draft.html").write_text("draft")
     assert git(source, "status", "--porcelain", "-uall").decode().splitlines() == ["?? mockups/draft.html"]
     assert sorted(owner_scratch(source)) == ["mockups/draft.html", "uploads/a.png"]
 
 
-def test_receiver_delivered_uploads_do_not_block_and_are_kept(repositories, tmp_path):
-    """The receiving worker's earlier attachments do not block the move (session audit F5)."""
-    source, target = repositories
-    git(source, "checkout", "main")
-    _commit(source, "owner.txt", "owner work")
-    git(source, "push", "origin", "main")
-    state = export_checkout(source, "main")
-    first, second = _delivered(target, "earlier.png"), _delivered(target, "second.png")
-    dest = import_checkout(target, tmp_path / "unused", state)
-    assert dest == str(target)
-    assert (target / "owner.txt").read_text() == "owner work"
-    assert first.read_bytes() == second.read_bytes() == b"attachment"
-    assert fingerprint(target) == state["head"]
-
-
-def test_receiver_unrecorded_file_in_uploads_still_refuses(repositories, tmp_path):
+def test_receiver_file_in_uploads_refuses_and_says_what_to_do(repositories, tmp_path):
     source, target = repositories
     git(source, "checkout", "main")
     _commit(source, "owner.txt", "owner work")
@@ -997,9 +955,13 @@ def test_receiver_unrecorded_file_in_uploads_still_refuses(repositories, tmp_pat
     state = export_checkout(source, "main")
     (target / "uploads").mkdir()
     (target / "uploads" / "fixture.json").write_text("receiver work")
-    with pytest.raises(ValueError, match="has 1 untracked file \\(uploads/fixture.json\\)"):
+    with pytest.raises(ValueError) as raised:
         import_checkout(target, tmp_path / "unused", state)
+    message = str(raised.value)
+    assert "has 1 untracked file (uploads/fixture.json)" in message
+    assert "Files in uploads/ and mockups/ count as local work there too" in message
     assert not (target / "owner.txt").exists()
+    assert (target / "uploads" / "fixture.json").read_text() == "receiver work"
 
 
 def test_receiver_line_ending_only_change_does_not_block_and_is_kept(repositories, tmp_path):
@@ -1027,37 +989,6 @@ def test_receiver_line_ending_change_to_a_file_the_move_updates_refuses_and_name
     with pytest.raises(ValueError, match="receiving checkout has local changes.*1 modified file \\(file.txt\\)"):
         import_checkout(target, tmp_path / "unused", state)
     assert (target / "file.txt").read_bytes() == b"original\r\n"
-
-
-def test_receiver_real_change_still_refuses_beside_app_folders(repositories, tmp_path):
-    source, target = repositories
-    git(source, "checkout", "main")
-    _commit(source, "owner.txt", "owner work")
-    git(source, "push", "origin", "main")
-    state = export_checkout(source, "main")
-    _delivered(target, "earlier.png")
-    (target / "notes.txt").write_text("receiver notes")
-    with pytest.raises(ValueError) as raised:
-        import_checkout(target, tmp_path / "unused", state)
-    message = str(raised.value)
-    assert "has 1 untracked file (notes.txt)" in message
-    assert "earlier.png" not in message
-    assert not (target / "owner.txt").exists()
-
-
-def test_receiver_upload_the_move_would_overwrite_still_refuses(repositories, tmp_path):
-    """An app folder file the incoming commits add is named, not overwritten."""
-    source, target = repositories
-    git(source, "checkout", "main")
-    _commit(source, "uploads/shared.png", "committed upload")
-    git(source, "push", "origin", "main")
-    state = export_checkout(source, "main")
-    # Even an attachment the app delivered: Git would refuse to overwrite it.
-    _delivered(target, "shared.png", b"receiver's own upload")
-    with pytest.raises(ValueError) as raised:
-        import_checkout(target, tmp_path / "unused", state)
-    assert "has 1 untracked file (uploads/shared.png)" in str(raised.value)
-    assert (target / "uploads" / "shared.png").read_bytes() == b"receiver's own upload"
 
 
 def test_many_line_ending_candidates_count_as_changes(repositories, monkeypatch):
