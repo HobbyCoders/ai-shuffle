@@ -163,6 +163,8 @@ _FAIR_MIN_ROOM = 40
 # Share of the head/tail budget the head gets; the tail, where a cell prints
 # its summary or verdict, gets the rest.
 _HEAD_SHARE = 2 / 5
+# The most chars a head or tail gives up to start or end on a line boundary.
+_SNAP_MAX = 200
 # Chars of a truncated cell's raw stdout the kernel hands the host for the
 # spill file (head and tail kept past this, a runaway print loop bounded).
 FULL_STDOUT_MAX = 2 * 1024 * 1024
@@ -399,44 +401,37 @@ def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
     counted marker for the lines between them.
 
     Returns ``(payload, chars of text kept, lines not shown in full)``. The
-    head gets ``_HEAD_SHARE`` of the room and the tail the rest; whatever one
-    side cannot use (its next line would not fit whole) goes to the other. A
-    side whose first line is longer than its whole share shows a clipped piece
-    of that line rather than nothing.
+    tail is the last ``1 - _HEAD_SHARE`` of the room and the head is the rest,
+    so the whole budget is spent and the final chars (a verdict, a summary)
+    always arrive. Each side is trimmed back to a line boundary when that
+    costs at most ``_SNAP_MAX`` chars; otherwise it keeps a clipped piece of a
+    long line rather than giving the room away.
     """
-    lines = text.splitlines(keepends=True)
-    room = cap - len(_lines_cut_marker(len(lines), len(text)))
+    total_lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+    # One char for the newline that closes a head cut mid-line.
+    room = cap - len(_lines_cut_marker(total_lines, len(text))) - 1
     if room <= 0:
-        return _lines_cut_marker(len(lines), len(text))[:cap], 0, len(lines)
-    head_room = int(room * _HEAD_SHARE)
+        return _lines_cut_marker(total_lines, len(text))[:cap], 0, total_lines
 
-    i, head_used = 0, 0
-    while i < len(lines) and head_used + len(lines[i]) <= head_room:
-        head_used += len(lines[i])
-        i += 1
-    # A head that fits no whole line keeps its share for a clipped piece.
-    head_alloc = head_used if i else head_room
+    tail_start = len(text) - (room - int(room * _HEAD_SHARE))
+    # The first line that starts inside the tail window; earlier when the
+    # window already starts on a line.
+    newline = text.find("\n", tail_start - 1, len(text) - 1)
+    if newline != -1 and newline + 1 - tail_start <= _SNAP_MAX:
+        tail_start = newline + 1
+    # The head takes whatever the tail left, snapping happens there too.
+    head_end = room - (len(text) - tail_start)
+    newline = text.rfind("\n", 0, head_end)
+    if newline != -1 and head_end - (newline + 1) <= _SNAP_MAX:
+        head_end = newline + 1
 
-    j, tail_used = len(lines), 0
-    tail_room = room - head_alloc
-    while j > i and tail_used + len(lines[j - 1]) <= tail_room:
-        tail_used += len(lines[j - 1])
-        j -= 1
-    tail_alloc = tail_used if j < len(lines) else tail_room
-
-    # Give the tail's unused room back to the head, line by line.
-    while i and i < j and head_used + len(lines[i]) <= room - tail_alloc:
-        head_used += len(lines[i])
-        i += 1
-
-    head = "".join(lines[:i])
-    tail = "".join(lines[j:])
+    head, tail = text[:head_end], text[tail_start:]
+    # Lines wholly inside the head end with a newline before head_end; lines
+    # wholly inside the tail start just after a newline at tail_start - 1 or
+    # later (a final newline starts no line).
+    shown = text.count("\n", 0, head_end) + text.count("\n", tail_start - 1, len(text) - 1)
+    cut_lines = total_lines - shown
     kept = len(head) + len(tail)
-    if not i and head_room >= 2:
-        head = lines[0][: head_room - 1] + "\n"
-        kept += head_room - 1
-    if j == len(lines) and tail_room > 0:
-        tail = lines[-1][len(lines[-1]) - tail_room:]
-        kept += tail_room
-    marker = _lines_cut_marker(j - i, len(text) - kept)
-    return head + marker + tail, kept, j - i
+    close = "\n" if head and not head.endswith("\n") else ""
+    marker = _lines_cut_marker(cut_lines, len(text) - kept)
+    return head + close + marker + tail, kept, cut_lines

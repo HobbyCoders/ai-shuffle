@@ -116,6 +116,34 @@ def test_many_prints_with_one_huge_line_still_show_a_piece_of_it() -> None:
     assert len(_CUT_MARKER.findall(payload)) == 1
 
 
+def test_many_prints_spend_the_budget_around_long_lines() -> None:
+    # A long first line and a long last diagnostic: neither side may hand its
+    # room away because no whole line fits it.
+    rows = [f"row {i:04d} {'r' * 20}\n" for i in range(1_000)]
+    segments = ["F" * 5_000 + "\n", *rows, "D" * 6_000 + "\n", "DONE\n"]
+    payload, notice = fair_share_stdout(segments, 8_000).rsplit("\n", 1)
+    assert 8_000 * 0.95 <= len(payload) <= 8_000
+    assert payload.startswith("F" * 1_000)
+    assert payload.endswith("D" * 1_000 + "\nDONE")
+    (cut,) = _CUT_MARKER.findall(payload)
+    total = sum(map(len, segments))
+    kept = int(re.search(r"kept (\d+) of (\d+) chars", notice).group(1))
+    assert kept + int(cut[1].replace(",", "")) == total
+    assert kept > 8_000 * 0.95
+
+
+def test_a_long_final_verdict_survives_a_trailing_blank_line() -> None:
+    # print(text) where text already ends in a newline leaves a blank line
+    # after the verdict; the verdict must still arrive.
+    segments = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    segments.append("v" * 6_000 + " SUMMARY: SUCCESS\n\n")
+    payload = fair_share_stdout(segments, 4_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 4_000
+    assert payload.rstrip("\n").endswith("SUMMARY: SUCCESS")
+    assert payload.startswith("row 0 r")
+    assert len(_CUT_MARKER.findall(payload)) == 1
+
+
 def test_a_handful_of_long_prints_keeps_the_fair_share() -> None:
     # Shares wide enough to read keep the per-print fair share: something from
     # every print, each with its own counted marker.
