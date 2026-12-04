@@ -2,7 +2,7 @@
  * The workers a chat can be forked to from its title menu.
  *
  * Every approved worker except the one that runs the chat (forking there is
- * the plain "Fork session"). This worker is a target too when the chat runs
+ * the plain "Fork chat"). This worker is a target too when the chat runs
  * on another one. Offline workers are listed, greyed, like the runner badge.
  */
 
