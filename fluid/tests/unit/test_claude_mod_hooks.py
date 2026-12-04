@@ -20,7 +20,12 @@ from pathlib import Path
 
 import pytest
 
-from fluid.engine.delegated import CLAUDE_MOD_SINCE, CLAUDE_MOD_SOURCE, _version_at_least
+from fluid.engine.delegated import (
+    CLAUDE_MOD_SINCE,
+    CLAUDE_MOD_SOURCE,
+    _version_at_least,
+    _version_key,
+)
 
 TEST_FILES = sorted(p.name for p in (Path(CLAUDE_MOD_SOURCE) / "tests").glob("*.test.ts"))
 
@@ -36,8 +41,12 @@ def mod_runner(tmp_path):
     env.update({"CLAUDE_CONFIG_DIR": str(tmp_path / "config"), "DISABLE_AUTOUPDATER": "1",
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
                 "DISABLE_ERROR_REPORTING": "1"})
-    version = subprocess.run([cli, "--version"], capture_output=True, text=True,
-                             timeout=60, env=env).stdout.strip()
+    probe = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=60, env=env)
+    version = probe.stdout.strip()
+    # A CLI that cannot say which build it is fails here; only a known older
+    # build is skipped.
+    assert probe.returncode == 0 and "Claude Code" in version and _version_key(version), (
+        f"FLUID_TEST_CLAUDE_BIN gave no Claude Code version: {probe.stdout!r} {probe.stderr!r}")
     if not _version_at_least(version, CLAUDE_MOD_SINCE):
         # The loop never hands an older CLI the mod (test_claude_mod.py).
         pytest.skip(f"CLI {version!r} predates the mod ({CLAUDE_MOD_SINCE})")

@@ -103,14 +103,24 @@ describe('through the hooks', () => {
   })
 
   test('without a mounted route no compaction is skipped or calls the host', async ($, on) => {
-    const told = engine(on)
-    let host = 0
-    on('http.fetch', () => { host++; return { deny: 'unexpected post' } })
-    on('ui.log', () => { host++; return { value: undefined } })
+    // Every host call the mod makes anywhere (test_claude_mod.py bars the
+    // rest of the host API statically). After session.start has read the
+    // environment, an unmounted compaction makes none of them.
+    let started = false
+    const host: string[] = []
+    for (const name of ['env.get', 'env.set', 'http.fetch', 'ui.log', 'clock.now', 'clock.sleep',
+      'tool.list', 'tool.check', 'session.messages']) {
+      on(name as 'env.get', () => { if (started) host.push(name); return { value: undefined } })
+    }
+    on('session.start', (_$, e) => ({ cwd: e.cwd }))
+    const told: (string | undefined)[] = []
+    on('session.compact', (_$, e) => { told.push(e.instructions); return KEPT })
+    await $.session.start({ cwd: '/work', surface: null, isInteractive: false })
+    started = true
     for (const trigger of ['manual', 'auto', 'plugin', 'precompute'] as const) {
       expect(await $.session.compact({ trigger, messages: TRANSCRIPT })).toEqual(KEPT)
     }
     expect(told).toEqual([FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE, FLUID_SUMMARY_NOTE])
-    expect(host).toBe(0)
+    expect(host).toEqual([])
   })
 })
