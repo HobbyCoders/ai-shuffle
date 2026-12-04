@@ -168,14 +168,23 @@
 	const rewindTitleId = `rewind-title-${uid}`;
 
 	function handleRewindDialogKeydown(e: KeyboardEvent) {
+		// A held Enter that opened the dialog must not go on to press Rewind.
+		if (e.key === 'Enter' && e.repeat) {
+			e.preventDefault();
+			return;
+		}
 		if (e.key !== 'Escape' || isRewinding) return;
 		e.preventDefault();
 		e.stopPropagation();
 		handleRewindCancel();
 	}
 
-	function handleRewindClick() {
+	function handleRewindClick(e: MouseEvent) {
 		if (!sessionId || !rewindEligible || !canAct()) return;
+		// Safari does not focus a clicked button; the focus trap returns focus to
+		// whatever had it when the dialog opened, so make that the rewind button.
+		const opener = e.currentTarget;
+		if (opener instanceof HTMLElement && document.activeElement !== opener) opener.focus({ preventScroll: true });
 		rewindCancelled = false;
 		showRewindDialog = true;
 		rewindError = null;
@@ -624,19 +633,22 @@
 				</div>
 			{/if}
 
+			<!-- While the rewind runs both actions do nothing (their handlers check
+			     isRewinding) but stay focusable: a disabled button would drop focus
+			     out of the dialog, beyond the trap and Escape. -->
 			<div class="flex justify-end gap-2">
 				<button
-					class="px-3 py-1.5 text-sm rounded-sm border border-border msg-action-btn transition-colors"
+					class="px-3 py-1.5 text-sm rounded-sm border border-border msg-action-btn transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
 					onclick={handleRewindCancel}
-					disabled={isRewinding}
+					aria-disabled={isRewinding || undefined}
 				>
 					Cancel
 				</button>
 				<button
 					data-rewind-confirm
-					class="px-3 py-1.5 text-sm rounded-sm bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors disabled:opacity-50"
+					class="px-3 py-1.5 text-sm rounded-sm bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
 					onclick={handleRewindConfirm}
-					disabled={isRewinding}
+					aria-disabled={isRewinding || undefined}
 				>
 					{isRewinding ? 'Rewinding…' : 'Rewind'}
 				</button>

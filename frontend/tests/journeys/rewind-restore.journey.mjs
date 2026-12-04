@@ -2,7 +2,10 @@
 //
 // Cases:
 //   keyboard-dialog       the confirmation takes focus, keeps Tab inside, closes
-//                         on Escape and gives focus back to the rewind button.
+//                         on Escape and gives focus back to the rewind button;
+//                         a held Enter that opens it does not also confirm it.
+//   keyboard-dialog-refused  confirmed from the keyboard and refused by the
+//                         server: focus never leaves the dialog.
 //   reload-before-answer  (#1083) the server rewinds, but the page reloads before
 //                         its answer arrives; the reopened chat still hands the
 //                         rewound words back.
@@ -105,13 +108,18 @@ await runJourney({
 				ctx.state = { kept };
 			},
 			async act({ page, mark, state }) {
-				await mark('open the rewind confirmation from the keyboard');
+				await mark('open the rewind confirmation from the keyboard, holding Enter');
 				await page.getByTitle('Rewind to before this message', { exact: true }).last().focus();
-				await page.keyboard.press('Enter');
+				await page.keyboard.down('Enter');
 				const dialog = page.getByRole('dialog', { name: 'Rewind conversation?', exact: true });
 				await dialog.waitFor();
 				await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
 				expect((await focused(page)).label === 'Rewind', `focus moves onto Rewind: ${JSON.stringify(await focused(page))}`);
+				// The key repeating while held is not a second, confirming press.
+				await page.keyboard.down('Enter');
+				await page.keyboard.up('Enter');
+				await page.waitForTimeout(300);
+				expect(await dialog.isVisible(), 'a held Enter opens the dialog but does not confirm it');
 				for (const [keys, label] of [['Tab', 'Cancel'], ['Tab', 'Rewind'], ['Shift+Tab', 'Cancel'], ['Shift+Tab', 'Rewind']]) {
 					await page.keyboard.press(keys);
 					const now = await focused(page);
@@ -123,6 +131,51 @@ await runJourney({
 				const after = await focused(page);
 				expect(after.label === 'Rewind to before this message', `focus returns to the rewind button: ${JSON.stringify(after)}`);
 				expect((await countUserRows(page, state.kept)) === 1, 'Escape rewound nothing');
+			}
+		},
+		{
+			// Confirmed from the keyboard and refused by the server: focus stays in
+			// the dialog while the rewind runs and after the refusal, so Tab and
+			// Escape still work and focus goes back to the rewind button.
+			name: 'keyboard-dialog-refused',
+			async setup(ctx) {
+				await openNewChat(ctx);
+				const kept = `kept-${uniq()}`;
+				await sendAndSettle(ctx.page, ctx.variant, kept, 2);
+				ctx.state = { kept };
+			},
+			async act({ page, mark, state }) {
+				let release;
+				const released = new Promise((resolve) => { release = resolve; });
+				await page.route('**/rewind/execute/**', async (route) => {
+					await released;
+					await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'Checkpoint not found' }) }).catch(() => {});
+				});
+				await page.getByTitle('Rewind to before this message', { exact: true }).last().focus();
+				await page.keyboard.press('Enter');
+				const dialog = page.getByRole('dialog', { name: 'Rewind conversation?', exact: true });
+				await dialog.waitFor();
+				await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
+				await mark('confirm with Enter; the server holds its answer');
+				await page.keyboard.press('Enter');
+				await page.getByRole('button', { name: 'Rewinding…', exact: true }).waitFor();
+				let now = await focused(page);
+				expect(now.inDialog, `focus stays in the dialog while the rewind runs: ${JSON.stringify(now)}`);
+				await page.keyboard.press('Escape');
+				expect(await dialog.isVisible(), 'Escape cannot dismiss a rewind already asked for');
+				await mark('the server refuses');
+				release();
+				await dialog.getByText('Checkpoint not found').waitFor();
+				now = await focused(page);
+				expect(now.inDialog, `focus stays in the dialog after the refusal: ${JSON.stringify(now)}`);
+				await page.keyboard.press('Tab');
+				now = await focused(page);
+				expect(now.inDialog, `Tab stays in the dialog after the refusal: ${JSON.stringify(now)}`);
+				await page.keyboard.press('Escape');
+				await dialog.waitFor({ state: 'hidden' });
+				const after = await focused(page);
+				expect(after.label === 'Rewind to before this message', `focus returns to the rewind button: ${JSON.stringify(after)}`);
+				expect((await countUserRows(page, state.kept)) === 1, 'the refused rewind removed nothing');
 			}
 		},
 		{

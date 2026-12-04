@@ -404,7 +404,10 @@ describe('MessageActions rewind', () => {
 		const confirm = screen.getByRole('button', { name: 'Rewind' });
 		await fireEvent.click(confirm);
 		expect(confirm.textContent).toContain('Rewinding…');
-		expect((confirm as HTMLButtonElement).disabled).toBe(true);
+		// Inert but still focusable: a disabled button would drop focus out of the dialog.
+		expect(confirm.getAttribute('aria-disabled')).toBe('true');
+		expect((confirm as HTMLButtonElement).disabled).toBe(false);
+		expect((cancelButton() as HTMLButtonElement).disabled).toBe(false);
 		await fireEvent.click(backdrop());
 		await fireEvent.keyDown(dialog()!, { key: 'Escape' });
 		await fireEvent.click(cancelButton());
@@ -446,6 +449,27 @@ describe('MessageActions rewind', () => {
 		} finally {
 			outside.remove();
 		}
+	});
+
+	it('gives focus back to the rewind button after a cancel even when the click did not focus it', async () => {
+		render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
+		const opener = rewindButton()!;
+		(document.activeElement as HTMLElement | null)?.blur();
+		await fireEvent.click(opener);
+		await waitFor(() => expect(dialog()!.contains(document.activeElement)).toBe(true));
+		await fireEvent.click(cancelButton());
+		expect(dialog()).toBeNull();
+		expect(document.activeElement).toBe(opener);
+	});
+
+	it('does not let a held, repeating Enter press Rewind', async () => {
+		render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
+		await fireEvent.click(rewindButton()!);
+		const confirm = screen.getByRole('button', { name: 'Rewind' });
+		await waitFor(() => expect(document.activeElement).toBe(confirm));
+		// fireEvent returns false when the default action (the button press) was prevented.
+		expect(await fireEvent.keyDown(confirm, { key: 'Enter', repeat: true })).toBe(false);
+		expect(await fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(true);
 	});
 
 	it('refuses to guess without a checkpoint id, shows server failures, and cancel closes the dialog', async () => {
