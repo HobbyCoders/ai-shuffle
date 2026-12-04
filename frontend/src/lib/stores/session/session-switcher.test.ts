@@ -628,6 +628,15 @@ describe('session-switcher · authoritative binding hydration', () => {
 		switcher.destroy();
 	});
 
+	it('replaces a restored effort that has no pin with the saved one', async () => {
+		// Restored from a snapshot saved before pins existed: Medium is not a pick.
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: null } });
+		const { switcher, getState } = makeSwitcher(fullState({ effortLevelOverride: 'medium', effortPin: undefined }));
+		await switcher.refreshSessionMetadata('session-A');
+		expect(getState()).toMatchObject({ effortLevelOverride: null, effortPin: null });
+		switcher.destroy();
+	});
+
 	it('takes the effort pin from the row on switch-in', async () => {
 		vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}));
 		_mockSessions.current = [{ id: 'session-C', model: 'opus', effort: 'low' }];

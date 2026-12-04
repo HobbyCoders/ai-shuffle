@@ -1094,10 +1094,12 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			// Effort: fill a hole, or replace an acknowledged level another
 			// device or worker has changed since (#1609). An unsent pick (shown
 			// against an older saved level) stays; its base makes the worker
-			// drop it if outdated. Never an edit made during this fetch.
+			// drop it if outdated. Never an edit made during this fetch. No pin
+			// yet (a snapshot saved before pins existed, a deep link) is not an
+			// edit: nothing says the shown level was picked, so the saved one wins.
 			if (meta.effort !== undefined && getState().effortLevelOverride === initialEffort
 				&& getState().effortPin === initialEffortPin
-				&& (initialEffort == null || initialEffort === initialEffortPin)) {
+				&& (initialEffort == null || initialEffortPin === undefined || initialEffort === initialEffortPin)) {
 				patch.effortLevelOverride = meta.effort;
 				patch.effortPin = meta.effort ?? null;
 			}
