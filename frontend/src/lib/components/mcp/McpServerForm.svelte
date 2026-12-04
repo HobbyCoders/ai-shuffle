@@ -11,6 +11,7 @@
 	import { untrack } from 'svelte';
 	import type { McpServerInfo, McpServerType, McpScope } from '$lib/api/mcp';
 	import { validateMcpServerConfig } from '$lib/api/mcp';
+	import { focusTrap } from '$lib/components/ui/focus-trap';
 
 	interface Props {
 		show: boolean;
@@ -65,6 +66,9 @@
 		remoteChange = deleted ? 'This server was deleted elsewhere. Copy your unsaved changes before leaving.' : 'This server changed elsewhere. Your unsaved changes are kept here.';
 		return false;
 	}
+
+	const uid = $props.id();
+	const titleId = `mcp-server-form-title-${uid}`;
 
 	// Determine if editing
 	let isEditing = $derived(!!server);
@@ -153,17 +157,22 @@
 </script>
 
 {#if show}
+	<!-- The shared trap moves focus to the name field, keeps Tab inside and
+	     gives focus back to the button that opened the form. -->
 	<div
 		class="fixed inset-0 z-50 flex items-center justify-center p-4"
 		role="dialog"
 		aria-modal="true"
+		aria-labelledby={titleId}
 		onkeydown={handleKeydown}
 		tabindex="-1"
+		use:focusTrap={{ initial: '#mcp-name' }}
 	>
-		<!-- Backdrop -->
+		<!-- Backdrop: a pointer target only, outside the Tab order. -->
 		<button
 			class="absolute inset-0 bg-background/80 backdrop-blur-xs"
 			onclick={onClose}
+			tabindex="-1"
 			aria-label="Close"
 		></button>
 
@@ -172,7 +181,7 @@
 			{#if remoteChange}<p role="status" style="flex: none; height: auto;" class="px-4 py-2 text-sm text-muted-foreground">{remoteChange}</p>{/if}
 			<!-- Header -->
 			<div class="flex items-center justify-between px-6 py-4 border-b border-border">
-				<h2 class="text-lg font-semibold text-foreground">
+				<h2 id={titleId} class="text-lg font-semibold text-foreground">
 					{isEditing ? 'Edit MCP Server' : 'Add MCP Server'}
 				</h2>
 				<button

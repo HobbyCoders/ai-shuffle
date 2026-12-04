@@ -18,6 +18,9 @@ const FOCUSABLE = [
 	'select:not([disabled])',
 	'textarea:not([disabled])',
 	'[contenteditable="true"]',
+	// Media with native controls is a Tab stop in every browser.
+	'audio[controls]',
+	'video[controls]',
 	'[tabindex]:not([tabindex="-1"])',
 	'summary'
 ].join(',');
@@ -43,6 +46,9 @@ function summaryOf(details: HTMLDetailsElement): HTMLElement | null {
 export function focusableWithin(node: HTMLElement): HTMLElement[] {
 	return Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => {
 		if (el.getAttribute('tabindex') === '-1' || el.closest('[hidden], [inert]')) return false;
+		// The browser never gives focus to an element with no box of its own
+		// (display: contents); counting one as the last stop lets Tab leave.
+		if (getComputedStyle(el).display === 'contents') return false;
 		if (el.tagName === 'SUMMARY') {
 			const details = el.parentElement;
 			if (!(details instanceof HTMLDetailsElement) || summaryOf(details) !== el) return false;

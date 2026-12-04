@@ -11,6 +11,7 @@ import { render, cleanup } from '@testing-library/svelte';
 import MediaLightbox from './MediaLightbox.svelte';
 import { openLightbox, openMediaGallery, closeLightbox, selectGalleryMedia } from '$lib/stores/lightbox';
 import { IMAGE_RETRY_DELAYS_MS } from '$lib/utils/media';
+import { focusableWithin } from '$lib/components/ui/focus-trap';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
@@ -218,5 +219,77 @@ describe('an image that is not on this worker yet (#1850)', () => {
 		} finally {
 			host.remove();
 		}
+	});
+});
+
+describe('keyboard focus in the lightbox', () => {
+	function press(key: string, shiftKey = false) {
+		const target = (document.activeElement as HTMLElement) ?? document.body;
+		const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
+		target.dispatchEvent(event);
+		return event;
+	}
+
+	async function openFrom(open: () => void) {
+		const opener = document.createElement('button');
+		opener.textContent = 'Expand';
+		document.body.append(opener);
+		opener.focus();
+		render(MediaLightbox);
+		open();
+		await tick();
+		await Promise.resolve();
+		return opener;
+	}
+
+	afterEach(() => {
+		document.querySelectorAll('body > button').forEach((el) => el.remove());
+	});
+
+	it('moves focus onto Close, keeps Tab inside, and Escape gives focus back', async () => {
+		const opener = await openFrom(() => openLightbox('image', PNG));
+		const overlay = dialog()!;
+		expect(document.activeElement).toBe(overlay.querySelector('[aria-label="Close"]'));
+
+		const stops = focusableWithin(overlay);
+		stops.at(-1)!.focus();
+		expect(press('Tab').defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(stops[0]);
+		expect(press('Tab', true).defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(stops.at(-1));
+
+		press('Escape');
+		await tick();
+		expect(dialog()).toBeNull();
+		expect(document.activeElement).toBe(opener);
+	});
+
+	it('counts a video with controls as a Tab stop, so Tab from it wraps', async () => {
+		await openFrom(() => openLightbox('video', '/api/generated-videos/clip.mp4'));
+		const overlay = dialog()!;
+		const video = overlay.querySelector('video')!;
+		expect(focusableWithin(overlay).at(-1)).toBe(video);
+		// jsdom only focuses media that has a tabindex; browsers focus controls anyway.
+		video.tabIndex = 0;
+		video.focus();
+		expect(document.activeElement).toBe(video);
+		expect(press('Tab').defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(focusableWithin(overlay)[0]);
+	});
+
+	it('traps focus in the gallery too and returns it on close', async () => {
+		const opener = await openFrom(() => openMediaGallery([
+			{ kind: 'image', src: '/api/generated-images/one.png', label: 'One' },
+			{ kind: 'image', src: '/api/generated-images/two.png', label: 'Two' }
+		]));
+		const gallery = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Media gallery"]')!;
+		expect(document.activeElement).toBe(gallery.querySelector('[aria-label="Close"]'));
+		const stops = focusableWithin(gallery);
+		stops.at(-1)!.focus();
+		press('Tab');
+		expect(document.activeElement).toBe(stops[0]);
+		closeLightbox();
+		await tick();
+		expect(document.activeElement).toBe(opener);
 	});
 });
