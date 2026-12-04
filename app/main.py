@@ -865,6 +865,10 @@ if not install_preview(app) and static_dir.exists():
 
 
 if __name__ == "__main__":
+    from app.core.instance_lock import acquire_or_exit
     from app.serve import run
 
+    # One process per data directory (#2050): before any listener, log file,
+    # migration, registration or background loop. Exits if another holds it.
+    acquire_or_exit(settings.effective_data_dir)
     run(app, settings)
