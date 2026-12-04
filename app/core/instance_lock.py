@@ -29,6 +29,7 @@ from __future__ import annotations
 import errno
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -123,9 +124,11 @@ def _open(path: Path) -> int:
 
 def wait_seconds(env=os.environ) -> float:
     try:
-        return max(0.0, float(env.get(WAIT_ENV, DEFAULT_WAIT_SECONDS)))
+        seconds = float(env.get(WAIT_ENV, DEFAULT_WAIT_SECONDS))
     except (TypeError, ValueError):
         return DEFAULT_WAIT_SECONDS
+    # The wait must stay bounded: "inf" or "nan" would never give up.
+    return max(0.0, seconds) if math.isfinite(seconds) else DEFAULT_WAIT_SECONDS
 
 
 def acquire(data_dir, wait: float | None = None) -> int | None:

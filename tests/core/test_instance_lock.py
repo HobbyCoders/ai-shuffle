@@ -152,7 +152,9 @@ def test_filesystem_without_locks_starts_anyway(tmp_path, monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("raw, expected", [(None, instance_lock.DEFAULT_WAIT_SECONDS), ("5", 5.0),
-                                           ("-1", 0.0), ("soon", instance_lock.DEFAULT_WAIT_SECONDS)])
+                                           ("-1", 0.0), ("soon", instance_lock.DEFAULT_WAIT_SECONDS),
+                                           ("inf", instance_lock.DEFAULT_WAIT_SECONDS),
+                                           ("nan", instance_lock.DEFAULT_WAIT_SECONDS)])
 def test_wait_seconds_from_environment(raw, expected):
     env = {} if raw is None else {instance_lock.WAIT_ENV: raw}
     assert instance_lock.wait_seconds(env) == expected
