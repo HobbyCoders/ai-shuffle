@@ -4,6 +4,7 @@ import { writable } from 'svelte/store';
 import ComposerContextLine from './ComposerContextLine.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { projects, sessions } from '$lib/stores/app-data.svelte';
+import { workerInstalls } from '$lib/stores/worker-presence';
 vi.mock('$lib/stores/active-session', () => ({ activeSession: writable({}) }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ projects: writable([]), clusterProjects: writable([]), profiles: writable([{ id: 'agent', name: 'Agent' }]), sessions: writable([]) }));
 vi.mock('$lib/stores/git.svelte', () => ({ gitStatus: writable(null) }));
@@ -11,8 +12,10 @@ vi.mock('$lib/stores/worker-presence', () => ({ workerInstalls: writable([{ is_s
 const session = activeSession as unknown as ReturnType<typeof writable<any>>;
 const rows = sessions as unknown as ReturnType<typeof writable<any[]>>;
 const projectRows = projects as unknown as ReturnType<typeof writable<any[]>>;
+const installs = workerInstalls as unknown as ReturnType<typeof writable<any[]>>;
 afterEach(cleanup);
 beforeEach(() => {
+ installs.set([{ is_self: true, device_name: 'Connected worker' }]);
  rows.set([]);
  projectRows.set([]);
  session.set({ sessionId: 'saved', profile: 'agent', ownerDeviceName: 'Owner worker', deviceIntent: { name: 'Stale intent' } });
@@ -27,6 +30,23 @@ describe('phone context ownership', () => {
   rows.set([{ id: 'saved', device_name: 'Moved owner' }]);
   render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
   expect(screen.getByRole('button', { name: 'Runs on: Moved owner' })).toBeTruthy();
+ });
+ it('calls a chat on this worker what the header calls it, not its container id', () => {
+  installs.set([{ is_self: true, device_name: 'abcdef012345' }]);
+  rows.set([{ id: 'saved', device_name: 'abcdef012345' }]);
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
+  expect(screen.getByRole('button', { name: 'Runs on: Local' })).toBeTruthy();
+  cleanup();
+  rows.set([{ id: 'saved', device_name: 'abcdef012345', is_remote: false }]);
+  installs.set([{ is_self: true, device_name: 'Renamed here' }]);
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
+  expect(screen.getByRole('button', { name: 'Runs on: Renamed here' })).toBeTruthy();
+ });
+ it('keeps a container-id owner on another worker distinct', () => {
+  installs.set([{ is_self: true, device_name: 'abcdef012345' }]);
+  rows.set([{ id: 'saved', device_name: '0123456789ab', is_remote: true }]);
+  render(ComposerContextLine, { newChat: false, sheetOpen: false, onOpen: vi.fn() });
+  expect(screen.getByRole('button', { name: 'Runs on: Worker 0123' })).toBeTruthy();
  });
  it('reserves device intent for an unsent chat', () => {
   session.set({ sessionId: null, profile: 'agent', deviceIntent: { name: 'Picked worker' } });

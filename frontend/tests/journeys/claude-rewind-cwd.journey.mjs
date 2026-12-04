@@ -40,7 +40,7 @@ await runJourney({
 				// gotoApp opens the desktop shell, also at a phone viewport.
 				await page.locator('button.title-trigger[aria-current="page"]').click();
 				const response = page.waitForResponse(r => r.url().endsWith('/fork') && r.request().method() === 'POST');
-				await page.getByRole('menuitem', { name: 'Fork session', exact: true }).click();
+				await page.getByRole('menuitem', { name: 'Fork chat', exact: true }).click();
 				const result = await (await response).json();
 				expect(result.status === 'success', `fork succeeded: ${JSON.stringify(result)}`);
 				await page.waitForFunction(parent => document.querySelector('[data-ui-state="chat"]')?.getAttribute('data-ui-session') !== parent, parentTag);
