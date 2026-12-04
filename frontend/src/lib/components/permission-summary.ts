@@ -212,13 +212,23 @@ function summarise(request: ApprovalSummaryInput): Summary {
 		// A shell command, in the foreground or as a background watch.
 		if ((bare === 'Bash' || bare === 'Monitor') && str(input.command)) {
 			const command = str(input.command);
-			const background = bare === 'Monitor' || input.run_in_background === true || input.serves === true;
-			const what = background ? 'Run a shell command in the background' : 'Run a shell command';
+			// A service keeps running with no deadline, so it gets its own words.
+			const service = bare === 'Monitor' && input.serves === true;
+			const background = bare === 'Monitor' || input.run_in_background === true;
+			const what = service
+				? 'Start a service that keeps running'
+				: background
+					? 'Run a shell command in the background'
+					: 'Run a shell command';
 			const why = unsummarisable(command, { shell: true });
 			// Settings such as a working directory change what the command does.
 			// Only fields the headline accounts for (`description` is the model's
-			// label, not something that runs); a timeout or a directory opens it.
-			const extra = extraFields(input, ['command', 'description', 'run_in_background', 'serves']);
+			// label, not something that runs); a timeout or a directory opens it,
+			// and so does a flag the headline above did not read.
+			const known = ['command', 'description'];
+			if (bare === 'Bash' && typeof input.run_in_background === 'boolean') known.push('run_in_background');
+			if (bare === 'Monitor' && typeof input.serves === 'boolean') known.push('serves');
+			const extra = extraFields(input, known);
 			const also = extra.length ? `It also sets ${extra.join(', ')}.` : null;
 			return {
 				...base,

@@ -430,4 +430,16 @@ describe('PermissionQueue with a provider safety check queued', () => {
 		const chips = [...document.querySelectorAll('.queue-item')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
 		expect(chips).toEqual(['2 Task engineer', '3 Task reviewer', '4 Bash · other']);
 	});
+
+	it('writes out hidden characters in a queued chip and its tooltip', async () => {
+		const hiddenPath = `src/te${String.fromCharCode(0x200b)}sts`;
+		const grep = { request_id: 'g-2', tool_name: 'mcp__fluid_bundled__Grep', tool_input: { pattern: 'x', path: hiddenPath } };
+		render(PermissionQueue, { props: { requests: [bash, grep], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const snippet = document.querySelector('.queue-item span[title]:last-child') as HTMLElement;
+		expect(snippet.textContent?.trim()).toBe('te<U+200B>sts');
+		expect(snippet.title).toBe('te<U+200B>sts');
+	});
 });

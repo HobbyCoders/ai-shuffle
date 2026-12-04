@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
-	import { approvalSummary, appToolName } from './permission-summary';
+	import { approvalSummary, appToolName, revealHidden } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -169,8 +169,13 @@
 		answerAll('allow', e);
 	}
 
-	// Get a short summary for queued items
+	// Get a short summary for queued items. Hidden characters are written out,
+	// as on the prompt, since Allow All can answer a chip without opening it.
 	function getShortSummary(req: PermissionRequestData): string {
+		return revealHidden(rawShortSummary(req));
+	}
+
+	function rawShortSummary(req: PermissionRequestData): string {
 		const input = req.tool_input;
 		if (isGuardrailRequest(req)) return guardrailSummary(req);
 		// Same classification as the prompt, so `mcp__builtins__Task` is a Task

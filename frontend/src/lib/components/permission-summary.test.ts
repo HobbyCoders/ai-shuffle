@@ -52,6 +52,17 @@ describe('approvalSummary — shell commands', () => {
 			.toBe('Run a shell command in the background: tail log');
 	});
 
+	it('names a service with no deadline, and opens a flag it cannot read', () => {
+		const service = approvalSummary({ tool_name: 'mcp__fluid_bundled__mcp__builtins__Monitor', tool_input: { command: 'npm run dev', serves: true } });
+		expect(service.headline).toBe('Start a service that keeps running: npm run dev');
+		expect(service.bodyOpen).toBe(false);
+		const odd = approvalSummary({ tool_name: 'Monitor', tool_input: { command: 'npm run dev', serves: 'yes' } });
+		expect(odd.caution).toBe('It also sets serves.');
+		expect(odd.bodyOpen).toBe(true);
+		// `serves` means nothing to Bash, so it is not taken as read there.
+		expect(approvalSummary({ tool_name: 'Bash', tool_input: { command: 'ls', serves: true } }).caution).toBe('It also sets serves.');
+	});
+
 	it('writes out characters that display differently from what runs, and opens the input', () => {
 		const command = 'echo safe\u202e hs.lave';
 		const s = approvalSummary({ tool_name: 'Bash', tool_input: { command } });
