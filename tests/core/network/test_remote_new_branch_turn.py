@@ -153,3 +153,29 @@ def test_new_branch_checkout_is_prepared_then_the_turn_runs_in_it(pair):
     with a.active():
         assert git_ops_db.list_queued_for_runner(LEGACY_A) == []
     assert not (Path(a_project["path"]) / ".fluid").exists()
+
+
+def test_viewer_never_sees_another_chats_checkout_for_a_failed_new_branch(pair):
+    """A new-branch chat on B whose name chat-1 already holds there: A's Git
+    panel must never be answered with chat-1's checkout, neither while B's op
+    is queued nor after B refuses it."""
+    import asyncio
+
+    from app.core import query_options
+
+    a, b, a_project, _, chat1_cwd = pair
+    pv2 = a_project["pv2"]["id"]
+    sid = create_remote_chat(a, b, a_project, create_new_branch=True)
+
+    def assert_not_chat1(response, code):
+        body = response.json()
+        assert response.status_code == 409, f"viewer got chat-1's checkout ({chat1_cwd}): {body}"
+        assert body["detail"]["error_code"] == code, body
+
+    assert_not_chat1(viewer_git_status(a, pv2, sid), "checkout_preparing")
+    with b.active():
+        assert asyncio.run(query_options.ensure_pending_checkout(database.get_session(sid))) is False
+        assert git_ops_db.latest_session_op(LEGACY_B, "ensure_worktree", sid)["status"] == "error"
+    refused = viewer_git_status(a, pv2, sid)
+    assert_not_chat1(refused, "checkout_refused")
+    assert "will not use another chat's checkout" in refused.json()["detail"]["error"]
