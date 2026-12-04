@@ -1702,6 +1702,25 @@ async def test_plan_in_band_error_and_agent_exit(tmp_path: Path) -> None:
         await d.close()
 
 
+async def test_in_band_quota_refusal_fails_the_turn_with_the_agents_words(tmp_path: Path) -> None:
+    # agy reports a spent quota as a "⚠ ..." reply with stopReason end_turn
+    # (issue F8 of the 2026-12-02 audit: two Gemini children ended
+    # "completed" with that line as their report).
+    d = await _driver(tmp_path)
+    try:
+        for word in ("quota", "workquota"):
+            end = await d.turn(word)
+            assert isinstance(end, ErrorEvent), word
+            assert "Individual quota reached" in end.message
+            assert "Resets in 3h12m53s" in end.message
+        # A model's own warning is still an answer, even as the last line and
+        # naming authentication and a quota.
+        for word in ("warn", "warnlast"):
+            assert isinstance(await d.turn(word), TurnComplete), word
+    finally:
+        await d.close()
+
+
 async def test_set_model_mid_session_and_images(tmp_path: Path) -> None:
     from fluid.messages.content import Image, Text
 

@@ -24,6 +24,9 @@ The prompt text picks the behaviour:
 * ``ask`` — sends ``elicitation/create`` and echoes the answer.
 * ``plan`` — a plan update.
 * ``error`` — Antigravity's in-band error text.
+* ``quota`` — Antigravity's in-band quota refusal (``workquota``: after a line
+  of the model's own text); ``warn`` — an answer opening with a warning sign;
+  ``warnlast`` — an answer ending on its own warning that names a quota.
 * ``die`` — exits mid-turn.
 * anything else — echoes the text.
 
@@ -431,6 +434,23 @@ class Agent:
             return {"stopReason": "end_turn"}
         if word == "error":
             await self.say(sid, "\n⚠ Agent execution terminated due to error.\n")
+            return {"stopReason": "end_turn"}
+        if word in ("quota", "workquota"):
+            # The quota refusal agy 1.5.9 sent a child (seen live, 2026-11-28):
+            # its whole reply, with stopReason end_turn and no RPC error.
+            if word == "workquota":
+                await self.say(sid, "Reading the files first.\n")
+            await self.say(sid, "⚠ Individual quota reached. Please upgrade your subscription "
+                                "to increase your limits. Resets in 3h12m53s.")
+            return {"stopReason": "end_turn"}
+        if word == "warn":
+            # A model's own answer that happens to open with a warning sign.
+            await self.say(sid, "⚠ The rate limit tests were skipped.\nEverything else passed.")
+            return {"stopReason": "end_turn"}
+        if word == "warnlast":
+            # A finished answer whose own last line is a warning naming a quota.
+            await self.say(sid, "Audit finished.\n⚠ Authentication is off in the test harness, "
+                                "and the API quota resets in 2 days.")
             return {"stopReason": "end_turn"}
         if word == "die":
             await self.say(sid, "bye")
