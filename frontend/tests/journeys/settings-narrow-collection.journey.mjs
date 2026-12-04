@@ -7,7 +7,7 @@
 // starts its pane at the top. API users, logs and hooks are route stubs, so the
 // worker's real data never decides the result.
 import { runJourney } from './runner.mjs';
-import { SEEDED, expect, gotoApp, openFromSidebar, showSidebar, waitAddress } from './lib/app.mjs';
+import { SEEDED, expect, gotoApp, openFromSidebar, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const user = { id: 'u1', name: 'Build bot', description: '', project_id: null, profile_id: null, model: null, effort: null, permission_mode: null, allowed_agents: [], is_active: true, created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z', last_used_at: null };
@@ -61,16 +61,12 @@ async function category(page, name) {
  await page.getByRole('heading', { name, exact: true, level: 1 }).filter({ visible: true }).first().waitFor();
 }
 
-// Opening the entry and pressing Same logger are two moves (the address names
-// the entry, then the list), so each gets its own step.
-async function sameLogger(page, mark, why) {
- await mark('open a Logs entry');
+async function sameLogger(page) {
  await category(page, 'Logs');
  await page.locator('.st-lcol [data-settings-item]').filter({ visible: true }).first().waitFor();
  expect(await visibleLogRows(page) === 4, 'Logs lists the four stubbed lines');
  await page.locator('.st-lcol [data-settings-item]').filter({ hasText: 'Alpha started' }).first().click();
  await button(page, 'Same logger').waitFor();
- await mark(why);
  await button(page, 'Same logger').click();
  await page.waitForFunction(() => [...document.querySelectorAll('.st-lcol [data-settings-item]')].filter(el => el.checkVisibility()).length === 2, null, { timeout: 5000 }).catch(() => {});
 }
@@ -204,7 +200,8 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    await openSettings(page, status, 800);
   },
   async act({ page, mark }) {
-   await sameLogger(page, mark, 'Same logger closes the entry and shows the filtered list');
+   await mark('Same logger closes the entry and shows the filtered list');
+   await sameLogger(page);
    expect(await listShown(page), 'the filtered list is on screen');
    expect(await visibleLogRows(page) === 2, `two alpha lines listed (${await visibleLogRows(page)})`);
    expect(await replaceState(page) !== 'detail', 'no entry hides the list');
@@ -251,7 +248,6 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    await hookTitle(page).waitFor();
    s = await waitScroll(page, { page: 0, pane: 0 });
    expect(s.page === 0 && s.pane === 0, `the same hook reopens at its top (${JSON.stringify(s)})`);
-   await mark('Back returns to the list where it was again');
    await button(page, 'Back to Hooks').click();
    await hookRow(page).waitFor();
    s = await waitScroll(page, { page: listTop });
@@ -340,9 +336,6 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    await page.waitForTimeout(200);
    expect((await scrollState(page)).page > 100, 'General scrolls');
    await button(page, 'Back to Settings').click();
-   await settingsNav(page).getByRole('button', { name: 'General', exact: true }).filter({ visible: true }).first().waitFor();
-   await waitAddress(page, '?settings=');
-   await mark('reopen General');
    await category(page, 'General');
    await page.waitForTimeout(300);
    at = await headingPlace(page, 'General', 1);
@@ -670,7 +663,8 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    expect(await replaceState(page) === null && await listShown(page), 'list and detail side by side at 1280');
    expect(!(await page.locator('.st-dback').filter({ visible: true }).count()), 'no page Back in the split');
 
-   await sameLogger(page, mark, 'Logs: Same logger keeps the entry open beside the filtered list');
+   await mark('Logs: Same logger keeps the entry open beside the filtered list');
+   await sameLogger(page);
    expect(await listShown(page) && await visibleLogRows(page) === 2, 'filtered list beside the entry');
    expect(await page.getByRole('button', { name: 'Same logger', exact: true }).filter({ visible: true }).count() === 1, 'the entry is still open');
   }

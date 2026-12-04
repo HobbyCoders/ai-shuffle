@@ -246,14 +246,10 @@ describe('Settings and chat in one history', () => {
 });
 
 describe('a reload, which SvelteKit answers by emptying the current entry', () => {
-	/**
-	 * A new document: the entry loses its state, Settings restores from storage.
-	 * `marked`: the layout took the entry back for Settings before the shell
-	 * started its stack (`openSettingsAddress` on a reload).
-	 */
-	async function reload({ marked = false } = {}) {
-		h.stack[h.index] = marked ? { settingsOpen: true } : {};
-		page.state = h.stack[h.index];
+	/** A new document: the entry loses its state, Settings restores from storage. */
+	async function reload() {
+		h.stack[h.index] = {};
+		page.state = {};
 		nav = new SettingsNavigation();
 		nav.stacked = true;
 		nav.startStack(page.state as never);
@@ -283,31 +279,6 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		land(-1);
 		expect(nav.view).toBe('index');
 		expect(h.index).toBe(0); // the next Back leaves Settings
-	});
-
-	it('stays on its entry when the layout already marked it as Settings’ own, adding no step', async () => {
-		await atClaudeDetail();
-		const detail = { ...here() };
-
-		await reload({ marked: true });
-
-		expect(h.stack).toHaveLength(3);
-		expect(here()).toEqual(detail);
-		expect(nav.view).toBe('detail');
-		land(-1);
-		land(-1);
-		expect(nav.view).toBe('index');
-		expect(h.index).toBe(0);
-	});
-
-	it('names the reloaded page in the address from the layout’s first write, not the list for a frame', async () => {
-		await atClaudeDetail();
-		const detail = settingsNav.address(here() as never);
-		expect(detail).toEqual({ settings: 'providers', item: 'claude:subscription' });
-		// The layout takes the emptied entry back before the shell writes its page onto it.
-		h.stack[h.index] = { settingsOpen: true };
-		page.state = h.stack[h.index];
-		expect(settingsNav.address(page.state as never)).toEqual(detail);
 	});
 
 	it('leaves the reloaded entry whole for Forward', async () => {

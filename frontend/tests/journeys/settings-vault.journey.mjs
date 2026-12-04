@@ -97,10 +97,9 @@ await runJourney({
 			expect(await emptyDetail.count() === 0, 'Back shows the list, not an empty detail page');
 			expect(await synced.count() === 1, 'the list says its sign-ins sync to the other workers');
 
-			await mark('open the sign-in');
+			await mark('open the sign-in and go back with the system Back');
 			await row.click();
 			await button('Remove').waitFor();
-			await mark('go back with the system Back');
 			await page.goBack();
 			await row.waitFor();
 			expect(await emptyDetail.count() === 0, 'the system Back shows the list too');

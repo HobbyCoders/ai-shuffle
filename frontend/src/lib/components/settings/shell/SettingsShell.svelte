@@ -90,28 +90,18 @@
 	let stackStarted = false;
 	$effect(() => {
 		const s = stacked;
-		const onScreen = active;
 		untrack(() => {
 			settingsNav.stacked = s;
-			if (!s) {
+			if (s && !stackStarted) {
+				// A pending target builds every Back step from the index; otherwise
+				// the page the reader was on stays open (#1043).
+				stackStarted = true;
+				if (initialItemId) settingsNav.resetStack('index', page.state as SettingsHistoryState);
+				else settingsNav.startStack(page.state as SettingsHistoryState);
+			} else if (!s) {
 				stackStarted = false;
 				settingsNav.depth = 0;
-				return;
 			}
-			// Kept behind a chat or another page, Settings writes no history: its
-			// steps would land on that page's entry and the address bar would name
-			// Settings over it. Back on screen, the stack starts again above the
-			// entry Settings opened on, so every page shown has its own entry.
-			if (!onScreen) {
-				stackStarted = false;
-				return;
-			}
-			if (stackStarted) return;
-			// A pending target builds every Back step from the index; otherwise
-			// the page the reader was on stays open (#1043).
-			stackStarted = true;
-			if (initialItemId) settingsNav.resetStack('index', page.state as SettingsHistoryState);
-			else settingsNav.startStack(page.state as SettingsHistoryState);
 		});
 	});
 
@@ -149,15 +139,6 @@
 		const onScreen = untrack(() => active);
 		if (appHistory.busy && (onScreen || (state as { settingsOpen?: boolean } | null)?.settingsOpen)) return;
 		untrack(() => settingsNav.followHistory(state, active));
-	});
-
-	// The address bar names the page on screen (`?settings=<page>[&item=<id>]`).
-	// Side by side, switching pages adds no Back step: the entry gets the new
-	// address instead. A phone page's own entry already carries its address.
-	$effect(() => {
-		if (!active || !(page.state as { settingsOpen?: boolean } | null)?.settingsOpen) return;
-		void [settingsNav.stacked, settingsNav.view, settingsNav.category, settingsNav.selected[settingsNav.category]];
-		untrack(() => void appHistory.readdress());
 	});
 
 	// Ctrl+K while Settings is on screen: the app's one Ctrl+K owner

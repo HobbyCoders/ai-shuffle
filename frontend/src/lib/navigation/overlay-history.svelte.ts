@@ -9,8 +9,7 @@
  */
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
 import { backToChats } from '$lib/services/session-navigation';
-import { openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
-import { addressedHere, appHistory, overlayEntry } from './app-history.svelte';
+import { overlayEntry } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -77,63 +76,6 @@ function keepDrawerEntry(): void {
 	if (state.sidebarOverlay && !state.sidebarCollapsed && !webDrawerEntry.live) webDrawerEntry.opened();
 }
 
-/**
- * The drawer closed: its entry goes, once the change that closed it has
- * finished. The rail's Chats button closes the list as it opens the chat and
- * shows it again in the same change; popping the entry then would only push
- * another over the page that is about to close.
- */
-function dropDrawerEntry(): void {
-	const state = layout.current;
-	if (!(state.sidebarOverlay && !state.sidebarCollapsed)) webDrawerEntry.dismissed();
-}
-
-/** The document was reloaded or brought back by Back/Forward: the history around it is the app's own. */
-function returnVisit(): boolean {
-	const entry = globalThis.performance?.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
-	return entry?.type === 'reload' || entry?.type === 'back_forward';
-}
-
-/**
- * Boot has settled the page: make Settings agree with the address the app
- * loaded on (`search`).
- *
- * - A reload (or Back/Forward into the app) onto Settings: its entry is the one
- *   it loaded on, and the Back steps under it are still there. Settings takes
- *   that entry over and pushes nothing. The entry is proved this tab's Settings
- *   by number (`addressedHere`), never by the layout: the layout is shared by
- *   every tab, and another tab may have opened a chat (or Settings) since.
- * - A link or bookmark to a Settings page, including one reloaded after its
- *   first load failed: that page opens over an entry without the address, so
- *   Back closes Settings and stays in the app.
- * - The reader moved on during boot (`claimed`): their choice stays and only
- *   the address is put right.
- */
-export function openSettingsAddress(search: string, claimed = false): void {
-	const target = settingsAddressTarget(search);
-	const restored = layout.current.activeView?.type === 'settings';
-	if (claimed || (!target && !restored)) {
-		void appHistory.readdress();
-		return;
-	}
-	if (target && returnVisit() && addressedHere()) {
-		// Its rewrite also gives the entry the page's address. Live first, so
-		// opening Settings adds no entry; Settings comes back to the place this
-		// tab left it, which it keeps per tab.
-		settingsEntry.adopt();
-		if (!restored) layout.openFeaturePage('settings');
-		return;
-	}
-	void appHistory.replace(() => ({}));
-	if (restored) {
-		// Already showing, so no layout change will push its entry.
-		settingsEntry.opened();
-		if (settingsNav.stacked) settingsNav.resetStack('index');
-	}
-	if (target && target !== 'index') openSettings(target);
-	else if (!restored) layout.openFeaturePage('settings');
-}
-
 let installed: (() => void) | null = null;
 
 /** Start following the layout. Returns the stop function; installing twice is one install. */
@@ -151,10 +93,9 @@ export function installOverlayHistory(): () => void {
 		// The first call is the page as loaded (a reload onto Settings): no step.
 		if (!first) {
 			// Closings pop top-first: a drawer open over Settings has its entry
-			// above Settings' and carries Settings' marker too, so Settings
-			// closing pops the drawer's entry first itself; the drawer's own
-			// close only follows once its change has finished.
-			if (!drawer && drawerShown) queueMicrotask(dropDrawerEntry);
+			// above Settings' (opening Settings closes the drawer), and that entry
+			// carries Settings' marker too, so Settings popping first would take it.
+			if (!drawer && drawerShown) webDrawerEntry.dismissed();
 			if (!settings && settingsShown) settingsEntry.dismissed();
 			if (settings && !settingsShown) settingsEntry.opened();
 			if (drawer && !drawerShown) webDrawerEntry.opened();
