@@ -39,12 +39,13 @@ export function heldText(report: ProseSkillReport): string {
 	const elsewhere =
 		held.synced_before === false
 			? 'It has not synced to other workers yet.'
-			: 'Until then other workers get neither its edits nor a deletion from this worker, so they keep what they last synced.';
+			: 'Until then other workers get neither its edits nor a deletion from this worker.';
 	return `Not syncing because ${why}. It syncs again once it is back within the limits. ${elsewhere}`;
 }
 
 export function skipText(skip: ProseSkillSkip, fileLimit: number, depthLimit = 3): string {
-	if (skip.reason === 'depth') return `Not synced: more than ${depthLimit} folder levels deep`;
+	// depthLimit counts SKILL.md as level 1, so files may sit in depthLimit - 1 subfolders.
+	if (skip.reason === 'depth') return `Not synced: files sync at most ${depthLimit - 1} folders below the skill`;
 	return skip.reason === 'size'
 		? `Not synced: ${formatKiB(skip.bytes)}, over the ${formatKiB(fileLimit)} per-file limit`
 		: 'Not synced: not UTF-8 text';

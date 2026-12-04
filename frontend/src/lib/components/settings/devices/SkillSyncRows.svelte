@@ -19,7 +19,7 @@
 	let { status }: Props = $props();
 
 	const HELP =
-		'Skills in your home .fluid/skills folder sync to your other workers. Each skill can have at most 32 text files, 64 KiB per file and 256 KiB in total, up to three folders deep. Files that are too large or are not text stay on this worker only.';
+		'Skills in your home .fluid/skills folder sync to your other workers. Each skill can have at most 32 text files, 64 KiB per file and 256 KiB in total, with files at most two folders below the skill. Files that are too large, too deep or are not text stay on this worker only.';
 	const reports = $derived(status?.skills ?? []);
 	const held = $derived(reports.filter((r) => r.held));
 	const skipped = $derived(reports.filter((r) => r.skipped.length));

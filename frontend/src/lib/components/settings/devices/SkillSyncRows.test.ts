@@ -27,7 +27,7 @@ it('names the broken limit and what other workers have', () => {
 		skipped_total: 0
 	};
 	expect(heldText(report)).toBe(
-		'Not syncing because the folder is 271 KiB and the limit is 256 KiB. It syncs again once it is back within the limits. Until then other workers get neither its edits nor a deletion from this worker, so they keep what they last synced.'
+		'Not syncing because the folder is 271 KiB and the limit is 256 KiB. It syncs again once it is back within the limits. Until then other workers get neither its edits nor a deletion from this worker.'
 	);
 	expect(heldText({ ...report, held: { ...report.held, synced_before: false } })).toContain(
 		'It has not synced to other workers yet.'
@@ -40,7 +40,7 @@ it('names the broken limit and what other workers have', () => {
 	);
 	expect(skipText({ path: 'logo.png', reason: 'encoding', bytes: 10 }, 65536)).toBe('Not synced: not UTF-8 text');
 	expect(skipText({ path: 'references/a/b/', reason: 'depth', bytes: 0 }, 65536, 3)).toBe(
-		'Not synced: more than 3 folder levels deep'
+		'Not synced: files sync at most 2 folders below the skill'
 	);
 });
 

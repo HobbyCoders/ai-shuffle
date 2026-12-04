@@ -289,11 +289,11 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   most 64 KiB each, 32 files and 256 KiB per folder. Binary or oversized
   extras stay local and are never touched by a remote change. A folder whose
   SKILL.md or totals break a limit is held: neither its edits nor its
-  deletion are published, so other workers keep whatever they last synced.
+  deletion are published until it fits again.
   Compiled Python (`__pycache__`, `.pyc`) never syncs and never counts. Each
   refresh writes the held folders (which limit, the measured size or count,
   since when) and the extras left out for size, encoding or depth (a folder
-  below the third level) to `<data_dir>/fluid/prose_skills_status.json`;
+  more than two levels below the skill folder) to `<data_dir>/fluid/prose_skills_status.json`;
   `/network/status` serves it as `prose_skills` to owner requests only (the
   names and paths never leave this worker), Settings → Devices → This worker
   → Network shows it, and the log line names the limit and the sizes.
