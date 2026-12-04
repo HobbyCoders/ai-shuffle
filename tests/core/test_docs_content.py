@@ -298,6 +298,18 @@ def test_search_ranks_user_guides_above_api_reference_for_the_same_match(tmp_pat
     assert index.search("selects a worktree")[0]["category"] == "api-reference"
 
 
+def test_title_tier_needs_a_word_starting_with_the_term(tmp_path, monkeypatch):
+    """"hook" inside "Webhook" is not a title word: Webhook must not jump the Hooks API page."""
+    root = tmp_path / "content"
+    monkeypatch.setattr(dc, "DOCS_DIR", root)
+    _doc(root, "api-reference/hooks.md", "<!--\ntitle: Hooks API\n-->\nManage hooks.\n")
+    _doc(root, "features/hooks.md", "<!--\ntitle: Hooks\n-->\nHooks run your own code.\n")
+    _doc(root, "connectors/webhook.md", "<!--\ntitle: Webhook\n-->\nSend JSON to a hook path.\n")
+    order = [f"{r['category']}/{r['slug']}" for r in DocsIndex().search("hook")]
+    # Partial typing still finds Hooks in the title tier; Webhook drops below both.
+    assert order == ["features/hooks", "api-reference/hooks", "connectors/webhook"]
+
+
 def test_real_docs_rank_guides_first_with_readable_snippets():
     index = DocsIndex()
     hooks = [f"{r['category']}/{r['slug']}" for r in index.search("hooks", limit=10)]

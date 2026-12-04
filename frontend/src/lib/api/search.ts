@@ -199,8 +199,40 @@ export function chatSnippet(raw: string, query: string): string {
 		const partial = /[\p{L}\p{N}_]+$/u.exec(text);
 		if (partial && (at < 0 || partial.index >= at + q.length)) text = text.slice(0, partial.index);
 	}
-	if (cutStart) text = text.replace(/^[\p{L}\p{N}_]+/u, '');
+	if (cutStart) {
+		// Only a word that ends before the match: a match at the end of a long
+		// token (a hash, a path) must survive.
+		const partial = /^[\p{L}\p{N}_]+/u.exec(text);
+		if (partial && (at < 0 || partial[0].length <= at)) text = text.slice(partial[0].length);
+	}
+	if (marked || cutStart || cutEnd) text = dropOrphanDelimiters(text);
 	return wordSnippet(markdownToPlainText(text), query, { radius: 110, cutStart, cutEnd });
+}
+
+/** Pairing Markdown delimiters, longest first so a fence isn't read as three code ticks. */
+const DELIMITERS: [RegExp, number][] = [
+	[/```/g, 3], [/(?<!`)`(?!`)/g, 1], [/\*\*/g, 2], [/__/g, 2], [/~~/g, 2]
+];
+
+/**
+ * An excerpt cut out of a message can hold one half of a pair (`needle** and
+ * more`), which the Markdown reader then shows as literal text. With an odd
+ * count, the lone half goes: the first when it closes (it follows a non-space,
+ * its opener was cut off), else the last (its closer was cut off).
+ */
+export function dropOrphanDelimiters(text: string): string {
+	for (const [pattern, size] of DELIMITERS) {
+		// Emphasis marks inside code are literal text: blank code out first.
+		const code = size === 3 || pattern.source.includes('`');
+		const scanned = code ? text : text.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
+		const hits = [...scanned.matchAll(pattern)].map(m => m.index ?? 0);
+		if (hits.length % 2 === 0) continue;
+		const first = hits[0];
+		const closes = first > 0 && !/\s/.test(text[first - 1]);
+		const at = closes ? first : hits[hits.length - 1];
+		text = text.slice(0, at) + text.slice(at + size);
+	}
+	return text;
 }
 
 /** A note's text around the match, as plain text cut between words. */

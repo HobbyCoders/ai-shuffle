@@ -395,7 +395,10 @@ class DocsIndex:
                 # Title matches score higher
                 if term in title_lower:
                     score += 10.0
-                    in_title = True
+                    # The title tier needs a word starting with the term, so
+                    # "hook" puts Hooks there but not Webhook.
+                    if re.search(rf"(?<!\w){re.escape(term)}", title_lower):
+                        in_title = True
                 # Description matches
                 if term in entry.description.lower():
                     score += 5.0

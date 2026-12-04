@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 vi.mock('$lib/api/sessions', () => ({ searchSessionsPaginated: vi.fn() }));
-import { chatSnippet, createSearchSources, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
+import { chatSnippet, createSearchSources, dropOrphanDelimiters, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
 import { buildIndex, query } from '$lib/settings/search';
 
 /** What the server's native chat match sends: 60 characters before the first match, 240 in all (`sessions.py`). */
@@ -58,6 +58,30 @@ describe('chatSnippet', () => {
 
 	it('reads a highlighted excerpt as plain words and adds nothing', () => {
 		expect(chatSnippet('Earlier <b>orchid</b> and **orchid** notes', 'orchid')).toBe('Earlier orchid and orchid notes');
+	});
+
+	it('keeps a match at the end of a long token the window starts inside', () => {
+		const digest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852cd76';
+		const message = `${'The build finished and wrote its checksum to the log. '.repeat(2)}sha256 ${digest} for the artifact.`;
+		const raw = serverWindow(message, 'cd76');
+		// The match sits 60 characters into the window, at the digest's end.
+		expect(raw.startsWith(digest)).toBe(true);
+		const snippet = chatSnippet(raw, 'cd76');
+		expect(snippet).toContain('cd76');
+		expect(snippet.startsWith('…')).toBe(true);
+	});
+
+	it('drops the lone half of a pair the window cut', () => {
+		const message = `${'Background text that runs on for a while before anything matters. '.repeat(2)}**This whole passage is bold and long enough to cut, then the unique needle** and rest.`;
+		const raw = serverWindow(message, 'unique needle');
+		// The opening ** fell before the window; only the closing one is left.
+		expect(raw.match(/\*\*/g)).toHaveLength(1);
+		const snippet = chatSnippet(raw, 'unique needle');
+		expect(snippet).toContain('unique needle and rest.');
+		expect(snippet).not.toContain('*');
+		// Marks inside code stay, even in a highlighted (clipped) excerpt.
+		expect(chatSnippet('the <b>unique</b> <b>needle</b> in `a ** b` code', 'unique needle')).toBe('the unique needle in a ** b code');
+		expect(dropOrphanDelimiters('needle** and `x ** y`')).toBe('needle and `x ** y`');
 	});
 
 	it('flattens a table and keeps code text', () => {
