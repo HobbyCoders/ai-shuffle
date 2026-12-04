@@ -15,12 +15,37 @@ from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
 pytestmark = requires_real_pg
 
 
+def _delete_own_rows(cur):
+    for table in ("fluid_session_nodes", "fluid_sessions", "session_store_entries",
+                  "session_events", "session_event_counters", "session_recall_text"):
+        cur.execute(f"DELETE FROM {table} WHERE session_id LIKE 'retire-%%'")
+    cur.execute("DELETE FROM sessions WHERE id LIKE 'retire-%%'")
+
+
+def _drop_legacy_shapes(cur):
+    # The legacy shapes seed_old_indexes models, left behind by a failed or
+    # killed run. Only explicit maintenance builds them; no other suite sharing
+    # the database expects them.
+    for table, _column, _predicate, raw, cached in SHAPES:
+        for name in (raw, cached):
+            for suffix in ("", "_h0", "_h2"):
+                cur.execute(f"DROP INDEX IF EXISTS {name}{suffix}")
+        cur.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS recall_text")
+    cur.execute("SELECT to_regclass('history_index_migrations') IS NOT NULL AS present")
+    if cur.fetchone()["present"]:  # the stale saved definition the first test plants
+        cur.execute("DELETE FROM history_index_migrations WHERE name='idx_fluid_nodes_trgm'")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def clean_retirement_state(pg_schema):  # noqa: F811
-    # Other real-PG suites share this disposable DB. Do not inherit their ready
-    # stamps or leak our rows/explicit history opt-in into a later module.
+    # Other real-PG suites share this disposable DB, and CI runs them all in one
+    # process on one database. Do not inherit their ready stamps, rows left by a
+    # killed earlier run of this file, or leak our rows, legacy columns/indexes
+    # and explicit history opt-in into a later module.
     with base.get_db() as conn:
         cur = conn.cursor()
+        _delete_own_rows(cur)
+        _drop_legacy_shapes(cur)
         cur.execute("DELETE FROM session_recall_backfill")
         cur.execute("SELECT value FROM system_settings WHERE key=%s", (history_indexing.KEY,))
         previous = cur.fetchone()
@@ -28,14 +53,13 @@ def clean_retirement_state(pg_schema):  # noqa: F811
     yield
     with base.get_db() as conn:
         cur = conn.cursor()
-        for table in ("fluid_session_nodes", "fluid_sessions", "session_store_entries",
-                      "session_events", "session_event_counters", "session_recall_text"):
-            cur.execute(f"DELETE FROM {table} WHERE session_id LIKE 'retire-%%'")
-        cur.execute("DELETE FROM sessions WHERE id LIKE 'retire-%%'")
+        _delete_own_rows(cur)
+        _drop_legacy_shapes(cur)
         cur.execute("DELETE FROM session_recall_backfill")
         if previous:
-            cur.execute("UPDATE system_settings SET value=%s WHERE key=%s",
-                        (previous["value"], history_indexing.KEY))
+            cur.execute("INSERT INTO system_settings(key, value) VALUES (%s, %s) "
+                        "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value",
+                        (history_indexing.KEY, previous["value"]))
         else:
             cur.execute("DELETE FROM system_settings WHERE key=%s", (history_indexing.KEY,))
 
@@ -54,11 +78,14 @@ SHAPES = (
 )
 
 
+def names_on(cur):
+    cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname=current_schema()")
+    return {r["indexname"] for r in cur.fetchall()}
+
+
 def names():
     with base.get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname=current_schema()")
-        return {r["indexname"] for r in cur.fetchall()}
+        return names_on(conn.cursor())
 
 
 def seed_old_indexes():
@@ -142,7 +169,9 @@ async def test_retirement_preserves_real_writer_recall_and_both_session_lists(mo
     old_lists = {q: listed(q) for q in queries}
     assert old_lists[queries[0]] and old_lists[queries[-1]] == {}
     assert session_recall.run_backfill(max_seconds=2, pause_seconds=0)
-    assert retirement.run_pass()
+    # Completion, not the 2 s background pass budget: 18 concurrent drops can
+    # outlast it on a busy machine (the pass then just resumes next minute).
+    assert retirement.run_pass(seconds=10)
     expected_absent = {n + suffix for n in retirement.INDEXES for suffix in ("", "_h0", "_h2")}
     assert expected_absent.isdisjoint(names())
     assert [asdict(h) for h in recall._search_sync(terms, 10, None)] == old_hits
@@ -189,7 +218,7 @@ def test_not_ready_and_advisory_lock_defer_retirement(monkeypatch, ready_project
     with history_indexing._online_cursor() as cur:
         assert cur is not None
         assert not retirement.run_pass()
-    assert retirement.run_pass()
+    assert retirement.run_pass(seconds=10)
     assert set(retirement.INDEXES).isdisjoint(names())
 
 
@@ -246,7 +275,7 @@ def test_waiting_drop_allows_insert_update_and_search(monkeypatch, ready_project
     with ThreadPoolExecutor(max_workers=1) as executor:
         with base.get_db() as reader:
             reader.cursor().execute("SELECT * FROM fluid_session_nodes LIMIT 1")
-            future = executor.submit(retirement.run_pass)
+            future = executor.submit(retirement.run_pass, seconds=10)
             assert started.wait(2)
             with base.get_db() as writer:
                 cur = writer.cursor()
@@ -259,7 +288,7 @@ def test_waiting_drop_allows_insert_update_and_search(monkeypatch, ready_project
             listed("needlealpha")  # both real session-list searches while DROP waits
             assert not future.done()
         # Release the reader before waiting for the concurrent DROP's result.
-        assert future.result(timeout=5)
+        assert future.result(timeout=15)
     assert drops
     assert set(retirement.INDEXES).isdisjoint(names())
 
@@ -531,11 +560,12 @@ def test_startup_never_cancels_unrelated_lock_holders(kind):
 def test_online_cursor_discards_backend_before_pool_handoff(monkeypatch, fail):
     from app.db.database import ONLINE_DDL_APPLICATION_NAME
 
-    with base.get_db() as conn:
-        dsn = conn._conn.dsn
     # One slot forces ordinary traffic to reuse maintenance's physical backend
     # unless it was discarded, exercising the real get_db/pool return path.
-    pool = base._RetainingThreadedConnectionPool(1, 1, dsn=dsn)
+    # Use the app's own connection settings: a live connection's .dsn masks
+    # the password, so it only reconnects where the server trusts the role.
+    pool = base._RetainingThreadedConnectionPool(
+        1, 1, **base.settings.get_database_connection())
     monkeypatch.setattr(base, "_pg_pool", pool)
     try:
         expected = pytest.raises(RuntimeError, match="test exit") if fail else nullcontext()
@@ -592,7 +622,10 @@ def test_retirement_finishes_while_staggered_writers_keep_running(ready_projecti
             i += 1
 
     def retire():
-        deadline = time.monotonic() + 10
+        # A hang guard, not a speed budget: each concurrent drop on the written
+        # table waits out the overlapping 0.6 s writer transactions, about 8 s in
+        # all on an idle cluster, so a 10 s guard failed on a busy machine.
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if retirement.run_pass():
                 return True
@@ -606,7 +639,7 @@ def test_retirement_finishes_while_staggered_writers_keep_running(ready_projecti
             time.sleep(0.3)
             writers.append(executor.submit(write, 1))
             assert active[1].wait(2)
-            assert executor.submit(retire).result(timeout=12)
+            assert executor.submit(retire).result(timeout=35)
             assert all(not writer.done() for writer in writers)
             assert all(commits)  # retirement progressed through real writer commits
             assert set(retirement.INDEXES).isdisjoint(names())
