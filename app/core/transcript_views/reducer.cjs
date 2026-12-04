@@ -572,6 +572,19 @@ function isTranscriptOnlyTurn(turnId) {
 function answeredModel(state) {
   return state.liveModel ? { metadata: { model: state.liveModel } } : {};
 }
+function relabelAttempt(state, model) {
+  const since = state.attemptStartSeq ?? 0;
+  let changed = false;
+  const messages = state.messages.map((m) => {
+    if (m.role !== "assistant" || m.type !== "text" || !m.metadata?.model || m.metadata.model === model) return m;
+    if (isTranscriptOnlyTurn(m.turnId)) return m;
+    const origin = state.messageOriginSeq.get(m.id);
+    if (origin === void 0 || origin <= since) return m;
+    changed = true;
+    return { ...m, metadata: { ...m.metadata, model } };
+  });
+  return changed ? messages : state.messages;
+}
 function markAttemptBoundary(state, seq) {
   return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
 }
@@ -1831,6 +1844,7 @@ function reduceInternal(state, event, observe) {
         const reason = str(obj(event.data)?.reroute_reason);
         return {
           ...state,
+          messages: model ? relabelAttempt(state, model) : state.messages,
           liveModel: model || null,
           liveRequestedModel: requested || null,
           liveProvider: provider || null,
@@ -2386,7 +2400,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "a6f6a54fe4267a767bf76e81056fa7987d79b762977ce3c62878c74bb0c75e98";
+var REDUCER_FINGERPRINT = "512bf85918f3e761a42dd7b031b7eaf1e1668f1ef502f57233cd468af307587c";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

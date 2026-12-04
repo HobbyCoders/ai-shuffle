@@ -689,6 +689,27 @@ function answeredModel(state: V2SessionState): { metadata?: { model: string } } 
 	return state.liveModel ? { metadata: { model: state.liveModel } } : {};
 }
 
+/**
+ * A provider may name the model that answered only at the end of the call
+ * (terminal usage), after the reply streamed under the turn's earlier note.
+ * The note then relabels the current attempt's streamed text (created after
+ * `attemptStartSeq`, as foldDroppedAttempt reads it); earlier calls keep
+ * their own model. Same events on replay, same labels.
+ */
+function relabelAttempt(state: V2SessionState, model: string): ChatMessage[] {
+	const since = state.attemptStartSeq ?? 0;
+	let changed = false;
+	const messages = state.messages.map((m) => {
+		if (m.role !== 'assistant' || m.type !== 'text' || !m.metadata?.model || m.metadata.model === model) return m;
+		if (isTranscriptOnlyTurn(m.turnId)) return m;
+		const origin = state.messageOriginSeq.get(m.id);
+		if (origin === undefined || origin <= since) return m;
+		changed = true;
+		return { ...m, metadata: { ...m.metadata, model } };
+	});
+	return changed ? messages : state.messages;
+}
+
 /** Mark `seq` as the end of a model attempt's streamed output. */
 function markAttemptBoundary(state: V2SessionState, seq: number): V2SessionState {
 	return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
@@ -2714,6 +2735,7 @@ function reduceInternal(
 				const reason = str(obj(event.data)?.reroute_reason);
 				return {
 					...state,
+					messages: model ? relabelAttempt(state, model) : state.messages,
 					liveModel: model || null,
 					liveRequestedModel: requested || null,
 					liveProvider: provider || null,
