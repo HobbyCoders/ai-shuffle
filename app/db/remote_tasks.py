@@ -649,6 +649,80 @@ def _init_messaging(conn) -> None:
     cursor.execute(_COMPLETIONS_DDL)
 
 
+# * ``remote_task_unconfirmed_messages`` (sender side): a message whose send
+#   may have arrived but was never answered, keyed by who sent what to whom
+#   (the text's digest). Sending the same text again reuses its message id,
+#   so the receiver answers it as a repeat instead of applying it twice. Kept
+#   until a send of it is answered, or for UNCONFIRMED_KEEP_S.
+
+_UNCONFIRMED_DDL = """CREATE TABLE IF NOT EXISTS remote_task_unconfirmed_messages (
+    worker_session_id TEXT NOT NULL,
+    sender_session_id TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    created_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (worker_session_id, sender_session_id, direction, digest))"""
+
+UNCONFIRMED_KEEP_S = 24 * 3600
+
+
+def _init_unconfirmed(conn) -> None:
+    init_schema(conn)
+    conn.cursor().execute(_UNCONFIRMED_DDL)
+
+
+def message_digest(text: str) -> str:
+    """What makes a resend "the same message"."""
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def unconfirmed_message_id(worker_session_id: str, sender_session_id: str, direction: str,
+                           digest: str) -> Optional[str]:
+    """The id of an unanswered earlier send of this message, or None."""
+    import time
+
+    with get_db() as conn:
+        _init_unconfirmed(conn)
+        cursor = conn.cursor()
+        cursor.execute("SELECT message_id FROM remote_task_unconfirmed_messages WHERE worker_session_id=%s "
+                       "AND sender_session_id=%s AND direction=%s AND digest=%s AND created_at>%s",
+                       (worker_session_id, sender_session_id, direction, digest,
+                        time.time() - UNCONFIRMED_KEEP_S))
+        row = cursor.fetchone()
+    return row["message_id"] if row else None
+
+
+def note_unconfirmed_message(worker_session_id: str, sender_session_id: str, direction: str,
+                             digest: str, message_id: str) -> None:
+    """Record that the send of ``message_id`` may have arrived (expired rows go)."""
+    import time
+
+    now = time.time()
+    with get_db() as conn:
+        _init_unconfirmed(conn)
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM remote_task_unconfirmed_messages WHERE created_at<=%s",
+                       (now - UNCONFIRMED_KEEP_S,))
+        cursor.execute("INSERT INTO remote_task_unconfirmed_messages (worker_session_id, sender_session_id, "
+                       "direction, digest, message_id, created_at) VALUES (%s,%s,%s,%s,%s,%s) "
+                       "ON CONFLICT (worker_session_id, sender_session_id, direction, digest) "
+                       "DO UPDATE SET message_id=EXCLUDED.message_id, created_at=EXCLUDED.created_at",
+                       (worker_session_id, sender_session_id, direction, digest, message_id, now))
+
+
+def clear_unconfirmed_message(worker_session_id: str, sender_session_id: str, direction: str,
+                              digest: str, message_id: str) -> None:
+    """A send of ``message_id`` was answered: the next send of this text is new."""
+    with get_db() as conn:
+        _init_unconfirmed(conn)
+        conn.cursor().execute("DELETE FROM remote_task_unconfirmed_messages WHERE worker_session_id=%s "
+                              "AND sender_session_id=%s AND direction=%s AND digest=%s AND message_id=%s",
+                              (worker_session_id, sender_session_id, direction, digest, message_id))
+
+
 def message_answer(message_id: str) -> Optional[Dict[str, Any]]:
     """The stored row for an applied message, or None."""
     with get_db() as conn:

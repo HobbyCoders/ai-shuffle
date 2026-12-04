@@ -2858,7 +2858,9 @@ async def _send_message(device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """``task-message`` with one retry of the same message id after a timeout.
 
     The receiver applies a message id once, so the retry is safe; it turns
-    "may have arrived" into a definite answer whenever the link recovers.
+    "may have arrived" into a definite answer whenever the link recovers. A
+    retry that cannot reach the worker leaves the first send unknown, so the
+    first error (``MaybeApplied``) is what is raised.
     """
     from app.network import control
 
@@ -2874,8 +2876,90 @@ async def _send_message(device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     except control.RunnerUnreachable as exc:
         if not control.may_have_applied(exc):
             raise
+        first = exc
         logger.info("remote_task: message %s unconfirmed, retrying once: %s", body["message_id"], exc)
-    return await control.call(device_id, TASK_MESSAGE_ACTION, body, timeout=MESSAGE_TIMEOUT)
+    try:
+        return await control.call(device_id, TASK_MESSAGE_ACTION, body, timeout=MESSAGE_TIMEOUT)
+    except control.RunnerUnreachable as exc:
+        if control.may_have_applied(exc):
+            raise
+        raise first from exc
+
+
+class _Unconfirmed(Exception):
+    """A message send whose outcome is unknown: it may have arrived."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+async def _send_tracked(device_id: str, body: Dict[str, Any], key: Tuple[str, str, str, str],
+                        earlier: Optional[str]) -> Dict[str, Any]:
+    """:func:`_send_message`, remembering a send that may have arrived.
+
+    ``key`` names the message (who sends what to whom) and ``earlier`` is the
+    id of an unanswered earlier send of it, which ``body`` carries again. An
+    answer clears that record. A send that may have applied records its id and
+    raises :class:`_Unconfirmed`, as does a send that never left while an
+    earlier one is unanswered. A refusal is raised as it is: the receiver
+    answers a repeated id before it refuses anything, so a refused id was
+    never applied, and reusing it later is harmless.
+    """
+    from app.db import remote_tasks
+    from app.network import control
+
+    try:
+        answer = await _send_message(device_id, body)
+    except control.ControlRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 — unknown or unreachable: say which
+        if control.may_have_applied(exc):
+            await asyncio.to_thread(remote_tasks.note_unconfirmed_message, *key, body["message_id"])
+            raise _Unconfirmed(exc) from exc
+        if earlier:
+            raise _Unconfirmed(exc) from exc
+        raise
+    if earlier:
+        await asyncio.to_thread(remote_tasks.clear_unconfirmed_message, *key, body["message_id"])
+    return answer
+
+
+async def _message_id(key: Tuple[str, str, str, str]) -> Tuple[str, Optional[str]]:
+    """The id for this send: an unanswered earlier send's, or a new one."""
+    from app.db import remote_tasks
+
+    earlier = await asyncio.to_thread(remote_tasks.unconfirmed_message_id, *key)
+    return earlier or str(uuid.uuid4()), earlier
+
+
+def _message_key(worker_session_id: str, sender_session_id: str, direction: str,
+                 text: str) -> Tuple[str, str, str, str]:
+    from app.db import remote_tasks
+
+    return worker_session_id, sender_session_id, direction, remote_tasks.message_digest(text)
+
+
+def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
+    """The sender's text for a message that may have arrived."""
+    from app.network import control
+
+    reason = str(exc.cause).rstrip(".")
+    if control.may_have_applied(exc.cause):
+        head = f"Could not confirm delivery to {who}: {reason}. It may have arrived."
+    else:
+        head = (f"Could not confirm delivery to {who}: {where} is not answering ({reason}), and an "
+                "earlier send of this message may have arrived.")
+    return (f"{head} Do not assume either way. To find out, send the same message again, word for word, "
+            "when that worker answers: it keeps its id, so it is delivered at most once.")
+
+
+def _with_repeat(text: str, answer: Mapping[str, Any]) -> str:
+    """Name a resend the receiver answered as a repeat of the earlier send."""
+    if answer.get("duplicate") is True:
+        return (f"{text.rstrip('.')}. It had already arrived from the earlier send, so it was not "
+                "delivered twice.")
+    return text
 
 
 def _message_refusal(exc: Exception, *, who: str, where: str) -> str:
@@ -2889,8 +2973,7 @@ def _message_refusal(exc: Exception, *, who: str, where: str) -> str:
                     "messages for subagents; ask the owner to update it. The message was not delivered.")
         return f"Could not deliver to {who}: {where} refused it: {reason}. The message was not delivered."
     if control.may_have_applied(exc):
-        return (f"Could not confirm delivery to {who}: {reason}. It may have arrived; do not assume "
-                "it did, and do not send it again until you have checked.")
+        return _unconfirmed_text(_Unconfirmed(exc), who=who, where=where)
     return (f"Could not deliver to {who}: {where} cannot be reached right now ({reason}). The message "
             "was not delivered; send it again when that worker is back.")
 
@@ -2982,9 +3065,11 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     admitted = {sid: task_registry.current_input_order(sid)
                 for sid in dict.fromkeys((dispatch["root_session_id"], dispatch["owner_session_id"]))}
     known = dispatch.get("completion_id")
+    key = _message_key(worker_id, sender_session_id, TO_CHILD, text)
+    message_id, earlier = await _message_id(key)
     body = _with_kind({
         "version": WIRE_VERSION, "to": TO_CHILD, "worker_session_id": worker_id,
-        "message_id": str(uuid.uuid4()), "sender_session_id": sender_session_id,
+        "message_id": message_id, "sender_session_id": sender_session_id,
         "text": text, "urgent": bool(urgent), "known_completion_id": known,
     }, kind)
     from app.network import control
@@ -2992,7 +3077,9 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     try:
         # A message wakes or resumes the child there, on its provider row (#1519).
         await control.refuse_incapable(dispatch["target_device_id"], worker_id)
-        answer = await _send_message(dispatch["target_device_id"], body)
+        answer = await _send_tracked(dispatch["target_device_id"], body, key, earlier)
+    except _Unconfirmed as exc:
+        return {"text": _unconfirmed_text(exc, who=who, where=where), "is_error": True}
     except Exception as exc:  # noqa: BLE001 — refused or unreachable: say which
         if (dispatch.get("offline_notice_at") and isinstance(exc, control.RunnerUnreachable)
                 and not control.may_have_applied(exc)):
@@ -3004,13 +3091,13 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
             await reopen(dispatch, known)
         for sid, order in admitted.items():
             task_registry.advance_remote_stop_scope(sid, worker_id, answer.get("stop_scope"), new_input=True, admission_order=order)
-        return {"text": (f"Resume queued for {who} (turn {answer.get('turn_id')}). You will be woken "
-                         "with its new report when it finishes."), "is_error": False}
+        return {"text": _with_repeat(f"Resume queued for {who} (turn {answer.get('turn_id')}). You will be "
+                                     "woken with its new report when it finishes.", answer), "is_error": False}
     if status not in (agent_messaging.DELIVERED, agent_messaging.QUEUED, agent_messaging.HELD):
         return _invalid_answer(who, where)
     for sid, order in admitted.items():
         task_registry.advance_remote_stop_scope(sid, worker_id, answer.get("stop_scope"), new_input=True, admission_order=order)
-    return {"text": agent_messaging.delivery_receipt(who, status)["text"], "is_error": False}
+    return {"text": _with_repeat(agent_messaging.delivery_receipt(who, status)["text"], answer), "is_error": False}
 
 
 async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: str, *,
@@ -3032,9 +3119,11 @@ async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: s
     if len(text) > MAX_MESSAGE_CHARS:
         return {"text": (f"Could not deliver to {who}: the message is {len(text)} characters; another "
                          f"worker takes at most {MAX_MESSAGE_CHARS}."), "is_error": True}
+    key = _message_key(sender_session_id, sender_session_id, TO_MAIN, text)
+    message_id, earlier = await _message_id(key)
     body = _with_kind({
         "version": WIRE_VERSION, "to": TO_MAIN, "worker_session_id": sender_session_id,
-        "message_id": str(uuid.uuid4()), "sender_session_id": sender_session_id,
+        "message_id": message_id, "sender_session_id": sender_session_id,
         "text": text, "urgent": bool(urgent), "known_completion_id": None,
     }, kind)
     from app.network import control
@@ -3042,13 +3131,15 @@ async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: s
     try:
         # The message wakes main there, on its provider row (#1519).
         await control.refuse_incapable(parent["device_id"], parent["owner_session_id"])
-        answer = await _send_message(parent["device_id"], body)
+        answer = await _send_tracked(parent["device_id"], body, key, earlier)
+    except _Unconfirmed as exc:
+        return {"text": _unconfirmed_text(exc, who=who, where=where), "is_error": True}
     except Exception as exc:  # noqa: BLE001 — refused or unreachable: say which
         return {"text": _message_refusal(exc, who=who, where=where), "is_error": True}
     status = answer.get("status") if isinstance(answer, dict) else None
     if status not in (agent_messaging.DELIVERED, agent_messaging.QUEUED, agent_messaging.HELD):
         return _invalid_answer(who, where)
-    return {"text": agent_messaging.delivery_receipt(who, status)["text"], "is_error": False}
+    return {"text": _with_repeat(agent_messaging.delivery_receipt(who, status)["text"], answer), "is_error": False}
 
 
 async def reopen(dispatch: Mapping[str, Any], completion_id: str) -> bool:

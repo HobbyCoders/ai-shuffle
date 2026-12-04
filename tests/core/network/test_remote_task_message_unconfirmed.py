@@ -1,0 +1,178 @@
+"""A message to a Task on another worker whose answer was lost is never named as not delivered.
+
+Two in-process workers over the real signed control endpoint (``network``):
+ServerWorker runs the child, Windows runs the parent chat. The target's
+``task-message`` answers are replaced per request: ``lost`` (applied there,
+the answer is an HTTP 502), ``502`` (never reached the handler) or ``down``
+(connection refused, until the plan is cleared).
+"""
+import httpx
+
+from app.core import agent_messaging, remote_task
+from app.db import remote_tasks
+from app.db.base import get_db
+from tests.core.network.test_remote_task_control import (  # noqa: F401 — fixtures
+    UNRAID_URL, WINDOWS_URL, kicks, network, started_child,
+)
+from tests.core.network.test_remote_task_messaging import (  # noqa: F401 — fixtures
+    MESSAGE_PATH, _clean_tracking, message_turns, send,
+)
+
+TEXT = "Also check the logs."
+QUEUED = "Queued for Default on ServerWorker"
+
+
+def answers(router, monkeypatch, base, *plan):
+    """Replace the next ``task-message`` answers of ``base`` (see the module doc)."""
+    plan = list(plan)
+    served = router.served[base]
+    real = served.handler
+
+    def handler(request):
+        if str(request.url).split("?")[0].endswith(MESSAGE_PATH[1]) and plan:
+            if plan[0] == "down":
+                raise httpx.ConnectError("connection refused", request=request)
+            verdict = plan.pop(0)
+            if verdict == "lost":
+                assert real(request).status_code == 200
+                return httpx.Response(502, json={"detail": "Bad gateway"})
+            if verdict == "502":
+                return httpx.Response(502, json={"detail": "Bad gateway"})
+        return real(request)
+    monkeypatch.setattr(served, "handler", handler)
+    return plan
+
+
+def on(worker, session_id):
+    with worker.active():
+        return [turn["prompt"] for turn in message_turns(session_id)]
+
+
+def unconfirmed(outcome):
+    assert outcome.is_error, outcome.text
+    assert outcome.text.startswith("Could not confirm delivery to "), outcome.text
+    assert "not delivered" not in outcome.text and "cannot be reached" not in outcome.text
+    return outcome.text
+
+
+def test_a_lost_answer_then_an_unreachable_retry_is_unconfirmed_not_undelivered(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    plan = answers(router, monkeypatch, UNRAID_URL, "lost", "down")
+    unconfirmed(send(b, child, TEXT))
+    assert len(on(a, child)) == 1
+    plan.clear()
+    again = send(b, child, TEXT)
+    assert not again.is_error and again.text.startswith(QUEUED) and "already arrived" in again.text
+    assert len(on(a, child)) == 1
+
+
+def test_resending_an_unconfirmed_message_delivers_it_once(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    text = unconfirmed(send(b, child, TEXT))
+    assert "send the same message again" in text
+    again = send(b, child, TEXT)
+    assert not again.is_error and again.text.startswith(QUEUED) and "already arrived" in again.text
+    assert len(on(a, child)) == 1
+    # Known now: the same text later is a new message.
+    assert send(b, child, TEXT).text == QUEUED
+    assert len(on(a, child)) == 2
+
+
+def test_an_unconfirmed_message_that_never_arrived_is_delivered_by_the_resend(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "502", "502")
+    unconfirmed(send(b, child, TEXT))
+    assert on(a, child) == []
+    assert send(b, child, TEXT).text == QUEUED
+    assert len(on(a, child)) == 1
+
+
+def test_the_same_text_after_a_confirmed_send_is_a_new_message(workers, monkeypatch, kicks):
+    a, b, _ = network(workers, monkeypatch)
+    child = started_child(a, b)
+    assert send(b, child, TEXT).text == QUEUED
+    assert send(b, child, TEXT).text == QUEUED
+    assert len(on(a, child)) == 2
+
+
+def test_a_resend_that_cannot_reach_the_worker_stays_unconfirmed(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    router.down.add(UNRAID_URL)
+    # Nothing left this time, but the first send may be there.
+    unconfirmed(send(b, child, TEXT))
+    router.down.discard(UNRAID_URL)
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
+
+
+def test_another_message_meanwhile_keeps_both_once(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    assert send(b, child, "And the disk.").text == QUEUED
+    assert "already arrived" in send(b, child, TEXT).text
+    prompts = on(a, child)
+    assert len(prompts) == 2 and sum(TEXT in prompt for prompt in prompts) == 1
+
+
+def test_after_the_offline_notice_a_lost_answer_is_still_unconfirmed(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    with b.active(), get_db() as conn:
+        conn.cursor().execute("UPDATE remote_tasks SET offline_notice_at=%s, unreachable_since=%s "
+                              "WHERE worker_session_id=%s",
+                              ("2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", child))
+    answers(router, monkeypatch, UNRAID_URL, "lost", "down")
+    unconfirmed(send(b, child, TEXT))
+    assert len(on(a, child)) == 1
+
+
+def test_a_child_resending_an_unconfirmed_message_to_main_delivers_it_once(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, WINDOWS_URL, "lost", "lost")
+    unconfirmed(send(a, "main", "Found a second disk; scan it too?", sender=child))
+    again = send(a, "main", "Found a second disk; scan it too?", sender=child)
+    assert not again.is_error and again.text.startswith("Queued for main on Windows")
+    assert "already arrived" in again.text
+    assert len(on(b, "caller")) == 1
+
+
+def test_the_record_of_an_unconfirmed_message_is_kept_until_it_is_known(workers, monkeypatch, kicks):
+    """Durable, so a restart of the sender between the two sends still reuses the id."""
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    key = (child, "caller", remote_task.TO_CHILD, remote_tasks.message_digest(TEXT))
+    with b.active():
+        message_id = remote_tasks.unconfirmed_message_id(*key)
+    assert message_id
+    with a.active():
+        assert remote_tasks.message_answer(message_id)["answer"]["status"] == agent_messaging.QUEUED
+    send(b, child, TEXT)
+    with b.active():
+        assert remote_tasks.unconfirmed_message_id(*key) is None
+
+
+def test_an_expired_record_is_not_reused(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "502", "502")
+    unconfirmed(send(b, child, TEXT))
+    with b.active(), get_db() as conn:
+        conn.cursor().execute("UPDATE remote_task_unconfirmed_messages SET created_at=%s",
+                              (1.0,))
+    assert send(b, child, TEXT).text == QUEUED
+    with b.active():
+        key = (child, "caller", remote_task.TO_CHILD, remote_tasks.message_digest(TEXT))
+        # The answered send was a new id; the expired row is left for the next write to drop.
+        assert remote_tasks.unconfirmed_message_id(*key) is None
