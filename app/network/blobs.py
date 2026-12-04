@@ -62,11 +62,16 @@ def _kept_root() -> Path:
     return settings.effective_data_dir / "network-kept-blobs"
 
 
-def _kept_path(hash_value: str, network_id: Optional[str]) -> Optional[Path]:
-    if not network_id or not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
-        return None
+def _kept_folder(network_id: Optional[str]) -> Optional[str]:
     # The network id is never a path by itself.
-    return _kept_root() / sha256(str(network_id).encode())[:32] / hash_value[:2] / hash_value
+    return sha256(str(network_id).encode())[:32] if network_id else None
+
+
+def _kept_path(hash_value: str, network_id: Optional[str]) -> Optional[Path]:
+    folder = _kept_folder(network_id)
+    if folder is None or not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
+        return None
+    return _kept_root() / folder / hash_value[:2] / hash_value
 
 
 def _kept_file(hash_value: str, network_id: Optional[str]) -> Optional[Path]:
@@ -124,10 +129,13 @@ def _named_by_conflict(hash_value: str) -> bool:
 
 def sweep_kept(hash_value: Optional[str] = None) -> int:
     """Remove kept bytes no conflict names any more (all, or one hash's), in
-    every network's folder: a former network's copies are named by none."""
+    every network's folder. Conflicts belong to the current network, so they
+    protect only its folder: a former network's copies are only aged."""
     root = _kept_root()
     if not root.is_dir():
         return 0
+    with get_db() as conn:
+        current = _kept_folder(_network_id(conn.cursor()))
     if hash_value is not None:
         if not isinstance(hash_value, str) or not _HASH_RE.match(hash_value):
             return 0
@@ -140,7 +148,7 @@ def sweep_kept(hash_value: Optional[str] = None) -> int:
         if not _HASH_RE.match(name):
             continue
         # A temp file is a write a crash interrupted: never named, only aged.
-        if name == path.name and _named_by_conflict(name):
+        if name == path.name and path.parent.parent.name == current and _named_by_conflict(name):
             continue
         with _kept_lock:
             try:

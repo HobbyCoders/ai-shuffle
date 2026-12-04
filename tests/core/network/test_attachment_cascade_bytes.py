@@ -246,6 +246,33 @@ def test_kept_bytes_stay_with_the_network_that_kept_them(workers):
         assert list(blobs._kept_root().glob("*/??/*")) == []
 
 
+def test_a_new_networks_conflict_does_not_hold_a_former_networks_copy(workers):
+    """The same bytes kept again in a second network: its conflict holds only
+    that network's copy, and the first network's copy goes at the next sweep."""
+    a, b = _cascaded(workers)
+    with b.active():
+        [former] = blobs._kept_root().glob("*/??/*")
+        engine.leave_network()
+        engine.create_network("Elsewhere")
+    c = workers("c")
+    join(b, c)
+    with b.active():
+        notes.create_note("n2", "Second note", "body")
+        engine.scan_all()
+    converge([b, c])
+    _attach(b, "att-b2", "n2")
+    with c.active():
+        notes.delete_note("n2")
+        engine.scan_all()
+    exchange(c, b)
+    assert len(_attachment_conflicts(b, "att-b2")) == 1
+    with b.active():
+        assert blobs.sweep_kept() == 1
+        [current] = blobs._kept_root().glob("*/??/*")
+        assert current != former and not former.exists()
+    assert _read(b) == PAYLOAD
+
+
 def test_kept_bytes_fill_an_attachment_that_names_them_again(workers):
     """The same file attached again elsewhere arrives without bytes: the kept
     copy fills it, instead of the attachment counting as present while its
