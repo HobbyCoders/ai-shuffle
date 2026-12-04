@@ -517,8 +517,8 @@ await runJourney({
 			await openFromSidebar(page, SEEDED.no_project);
 			await waitChatOpen(page);
 		},
-		async act({ page, mark, log }) {
-			const skip = page.getByRole('link', { name: /^Skip to / });
+		async act({ page, variant, mark, log }) {
+			const skip = page.getByRole('link', { name: 'Skip to main content' });
 			// Reload so the next Tab starts at the top of the page (after a blur,
 			// Chromium keeps Tab's starting point where focus was).
 			const fromTop = async (ready) => {
@@ -547,12 +547,23 @@ await runJourney({
 			await fromTop(page.getByRole('button', { name: /^Model: / }).first());
 			expect(await skip.evaluate((el) => el === document.activeElement), `the first Tab focuses the skip link (focus: ${await focused(page)})`);
 			expect(await onScreen(), 'the focused skip link is on screen');
-			expect((await skip.textContent()).trim() === 'Skip to chat', `it says where it goes (${await skip.textContent()})`);
 			await mark('Enter on the skip link');
 			await page.keyboard.press('Enter');
 			log(`after Enter: ${await focused(page)}`);
 			expect((await focused(page)).includes('Message'), 'Enter puts the caret in the message editor');
 			expect(!(await onScreen()), 'the skip link hides again once focus leaves it');
+
+			if (isPhone(variant)) {
+				// From the open Chats drawer (Shift+Tab back to the link), Enter
+				// closes the drawer rather than typing behind it.
+				const drawer = await showSidebar(page);
+				await skip.focus();
+				await mark('Enter on the skip link over the open drawer');
+				await page.keyboard.press('Enter');
+				await drawer.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+				expect(!(await drawer.isVisible()), 'Enter closes the floating Chats drawer');
+				expect((await focused(page)).includes('Message'), `and puts the caret in the message editor (focus: ${await focused(page)})`);
+			}
 
 			await mark('open Settings');
 			await showSidebar(page);
@@ -561,7 +572,6 @@ await runJourney({
 			await settings.waitFor();
 			await fromTop(settings);
 			expect(await skip.evaluate((el) => el === document.activeElement), `Tab from the top focuses the skip link on Settings (focus: ${await focused(page)})`);
-			expect((await skip.textContent()).trim() === 'Skip to main content', `with no composer it names the main content (${await skip.textContent()})`);
 			await page.keyboard.press('Enter');
 			const inMain = await page.evaluate(() => !!document.activeElement?.closest('.main-panel'));
 			log(`after Enter on Settings: ${await focused(page)}`);

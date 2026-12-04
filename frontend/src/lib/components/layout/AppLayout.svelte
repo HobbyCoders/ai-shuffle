@@ -15,7 +15,7 @@
 	 * build: it is the mobile app's own layout in `mobile/src/shell`, which
 	 * wraps the same MainPanel. See docs/mobile-desktop-ui-split.md.
 	 */
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { activeView, layout, sidebarCollapsed, viewOwnsPanel, viewPanelTitles } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { PanelLeft } from 'lucide-svelte';
@@ -133,12 +133,14 @@
 	// The first Tab stop: jumps past the rail and every sidebar row to the chat
 	// composer, or to the main panel when a page other than the chat is open.
 	let bodyEl = $state<HTMLDivElement>();
-	let skipLabel = $state('Skip to chat');
-	const chatComposer = () =>
-		bodyEl?.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror') ?? null;
-	function skipToMain(e: MouseEvent) {
+	async function skipToMain(e: MouseEvent) {
 		e.preventDefault();
-		const composer = chatComposer();
+		// A floating drawer would cover where focus lands.
+		if (sidebarFloating) {
+			closeFloatingSidebar();
+			await tick();
+		}
+		const composer = bodyEl?.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror');
 		composer?.focus();
 		if (composer && document.activeElement === composer) return;
 		// No composer to type in (a page other than the chat, or a chat that
@@ -159,12 +161,7 @@
 </script>
 
 <div class="app-shell" class:narrow class:with-rail={rail}>
-	<a
-		class="skip-link"
-		href="#main-content"
-		onfocus={() => (skipLabel = chatComposer() ? 'Skip to chat' : 'Skip to main content')}
-		onclick={skipToMain}
-	>{skipLabel}</a>
+	<a class="skip-link" href="#main-content" onclick={skipToMain}>Skip to main content</a>
 	<CredentialStorageBanner />
 	<ClaudeReloginBanner />
 	<PeerTerminalRequestBanner />
