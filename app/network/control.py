@@ -822,6 +822,12 @@ def _turn_overrides(raw: Any) -> Optional[Dict[str, Any]]:
     effort = raw.get("effort")
     if isinstance(effort, str) and effort in VALID_EFFORTS:
         overrides["effort"] = effort
+        # The effort the sending client last saw saved (null: Auto), so the
+        # owner can tell an outdated level from a pick (turn_manager.EFFORT_BASE).
+        if "effort_base" in raw:
+            base = raw["effort_base"]
+            if base is None or (isinstance(base, str) and base in VALID_EFFORTS):
+                overrides["effort_base"] = base
     if isinstance(raw.get("fast"), bool):
         overrides["fast"] = raw["fast"]
     from app.core.model_speed import normalize_speed

@@ -325,8 +325,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 	/** `_state` is the snapshot the send's session and agent came from, so a
 	 *  switch while it waited for the socket cannot mix two sessions' settings. */
-	function buildOverrides(_state: ActiveSessionState = getState()): Record<string, string | string[] | number | boolean> | undefined {
-		const overrides: Record<string, string | string[] | number | boolean> = {};
+	function buildOverrides(_state: ActiveSessionState = getState()): Record<string, string | string[] | number | boolean | null> | undefined {
+		const overrides: Record<string, string | string[] | number | boolean | null> = {};
 		if (_state.mode !== 'chat') overrides.workspace_project_ids = [...(_state.workspaceProjectIds ?? [])];
 		if (_state.modelOverride) overrides.model = _state.modelOverride;
 		else if (!_state.sessionId) {
@@ -340,7 +340,12 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		// are left out: the backend then keeps the row's value (#418).
 		const binding = sendableComposerBinding(_state);
 		if (binding.permissionMode) overrides.permission_mode = binding.permissionMode;
-		if (_state.effortLevelOverride) overrides.effort = _state.effortLevelOverride;
+		if (_state.effortLevelOverride) {
+			overrides.effort = _state.effortLevelOverride;
+			// The saved effort this tab last saw (null: Auto). If another tab,
+			// device or worker has picked since, the worker keeps that (#1609).
+			if (_state.sessionId && _state.effortPin !== undefined) overrides.effort_base = _state.effortPin;
+		}
 		// Always an explicit boolean. Omitting the key when fast mode is OFF made
 		// the backend fall back to the session row, which still held the earlier
 		// `true` — so turning fast mode off never reached the CLI. `false` is a
@@ -730,6 +735,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// The worker can acknowledge a newer pin before a lost reply is retried.
 				// Its revision precondition is not a new owner instruction.
 				delete retryOverrides.context_window_base;
+				delete retryOverrides.effort_base;
 				const clientMessageId = options?.compactFirst
 					? compactRetryId(_state.sessionId!, JSON.stringify({ prompt, profile: queryProfileId,
 						project: _state.project, uploadPaths: options.pendingUploadPaths, uploadReferences: options.pendingUploadReferences, overrides: retryOverrides }), newLocalPendingId)

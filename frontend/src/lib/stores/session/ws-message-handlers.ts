@@ -644,9 +644,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					&& (updates.effort === null || typeof updates.effort === 'string')) {
 					const effort = updates.effort as string | null;
 					const cached = sessionEphemeralCache.restore(updatedSessionId);
-					if (cached) sessionEphemeralCache.save(updatedSessionId, { ...cached, effortLevelOverride: effort });
+					if (cached) sessionEphemeralCache.save(updatedSessionId, { ...cached, effortLevelOverride: effort, effortPin: effort });
 					if (updatedSessionId === getState().sessionId) {
-						update(s => ({ ...s, effortLevelOverride: effort }));
+						update(s => ({ ...s, effortLevelOverride: effort, effortPin: effort }));
 						onPersistSession();
 					}
 				}

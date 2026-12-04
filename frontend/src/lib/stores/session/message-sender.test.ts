@@ -839,6 +839,34 @@ describe('message-sender context-window override', () => {
 		expect(frame.overrides.context_window).toBe(200_000);
 		expect(frame.overrides).not.toHaveProperty('context_window_base');
 	});
+
+	// #1609: the worker keeps a newer effort when this tab's view of it is outdated.
+	it.each([
+		{ label: 'the acknowledged effort', pin: 'medium', has: true },
+		{ label: 'null when Auto was acknowledged', pin: null, has: true },
+		{ label: 'nothing while the saved effort is unknown', pin: undefined, has: false },
+	])('sends $label as effort_base on an existing chat', async ({ pin, has }) => {
+		const { deps, wsConn } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'medium', effortPin: pin,
+		}));
+		await createMessageSender(deps).sendMessage('follow-up');
+		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+		expect(frame.overrides.effort).toBe('medium');
+		if (has) expect(frame.overrides.effort_base).toBe(pin);
+		else expect(frame.overrides).not.toHaveProperty('effort_base');
+	});
+
+	it('sends no effort_base on Auto or when the send creates the chat', async () => {
+		for (const state of [
+			{ sessionId: 'ses-1', effortLevelOverride: null, effortPin: 'high' },
+			{ effortLevelOverride: 'high', effortPin: 'high' },
+		]) {
+			const { deps, wsConn } = makeDeps(baseState({ worktreeIntent: 'local', ...state }));
+			await createMessageSender(deps).sendMessage('hi');
+			const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+			expect(frame.overrides ?? {}).not.toHaveProperty('effort_base');
+		}
+	});
 });
 
 describe('message-sender new-session adoption token (hijack fix)', () => {

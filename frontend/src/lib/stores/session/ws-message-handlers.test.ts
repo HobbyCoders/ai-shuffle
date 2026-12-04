@@ -2332,6 +2332,8 @@ describe('ws-message-handlers', () => {
 			b.announce('session-1', null);
 			// message-sender sends overrides.effort only when this is set.
 			expect(b.state.effortLevelOverride).toBeNull();
+			// And the saved effort its next send states as its base (#1609).
+			expect(b.state.effortPin).toBeNull();
 			expect(deps.onPersistSession).toHaveBeenCalled();
 			// The row a later switch falls back to says Auto too.
 			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { effort: null });

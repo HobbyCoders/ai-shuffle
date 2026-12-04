@@ -642,6 +642,24 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
         latest = turns_db.get_latest_turn("s-window")["overrides"]
         assert latest["context_window"] == 200_000
         assert "context_window_base" not in latest
+        # #1609: the owner set Auto; B's browser still shows Medium and sends
+        # it with that base. The owner keeps Auto and the turn runs on it.
+        database.set_session_run_binding("s-window", clear_effort=True)
+    with b.active():
+        await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                  overrides={"model": "opus", "effort": "medium",
+                                             "effort_base": "medium"})
+    with a.active():
+        assert database.get_session("s-window")["effort"] is None
+        latest = turns_db.get_latest_turn("s-window")["overrides"]
+        assert "effort" not in latest and "effort_base" not in latest
+    with b.active():
+        # A client that saw Auto picks High: saved.
+        await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                  overrides={"model": "opus", "effort": "high",
+                                             "effort_base": None})
+    with a.active():
+        assert database.get_session("s-window")["effort"] == "high"
 
 
 async def test_control_turns_steers_a_message_into_the_owners_live_turn(workers, monkeypatch):

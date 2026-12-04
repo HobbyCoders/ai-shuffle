@@ -288,6 +288,7 @@ export function createSessionInit(deps: SessionInitDeps) {
 				effortLevelOverride: null,
 				contextWindowChoice: DEFAULT_CONTEXT_WINDOW_CHOICE,
 				contextWindowPin: undefined,
+				effortPin: undefined,
 				// Agent, access and Fast are the linked chat's own too (#418): the
 				// seed's last-used picks are not, so they wait for /live as
 				// placeholders that are neither shown as its binding nor sent.
@@ -418,6 +419,7 @@ export function createSessionInit(deps: SessionInitDeps) {
 							: (persisted.permissionModeOverride ?? s.permissionModeOverride),
 						effortLevelOverride:
 							persisted.effortLevelOverride ?? (persisted.sessionId ? null : s.effortLevelOverride),
+						effortPin: persisted.sessionId ? persisted.effortPin : undefined,
 						fastMode: binding ? binding.fastMode : (persisted.fastMode ?? s.fastMode),
 						ultrafastMode: binding
 							? binding.ultrafastMode

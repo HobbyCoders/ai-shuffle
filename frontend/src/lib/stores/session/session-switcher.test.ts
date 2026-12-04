@@ -610,6 +610,33 @@ describe('session-switcher · authoritative binding hydration', () => {
 		switcher.destroy();
 	});
 
+	// #1609: another worker set Auto after this tab last saw Medium.
+	it('replaces an acknowledged effort the chat no longer has', async () => {
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: null } });
+		const { switcher, getState } = makeSwitcher(fullState({ effortLevelOverride: 'medium', effortPin: 'medium' }));
+		await switcher.refreshSessionMetadata('session-A');
+		expect(getState()).toMatchObject({ effortLevelOverride: null, effortPin: null });
+		switcher.destroy();
+	});
+
+	it('keeps an unsent effort and its older base when the saved effort changed', async () => {
+		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: { model: 'opus', effort: 'high' } });
+		const { switcher, getState } = makeSwitcher(fullState({ effortLevelOverride: 'low', effortPin: 'medium' }));
+		await switcher.refreshSessionMetadata('session-A');
+		// The send states base Medium, so the worker drops Low and keeps High.
+		expect(getState()).toMatchObject({ effortLevelOverride: 'low', effortPin: 'medium' });
+		switcher.destroy();
+	});
+
+	it('takes the effort pin from the row on switch-in', async () => {
+		vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}));
+		_mockSessions.current = [{ id: 'session-C', model: 'opus', effort: 'low' }];
+		const { switcher, getState } = makeSwitcher(fullState());
+		await switcher.switchSession('session-C');
+		expect(getState()).toMatchObject({ effortLevelOverride: 'low', effortPin: 'low' });
+		switcher.destroy();
+	});
+
 	it('keeps edits made while the binding snapshot is in flight', async () => {
 		let resolve!: (value: unknown) => void;
 		vi.mocked(api.get).mockReturnValueOnce(new Promise(done => resolve = done));
