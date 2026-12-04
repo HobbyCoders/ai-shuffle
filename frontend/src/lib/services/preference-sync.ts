@@ -107,15 +107,15 @@ export class PreferenceSync {
   }
  }
  /** Writes became allowed or refused without an owner change. Edits made while
-  * refused were local-only: drop them, reset those stores to their defaults (so
-  * no part of a preview's choice is uploaded or carried into a later edit) and
-  * take the server's values again. */
+  * refused were local-only: drop them, put those stores back to the last value
+  * known on the server (else their defaults), so no part of a preview's choice
+  * is uploaded or carried into a later edit, and take the server's values again. */
  setWritable(writable: boolean) {
   if (writable === this.writable) return;
   this.writable = writable;
   if (!writable || !this.active) return;
   for (const e of this.entries.values()) {
-   if (e.pending) e.adapter.apply(undefined);
+   if (e.pending) e.adapter.apply(e.saved === undefined ? undefined : JSON.parse(e.saved));
    e.pending = undefined; e.inDoubt = undefined; e.refused = false;
   }
   void this.reconnect();

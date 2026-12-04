@@ -336,6 +336,17 @@ describe('saving only what changed', () => {
   preview.edit('layout', { ...(preview.state.layout as object), collapsed: true }); await settle();
   expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: true, width: 320 } });
  });
+ it('leaving a preview puts an edited store back to the server value even if the re-read fails', async () => {
+  const s = versionedServer({ layout: { collapsed: true, width: 377 } });
+  const preview = s.tab(false); await preview.sync.hydrate();
+  preview.edit('layout', { collapsed: false, width: 377 });
+  s.transport.allWithVersions = async () => { throw new TypeError('offline'); };
+  preview.sync.setWritable(true); await settle();
+  expect(preview.state.layout).toEqual({ collapsed: true, width: 377 });
+  // An edit of one field keeps the width the user never changed.
+  preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
+  expect(s.server.layout).toEqual({ collapsed: false, width: 377 });
+ });
  it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
   const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
   const t = s.tab(); await t.sync.hydrate();
