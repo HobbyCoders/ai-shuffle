@@ -122,12 +122,13 @@
 							{
 								id: 'self',
 								name: model.workerLabel,
+								// The held-skill warning leads: the summary is one ellipsized line.
 								summary: [
+									heldSkills ? `${heldSkills} ${heldSkills === 1 ? 'skill' : 'skills'} not syncing` : '',
 									model.status.revision,
 									model.status.version,
 									model.status.platform,
-									NETWORK_STATE_LABELS[model.uiState].toLowerCase(),
-									heldSkills ? `${heldSkills} ${heldSkills === 1 ? 'skill' : 'skills'} not syncing` : ''
+									NETWORK_STATE_LABELS[model.uiState].toLowerCase()
 								]
 									.filter(Boolean)
 									.join(', '),

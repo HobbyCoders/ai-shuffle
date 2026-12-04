@@ -1,7 +1,7 @@
 /**
  * Skill sync rows: a user skill held past a sync limit says which limit, the
- * measured size and that other workers keep the last synced version; extras
- * left out for size or encoding are listed per file.
+ * measured size and that this worker sends peers neither edits nor a
+ * deletion meanwhile; extras left out for size, encoding or depth are listed.
  */
 import { afterEach, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/svelte';
@@ -27,10 +27,10 @@ it('names the broken limit and what other workers have', () => {
 		skipped_total: 0
 	};
 	expect(heldText(report)).toBe(
-		'Not syncing because the folder is 271 KiB and the limit is 256 KiB. Other workers are still using the last synced version. It syncs again once it is back within the limits.'
+		'Not syncing because the folder is 271 KiB and the limit is 256 KiB. It syncs again once it is back within the limits. Until then other workers get neither its edits nor a deletion from this worker, so they keep what they last synced.'
 	);
 	expect(heldText({ ...report, held: { ...report.held, synced_before: false } })).toContain(
-		'Other workers do not have this skill yet.'
+		'It has not synced to other workers yet.'
 	);
 	expect(
 		heldText({ ...report, held: { ...report.held, problems: [{ limit: 'files', measured: 40, max: 32 }, { limit: 'folder_bytes', measured: 300000, max: 262144 }] } })
@@ -39,6 +39,9 @@ it('names the broken limit and what other workers have', () => {
 		'Not synced: 80 KiB, over the 64 KiB per-file limit'
 	);
 	expect(skipText({ path: 'logo.png', reason: 'encoding', bytes: 10 }, 65536)).toBe('Not synced: not UTF-8 text');
+	expect(skipText({ path: 'references/a/b/', reason: 'depth', bytes: 0 }, 65536, 3)).toBe(
+		'Not synced: more than 3 folder levels deep'
+	);
 });
 
 it('shows a held skill as a warning and skipped files as rows', () => {

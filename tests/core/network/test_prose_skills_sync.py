@@ -171,7 +171,7 @@ def test_held_folder_warns_once_per_reason(workers, caplog, monkeypatch):
         assert len(held_warnings()) == 1
         assert held_warnings()[0].getMessage() == (
             "Prose skill many not synced: the folder has 33 text files and the limit is 32. "
-            "Other workers keep no copy of it")
+            "It has not synced to other workers yet")
 
         # A different reason is news and logs again, once.
         _write(root / "many" / "SKILL.md", "y" * (prose_skills.MAX_FILE_BYTES + 1))
@@ -222,7 +222,7 @@ def test_held_folder_is_reported_with_limit_size_and_since(workers, caplog, monk
         assert held["synced_before"] is True and held["since"]
         warning = [r.getMessage() for r in caplog.records if "audit not synced" in r.getMessage()]
         assert warning == [f"Prose skill audit not synced: the folder is {prose_skills._kib(total)} of text "
-                           "and the limit is 256 KiB. Other workers keep its last synced version"]
+                           "and the limit is 256 KiB. Neither edits nor a deletion are sent to other workers until it fits"]
         # Growing further updates the size but keeps since; no second warning.
         _write(skill / "references" / "r5.md", "r" * 100)
         memory_records.publish()
@@ -270,10 +270,34 @@ def test_skipped_extras_are_reported_but_compiled_python_is_not(workers):
         from app.api.auth import require_auth
         app = FastAPI()
         app.include_router(network_api.router)
-        app.dependency_overrides[require_auth] = lambda: "admin"
-        body = TestClient(app).get("/api/v1/network/status").json()["prose_skills"]
+        app.dependency_overrides[require_auth] = lambda: "user"
+        client = TestClient(app)
+        # Skill names and file paths are this worker's own: owners only.
+        app.dependency_overrides[network_api._owner_request] = lambda: False
+        assert "prose_skills" not in client.get("/api/v1/network/status").json()
+        app.dependency_overrides[network_api._owner_request] = lambda: True
+        body = client.get("/api/v1/network/status").json()["prose_skills"]
         assert body["limits"] == {"file_bytes": 65536, "folder_bytes": 262144, "files": 32, "depth": 3}
         assert [s["name"] for s in body["skills"]] == ["tools"]
+
+
+def test_folders_below_the_depth_limit_are_reported_as_skipped(workers):
+    a = workers("a")
+    with a.active():
+        engine.create_network("Home", device_name="A")
+        skill = _root(a) / "deep"
+        _write(skill / "SKILL.md", SKILL)
+        _write(skill / "references" / "sub" / "ok.md", "at the deepest level that syncs")
+        _write(skill / "references" / "sub" / "deeper" / "lost.md", "never syncs")
+        # A pruned folder holding only compiled Python is not a problem.
+        _write(skill / "references" / "sub" / "__pycache__" / "x.cpython-312.pyc", b"\xcb")
+        assert memory_records.publish() == 1
+        row = a.sql("SELECT content FROM network_memory_records WHERE id='prose-skill:deep'")[0]
+        files = prose_skills.decode(row["content"])
+        assert "references/sub/ok.md" in files and "references/sub/deeper/lost.md" not in files
+        report = _status_of("deep")
+        assert report["held"] is None
+        assert report["skipped"] == [{"path": "references/sub/deeper/", "reason": "depth", "bytes": 0}]
 
 
 def test_kib_rounds_up_so_a_size_past_the_limit_never_reads_equal():

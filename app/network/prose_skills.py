@@ -157,11 +157,29 @@ def decode(content: str) -> Optional[Dict[str, str]]:
     return files
 
 
+def _has_files(directory: str) -> bool:
+    """Whether a folder below the depth limit holds anything that could have synced."""
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not _name_ok(entry.name) or _is_link(entry.path):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    if not entry.name.endswith(_COMPILED_SUFFIXES):
+                        return True
+                elif entry.is_dir(follow_symlinks=False) and _has_files(entry.path):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def snapshot(skill_dir: Path) -> Optional[Snapshot]:
     """The folder's synced files; None when it is not a skill. Raises Held."""
     if _is_link(str(skill_dir)) or not skill_dir.is_dir():
         return None
     entries = []
+    too_deep: List[Dict[str, Any]] = []
 
     def walk(directory: str, prefix: str, depth: int) -> None:
         with os.scandir(directory) as it:
@@ -172,6 +190,8 @@ def snapshot(skill_dir: Path) -> Optional[Snapshot]:
                 if entry.is_dir(follow_symlinks=False):
                     if depth < MAX_DEPTH:
                         walk(entry.path, rel + "/", depth + 1)
+                    elif _has_files(entry.path):
+                        too_deep.append({"path": rel + "/", "reason": "depth", "bytes": 0})
                 elif entry.is_file(follow_symlinks=False):
                     entries.append((rel, entry))
 
@@ -179,7 +199,7 @@ def snapshot(skill_dir: Path) -> Optional[Snapshot]:
     if not any(rel == SKILL_FILE for rel, _ in entries):
         return None
     files: Dict[str, str] = {}
-    skipped: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = list(too_deep)
     problems: List[Dict[str, Any]] = []
     total = 0
     for rel, entry in entries:
@@ -347,8 +367,9 @@ def stage_publish(cur, known: Mapping[str, Mapping[str, Any]], manifest: Dict[st
             problems, skipped = exc.problems, exc.skipped
             # Dedupe on which limits, not the sizes, so each edit does not warn again.
             if _note_held(child.name, "held: " + ",".join(p["limit"] for p in problems)):
-                log.warning("Prose skill %s not synced: %s. Other workers keep %s", child.name, exc,
-                            "its last synced version" if child.name in manifest else "no copy of it")
+                log.warning("Prose skill %s not synced: %s. %s", child.name, exc,
+                            "Neither edits nor a deletion are sent to other workers until it fits"
+                            if child.name in manifest else "It has not synced to other workers yet")
             snap = None
         except OSError as exc:
             held.add(child.name)

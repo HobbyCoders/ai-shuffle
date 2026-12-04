@@ -27,28 +27,33 @@ export function problemText(problem: ProseSkillProblem): string {
 	}
 }
 
-/** "Not syncing because …; other workers are still using the last synced version." */
+/**
+ * "Not syncing because …". A held folder sends neither edits nor a deletion,
+ * so other workers keep what they last synced; `synced_before` is this
+ * worker's own history, not a claim about what a peer has now.
+ */
 export function heldText(report: ProseSkillReport): string {
 	const held = report.held;
 	if (!held) return '';
 	const why = held.problems.map(problemText).join(', and ');
 	const elsewhere =
 		held.synced_before === false
-			? 'Other workers do not have this skill yet.'
-			: 'Other workers are still using the last synced version.';
-	return `Not syncing because ${why}. ${elsewhere} It syncs again once it is back within the limits.`;
+			? 'It has not synced to other workers yet.'
+			: 'Until then other workers get neither its edits nor a deletion from this worker, so they keep what they last synced.';
+	return `Not syncing because ${why}. It syncs again once it is back within the limits. ${elsewhere}`;
+}
+
+export function skipText(skip: ProseSkillSkip, fileLimit: number, depthLimit = 3): string {
+	if (skip.reason === 'depth') return `Not synced: more than ${depthLimit} folder levels deep`;
+	return skip.reason === 'size'
+		? `Not synced: ${formatKiB(skip.bytes)}, over the ${formatKiB(fileLimit)} per-file limit`
+		: 'Not synced: not UTF-8 text';
 }
 
 export function sinceText(iso: string): string {
 	const when = new Date(iso);
 	if (Number.isNaN(when.getTime())) return '';
 	return `Since ${when.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
-}
-
-export function skipText(skip: ProseSkillSkip, fileLimit: number): string {
-	return skip.reason === 'size'
-		? `Not synced: ${formatKiB(skip.bytes)}, over the ${formatKiB(fileLimit)} per-file limit`
-		: 'Not synced: not UTF-8 text';
 }
 
 /** Skills whose folder is held, for a short summary ("1 skill not syncing"). */

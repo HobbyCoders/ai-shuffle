@@ -240,7 +240,8 @@ export interface ProseSkillProblem {
 
 export interface ProseSkillSkip {
 	path: string;
-	reason: 'size' | 'encoding';
+	/** depth: a folder below the level limit (path ends in /, bytes 0). */
+	reason: 'size' | 'encoding' | 'depth';
 	bytes: number;
 }
 

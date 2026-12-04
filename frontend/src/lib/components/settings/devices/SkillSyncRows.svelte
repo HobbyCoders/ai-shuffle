@@ -37,7 +37,7 @@
 			<div class="st-list st-card">
 				{#each skipped as report (report.name)}
 					{#each report.skipped as skip (skip.path)}
-						<SettingRow label="{report.name}/{skip.path}" hint={skipText(skip, status.limits.file_bytes)} help={HELP}>
+						<SettingRow label="{report.name}/{skip.path}" hint={skipText(skip, status.limits.file_bytes, status.limits.depth)} help={HELP}>
 							<ValueText value="This worker only" />
 						</SettingRow>
 					{/each}
