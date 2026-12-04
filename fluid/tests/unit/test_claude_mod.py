@@ -3,8 +3,10 @@
 The loop hands the CLI a per-session copy of the mod with ``--plugin-dir`` on
 Claude Code 2.1.287 and newer, and nothing otherwise: an older or unknown CLI,
 ``FLUID_CLAUDE_MOD=false`` or a copy that fails all leave the spawn exactly as
-it was before the mod. The mod's own behaviour is tested offline with
-``claude plugin test`` (``claude_mod/tests``); these tests cover the wiring.
+it was before the mod. The hooks' behaviour is tested by executing them in a
+stock CLI's mod runner (``claude_mod/tests``, run by test_claude_mod_hooks.py
+in the delegated contract CI job); these tests cover the wiring and one static
+check over every code path (the mod never reaches for a credential).
 """
 
 from __future__ import annotations
@@ -94,57 +96,6 @@ def test_the_mod_never_asks_for_credentials() -> None:
         CLAUDE_MOD_URL_ENV, CLAUDE_MOD_TOKEN_ENV, CLAUDE_MOD_SOCKET_ENV,
         CLAUDE_MOD_COMPACT_URL_ENV, "FLUID_BASH_FILE_GUARD",
     }
-
-
-def test_the_summarizer_line_is_fixed_text_and_calls_nothing() -> None:
-    hooks = Path(CLAUDE_MOD_SOURCE) / "hooks"
-    compact = (hooks / "compact.ts").read_text(encoding="utf-8")
-    register = (hooks / "register.ts").read_text(encoding="utf-8")
-    # The line is a constant: no `$` call, no template that could carry
-    # session text, so every compaction gets the same bytes.
-    assert "$." not in compact
-    note = re.search(r"export const FLUID_SUMMARY_NOTE =\n((?:\s+'[^\n]*\n)+)", compact)
-    assert note is not None and "${" not in note.group(1) and "`" not in note.group(1)
-    # The off branch is still the original note-only implementation; the
-    # opt-in branch is tested through the real CLI's mod runner.
-    assert register.count("on('session.compact'") == 1
-    block = register[register.index("on('session.compact'"):]
-    block = block[:block.index("\n  })\n") + 5]
-    assert "e.agentId !== undefined) return next(e)" in block
-    assert "skip" not in block[block.index("    let instructions = e.instructions"):]
-    off_branch = block[block.index("    let instructions = e.instructions"):]
-    assert re.search(r"\$\.", off_branch) is None
-    assert off_branch == """    let instructions = e.instructions
-    try {
-      instructions = withFluidNote(e.instructions)
-    } catch {
-      // Unchanged.
-    }
-    return next(instructions === e.instructions ? e : { ...e, instructions })
-  })"""
-
-
-def test_a_manual_compaction_never_falls_back_to_the_summarizer() -> None:
-    """Every path out of the mounted branch that can reach Claude Code's
-    summarizer (``next(e)``) is gated on an automatic trigger, including a
-    failure while the bridge is lazily initialized."""
-    register = (Path(CLAUDE_MOD_SOURCE) / "hooks" / "register.ts").read_text(encoding="utf-8")
-    block = register[register.index("on('session.compact'"):]
-    mounted = block[:block.index("    let instructions = e.instructions")]
-    init = mounted[mounted.index("if (!bridgeInitialized)"):mounted.index("if (mechanical)")]
-    catch = init[init.index("} catch {"):]
-    assert "return next(e)" not in catch
-    assert "fallback ? next(e)" in catch and "const fallback = e.trigger === 'auto'" in catch
-    # The one exception: the host's own emergency answer (``{"fallback"}``),
-    # which the bridge sends only for an emergency compaction at the context
-    # limit, never for one the owner started. Pin that block exactly, then
-    # require every other next(e) to be behind the automatic-only fallback.
-    emergency = mounted[mounted.index("if ('fallback' in answer) {"):]
-    emergency = emergency[:emergency.index("\n        }\n") + len("\n        }\n")]
-    assert emergency.count("next(e)") == 1 and "return next(e)" in emergency
-    rest = mounted.replace(emergency, "")
-    calls = re.findall(r"[^\n]*next\(e\)[^\n]*", rest)
-    assert calls and all("agentId" in c or "fallback ? next(e)" in c for c in calls), calls
 
 
 # ─── The gate and the argv ───────────────────────────────────────────────────

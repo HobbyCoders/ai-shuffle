@@ -67,6 +67,29 @@ export function agentProjectOnThisWorker(
 	return local === rowProjectId && projects.some((p) => p.id === local) ? local : undefined;
 }
 
+/**
+ * The open chat's stored legacy `project_id` for `agentProjectOnThisWorker`:
+ * its sidebar row when loaded, else what `/live` reported (#1725: an older
+ * chat opened by deep link has no row). That report counts only for the chat
+ * and shared project it described, so an answer from before a project change
+ * never stands in for the newer one; a mismatch gives no project agents.
+ */
+export function openChatStoredProjectId(
+	rows: readonly { id: string; project_id?: string | null }[],
+	state: {
+		sessionId: string | null;
+		projectV2Id: string | null;
+		liveStoredProject?: { sessionId: string; projectV2Id: string | null; projectId: string | null; unconfirmed?: boolean };
+	}
+): string | null | undefined {
+	const row = rows.find((r) => r.id === state.sessionId);
+	if (row) return row.project_id;
+	const live = state.liveStoredProject;
+	// Unconfirmed: a recheck could not read it, so it is not trusted until one can.
+	if (!live || live.unconfirmed || !state.sessionId || live.sessionId !== state.sessionId) return undefined;
+	return live.projectV2Id === state.projectV2Id ? live.projectId : undefined;
+}
+
 /** Persisted snapshot / skip-restore: v2-only keeps `''`, never the last local default. */
 export function resolvePersistedProject(
 	persisted: { project?: string; projectV2Id?: string | null },

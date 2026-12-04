@@ -1236,6 +1236,7 @@ class SessionPool:
                     not state.is_streaming
                     and not state.idle_reader_active
                     and not self._has_background_work(session_id)
+                    and not self._bridge_work_holds(state)
                 ):
                     victim = (session_id, state, "lru")
                     break
@@ -1493,6 +1494,34 @@ class SessionPool:
             return False
         return True
 
+    #: Longest a request the session's tool bridge is still answering (a
+    #: compaction the Claude mod asked for, a bridged tool call, a hook) holds
+    #: the session. The request's own ``finally`` clears it when its work ends,
+    #: caller or no caller; this backstop is for work that never ends, so a
+    #: wedged tool cannot pin a subprocess forever. It matches the longest
+    #: wait a bridged call is designed for (the 1h user-question timeout).
+    BRIDGE_WORK_HOLD_SECONDS = 3600.0
+    #: How often the watchdog looks again while only bridge work holds a
+    #: session: the bridge has no hook back into the pool, so this is how
+    #: the session's normal deadlines resume once the request is answered.
+    BRIDGE_WORK_RECHECK_SECONDS = 5.0
+
+    @staticmethod
+    def _bridge_work_age(state: SessionState) -> Optional[float]:
+        """Seconds the oldest request the session's tool bridge is answering
+        has run, or None. Defensive: anything unreadable is None."""
+        try:
+            age = state.adapter.bridge_work_age()
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(age, bool) or not isinstance(age, (int, float)):
+            return None
+        return float(age)
+
+    def _bridge_work_holds(self, state: SessionState) -> bool:
+        age = self._bridge_work_age(state)
+        return age is not None and age < self.BRIDGE_WORK_HOLD_SECONDS
+
     @staticmethod
     def _is_awaiting_user_input(session_id: str) -> bool:
         """True while this session blocks on a durable ``pending_interactions``
@@ -1525,8 +1554,10 @@ class SessionPool:
         Streaming turns, the drain reader (which holds a wedged client until
         its background work resolves while looking idle to ``is_streaming``,
         then evicts it itself), in-flight background sub-agents / backgrounded
-        shells, an enqueued-but-unstarted wake, and a turn blocked on a user
-        question all mean "disconnecting would kill running work". This guard is
+        shells, an enqueued-but-unstarted wake, a turn blocked on a user
+        question, and a request the session's tool bridge is still answering
+        between turns (a compaction, a tool call, a hook) all mean
+        "disconnecting would kill running work". This guard is
         checked BEFORE any deadline arithmetic and is never overridden by the
         idle policy.
         """
@@ -1536,6 +1567,7 @@ class SessionPool:
             or self._has_background_work(session_id)
             or self._wake_pending_active(session_id)
             or self._is_awaiting_user_input(session_id)
+            or self._bridge_work_holds(state)
         )
 
     def _refresh_detachment(self, session_id: str, state: SessionState,
@@ -1662,6 +1694,13 @@ class SessionPool:
                 continue  # removed while we were awaiting an earlier eviction
             if self._is_busy(session_id, state):
                 continue  # became busy mid-sweep
+            bridge_age = self._bridge_work_age(state)
+            if bridge_age is not None:
+                logger.warning(
+                    "[Pool] Session %s: a request to its tool bridge has run "
+                    "for %.0fs, past the %.0fs hold; evicting it anyway",
+                    session_id, bridge_age, self.BRIDGE_WORK_HOLD_SECONDS,
+                )
             await self._do_evict(session_id, state, "idle")
             evicted.append(session_id)
             logger.info(
@@ -1699,7 +1738,9 @@ class SessionPool:
             self._refresh_detachment(session_id, state, now)
             remaining = self.idle_seconds_remaining(session_id, now)
             if remaining is None:
-                continue
+                if not self._bridge_work_holds(state):
+                    continue
+                remaining = self.BRIDGE_WORK_RECHECK_SECONDS
             if soonest is None or remaining < soonest:
                 soonest = remaining
         return soonest

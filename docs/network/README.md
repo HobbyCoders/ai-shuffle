@@ -87,7 +87,10 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    received, so any member can forward any other's operations unchanged) and a
    watermark per (origin, incarnation). A pass with a peer is one `exchange`
    (send my watermarks, get what I lack, learn theirs) followed by pushes of
-   what the peer lacks. The same operation arriving over two peer routes (for
+   what the peer lacks. Neither sends an origin's earlier incarnation once the
+   peer advertises a later one: the peer refuses that stream for good (the
+   origin restarted from a backup), so it would come back on every pass.
+   The same operation arriving over two peer routes (for
    example LAN and tunnel, or forwarded by a third member) applies once. Idle
    cadence is 10 s; after a local write the pass runs at once, so two workers on
    a LAN converge within about two seconds.
@@ -288,7 +291,17 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   SKILL.md and UTF-8 text files with safe names up to three levels deep, at
   most 64 KiB each, 32 files and 256 KiB per folder. Binary or oversized
   extras stay local and are never touched by a remote change. A folder whose
-  SKILL.md or totals break a limit is held: neither published nor deleted.
+  SKILL.md or totals break a limit is held: while it exists, its edits are
+  not published and it is not treated as deleted (removing the folder
+  publishes the deletion as usual).
+  Compiled Python (`__pycache__`, `.pyc`) never syncs and never counts. Each
+  refresh writes the held folders (which limit, the measured size or count,
+  since when) and the extras left out for size, encoding or depth (a folder
+  more than two levels below the skill folder) to
+  `<data_dir>/fluid/prose_skills_status.json`. That report is not synced to
+  peers; `/network/status` returns it as `prose_skills` only to authenticated
+  owner requests, Settings → Devices → This worker → Network shows it, and
+  the log line names the limit and the sizes.
   A local manifest (`<data_dir>/fluid/prose_skills_sync.json`) records each
   folder's state at its last publish or apply, so a peer's record that has
   reached the database but not the disk is never reverted or deleted, an

@@ -218,7 +218,7 @@
 				help={effort.reason}
 				dim
 			>
-				<ValueText value={effort.kind === 'unknown' ? 'Not known yet' : 'Not adjustable'} />
+				<ValueText value={effort.kind === 'unknown' ? 'Unknown' : 'Not adjustable'} />
 			</SettingRow>
 		{/if}
 

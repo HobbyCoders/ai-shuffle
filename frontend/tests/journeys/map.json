@@ -173,9 +173,9 @@
 			"globs": ["frontend/tests/journeys/settings-draft-save-back.journey.mjs", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/mcp/McpServerDetail.svelte", "frontend/src/lib/components/settings/hooks/HookDetail.svelte", "frontend/src/lib/components/settings/integrations/ApiUserDetail.svelte", "frontend/src/lib/components/settings/providers/DraftDetail.svelte"]
 		},
 		{
-			"why": "Model tuning persists the supported speed tiers as defaults for new chats",
+			"why": "Model tuning persists the supported speed tiers as defaults for new chats; at phone width, after a reload onto a model and a New chat, reopened Settings' Back returns to the model list",
 			"journeys": ["model-tuning-speed"],
-			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts"]
+			"globs": ["frontend/tests/journeys/model-tuning-speed.journey.mjs", "frontend/src/lib/components/settings/tuning/**", "frontend/src/lib/stores/composer-preferences.ts", "frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/settings/shell/SettingsShell.svelte"]
 		},
 		{
 			"why": "Settings > Memory lists, edits and deletes saved memories without losing a draft",
@@ -262,6 +262,16 @@
 			"why": "responsive feature details keep one usable browser Back step across repeated desktop/stacked transitions",
 			"journeys": ["view-shell-back"],
 			"globs": ["frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/components/deck/cards/ProfileCard.svelte", "frontend/src/lib/components/deck/cards/ProjectCard.svelte", "frontend/src/lib/components/deck/cards/ProjectSettingsTab.svelte"]
+		},
+		{
+			"why": "every history entry the app writes (chats, Settings, the sidebar drawer, the phone sheet, feature details) goes through one history service, so every journey that presses Back depends on it",
+			"journeys": ["back-navigation", "keyboard-nav", "settings-draft-save-back", "settings-vault", "settings-memory", "worker-machine-settings", "view-shell-back", "attach-project", "docs-viewer"],
+			"globs": ["frontend/src/lib/navigation/**"]
+		},
+		{
+			"why": "Back from the sidebar drawer or Chat controls keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells",
+			"journeys": ["back-navigation"],
+			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "mobile/src/shell/AppTopBar.svelte"]
 		},
 		{
 			"why": "Docs: \"On this page\" on every open with unique heading anchors, a reload reopens the document, Docs adds no history entry, every search result opened marks its phrase, and a phrase match ranks first in the Docs panel and in Spotlight",

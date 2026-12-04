@@ -4,7 +4,7 @@
  import { Search, ArrowUpRight, SlidersHorizontal } from 'lucide-svelte';
  import type { Session } from '$lib/api/client';
  import type { ViewType } from '$lib/stores/layout.svelte';
- import { createSearchSources, searchPages, terminalPage, matches, settingsResults, type SearchGroup, type SearchItem, type SettingsQuery } from '$lib/api/search';
+ import { createSearchSources, searchPages, terminalPage, matches, mergeSameTargets, settingsResults, type SearchGroup, type SearchItem, type SettingsQuery } from '$lib/api/search';
  import type { SearchItem as SettingsSearchItem, SettingsTarget } from '$lib/settings/types';
  import { terminals } from '$lib/stores/terminals.svelte';
  import { terminalAccess } from '$lib/terminal/gating';
@@ -56,12 +56,14 @@
  // later add rows below instead of moving the one Enter would open, or
  // anything else on screen (#1600).
  const settingsItems = $derived(onOpenSetting && settingsQuery ? settingsResults(trimmed, settingsIndex, settingsQuery, onOpenSetting) : []);
- const groups = $derived<SearchGroup[]>([
+ // A row opening the same place under the same name as one above it (the
+ // Hooks page and Settings > Hooks) is shown once, where it first appears.
+ const groups = $derived<SearchGroup[]>(mergeSameTargets([
   { id: 'settings', label: 'Settings', items: settingsItems },
   ...(trimmed && onOpenFeature ? [{ id: 'pages', label: 'App pages', items: pages.filter(item => matches(item, trimmed)) }] : []),
   { id: 'actions', label: 'Quick actions', items: actions.filter(item => !trimmed || matches(item, trimmed)) },
   ...results
- ].filter(group => group.items.length || group.hasMore));
+ ]).filter(group => group.items.length || group.hasMore));
  const items = $derived(groups.flatMap(group => group.items));
 
  $effect(() => {
@@ -174,7 +176,7 @@
         {#if group.id === 'settings'}<SlidersHorizontal size={16} class="mt-1 text-muted-foreground shrink-0" />{:else}<Search size={16} class="mt-1 text-muted-foreground shrink-0" />{/if}
         <span class="flex-1 min-w-0">
          <span class="block text-sm text-foreground truncate">{item.label}</span>
-         {#if item.description}<span class="block text-xs text-muted-foreground line-clamp-2 mt-0.5">{item.session ? item.description.replace(/<\/?b>/g, '').replace(/\*\*/g, '') : item.description}</span>{/if}
+         {#if item.description}<span class="block text-xs text-muted-foreground line-clamp-2 mt-0.5">{item.description}</span>{/if}
         </span>
         <ArrowUpRight size={14} class="mt-1 text-muted-foreground shrink-0" />
        </button>

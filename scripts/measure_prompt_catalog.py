@@ -21,7 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "fluid")]
 
 
-def compile_fixture(*, native=True, environment_text=None):
+def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_tools=None,
+                    full_system=False):
+    """Compile the fixed owner fixture on one engine path.
+
+    ``leg`` ("native", "claude", "antigravity") overrides ``native``;
+    ``full_system`` sends the base as the profile's whole system prompt
+    instead of a preset-shape append; ``disallowed_tools`` is the deny list.
+    Presence tests (tests/core/test_prompt_plan.py) vary these; the budget
+    measures the defaults.
+    """
+    leg = leg or ("native" if native else "claude")
+    native = leg == "native"
     from app.core import agent_provider_models as agents
     from app.core.config import settings
     from app.core.provider import harness_adapter as ha
@@ -56,7 +67,8 @@ def compile_fixture(*, native=True, environment_text=None):
             "app.core.provider.harness_adapter._agent_context": (None, {}),
             "app.core.provider.harness_adapter._learned_guidance_blocks": (),
             "app.core.provider.harness_adapter._recall_backend_available": True,
-            "app.core.provider.harness_adapter._delegated_fluid_context": [],
+            "app.core.provider.harness_adapter._delegated_instructions_block": None,
+            "app.core.provider.harness_adapter._delegated_fluid_skills_block": None,
             "app.core.provider.harness_adapter._cli_ships_search_tools": False,
             "app.core.fal_credential.is_enabled": False,
         }
@@ -73,7 +85,9 @@ def compile_fixture(*, native=True, environment_text=None):
                             "task_worker_max_per_provider": 0}.items():
             stack.enter_context(patch.object(settings, name, value))
         servers = {
-            "builtins": create_builtin_tools_server(is_admin=True, cwd="/fixture", workflow_guidance=True),
+            # Antigravity keeps the park sentence on Monitor/Swarm (query_options).
+            "builtins": create_builtin_tools_server(is_admin=True, cwd="/fixture", workflow_guidance=True,
+                                                    park_in_prompt=leg != "antigravity"),
             "app-config": create_app_config_server(is_admin=True),
             "chat-access": create_vault_server("fixture"),
             "ai-tools": create_ai_tools_server(dict.fromkeys((
@@ -83,7 +97,7 @@ def compile_fixture(*, native=True, environment_text=None):
         }
         assert all(servers.values()), "A bundled tool factory returned no catalog"
         options = SessionOptions(model="gpt-5", cwd="/fixture", mcp_servers=servers,
-            setting_sources=[], extra={"automatic_workflows": True, "github_connected": True,
+            setting_sources=[], disallowed_tools=disallowed_tools, extra={"automatic_workflows": True, "github_connected": True,
                                        "app_session_id": "app-sess"})
         adapter = ha.HarnessAdapter()
         adapter._options = options
@@ -103,9 +117,18 @@ def compile_fixture(*, native=True, environment_text=None):
         codemode = SimpleNamespace(_projection=lambda: projection)
         base = "\n\n".join(("You are a coding assistant.", DEFAULT_SECURITY_INSTRUCTIONS,
                                APP_CONFIG_SYSTEM_PROMPT, GUIDANCE))
+        system, append = (base, None) if full_system else (None, base)
         if native:
             compiled = ha.HarnessAdapter._compile_prompt_sections(
                 base, None, options, code_mode=True, codemode=codemode, registry=registry)
+        elif leg == "antigravity":
+            # ``agy acp`` takes only an append: the profile text, then the app's.
+            appended = ha._delegated_append_text(append, options, registry)
+            compiled = SimpleNamespace(
+                text="\n\n".join(part for part in (system, appended) if part))
+        elif full_system:
+            compiled = SimpleNamespace(text=ha.HarnessAdapter._compile_prompt(
+                system, None, options, registry=registry))
         else:
             # The claude CLI's --system-prompt for a preset-shape profile (no
             # base; its append rides as a block): the actual host compile path.

@@ -120,7 +120,7 @@ export const register: Register = (on) => {
           throw new Error('status')
         }
         reason = 'invalid bridge response'
-        const answer = compactionAnswer(JSON.parse(response.text), rows)
+        const answer = compactionAnswer(JSON.parse(response.text), rows, e.messages)
         if ('messages' in answer) return answer
         if ('fallback' in answer) {
           // The host's emergency compaction at the context limit: Fluid freed

@@ -46,21 +46,26 @@ Responder = Callable[[DelegatedLoop, PermissionRequest], Awaitable[None]]
 class Scripted:
     """A DelegatedLoop wired to the scripted fake CLI, plus its record file."""
 
-    def __init__(self, tmp_path: Path, script: dict, **loop_kwargs: Any) -> None:
+    def __init__(self, tmp_path: Path, script: dict, *, store: MemoryStore | None = None,
+                 **loop_kwargs: Any) -> None:
         self.script_path = tmp_path / "script.json"
         self.script_path.write_text(json.dumps(script), encoding="utf-8")
         self.record_path = tmp_path / "record.jsonl"
-        env = {
+        self.env = {
             "FAKE_CLAUDE_SCRIPT": str(self.script_path),
             "FAKE_CLAUDE_RECORD": str(self.record_path),
             **loop_kwargs.pop("env", {}),
         }
-        self.store = MemoryStore()
-        self.loop = DelegatedLoop(
-            store=self.store, model="claude-fake",
-            claude_cmd=[sys.executable, str(FAKE)], env=env, **loop_kwargs,
-        )
+        self.store = store if store is not None else MemoryStore()
+        self.loop = self.new_loop(**loop_kwargs)
         self.sid: str | None = None
+
+    def new_loop(self, **loop_kwargs: Any) -> DelegatedLoop:
+        """A loop on this store and fake CLI (a recreated adapter's)."""
+        return DelegatedLoop(
+            store=self.store, model="claude-fake",
+            claude_cmd=[sys.executable, str(FAKE)], env=self.env, **loop_kwargs,
+        )
 
     def records(self, kind: str) -> list[dict]:
         if not self.record_path.exists():
@@ -86,6 +91,9 @@ class Scripted:
             self.sid = (await self.store.create_session()).session_id
             self.loop._session_id = self.sid
         start = self.loop.bus.last_seq(self.sid)
+        # A recreated loop's bus replays the stored events of earlier ones.
+        stored = await self.store.events_since(self.sid, start)
+        start = max([start, *(e.seq for e in stored)])
         seen: list = []
 
         async def watch() -> None:
@@ -1508,5 +1516,231 @@ async def test_stop_while_a_dead_cli_is_respawned_does_not_start_the_turn(tmp_pa
         starts = run.records("start")
         assert len(starts) == 2 and "--resume" in starts[1]["argv"]
         assert _user_texts(run) == ["one", "three"]  # "two" reached neither CLI
+    finally:
+        await run.aclose()
+
+
+# ─── A turn the host's storage cut off ──────────────────────────────────────
+
+
+class OperationalError(Exception):
+    """Stands in for the database driver's base class (matched by name)."""
+
+
+class LockNotAvailable(OperationalError):
+    """PostgreSQL 55P03, as psycopg raises it."""
+
+
+_LOCK_TIMEOUT = "canceling statement due to lock timeout\nLINE 1: INSERT INTO fluid_session_nodes"
+
+
+class _FailingStore(MemoryStore):
+    """Fails the next write of an assistant node with ``self.fail``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail: Exception | None = None
+
+    async def append(self, session_id: str, node: Any) -> None:
+        if self.fail is not None and node.message.role == "assistant":
+            exc, self.fail = self.fail, None
+            raise exc
+        await super().append(session_id, node)
+
+
+def _cut_off_cli(**extra: Any) -> dict:
+    """The CLI answers with text, then keeps working (reads until stdin
+    closes); a resumed CLI finishes its turn."""
+    done = [{"op": "text", "text": "Done."}, {"op": "result", "cost": 0.0}]
+    return {"turns": [[{"op": "text", "text": "Working on it."}, {"op": "hang"}], done],
+            "resume_turns": [done, done], **extra}
+
+
+@pytest.mark.parametrize("exc, wording", [
+    (LockNotAvailable(_LOCK_TIMEOUT),
+     "the turn stopped on a transient storage or transport failure (LockNotAvailable: "),
+    (RuntimeError("boom"), "the turn stopped on an unexpected harness error (RuntimeError: boom)"),
+])
+async def test_a_turn_a_store_failure_cut_off_ends_in_plain_words_and_stops_the_cli(
+    tmp_path, exc, wording,
+) -> None:
+    """The stored error is the plain wording the native loop gives, not
+    ``repr(exc)``; and the CLI, which would run on with nobody reading its
+    output (tools included), is stopped with the turn."""
+    store = _FailingStore()
+    run = Scripted(tmp_path, _cut_off_cli(), store=store)
+    try:
+        store.fail = exc
+        events = await run.turn("go")
+        error = events[-1]
+        assert isinstance(error, ErrorEvent), error
+        assert error.message.startswith(wording), error.message
+        assert repr(exc) not in error.message
+        assert run.loop._proc is None
+    finally:
+        await run.aclose()
+
+
+_NOT_THE_USER = "the user did not stop it"
+
+
+@pytest.mark.parametrize("new_adapter", [False, True])
+async def test_the_turn_after_a_storage_cut_off_says_the_user_did_not_stop_it(
+    tmp_path, new_adapter,
+) -> None:
+    """Killing the CLI mid-turn leaves Claude Code's own "the user doesn't
+    want to take this action" marker in its transcript, which the next turn
+    read as a stop by the user. The next prompt the model reads says, once,
+    that an internal storage error ended the turn — also when the adapter
+    was recreated in between (the pool evicts an idle session)."""
+    store = _FailingStore()
+    run = Scripted(tmp_path, _cut_off_cli(), store=store)
+    try:
+        store.fail = LockNotAvailable(_LOCK_TIMEOUT)
+        assert isinstance((await run.turn("go"))[-1], ErrorEvent)
+        if new_adapter:
+            handle = run.loop.cli_session_id
+            await run.loop.aclose()
+            # As the adapter builds it: the stored handle, nothing else.
+            run.loop = run.new_loop(cli_session_id=handle)
+            run.loop._session_id = run.sid
+        second = (await run.turn("carry on"))[-1]
+        assert isinstance(second, TurnComplete), getattr(second, "message", second)
+        assert isinstance((await run.turn("and then?"))[-1], TurnComplete)
+        prompts = [json.dumps(f["message"]["content"]) for f in run.stdin_frames("user")]
+        assert len(prompts) == 3
+        assert _NOT_THE_USER not in prompts[0]
+        assert prompts[1].count(_NOT_THE_USER) == 1
+        assert "storage error" in prompts[1]
+        assert _NOT_THE_USER not in prompts[2]  # said once
+        # It is part of what the model read, so the stored prompt keeps it.
+        path = await store.load_path(run.sid)
+        users = [n.message.text() for n in path if n.message.role == "user"]
+        assert [_NOT_THE_USER in text for text in users] == [False, True, False]
+    finally:
+        await run.aclose()
+
+
+
+async def test_a_storage_cut_off_after_the_cli_took_an_owed_replay_pays_it(tmp_path) -> None:
+    """The retried owed prompt reaches the CLI, which answers; saving that
+    answer is cut off. The CLI has the prompt, so nothing is owed: left owed,
+    the next (different) prompt would write the host's history, which lacks
+    what this turn ran, back over the CLI's transcript."""
+    run, host = await _replay_never_recorded(tmp_path)
+    try:
+        run.script_path.write_text(json.dumps({
+            "turns": [[{"op": "text", "text": "Working on it."}, {"op": "hang"}]],
+        }), encoding="utf-8")
+        append = run.store.append
+
+        async def cut_off(session_id: str, node: Any) -> None:
+            if node.message.role == "assistant":
+                raise LockNotAvailable(_LOCK_TIMEOUT)
+            await append(session_id, node)
+
+        run.store.append = cut_off  # type: ignore[method-assign]
+        error = (await run.turn("three"))[-1]
+        assert isinstance(error, ErrorEvent), error
+        assert "transient storage" in error.message
+        meta = await run.store.get_session(run.sid)
+        assert meta.cli_resume_recovery["handle"] == "cli-new"
+        assert not meta.cli_resume_recovery["pending"]
+        assert [c["restore"] for c in host.calls] == [False]
+    finally:
+        await run.aclose()
+
+
+async def test_a_storage_cut_off_on_the_first_streamed_block_pays_an_owed_replay(tmp_path) -> None:
+    """The same, when the write cut off is the first streamed event of the
+    answer (before any node is mapped): a streamed answer is the CLI taking
+    the prompt too."""
+    run, host = await _replay_never_recorded(tmp_path)
+    try:
+        run.script_path.write_text(json.dumps({
+            "turns": [[{"op": "stream_text", "text": "Working on it."}, {"op": "hang"}]],
+        }), encoding="utf-8")
+        append_event = run.store.append_event
+        failed: list[str] = []
+
+        async def cut_off(session_id: str, event: Any) -> None:
+            if not failed and type(event).__name__ == "BlockStart":
+                failed.append(type(event).__name__)
+                raise LockNotAvailable(_LOCK_TIMEOUT)
+            await append_event(session_id, event)
+
+        run.store.append_event = cut_off  # type: ignore[method-assign]
+        error = (await run.turn("three"))[-1]
+        assert failed
+        assert isinstance(error, ErrorEvent), error
+        meta = await run.store.get_session(run.sid)
+        assert meta.cli_resume_recovery["handle"] == "cli-new"
+        assert not meta.cli_resume_recovery["pending"]
+    finally:
+        await run.aclose()
+
+
+async def test_a_storage_cut_off_after_a_stop_adds_no_not_the_user_note(tmp_path) -> None:
+    """The user stopped the turn, then a write of its ending was cut off: the
+    CLI is still stopped, but the next prompt must not claim the user did not
+    stop it."""
+    store = _FailingStore()
+    done = [{"op": "text", "text": "Done."}, {"op": "result", "cost": 0.0}]
+    stopped = _interruptible_turn("success")
+    # An answer frame the CLI writes after the Stop: its write is cut off.
+    stopped.insert(2, {"op": "text", "text": "Stopping."})
+    run = Scripted(tmp_path, {"turns": [stopped, done],
+                              "resume_turns": [done, done]}, store=store, partial=True)
+    try:
+        async def on_event(event: Any) -> None:
+            if isinstance(event, TextDelta) and not run.loop._interrupted.is_set():
+                await run.loop.submit(Interrupt())
+                store.fail = LockNotAvailable(_LOCK_TIMEOUT)
+
+        error = (await run.turn("long job", on_event=on_event))[-1]
+        assert store.fail is None  # the write was cut off
+        assert isinstance(error, ErrorEvent), error
+        assert run.loop._proc is None
+        assert isinstance((await run.turn("next"))[-1], TurnComplete)
+        prompts = [json.dumps(f["message"]["content"]) for f in run.stdin_frames("user")]
+        assert len(prompts) == 2
+        assert _NOT_THE_USER not in prompts[1]
+    finally:
+        await run.aclose()
+
+
+class _FailingPromptStore(MemoryStore):
+    """Fails the next write of a user (prompt) node with ``self.fail``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail: Exception | None = None
+
+    async def append(self, session_id: str, node: Any) -> None:
+        if self.fail is not None and node.message.role == "user":
+            exc, self.fail = self.fail, None
+            raise exc
+        await super().append(session_id, node)
+
+
+async def test_a_prompt_whose_own_insert_timed_out_says_to_send_it_again(tmp_path) -> None:
+    """The prompt never reached the store nor the CLI: there is nothing to
+    resume, so the words say to send it again, and no note is owed."""
+    store = _FailingPromptStore()
+    done = [{"op": "text", "text": "Done."}, {"op": "result", "cost": 0.0}]
+    run = Scripted(tmp_path, {"turns": [done, done]}, store=store)
+    try:
+        assert isinstance((await run.turn("one"))[-1], TurnComplete)
+        store.fail = LockNotAvailable(_LOCK_TIMEOUT)
+        error = (await run.turn("two"))[-1]
+        assert store.fail is None
+        assert isinstance(error, ErrorEvent), error
+        assert "before its prompt was saved (LockNotAvailable: " in error.message, error.message
+        assert "send it again" in error.message
+        assert "resume the turn" not in error.message
+        assert isinstance((await run.turn("three"))[-1], TurnComplete)
+        prompts = [json.dumps(f["message"]["content"]) for f in run.stdin_frames("user")]
+        assert len(prompts) == 2
+        assert _NOT_THE_USER not in prompts[1]
     finally:
         await run.aclose()

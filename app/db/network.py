@@ -791,6 +791,21 @@ def _log_heads(cursor, *, include_applied: bool = False) -> list[dict]:
     return rows
 
 
+def _canonical_incarnation(key: Any) -> Optional[int]:
+    """A peer-advertised incarnation key as an int, or None if it is not one.
+
+    Only the forms the seq lookup in :func:`ops_since` matches count: a plain
+    int or its exact decimal string. ``"02"`` or ``"²"`` must not hide a tail.
+    """
+    if isinstance(key, bool):
+        return None
+    if isinstance(key, int):
+        return key if key >= 0 else None
+    if isinstance(key, str) and key.isascii() and key.isdigit() and str(int(key)) == key:
+        return int(key)
+    return None
+
+
 def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: Optional[str] = None,
               exclude_origin: Optional[str] = None, _conn=None,
               _heads: Optional[Dict[str, Dict[str, int]]] = None) -> List[dict]:
@@ -828,6 +843,15 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
         else:
             streams = sorted((origin, int(inc), int(head))
                              for origin, incarnations in _heads.items() for inc, head in incarnations.items())
+        # Once the caller holds a later incarnation of an origin (it restarted
+        # from a backup), it refuses every earlier one for good ("stale
+        # incarnation" in ``engine.apply_envelope``) and its watermark there
+        # never moves: that tail came back on every exchange. The caller's own
+        # streams keep their own rule below.
+        newest = {origin: max((n for n in map(_canonical_incarnation, held or {}) if n is not None), default=0)
+                  for origin, held in watermarks.items()}
+        streams = [(origin, incarnation, head) for origin, incarnation, head in streams
+                   if origin == exclude_origin or incarnation >= newest.get(origin, 0)]
         lagging = []
         for origin, incarnation, head in streams:
             if origin == exclude_origin:

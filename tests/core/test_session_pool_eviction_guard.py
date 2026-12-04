@@ -436,3 +436,26 @@ def test_has_background_work_reflects_registry():
 
     task_registry.complete_task("active", "active-agent", "completed")
     assert pool._has_background_work("active") is False
+
+
+@pytest.mark.asyncio
+async def test_evict_if_needed_skips_a_session_answering_a_bridge_request():
+    """Admission at capacity: the LRU session is answering a request on its
+    tool bridge between turns (the Claude mod's compaction POST). Evicting it
+    would stop the CLI before it gets the answer, so the next one goes."""
+    pool = SessionPool(max_size=1)
+    compacting = _make_state()
+    compacting.adapter.bridge_work_age.return_value = 3.0
+    pool.put("compacting", compacting)  # LRU (oldest)
+    pool.put("idle", _make_state())     # MRU, evictable
+
+    evicted = await pool.evict_if_needed()
+
+    assert evicted == "idle"
+    assert "compacting" in pool
+    compacting.adapter.disconnect.assert_not_awaited()
+
+    # Answered: it is an ordinary LRU candidate again.
+    compacting.adapter.bridge_work_age.return_value = None
+    pool.put("next", _make_state())
+    assert await pool.evict_if_needed() == "compacting"
