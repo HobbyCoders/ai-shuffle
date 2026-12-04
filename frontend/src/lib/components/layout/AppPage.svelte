@@ -33,7 +33,7 @@
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
-	import { installOverlayHistory } from '$lib/navigation/overlay-history.svelte';
+	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
 	import { appData, profiles, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
@@ -224,7 +224,8 @@
 		// Read a deep link before anything awaits: the chat surface shows its
 		// loading state until the linked session opens below, instead of the
 		// New Chat hero for the length of init and the first loads.
-		const deepLinkSessionId = deepLinkSessionIdFrom(window.location.search);
+		const bootSearch = window.location.search;
+		const deepLinkSessionId = deepLinkSessionIdFrom(bootSearch);
 		const note = pendingOpening();
 		const opening = !deepLinkSessionId && note?.generation === getInitGeneration() ? note : null;
 		if (!opening) recoveringOpening.set(null);
@@ -369,6 +370,9 @@
 			// sidebar overlay closes first); its own loading state takes over.
 			requestAnimationFrame(() => pendingDeepLink.set(null));
 		}
+		// A Settings address (`?settings=<page>`) opens that page; a chat link
+		// outranks it and only clears it from the address bar.
+		openSettingsAddress(deepLinkSessionId ? '' : bootSearch, navigationClaimed);
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
 

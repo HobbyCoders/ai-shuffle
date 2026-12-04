@@ -1,0 +1,219 @@
+// Every Settings page has an address of its own: `?settings=<page>`, plus
+// `&item=<id>` for an open item. The address bar follows the page on screen, a
+// reload reopens that page, and a link to it opens it, with Back closing
+// Settings onto the app. `--mobile-shell` runs the phone cases in the built
+// /mobile/ bundle.
+import { runJourney } from './runner.mjs';
+import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker } from './lib/app.mjs';
+import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+
+const mobileShell = process.argv.includes('--mobile-shell');
+const settingsNav = (page) => page.getByRole('navigation', { name: 'Settings', exact: true });
+const visible = (locator) => locator.filter({ visible: true }).first();
+const heading = (page, name) => visible(page.getByRole('heading', { name, exact: true, level: 1 }));
+/** Settings on screen, whatever page it shows (a phone's detail page has no Settings menu). */
+const shell = (page, view) => page.locator(view ? `.settings-shell[data-view="${view}"]` : '.settings-shell').first();
+const PROVIDER = 'provider:claude';
+/** The heading of that provider's own page (an item's page heading, not a list's). */
+const providerPage = (page) => visible(page.locator('[data-settings-heading="detail"]').filter({ hasText: /^Claude$/ }));
+
+/** The app's own path: the web UI, or the phone bundle with `--mobile-shell`. */
+const appPath = () => (mobileShell ? '/mobile/' : '/');
+
+/**
+ * Load the app and wait for the chat. With `search` (a Settings address), then
+ * open that address as a new document, the way a bookmark or a pasted link
+ * loads, and wait for Settings.
+ */
+async function load(page, status, search = '') {
+	const base = mobileShell ? status.urls.preview_listener : status.urls.ui;
+	if (mobileShell) {
+		await page.goto(new URL(appPath(), base).href);
+		await page.locator(CHAT).waitFor({ timeout: 90_000 });
+		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
+	} else {
+		await gotoApp(page, status);
+	}
+	// Cases reload on purpose: start from a settled service worker.
+	await settleServiceWorker(page, status);
+	if (!search) return;
+	await page.goto(new URL(appPath() + search, base).href);
+	await shell(page).waitFor({ timeout: 90_000 });
+}
+
+/**
+ * Reload, as settings-reload does: the new document's first paint ends this
+ * step, so the app coming back once it hydrates is the next step's change.
+ */
+async function reload(page, mark, next) {
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+	await mark(next);
+}
+
+/** What the address bar says about Settings. */
+function address(page) {
+	const url = new URL(page.url());
+	return { path: url.pathname, settings: url.searchParams.get('settings'), item: url.searchParams.get('item') };
+}
+
+/** Wait until the address says `want` (null: no Settings address). */
+async function expectAddress(page, want, what) {
+	const ok = await page
+		.waitForFunction((w) => {
+			const p = new URLSearchParams(location.search);
+			if (w === null) return !p.has('settings') && !p.has('item');
+			return p.get('settings') === w.settings && (p.get('item') ?? null) === (w.item ?? null);
+		}, want, { timeout: 5000 })
+		.then(() => true, () => false);
+	const now = address(page);
+	expect(ok, `${what}: the address is ${want === null ? 'without a Settings page' : `settings=${want.settings}${want.item ? `&item=${want.item}` : ''}`} (now ${now.path}?settings=${now.settings}&item=${now.item})`);
+	expect(now.path === appPath(), `${what}: the path stays ${appPath()} (now ${now.path})`);
+}
+
+const settingsShown = (page) => visible(settingsNav(page)).isVisible().catch(() => false);
+
+/** Press browser Back and check it stayed in the app. */
+async function back(page, origin, log, what) {
+	await page.goBack();
+	await page.waitForTimeout(800);
+	log(`after Back (${what}): ${page.url()}`);
+	expect(new URL(page.url()).origin === origin, `Back (${what}) stays in the app (now on ${page.url()})`);
+}
+
+async function openSettings(page) {
+	// At phone width the places are in the drawer.
+	const rail = visible(page.getByRole('navigation', { name: 'Workspace', exact: true }));
+	if (!(await rail.isVisible().catch(() => false))) {
+		await page.getByRole('button', { name: /^(Show sidebar|Chats|Open menu)\b/ }).first().click();
+		await rail.waitFor({ timeout: 10_000 });
+	}
+	await openRailPlace(page, 'Settings');
+	await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
+	await page.waitForTimeout(400);
+}
+
+async function openCategory(page, label) {
+	await visible(settingsNav(page).getByRole('button', { name: label, exact: true })).click();
+	await heading(page, label).waitFor({ timeout: 10_000 });
+	await page.waitForTimeout(400);
+}
+
+async function openProvider(page) {
+	await page.locator(`[data-settings-item="${PROVIDER}"]:visible`).first().click();
+	await page.waitForTimeout(600);
+}
+
+/** Back closes Settings onto the chat it was opened over, without a Settings address and still in the app. */
+async function backClosesSettings(page, origin, log, what) {
+	await back(page, origin, log, what);
+	await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+	expect(!(await settingsShown(page)), `Back (${what}) closes Settings`);
+	await page.locator(CHAT).waitFor({ timeout: 10_000 })
+		.catch(() => { throw new Error(`Back (${what}) closed Settings onto no chat`); });
+	await expectAddress(page, null, 'Settings closed');
+}
+
+const desktopCases = mobileShell ? [] : [{
+	name: 'address-follows-the-page',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('open Settings, then Providers and a provider');
+		await openSettings(page);
+		await openCategory(page, 'Providers');
+		await expectAddress(page, { settings: 'providers', item: (await address(page)).item }, 'Providers');
+		await openProvider(page);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'a provider open');
+		await mark('another page');
+		await openCategory(page, 'General');
+		await expectAddress(page, { settings: 'general' }, 'General');
+		await mark('reload');
+		await reload(page, mark, 'the reloaded app reopens that page');
+		await heading(page, 'General').waitFor({ timeout: 30_000 });
+		await expectAddress(page, { settings: 'general' }, 'after a reload');
+		await mark('Back closes Settings onto the app');
+		await backClosesSettings(page, origin, log, 'reloaded Settings');
+	}
+}, {
+	name: 'link-opens-the-page',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status, `?settings=providers&item=${encodeURIComponent(PROVIDER)}`);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('the link opened Settings on that provider');
+		await providerPage(page).waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error(`the link did not open ${PROVIDER}'s own page`); });
+		const current = await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).getAttribute('aria-current');
+		expect(!!current && current !== 'false', `the Settings menu marks Providers as the page (aria-current=${current})`);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
+		await mark('Back closes Settings onto the app');
+		await backClosesSettings(page, origin, log, 'linked Settings');
+	}
+}];
+
+await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [...desktopCases, {
+	name: 'phone-pages-have-addresses',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('open Settings: its index');
+		await openSettings(page);
+		await expectAddress(page, { settings: '' }, 'the Settings index');
+		await mark('Providers, then a provider');
+		await openCategory(page, 'Providers');
+		await expectAddress(page, { settings: 'providers' }, 'Providers');
+		await openProvider(page);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'a provider open');
+		await mark('reload');
+		await reload(page, mark, 'the reloaded app reopens the provider and keeps its Back steps');
+		await providerPage(page).waitFor({ timeout: 30_000 })
+			.catch(() => { throw new Error('the reload did not reopen the provider'); });
+		expect(await shell(page, 'detail').count() === 1, 'the reload stays on the provider’s page');
+		await page.waitForTimeout(800);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'after a reload');
+		await back(page, origin, log, 'the provider');
+		await heading(page, 'Providers').waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('Back from the reloaded provider did not show the Providers list'); });
+		await expectAddress(page, { settings: 'providers' }, 'Back to Providers');
+		await back(page, origin, log, 'Providers');
+		await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('Back from Providers did not show the Settings index'); });
+		await expectAddress(page, { settings: '' }, 'Back to the index');
+		await backClosesSettings(page, origin, log, 'the Settings index');
+	}
+}, {
+	name: 'phone-link-builds-its-back-steps',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status, `?settings=providers&item=${encodeURIComponent(PROVIDER)}`);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('the link opened the provider');
+		await providerPage(page).waitFor({ timeout: 10_000 })
+			.catch(() => { throw new Error(`the link did not open ${PROVIDER}'s own page`); });
+		await page.waitForTimeout(800);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
+		await mark('Back steps up through Providers and the index, then closes Settings');
+		await back(page, origin, log, 'the provider');
+		await heading(page, 'Providers').waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('Back from the linked provider did not show the Providers list'); });
+		await expectAddress(page, { settings: 'providers' }, 'Back to Providers');
+		await back(page, origin, log, 'Providers');
+		await expectAddress(page, { settings: '' }, 'Back to the index');
+		await backClosesSettings(page, origin, log, 'the Settings index');
+	}
+}] });

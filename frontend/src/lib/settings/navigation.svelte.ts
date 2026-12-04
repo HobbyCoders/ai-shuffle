@@ -14,8 +14,15 @@
  * through `followHistory`. Every Settings entry carries `settingsOpen`.
  */
 import { get } from 'svelte/store';
-import { appHistory, claimOverlayEntry, registerOverlayKeys, type HistoryState } from '$lib/navigation/app-history.svelte';
+import {
+	addressRule,
+	appHistory,
+	claimOverlayEntry,
+	registerOverlayKeys,
+	type HistoryState
+} from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
+import { panesStack } from '$lib/stores/view-panel.svelte';
 import { isCategoryId, PAGE_TYPES, type CategoryId, type SettingsTarget, type SettingsView } from './types';
 
 /** What a Settings history entry carries in `page.state`. */
@@ -129,6 +136,25 @@ export function decodeTarget(raw: string | null | undefined): SettingsTarget | n
 		if (value) target[key] = value;
 	}
 	return redirectTarget(target);
+}
+
+/** The search parameters of a Settings address: `?settings=<page>[&item=<id>]`. */
+export const SETTINGS_PARAM = 'settings';
+export const SETTINGS_ITEM_PARAM = 'item';
+
+/**
+ * The Settings page an address names: a target, `index` for an address with
+ * no page it knows (Settings opens where it would anyway), or null when the
+ * address names no Settings page. Legacy tab names are accepted as pages.
+ */
+export function settingsAddressTarget(search: string): SettingsTarget | 'index' | null {
+	const params = new URLSearchParams(search);
+	if (!params.has(SETTINGS_PARAM)) return null;
+	const page = params.get(SETTINGS_PARAM)?.trim() ?? '';
+	const target = page && !page.includes('=') ? decodeTarget(page) : null;
+	if (!target) return 'index';
+	const item = params.get(SETTINGS_ITEM_PARAM);
+	return item && !target.item ? redirectTarget({ ...target, item }) : target;
 }
 
 const STORAGE_KEY = 'settings.nav';
@@ -268,6 +294,29 @@ export class SettingsNavigation {
 	/** Item selected in a collection, if any. */
 	selectedItem(category: CategoryId = this.category): string | null {
 		return this.selected[category] ?? null;
+	}
+
+	/**
+	 * The address of the page a Settings entry shows. A phone page's entry names
+	 * its own page. The entry Settings opened on shows the index on a phone and,
+	 * on a wide screen, whichever page is open (switching one adds no entry).
+	 */
+	address(state: SettingsHistoryState): Record<string, string> {
+		// Settings loads after the app does, so a reload writes this entry's
+		// address before the shell has measured; the shell's own rule says how
+		// it will lay out at this width.
+		const stacked = this.stacked || panesStack(typeof window === 'undefined' ? 0 : window.innerWidth);
+		// A reload empties the entry before one pane writes its page back onto
+		// it (`startStack`): it names that page at once, not the index for a frame.
+		const own = settingsPosition(state) ?? (stacked ? this.positionLostToReload(state) : null);
+		const view = own ? own.settingsView : stacked ? 'index' : this.view;
+		const category = own ? own.settingsCategory : this.category;
+		if (view === 'index' && (own || stacked)) return { [SETTINGS_PARAM]: '' };
+		if (!category || !isCategoryId(category)) return { [SETTINGS_PARAM]: '' };
+		const item = own ? own.settingsItem : this.selected[category];
+		return view === 'detail' && item
+			? { [SETTINGS_PARAM]: category, [SETTINGS_ITEM_PARAM]: item }
+			: { [SETTINGS_PARAM]: category };
 	}
 
 	/** Current tab of an item: the stored one when still offered, else the first. */
@@ -470,10 +519,12 @@ export class SettingsNavigation {
 	 * SvelteKit empties the current entry's state when a document loads, so a
 	 * reloaded entry cannot say what it was. Its number can: only an entry
 	 * Settings itself pushed or stood on is ever remembered here, which is why a
-	 * chat entry carrying copied markers can never be mistaken for one.
+	 * chat entry carrying copied markers can never be mistaken for one. The
+	 * reloaded entry may already carry Settings' marker: a reload onto Settings
+	 * takes its entry back (`openSettingsAddress`), and that can come first.
 	 */
 	private positionLostToReload(state: SettingsHistoryState | null | undefined): SettingsHistoryState | null {
-		if (state && Object.keys(state).length > 0) return null;
+		if (state && Object.keys(state).some((key) => key !== 'settingsOpen')) return null;
 		const id = currentEntryId();
 		return id !== null && this.ownEntry?.id === id ? this.ownEntry.state : null;
 	}
@@ -631,6 +682,12 @@ export class SettingsNavigation {
 }
 
 export const settingsNav = new SettingsNavigation();
+
+// Settings' entries carry the page they show in the address bar; every other
+// entry carries none, so closing Settings clears it.
+addressRule([SETTINGS_PARAM, SETTINGS_ITEM_PARAM], (state) =>
+	state.settingsOpen ? settingsNav.address(state as SettingsHistoryState) : null
+);
 
 /**
  * Open Settings at a target from anywhere in the app. When Settings is already

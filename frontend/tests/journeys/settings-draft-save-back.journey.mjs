@@ -7,7 +7,7 @@
 // the server refuses keeps the draft open. A desktop guard keeps the split
 // layout's behaviour: the saved item opens beside the list.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, showSidebar, uniq } from './lib/app.mjs';
+import { expect, gotoApp, showSidebar, uniq, waitAddress } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const settingsNav = page => page.getByRole('navigation', { name: 'Settings', exact: true });
@@ -168,6 +168,7 @@ await runJourney({ name: 'settings-draft-save-back', browser: async () => ({ con
 			await button(page, 'Back to MCP servers').click();
 			await listRow(page, name).waitFor({ timeout: 10_000 });
 			expect(await listShown(page), `Back shows the MCP servers list (${await where(page)})`);
+			await waitAddress(page, '?settings=mcp');
 
 			await mark('the row opens the server');
 			await listRow(page, name).click();

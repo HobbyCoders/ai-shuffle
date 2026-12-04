@@ -7,7 +7,7 @@ import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
 type LayoutState = { activeView: { type: string } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
-const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0 }));
+const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0, urls: [] as string[] }));
 const store = vi.hoisted(() => {
 	let state = { activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true } as LayoutState;
 	const listeners = new Set<(value: LayoutState) => void>();
@@ -30,13 +30,15 @@ const store = vi.hoisted(() => {
 vi.mock('$app/navigation', async () => {
 	const { page } = await import('$app/state');
 	return {
-		pushState: async (_url: string, state: Entry) => {
+		pushState: async (url: string, state: Entry) => {
 			h.stack = [...h.stack.slice(0, h.index + 1), state];
 			h.index = h.stack.length - 1;
+			h.urls.push(url);
 			page.state = state as App.PageState;
 		},
-		replaceState: async (_url: string, state: Entry) => {
+		replaceState: async (url: string, state: Entry) => {
 			h.stack[h.index] = state;
+			h.urls.push(url);
 			page.state = state as App.PageState;
 		}
 	};
@@ -45,7 +47,7 @@ vi.mock('$lib/stores/layout.svelte', () => ({ layout: store }));
 vi.mock('$lib/services/session-navigation', () => ({ backToChats: vi.fn() }));
 
 import { appHistory, followOverlays, resetAppHistoryForTests } from './app-history.svelte';
-import { installOverlayHistory } from './overlay-history.svelte';
+import { installOverlayHistory, openSettingsAddress } from './overlay-history.svelte';
 import { backToChats } from '$lib/services/session-navigation';
 
 /** The reader's Back or Forward, as the page's follower hears it. */
@@ -63,6 +65,7 @@ beforeEach(() => {
 	store.openFeaturePage.mockClear();
 	h.stack = [{ chatSession: 'a' }];
 	h.index = 0;
+	h.urls = [];
 	page.state = h.stack[0] as App.PageState;
 	store.set({ activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true });
 	const land = (delta: number) =>
@@ -198,6 +201,39 @@ describe('installOverlayHistory', () => {
 		expect(page.state).toEqual({ chatSession: 'a' });
 	});
 
+	it('the rail’s Chats button over Settings moves the drawer’s entry over the chat and adds nothing on the way', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		const written = h.urls.length;
+		vi.mocked(history.back).mockClear();
+
+		// Opening the chat collapses the list, and the rail shows it again in the
+		// same click; the chat itself opens a frame later.
+		store.set({ sidebarCollapsed: true });
+		store.set({ sidebarCollapsed: false });
+		await Promise.resolve();
+		store.set({ activeView: { type: 'session' } });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
+		expect(h.index).toBe(1);
+		// The drawer's entry and Settings' popped, and one drawer entry over the chat.
+		expect(history.back).toHaveBeenCalledTimes(2);
+		expect(h.urls.length - written).toBe(1);
+	});
+
+	it('a drawer closed on its own pops its entry once the change has finished', async () => {
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: true });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.index).toBe(0);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
 	it('a drawer open when Settings opens from the rail gets its entry over Settings’', async () => {
 		store.set({ sidebarCollapsed: false });
 		await appHistory.settled();
@@ -205,5 +241,74 @@ describe('installOverlayHistory', () => {
 		await Promise.resolve();
 		await appHistory.settled();
 		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
+	});
+});
+
+describe('openSettingsAddress', () => {
+	/** How the document was loaded, as the browser reports it. */
+	const loadedBy = (type: NavigationTimingType) =>
+		vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type } as PerformanceNavigationTiming]);
+	/** The app loads with Settings already showing (the layout restored it): the first layout call takes no step. */
+	function loadOnSettings() {
+		uninstall();
+		store.set({ activeView: { type: 'settings' } });
+		uninstall = installOverlayHistory();
+	}
+	afterEach(() => window.history.replaceState(null, '', '/'));
+
+	it('a link to a Settings page opens it over an entry without the address, so Back closes Settings and stays in the app', async () => {
+		loadedBy('navigate');
+		window.history.replaceState(null, '', '/?settings=providers&item=anthropic');
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings', 'category=providers&item=anthropic');
+		await appHistory.settled();
+		// The overlay pushed it, so its stack is Settings' own (`settingsOwned`).
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
+		expect(h.urls[0]).toBe('/');
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
+		loadedBy('reload');
+		loadOnSettings();
+		// The router empties the reloaded entry's state; the chat's entry is still under it.
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('?settings=general');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('Settings restored on a fresh visit gets an entry of its own, so Back closes it without leaving the app', async () => {
+		loadedBy('navigate');
+		loadOnSettings();
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('the reader’s own choice during boot outranks the address, which only comes off', async () => {
+		loadedBy('navigate');
+		window.history.replaceState(null, '', '/?settings=providers');
+		openSettingsAddress(window.location.search, true);
+		await appHistory.settled();
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }]);
+		expect(window.location.search).toBe('');
 	});
 });

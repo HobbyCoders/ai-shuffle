@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tick } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 
 const mocks = vi.hoisted(() => ({ pushState: vi.fn(), supportCaps: vi.fn() }));
 
@@ -53,6 +54,7 @@ beforeEach(() => {
 	})));
 	settingsNav.reset();
 	sessionStorage.clear();
+	window.history.replaceState(null, '', '/');
 	mocks.pushState.mockReset();
 	admin.set(true);
 	page.state = {};
@@ -581,7 +583,7 @@ describe('SettingsShell stacked mode', () => {
 		// Page mode hides inner .st-dpane item details, never the shared outer slot.
 		expect(shell.querySelector('.view-main-slot')?.classList.contains('st-dpane')).toBe(false);
 		expect(shell.querySelector('.view-main-slot')?.hasAttribute('hidden')).toBe(false);
-		expect(mocks.pushState).toHaveBeenCalledWith('', expect.objectContaining({ settingsView: 'page', settingsDepth: 1 }));
+		expect(mocks.pushState).toHaveBeenCalledWith('/?settings=voice', expect.objectContaining({ settingsView: 'page', settingsDepth: 1 }));
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Back to Settings' }));
 		expect(back).toHaveBeenCalledOnce();
@@ -606,6 +608,30 @@ describe('SettingsShell stacked mode', () => {
 		expect(shell.getAttribute('data-view')).toBe('page');
 		expect(settingsNav.category).toBe('system');
 		Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+	});
+
+	it('writes no history while hidden behind a chat that turns narrow, and takes its steps back on screen', async () => {
+		// Its steps would land on the chat's entry and name Settings over it.
+		const originalWidth = window.innerWidth;
+		onTestFinished(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth }); });
+		const shown = new SvelteMap([['active', true]]);
+		const panel = { get active() { return shown.get('active') ?? true; } };
+		const view = render(SettingsShell, { context: new Map([[FEATURE_PANEL_CONTEXT, panel]]) });
+		await tick();
+		await fireEvent.click(within(nav()).getByRole('button', { name: 'Voice' }));
+		expect(mocks.pushState).not.toHaveBeenCalled();
+
+		shown.set('active', false);
+		await tick();
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		await fireEvent(window, new Event('resize'));
+		await tick();
+		expect(view.container.querySelector('.settings-shell')!.hasAttribute('data-stacked')).toBe(true);
+		expect(mocks.pushState).not.toHaveBeenCalled();
+
+		shown.set('active', true);
+		await waitFor(() => expect(mocks.pushState).toHaveBeenCalledWith('/?settings=voice', expect.objectContaining({ settingsView: 'page', settingsDepth: 1 })));
+		expect(settingsNav.view).toBe('page');
 	});
 
 	it('Ctrl+K returns to the index before focusing search', async () => {

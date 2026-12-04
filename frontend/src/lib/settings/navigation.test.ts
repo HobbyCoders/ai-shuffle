@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const nav = vi.hoisted(() => ({ pushState: vi.fn(), replaceState: vi.fn() }));
 vi.mock('$app/navigation', () => ({ pushState: nav.pushState, replaceState: nav.replaceState, goto: vi.fn() }));
@@ -11,10 +11,11 @@ import {
 	encodeTarget,
 	openSettings,
 	redirectTarget,
+	settingsAddressTarget,
 	settingsNav
 } from './navigation.svelte';
 import { openSettingsTab } from '$lib/api/account';
-import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { addressFor, appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** Every history step asked for so far has been written. */
 const settled = () => appHistory.settled();
@@ -111,6 +112,57 @@ describe('settings targets', () => {
 		expect(nav.category).toBe('memory');
 		expect(nav.selectedItem('memory')).toBe('health');
 		expect(nav.pendingAnchor).toBe('memory.health');
+	});
+});
+
+describe('settings addresses', () => {
+	afterEach(() => window.history.replaceState(null, '', '/'));
+
+	it('reads the page an address names, and old or unknown names', () => {
+		expect(settingsAddressTarget('')).toBeNull();
+		expect(settingsAddressTarget('?session=abc')).toBeNull();
+		expect(settingsAddressTarget('?settings=providers')).toEqual({ category: 'providers' });
+		expect(settingsAddressTarget('?settings=providers&item=provider%3Aclaude')).toEqual({ category: 'providers', item: 'provider:claude' });
+		expect(settingsAddressTarget('?settings=license')).toEqual({ category: 'cloud' });
+		// Settings opens where it would anyway.
+		expect(settingsAddressTarget('?settings=')).toBe('index');
+		expect(settingsAddressTarget('?settings=not-a-page')).toBe('index');
+		expect(settingsAddressTarget('?settings=category%3Dlogs')).toBe('index');
+	});
+
+	it('names the page on screen side by side, and the open item', () => {
+		settingsNav.selectCategory('providers');
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=providers');
+		settingsNav.selectItem('provider:claude');
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=providers&item=provider%3Aclaude');
+		settingsNav.selectCategory('general');
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=general');
+	});
+
+	it('names each phone step by its own entry, the index included', () => {
+		settingsNav.selectCategory('providers');
+		settingsNav.stacked = true;
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=');
+		expect(addressFor({ settingsOpen: true, settingsView: 'page', settingsDepth: 1, settingsCategory: 'devices' })).toBe('/?settings=devices');
+		expect(addressFor({ settingsOpen: true, settingsView: 'detail', settingsDepth: 2, settingsCategory: 'devices', settingsItem: 'w-1' }))
+			.toBe('/?settings=devices&item=w-1');
+	});
+
+	it('names the phone index for a reload at phone width before the shell has measured', () => {
+		// Settings loads after the app, so the reloaded entry gets its address first.
+		const originalWidth = window.innerWidth;
+		onTestFinished(() => { Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth }); });
+		settingsNav.selectCategory('security');
+		expect(settingsNav.stacked).toBe(false);
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=security');
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		expect(addressFor({ settingsOpen: true })).toBe('/?settings=');
+	});
+
+	it('takes the address off every entry outside Settings, keeping the rest of the address', () => {
+		window.history.replaceState(null, '', '/?keep=1&settings=providers&item=x');
+		expect(addressFor({ chatSession: 'a' })).toBe('/?keep=1');
+		expect(addressFor({})).toBe('/?keep=1');
 	});
 });
 
@@ -248,7 +300,7 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			expect(settingsNav.view).toBe('page');
 			expect(settingsNav.category).toBe('cloud');
 			expect(settingsNav.depth).toBe(2);
-			expect(nav.pushState).toHaveBeenCalledWith('', expect.objectContaining({ settingsView: 'page', settingsDepth: 2, settingsCategory: 'cloud', settingsStaleBelow: 2 }));
+			expect(nav.pushState).toHaveBeenCalledWith('/?settings=cloud', expect.objectContaining({ settingsView: 'page', settingsDepth: 2, settingsCategory: 'cloud', settingsStaleBelow: 2 }));
 			expect(nav.replaceState).not.toHaveBeenCalled();
 			settingsNav.followHistory(security);
 			expect(settingsNav.view).toBe('index');
@@ -281,8 +333,8 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			await settled();
 			expect(settingsNav.view).toBe('detail');
 			expect(nav.replaceState).not.toHaveBeenCalled();
-			expect(nav.pushState).toHaveBeenCalledWith('', expect.objectContaining({ settingsView: 'page', settingsCategory: 'providers', settingsDepth: 2 }));
-			expect(nav.pushState).toHaveBeenCalledWith('', expect.objectContaining({ settingsView: 'detail', settingsItem: 'anthropic', settingsDepth: 3 }));
+			expect(nav.pushState).toHaveBeenCalledWith('/?settings=providers', expect.objectContaining({ settingsView: 'page', settingsCategory: 'providers', settingsDepth: 2 }));
+			expect(nav.pushState).toHaveBeenCalledWith('/?settings=providers&item=anthropic', expect.objectContaining({ settingsView: 'detail', settingsItem: 'anthropic', settingsDepth: 3 }));
 			settingsNav.followHistory({ settingsView: 'page', settingsDepth: 2, settingsCategory: 'providers', settingsStaleBelow: 2 });
 			expect(settingsNav.view).toBe('page');
 			expect(settingsNav.category).toBe('providers');
@@ -363,7 +415,7 @@ describe('stacked (phone) history', () => {
 	it('pushes one history entry per step deeper', async () => {
 		settingsNav.selectCategory('devices');
 		await settled();
-		expect(nav.pushState).toHaveBeenLastCalledWith('', {
+		expect(nav.pushState).toHaveBeenLastCalledWith('/?settings=devices', {
 			settingsView: 'page',
 			settingsDepth: 1,
 			settingsCategory: 'devices',
@@ -371,7 +423,7 @@ describe('stacked (phone) history', () => {
 		});
 		settingsNav.selectItem('w-1');
 		await settled();
-		expect(nav.pushState).toHaveBeenLastCalledWith('', {
+		expect(nav.pushState).toHaveBeenLastCalledWith('/?settings=devices&item=w-1', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'devices',
@@ -412,7 +464,7 @@ describe('stacked (phone) history', () => {
 		settingsNav.replaceItem('saved-1');
 		await settled();
 		expect(nav.pushState).not.toHaveBeenCalled();
-		expect(nav.replaceState).toHaveBeenLastCalledWith('', {
+		expect(nav.replaceState).toHaveBeenLastCalledWith('/?settings=vault&item=saved-1', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'vault',
@@ -458,7 +510,7 @@ describe('stacked (phone) history', () => {
 		settingsNav.replaceItem('github', 'mcp');
 		await settled();
 		expect(nav.pushState).not.toHaveBeenCalled();
-		expect(nav.replaceState).toHaveBeenLastCalledWith('', {
+		expect(nav.replaceState).toHaveBeenLastCalledWith('/?settings=mcp&item=github', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'mcp',
