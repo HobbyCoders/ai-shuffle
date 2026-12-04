@@ -135,7 +135,6 @@ def synth(store, provider=None, **kw) -> Synthesizer:
 def test_the_same_rule_is_the_same_text():
     assert behavior.same_rule(NOTIFY[1], NOTIFY_COPY)
     assert behavior.same_rule("When X: do Y.", "when x:  do y")
-    assert behavior.same_rule("When X: do Y .", "When X: do Y")
 
 
 @pytest.mark.parametrize("a, b", [
@@ -147,6 +146,9 @@ def test_the_same_rule_is_the_same_text():
     ("When resolving a path with no directory: default to .",
      "When resolving a path with no directory: default to .."),
     ("When X: do Y", "When X: do Y.."),
+    ("When staging changes from a subdirectory: run git add -A .",
+     "When staging changes from a subdirectory: run git add -A"),
+    ("When X: do Y .", "When X: do Y"),
     ("", "."),
     # One word changes what a rule asks.
     ("When posting a summary: include customer names.", "When posting a summary: never include customer names."),

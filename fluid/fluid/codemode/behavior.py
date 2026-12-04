@@ -125,10 +125,14 @@ def same_rule(a: Any, b: Any) -> bool:
 
 
 def _closed(text: Any) -> str:
-    """``text`` normalised as :func:`rule_key` does, less one closing full
-    stop (only one: "default to ." and "default to .." differ)."""
+    """``text`` normalised as :func:`rule_key` does, less one full stop
+    that closes its last word. A dot after a space or another dot is part
+    of the rule ("git add -A ." is not "git add -A", "default to .." is
+    not "default to .")."""
     text = _normal(text)
-    return text[:-1].rstrip() if text.endswith(".") else text
+    if len(text) > 1 and text.endswith(".") and text[-2] not in ". ":
+        return text[:-1]
+    return text
 
 
 def validate_rule(text: Any) -> str:
