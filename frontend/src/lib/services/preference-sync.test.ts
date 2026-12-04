@@ -262,8 +262,9 @@ function versionedServer(initial: Record<string, unknown> = {}) {
   })
  };
  // A tab: a layout and a theme store, each re-saving its whole value on any edit.
- const tab = (writable = true) => {
-  const state: Record<string, unknown> = { layout: { collapsed: false, width: 320 }, theme: 'system' };
+ // `cached`: values the stores read back from this browser's local cache at boot.
+ const tab = (writable = true, cached: Record<string, unknown> = {}) => {
+  const state: Record<string, unknown> = { layout: { collapsed: false, width: 320 }, theme: 'system', ...cached };
   const sync = new PreferenceSync(transport);
   for (const key of Object.keys(state)) sync.register(key, { read: () => state[key], apply: v => { state[key] = v ?? (key === 'theme' ? 'system' : { collapsed: false, width: 320 }); } });
   sync.start(false, owner, writable);
@@ -335,6 +336,25 @@ describe('saving only what changed', () => {
   // A real edit of one field afterwards carries none of the preview's width.
   preview.edit('layout', { ...(preview.state.layout as object), collapsed: true }); await settle();
   expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: true, width: 320 } });
+ });
+ it('a preview edit still cached after a reload is not uploaded once the same owner can write', async () => {
+  const s = versionedServer({ theme: 'dark' });
+  const preview = s.tab(false); await preview.sync.hydrate();
+  preview.edit('layout', { collapsed: true, width: 400 }); await settle();
+  preview.sync.stop(false);
+  // Reloaded, still a preview: the cached edit stays on screen and is not sent.
+  const reloaded = s.tab(false, { layout: preview.state.layout }); await reloaded.sync.hydrate();
+  expect(reloaded.state.layout).toEqual({ collapsed: true, width: 400 });
+  reloaded.sync.stop(false);
+  // The same owner, now allowed to write, boots with that cache.
+  const owner = s.tab(true, { layout: reloaded.state.layout }); await owner.sync.hydrate();
+  expect(s.transport.put).not.toHaveBeenCalled();
+  expect(s.server).toEqual({ theme: 'dark' });
+  expect(owner.state.layout).toEqual({ collapsed: false, width: 320 });
+  // The next boot uploads this browser's own value (the default) as usual.
+  owner.sync.stop(false);
+  const next = s.tab(true, { layout: owner.state.layout }); await next.sync.hydrate();
+  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: false, width: 320 } });
  });
  it('leaving a preview puts an edited store back to the server value even if the re-read fails', async () => {
   const s = versionedServer({ layout: { collapsed: true, width: 377 } });

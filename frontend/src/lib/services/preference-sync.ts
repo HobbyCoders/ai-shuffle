@@ -68,6 +68,20 @@ export class PreferenceSync {
  // edits stay local and nothing is uploaded, instead of a refused PUT per key
  // on every snapshot.
  private writable = true;
+ // Keys edited while not writable, kept per owner across reloads: the store's
+ // local cache may still hold the preview's value after its pending edit is
+ // gone, and a first-boot upload must not save that value to the account.
+ private previewEdits = new Set<string>();
+ private markPreviewEdit(key: string, edited: boolean) {
+  if (edited === this.previewEdits.has(key)) return;
+  if (edited) this.previewEdits.add(key); else this.previewEdits.delete(key);
+  if (!this.owner) return;
+  try {
+   const name = `ai-shuffle-preference-preview-edits:${this.owner}`;
+   if (this.previewEdits.size) localStorage.setItem(name, JSON.stringify([...this.previewEdits]));
+   else localStorage.removeItem(name);
+  } catch { /* best effort when browser storage is unavailable */ }
+ }
  constructor(private transport: PreferenceTransport) {}
  register(key: string, adapter: PreferenceAdapter) {
   this.entries.set(key, { adapter, revision: 0, request: 0, running: false,
@@ -80,10 +94,15 @@ export class PreferenceSync {
   this.owner = owner;
   this.writable = writable;
   this.initializedKeys.clear();
+  this.previewEdits.clear();
   if (owner) {
    try {
     const keys = JSON.parse(localStorage.getItem(`ai-shuffle-preference-history:${owner}`) ?? '[]');
     if (Array.isArray(keys)) this.initializedKeys = new Set(keys.filter(key => typeof key === 'string'));
+   } catch { /* unavailable or malformed cache */ }
+   try {
+    const keys = JSON.parse(localStorage.getItem(`ai-shuffle-preference-preview-edits:${owner}`) ?? '[]');
+    if (Array.isArray(keys)) this.previewEdits = new Set(keys.filter(key => typeof key === 'string'));
    } catch { /* unavailable or malformed cache */ }
   }
   for (const [key, entry] of this.entries) entry.initialized = this.initializedKeys.has(key);
@@ -125,6 +144,7 @@ export class PreferenceSync {
   if (!e || !this.active || e.adapter.readOnly) return;
   // Unchanged from what the server holds and nothing queued: no request.
   if (!e.pending && !e.inDoubt && !e.running && e.saved !== undefined && known(value) === e.saved) return;
+  if (!this.writable) this.markPreviewEdit(key, true);
   const inDoubt = e.pending?.sent ? e.pending : e.inDoubt;
   e.pending = { value: clone(value), revision: ++e.revision, version: e.version, writeId: randomUUID() };
   e.inDoubt = inDoubt;
@@ -177,7 +197,7 @@ export class PreferenceSync {
    if (e.pending) { await this.flush(key, e); return; }
    if (e.revision !== revision || e.request !== request) return;
    if (present) {
-    this.initialized(key, e); e.adapter.apply(values[key]);
+    this.initialized(key, e); e.adapter.apply(values[key]); this.markPreviewEdit(key, false);
     return;
    }
    if (e.adapter.readOnly) {
@@ -186,6 +206,9 @@ export class PreferenceSync {
     // Uploading this browser's value needs a session allowed to write; keep
     // the local value meanwhile rather than resetting it.
     if (!this.writable || e.refused) return;
+    // The local value is a preview's choice, not this browser's own: put the
+    // store back to its default and upload nothing now.
+    if (this.previewEdits.has(key)) { e.adapter.apply(undefined); this.markPreviewEdit(key, false); return; }
     e.initialized = true;
     e.running = true;
     try {
@@ -207,7 +230,7 @@ export class PreferenceSync {
     }
     finally { if (epoch === this.epoch) e.running = false; }
     if (epoch === this.epoch && e.pending) await this.flush(key, e);
-   } else e.adapter.apply(undefined);
+   } else { e.adapter.apply(undefined); this.markPreviewEdit(key, false); }
   }));
   if (epoch !== this.epoch || !this.active) return;
   const invalidated = [...this.earlyInvalidations];
@@ -230,7 +253,7 @@ export class PreferenceSync {
    if (epoch === this.epoch && revision === e.revision && request === e.request && !e.pending) {
     e.version = response ? response.version : null;
     e.saved = response ? known(response.value) : undefined;
-    this.initialized(key, e); e.adapter.apply(response?.value);
+    this.initialized(key, e); e.adapter.apply(response?.value); this.markPreviewEdit(key, false);
    }
   } catch { /* reconnect retries authoritative reads, never migrates a failed GET */ }
  }
@@ -252,7 +275,7 @@ export class PreferenceSync {
     if (epoch !== this.epoch) return;
     e.version = response.version;
     e.saved = known(response && 'value' in response ? response.value : edit.value);
-    this.initialized(key, e);
+    this.initialized(key, e); this.markPreviewEdit(key, false);
     if (e.inDoubt === edit) e.inDoubt = undefined;
     if (e.pending.revision === edit.revision) e.pending = undefined;
     else e.pending.version = e.version;
