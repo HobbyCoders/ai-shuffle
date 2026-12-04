@@ -1877,6 +1877,7 @@ def hold_pending_retry(owner_session_id: str, worker_session_id: str, label: Opt
         "kind": "agent",
         "status": "running",
         "subject": f"{label or 'Task worker'} (re-dispatch pending)",
+        "pending_retry": True,
     }
 
 
@@ -3388,7 +3389,12 @@ async def _dispatch_worker(
                 if not outstanding:
                     break
                 now = asyncio.get_event_loop().time()
-                if settle_deadline is None:
+                if all(record.get("pending_retry") for record in outstanding):
+                    # Only a child between re-dispatch attempts: its retry loop
+                    # bounds the wait (rate-limit backoffs can outlast the
+                    # drain budget), and the wall cap still applies.
+                    settle_deadline = None
+                elif settle_deadline is None:
                     settle_deadline = now + settle_budget
                 if not announced_drain:
                     announced_drain = True
@@ -3398,7 +3404,7 @@ async def _dispatch_worker(
                         "%.0fs before writing its report",
                         worker_session_id, len(outstanding), settle_budget,
                     )
-                if now >= settle_deadline:
+                if settle_deadline is not None and now >= settle_deadline:
                     break
             pause = PARK_RECHECK_SECONDS
             if hard_deadline is not None:
