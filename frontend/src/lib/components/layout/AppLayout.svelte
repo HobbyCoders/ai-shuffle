@@ -247,13 +247,14 @@
 		border-radius: var(--radius-control);
 		background: var(--popover);
 		color: var(--popover-foreground);
-		box-shadow: var(--shadow-m);
 		font-size: var(--fs-small);
 		font-weight: 500;
 		text-decoration: none;
 		transform: translateY(calc(-100% - 16px));
 	}
-	.skip-link:focus { transform: none; }
+	/* The shadow only while shown: it reaches past the box, so a hidden link
+	   would leave a faint band across the top of every page. */
+	.skip-link:focus { transform: none; box-shadow: var(--shadow-m); }
 
 	.app-body {
 		position: relative;
