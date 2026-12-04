@@ -136,7 +136,19 @@ class _Timing:
 
 
 def _has_live_tasks(cursor, sid):
-    """Whether ``sid`` has background work that is still running on this worker.
+    """Whether ``sid`` has background work that is still running on this worker."""
+    return bool(_live_tasks(cursor, sid))
+
+
+def _task_label(subject, task_id, remote=False):
+    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses."""
+    label = f'"{subject}"' if subject else "Background task"
+    where = ", running on another worker" if remote else ""
+    return f"{label} (task {task_id}{where})" if task_id else label
+
+
+def _live_tasks(cursor, sid):
+    """Labels of ``sid``'s background work still running on this worker.
 
     A durable running row is live while something still runs it: a Task child
     on another worker reports back to it, and local work is in this process's
@@ -145,17 +157,38 @@ def _has_live_tasks(cursor, sid):
     """
     from app.core.task_registry import task_registry
 
-    if task_registry.has_active_background_work(sid):
-        return True
-    cursor.execute("SELECT task_id, remote_device_id FROM background_tasks "
+    labels, seen = [], set()
+    for task in task_registry.get_active_background_work(sid):
+        seen.add(task.get("id"))
+        labels.append(_task_label(task.get("subject") or task.get("agent"), task.get("id")))
+    cursor.execute("SELECT task_id, title, agent, remote_device_id FROM background_tasks "
                    "WHERE session_id=%s AND status IN ('running','pending')", (sid,))
     for row in cursor.fetchall():
+        if row["task_id"] in seen:
+            continue
+        subject = row.get("title") or row.get("agent")
         if row["remote_device_id"]:
-            return True
+            labels.append(_task_label(subject, row["task_id"], remote=True))
+            continue
         record = task_registry.get_task(sid, row["task_id"])
         if record is not None and record.get("status") in ("running", "pending"):
-            return True
-    return False
+            labels.append(_task_label(record.get("subject") or subject, row["task_id"]))
+    return labels
+
+
+def _join(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def background_refusal(labels):
+    """The refusal for background work: what blocks and the ways forward."""
+    return (f"This chat's background work is still running: {_join(labels[:5])}"
+            + (f" and {len(labels) - 5} more" if len(labels) > 5 else "")
+            + f". {STOP_PATH} Nothing was moved.")
+
+
+STOP_PATH = ("Moving now would orphan it. Wait for it to finish, stop it from the chat's background "
+             "tasks, or choose Stop them and move now in the move menu.")
 
 
 OPEN_PROMPT = "Answer or dismiss the open prompt first."
@@ -212,8 +245,9 @@ def _check_open_turns(cursor, sid):
 
 def _idle(cursor, sid):
     _check_unfinished_wakes(cursor, sid)
-    if _has_live_tasks(cursor, sid):
-        raise ValueError("Wait for this session's background work to finish before resuming here.")
+    labels = _live_tasks(cursor, sid)
+    if labels:
+        raise ValueError(background_refusal(labels))
     _check_open_turns(cursor, sid)
     if open_prompt(cursor, sid):
         raise ValueError(OPEN_PROMPT)

@@ -547,10 +547,52 @@ def test_background_idle_gate_matches_transfer_gate_after_registry_loss(status):
     background_tasks.upsert_background_task(snapshot)
     with patch.object(task_registry, "get_active", return_value=[]), \
             patch("app.core.streaming_status.has_active_run", return_value=False):
-        assert sh.busy_state("remote-task-chat")["tasks"] == ["Background work"]
+        assert sh.busy_state("remote-task-chat")["tasks"] == ["Background task (task remote-child, running on another worker)"]
         assert sh._busy("remote-task-chat") is True
         background_tasks.upsert_background_task({**snapshot, "status": "completed"})
         assert sh._busy("remote-task-chat") is False
+
+
+def test_background_refusal_names_the_process_and_the_stop_path():
+    """A running test server refused a move with no name (session audit F5).
+
+    The refusal must say which task blocks and what to do about it.
+    """
+    from app.core.task_registry import task_registry
+    from app.db import background_tasks, database
+    from app.db.base import get_db
+    from app.network import handoff
+
+    database.create_session("server-chat", "default")
+    background_tasks.upsert_background_task({"task_id": "remote-child", "session_id": "server-chat", "kind": "agent",
+                                             "status": "running", "remote_device_id": "dev-gaming",
+                                             "title": "Build the docs"})
+    server = {"id": "bg_7", "subject": "npm run dev", "kind": "shell"}
+    with patch.object(task_registry, "get_active_background_work", return_value=[server]), \
+            get_db() as conn, pytest.raises(ValueError) as raised:
+        handoff._idle(conn.cursor(), "server-chat")
+    message = str(raised.value)
+    assert message.startswith('This chat\'s background work is still running: "npm run dev" (task bg_7) and '
+                              '"Build the docs" (task remote-child, running on another worker).')
+    assert "Stop them and move now" in message
+    assert message.endswith("Nothing was moved.")
+
+
+async def test_expired_move_names_background_work_and_the_stop_path():
+    _chat()
+    state = {"running": False, "tasks": ["npm run dev"], "queued": 0, "wake": False}
+    with patch.object(sh, "busy_state", return_value=state), patch.object(sh, "POLL_S", 0.01), \
+            patch.object(sh, "_open_prompt", return_value=False), \
+            patch.object(sh, "_record", AsyncMock()) as record, \
+            patch("app.api.sessions.move_session_to", AsyncMock()) as move:
+        await sh.queue_move("s1", "DesktopWorker")
+        sh.pending_for("s1").expires_at = time.time()
+        assert await _settle(lambda: record.await_args.args[2]["status"] == "timeout")
+    move.assert_not_awaited()
+    assert record.await_args.args[1] == (
+        "Move to DesktopWorker cancelled: this chat was still busy after 10 minutes. Still running: npm run dev. "
+        "To move it anyway, stop that work from the chat's background tasks, or choose Stop them and move now "
+        "in the move menu.")
 
 
 def test_an_unreadable_turn_queue_does_not_hold_the_hand_off_forever():

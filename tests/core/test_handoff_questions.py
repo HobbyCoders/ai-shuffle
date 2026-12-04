@@ -949,7 +949,7 @@ async def test_durable_remote_task_holds_move_until_report_settlement_without_ow
             sh.request("s1", "DesktopWorker")
             sh.schedule("s1")
             assert await _settle(lambda: "s1" in sh._waiting)
-            assert sh.busy_state("s1")["tasks"] == ["Background work"]
+            assert sh.busy_state("s1")["tasks"] == ['"Build" (task remote-child, running on another worker)']
             move.assert_not_awaited()
             report = remote_task._Report("remote-child", "completed-1", "completed", "Build passed",
                                          False, [], dispatch, "DesktopWorker")
