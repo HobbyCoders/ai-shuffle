@@ -205,11 +205,14 @@ class GitBranchMixin:
 
     @staticmethod
     def _plausible_ref(name: str) -> bool:
-        """The path rules of ``git check-ref-format`` an empty ``*`` capture
-        can break: no empty, dot-led or ``.lock`` component, no trailing dot."""
-        parts = name.split("/")
-        return not name.endswith(".") and all(
-            part and not part.startswith(".") and not part.endswith(".lock") for part in parts)
+        """Every rule of ``git check-ref-format --allow-onelevel``: a wildcard
+        substitution can spell a name Git would never fetch (an empty capture
+        in refs/pull/*/head or release.*.candidate)."""
+        if not name or name == "@" or name.endswith(".") or ".." in name or "@{" in name:
+            return False
+        if any(ord(c) < 0x20 or ord(c) == 0x7F or c in " ~^:?*[\\" for c in name):
+            return False
+        return all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/"))
 
     @classmethod
     def _remote_ref_owner(cls, refname: str, remotes: Dict[str, Dict[str, List[tuple]]]) -> tuple:

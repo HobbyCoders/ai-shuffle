@@ -640,11 +640,32 @@ def test_list_branches_remote_refspec_ignores_impossible_empty_capture(svc, tmp_
     git(repo, "remote", "add", "origin", str(src))
     git(repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/pr")
     git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr*")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/release")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/release.*.candidate:refs/remotes/origin/release*")
     git(repo, "fetch", "-q", "origin")
 
     owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
 
     assert owner["origin/pr"] == ("origin", "integration")
+    # release..candidate is not a ref name either.
+    assert owner["origin/release"] == ("origin", "integration")
+
+
+@pytest.mark.parametrize("name", [
+    "refs/heads/main", "main", "refs/heads/feature/x-1", "refs/pull/7/head",
+])
+def test_plausible_ref_accepts_valid_names(name):
+    assert GitService._plausible_ref(name)
+
+
+@pytest.mark.parametrize("name", [
+    "", "@", "refs/pull//head", "refs/heads/release..candidate", "refs/heads/a@{b",
+    "refs/heads/x.", "refs/heads/.hidden", "refs/heads/x.lock", "/refs/heads/x",
+    "refs/heads/x/", "refs/heads/a b", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a:b",
+    "refs/heads/a?", "refs/heads/a*", "refs/heads/a[", "refs/heads/a\\b", "refs/heads/a\x01",
+])
+def test_plausible_ref_rejects_what_git_rejects(name):
+    assert not GitService._plausible_ref(name)
 
 
 def test_commit_graph_refs_filter_and_limit(svc, repo):
