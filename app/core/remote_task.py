@@ -2967,25 +2967,44 @@ def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
             "when that worker answers: it keeps its id, so it is delivered at most once.")
 
 
-def _resume_reported(worker_session_id: str, answer: Mapping[str, Any], known: Optional[str]) -> bool:
-    """Whether the run a repeated message resumed already reported here.
-
-    The receiver names the report that resume followed (``resumed_after``):
-    once the current report ``known`` is another one, a report came back
-    since, from that run (on whichever of its turns it ended) or a later one.
-    An answer without it (an older receiver) is matched by the resumed turn's
-    id among the reports, which misses a run that ended on a later turn.
-    """
+def _resumed_turn_reported(worker_session_id: str, turn_id: Any) -> bool:
+    """Whether the resumed turn ``turn_id`` is one of the reports here. Blocking."""
     from app.db import remote_tasks
 
-    if "resumed_after" in answer:
-        return answer["resumed_after"] != known
-    turn_id = answer.get("turn_id")
     if not isinstance(turn_id, str) or not turn_id:
         return False
     dispatch = remote_tasks.get_dispatch(worker_session_id) or {}
     return (dispatch.get("completion_id") == turn_id
             or turn_id in remote_tasks.past_completions(worker_session_id))
+
+
+async def _resume_over(dispatch: Mapping[str, Any], answer: Mapping[str, Any],
+                       known: Optional[str]) -> Optional[bool]:
+    """Whether the run a repeated message resumed is over: True, False, or None (not known).
+
+    The receiver names the report that resume followed (``resumed_after``):
+    once the current report ``known`` is another one, a report came back
+    since, from that run (on whichever of its turns it ended) or a later one.
+    An older receiver does not, so a report from the resumed turn itself
+    settles it, and otherwise that worker is asked: a child it no longer has
+    running ended that run. Its report still comes back if it has not yet,
+    and reopens the record then (:func:`handle_task_report`), so a caller
+    that cannot tell does not reopen either: reopening a run that is over
+    would track one that owes no report.
+    """
+    from app.db import remote_tasks
+
+    if "resumed_after" in answer:
+        return answer["resumed_after"] != known
+    worker_id = dispatch["worker_session_id"]
+    if await asyncio.to_thread(_resumed_turn_reported, worker_id, answer.get("turn_id")):
+        return True
+    state = ((await _ask_status(dispatch["target_device_id"], [worker_id])) or {}).get(worker_id)
+    if state == remote_tasks.RUNNING:
+        return False
+    if state in (remote_tasks.OWED, remote_tasks.DELIVERED, remote_tasks.REFUSED):
+        return True
+    return None
 
 
 def _with_repeat(text: str, answer: Mapping[str, Any]) -> str:
@@ -3121,14 +3140,20 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     status = answer.get("status") if isinstance(answer, dict) else None
     if status == RESUMED:
         turn_id = answer.get("turn_id")
-        if answer.get("duplicate") is True and await asyncio.to_thread(_resume_reported, worker_id, answer, known):
-            # The earlier send's resume already ran and reported: reopening
-            # now would track a run that is not there and owes no report.
-            return {"text": (f"The earlier send of this message had already resumed {who} (turn {turn_id}), "
-                             "and that run has finished; its report already came back. It was not "
-                             "delivered twice."), "is_error": False}
-        if known:
-            await reopen(dispatch, known)
+        over = await _resume_over(dispatch, answer, known) if answer.get("duplicate") is True else False
+        if over is not False:
+            # The earlier send's resume already ran: reopening now would track
+            # a run that is not there and owes no report.
+            head = f"The earlier send of this message had already resumed {who} (turn {turn_id})"
+            tail = ("and that run has finished; its report comes back here, or already has" if over else
+                    f"and {where} could not say whether that run is still going, so it is not tracked "
+                    "again here; if it is, its report still comes back and wakes you")
+            return {"text": f"{head}, {tail}. It was not delivered twice.", "is_error": False}
+        # The report the resume followed, as the receiver names it: this
+        # send's own copy is stale when that report arrived during the send.
+        after = answer["resumed_after"] if "resumed_after" in answer else known
+        if isinstance(after, str) and after:
+            await reopen(dispatch, after)
         for sid, order in admitted.items():
             task_registry.advance_remote_stop_scope(sid, worker_id, answer.get("stop_scope"), new_input=True, admission_order=order)
         return {"text": _with_repeat(f"Resume queued for {who} (turn {answer.get('turn_id')}). You will be "
@@ -3342,9 +3367,14 @@ async def _message_child_locked(msg: Mapping[str, Any], from_device: str) -> Dic
         logger.warning("remote_task: resumed %s, but its report row did not reopen", worker_id)
     # ``resumed_after`` names the report this resume followed, so a repeat of
     # the message (its answer replayed later) can tell whether that run has
-    # since reported, whichever of its turns the report came from.
-    return {"status": RESUMED, "turn_id": turn_id, "stop_scope": stop_scope,
-            "resumed_after": msg["known_completion_id"]}
+    # since reported, whichever of its turns the report came from. It is the
+    # report the parent holds, read from this child's row: the request's copy
+    # can be stale (a retry of a send made before that report reached the
+    # parent). A report the parent refused is not one it holds, so then the
+    # parent's own word stands.
+    after = (child.get("completion_id") if child["state"] in (remote_tasks.DELIVERED, remote_tasks.OWED)
+             else msg["known_completion_id"])
+    return {"status": RESUMED, "turn_id": turn_id, "stop_scope": stop_scope, "resumed_after": after}
 
 
 async def _message_main(msg: Mapping[str, Any], from_device: str) -> Dict[str, Any]:
