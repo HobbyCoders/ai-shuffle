@@ -1127,6 +1127,26 @@ async def test_overload_before_content_is_retried_then_succeeds(_sleeps: list[fl
     assert _sleeps == [OVERLOAD_BACKOFF_FLOOR_S]
 
 
+async def test_http_429_retry_is_reported_before_the_wait(_sleeps: list[float]) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, json={"error": {"message": "slow down"}},
+                                  headers={"retry-after": "2"})
+        return _sse(_CREATED + _TEXT + _COMPLETED)
+
+    chunks = await _run_client(handler)
+    assert calls == 2
+    [retry] = [c.payload for c in chunks if c.kind == "provider_retry"]
+    assert retry == {"attempt": 1, "max_attempts": 3, "reason": "HTTP 429",
+                     "delay_seconds": _sleeps[0], "cause": "rate_limited"}
+    assert _sleeps[0] >= 2
+    assert chunks[-1].kind == "message_stop"
+
+
 async def test_overload_retries_stop_at_the_overload_budget(_sleeps: list[float]) -> None:
     calls = 0
 

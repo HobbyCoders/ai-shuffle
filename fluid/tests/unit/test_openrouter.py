@@ -696,6 +696,9 @@ async def test_rate_limit_status_is_retried() -> None:
 
     assert calls == 2
     assert chunks[-1].kind == "message_stop"
+    [retry] = [c.payload for c in chunks if c.kind == "provider_retry"]
+    assert retry["cause"] == "rate_limited" and retry["attempt"] == 1
+    assert retry["max_attempts"] == client._retry.max_retries
 
 
 async def test_retry_after_longer_than_the_wait_budget_surfaces_instead_of_retrying(

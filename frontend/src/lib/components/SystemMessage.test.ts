@@ -526,6 +526,115 @@ describe('SystemMessage — provider_retry exhausted', () => {
 	});
 });
 
+describe('SystemMessage — provider refusals', () => {
+	beforeEach(() => {
+		resumeSession.mockReset();
+	});
+
+	it('counts down a rate-limit wait while the client waits it out', () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:01Z'));
+			const { container } = render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'provider_retry',
+						timestamp: '2026-12-03T12:00:00Z',
+						systemData: {
+							attempt: 2, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429', delay_seconds: 5
+						}
+					})
+				}
+			});
+			expect(screen.getByText('Rate limited')).toBeTruthy();
+			expect(container.textContent).toContain('Retrying in 4s (attempt 2 of 3)');
+			expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('turns a spent refusal retry into one plain line, the raw text folded, and Retry', async () => {
+		resumeSession.mockResolvedValue({});
+		const { container } = render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
+						exhausted: true, error: 'provider returned HTTP 500: upstream exploded'
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe(
+			'The provider had a server error (HTTP 500)'
+		);
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain('Gave up after 3 retries.');
+		const details = container.querySelector('[data-testid="provider-failure"] details') as HTMLDetailsElement;
+		expect(details.open).toBe(false);
+		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('upstream exploded');
+		// No doubled "Error" title and "error" badge.
+		expect(screen.queryByText('Error', { exact: true })).toBeNull();
+		await fireEvent.click(screen.getByTestId('provider-retry-button'));
+		expect(resumeSession).toHaveBeenCalledWith('sess-active');
+	});
+
+	it('gives the wait the provider asked for on a spent rate limit', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'provider returned HTTP 429: slow down', retry_after_seconds: 90
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain('Try again in 2m');
+	});
+
+	it('words a plain error row and folds the raw text, without Retry', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					content: 'provider returned HTTP 503: overloaded',
+					systemData: { api_error_status: 503 }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('The provider is overloaded');
+		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('overloaded');
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+	});
+
+	it('leaves a usage limit to the scheduled resume', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					content: 'usage limit reached',
+					systemData: { api_error_status: 429, usage_limit: true }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+	});
+
+	it('shows an unrecognised short error as the line itself, nothing folded', () => {
+		const { container } = render(SystemMessage, {
+			props: { message: makeMessage({ systemSubtype: 'error', content: 'something broke' }) }
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Turn failed');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toBe('something broke');
+		expect(container.querySelector('[data-testid="provider-failure-detail"]')).toBeNull();
+	});
+});
+
 describe('SystemMessage — generic system rows', () => {
 	it('renders as a flat row with a collapsed details body', () => {
 		const { container } = render(SystemMessage, {

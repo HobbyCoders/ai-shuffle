@@ -603,6 +603,15 @@ function mergeSuperseded(earlier, later) {
     tools: [...prev.tools ?? [], ...later.tools]
   };
 }
+function abortRefusalFields(event) {
+  const out = {};
+  for (const key of ["api_error_status", "retry_after_seconds", "retry_at"]) {
+    const value = event[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) out[key] = value;
+  }
+  if (typeof event.usage_limit === "boolean") out.usage_limit = event.usage_limit;
+  return out;
+}
 function retryCardData(m) {
   if (m.role !== "system" || m.systemSubtype !== "provider_retry") return void 0;
   return m.systemData;
@@ -1134,6 +1143,7 @@ function reduceInternal(state, event, observe) {
           if (exhausted) {
             const folded = {
               ...retryData,
+              ...abortRefusalFields(event),
               exhausted: true,
               error: message
             };
@@ -1158,12 +1168,14 @@ function reduceInternal(state, event, observe) {
           }
           const duplicate = last?.role === "system" && last.systemSubtype === "error" && last.content === message;
           if (!duplicate) {
+            const refusal = abortRefusalFields(event);
             next = appendMessage(next, {
               id: event.id,
               role: "system",
               type: "system",
               content: message,
               systemSubtype: "error",
+              ...Object.keys(refusal).length ? { systemData: refusal } : {},
               timestamp: createdAt || void 0
             }, seq);
           }
@@ -2381,7 +2393,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "b3d5d28987cd563eaa92fbb6bf04ea1cde3cbb5231f40b89d4518fb7de3cc85e";
+var REDUCER_FINGERPRINT = "dac5a753cb70020534a91006e31d7b79617014045c2ed86c7ebbbe8f814c80fb";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

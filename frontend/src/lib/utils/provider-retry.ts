@@ -20,16 +20,17 @@ export function isLiveConnectionDropRetry(message: ChatMessage): boolean {
 
 /**
  * The provider failed before sending any reply and the request was re-sent:
- * an error sent in place of content (`provider_error`), or only heartbeats for
- * too long (`no_content`). The wait before it can be minutes, so the card
- * stays in the transcript as the record of where that time went (#1992).
+ * an error sent in place of content or as an HTTP status (`provider_error`),
+ * a 429 the client is waiting out (`rate_limited`), or only heartbeats for too
+ * long (`no_content`). The wait before it can be minutes, so the card stays in
+ * the transcript as the record of where that time went (#1992).
  */
 export function isPreContentRetry(message: ChatMessage): boolean {
 	const cause = message.systemData?.cause;
 	return (
 		(message.type === 'system' || message.role === 'system') &&
 		message.systemSubtype === 'provider_retry' &&
-		(cause === 'provider_error' || cause === 'no_content')
+		(cause === 'provider_error' || cause === 'rate_limited' || cause === 'no_content')
 	);
 }
 

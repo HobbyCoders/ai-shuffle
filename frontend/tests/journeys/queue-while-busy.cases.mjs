@@ -361,12 +361,11 @@ export const journey = {
 					const banner = tailError?.getBoundingClientRect().height ?? 0;
 					return { padding: parseFloat(getComputedStyle(column).paddingBottom), gap: parseFloat(getComputedStyle(column).rowGap) || 0, banner,
 						offset: banner ? parseFloat(getComputedStyle(tailError).getPropertyValue('--error-tail-offset')) || 0 : 0,
-						errorRows: [...document.querySelectorAll(probe.rows)].filter((d) =>
-							[...d.querySelectorAll(':scope > summary > span')].some((s) => s.textContent.trim() === probe.title)).length,
+						errorRows: document.querySelectorAll(probe.rows).length,
 						gapBelowReply: pane.getBoundingClientRect().bottom - document.querySelector('.transcript-tail-spacer').getBoundingClientRect().top };
 				}, ERROR_ROW_PROBE);
 				log(`settled tail: ${JSON.stringify(end)}`);
-				if (failing) expect(end.errorRows === 1, 'the failed prompt keeps its inline Error row as the record');
+				if (failing) expect(end.errorRows === 1, 'the failed prompt keeps its inline failure row as the record');
 				// A banner still shown keeps the place it stood (as on main) until it
 				// is dismissed or the next send: above the bubbles that were docked,
 				// never above a handoff hold's blank.

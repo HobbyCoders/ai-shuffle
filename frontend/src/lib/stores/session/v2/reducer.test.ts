@@ -2803,6 +2803,33 @@ describe('system + unknown events', () => {
 		expect(s.liveTurnId).toBeNull();
 	});
 
+	it('the spent card and a plain error row keep the abort\'s refusal facts', () => {
+		const spent = fold([
+			ev('turn.started'),
+			ev('system.note', {
+				id: 'pr1',
+				subtype: 'provider_retry',
+				data: { attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429' },
+			}),
+			ev('turn.aborted', {
+				reason: 'error', message: 'provider returned HTTP 429: slow down',
+				api_error_status: 429, retry_after_seconds: 90, retry_at: 0, usage_limit: false,
+			}),
+		]);
+		const card = spent.messages.find((m) => m.systemSubtype === 'provider_retry');
+		expect(card?.systemData).toMatchObject({
+			exhausted: true, api_error_status: 429, retry_after_seconds: 90, usage_limit: false,
+		});
+		expect(card?.systemData).not.toHaveProperty('retry_at');
+
+		const plain = fold([
+			ev('turn.started'),
+			ev('turn.aborted', { reason: 'error', message: 'limit', api_error_status: 429, usage_limit: true }),
+		]);
+		const row = plain.messages.find((m) => m.systemSubtype === 'error');
+		expect(row?.systemData).toEqual({ api_error_status: 429, usage_limit: true });
+	});
+
 	it('a retry card with attempts left leaves the error card alone', () => {
 		// Attempt 3 of 10 aborting is some OTHER failure, not the cap — today's
 		// behavior stands: the card is untouched and the error card appends.

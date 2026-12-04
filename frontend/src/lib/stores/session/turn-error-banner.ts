@@ -48,6 +48,7 @@ import {
 	type V2SessionState,
 	type WireEvent,
 } from './v2/reducer';
+import { isRefusalRetry } from '$lib/utils/provider-failure';
 
 /** What ties a banner to the failed turn that raised it. */
 export interface TurnErrorAnchor {
@@ -111,8 +112,10 @@ export function unplaceTurnError(anchor: TurnErrorAnchor): TurnErrorAnchor {
 /**
  * Whether the transcript already shows this banner's words for its own failed
  * turn (#1341): the error row the reducer appended for that turn's logged end
- * (same seq) says exactly what the banner says. Then the banner adds nothing
- * and steps aside. A failure that folded into a spent retry card, a different
+ * (same seq) says exactly what the banner says, or the failure folded into
+ * the spent retry card of a rate limit or server error, whose failure row
+ * words it and holds the same text. Then the banner adds nothing and steps
+ * aside. Any other spent retry card (it does not show the error), a different
  * message, a frame naming no turn, or a failure not logged yet keeps it.
  */
 export function bannerRepeatsRow(anchor: TurnErrorAnchor, state: Pick<V2SessionState, 'messages' | 'messageOriginSeq'>): boolean {
@@ -122,13 +125,21 @@ export function bannerRepeatsRow(anchor: TurnErrorAnchor, state: Pick<V2SessionS
 		const m = state.messages[i];
 		const origin = state.messageOriginSeq.get(m.id);
 		if (origin === undefined) continue;
-		// Rows are in log order: everything earlier predates the failure.
-		if (origin < failure.seq) return false;
+		// Rows are in log order: everything earlier predates the failure, but
+		// the failure folds into the card that was last when it was logged.
+		if (origin < failure.seq) return foldedIntoRefusalCard(m, anchor.message);
 		if (origin === failure.seq && m.role === 'system' && m.systemSubtype === 'error') {
 			return m.content === anchor.message;
 		}
 	}
 	return false;
+}
+
+/** A spent refusal retry card that took in this failure's text. */
+function foldedIntoRefusalCard(m: V2SessionState['messages'][number], message: string): boolean {
+	if (m.role !== 'system' || m.systemSubtype !== 'provider_retry') return false;
+	const data = m.systemData as Record<string, unknown> | undefined;
+	return !!data?.exhausted && data.error === message && isRefusalRetry(data);
 }
 
 /** The banner text to show, or null: a held-back banner (its failed turn's

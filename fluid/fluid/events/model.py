@@ -576,7 +576,10 @@ class ProviderRetry(Event):
     # retries and hide others. ``"connection_dropped"``: the provider closed the
     # stream mid-response and the same request is being re-sent.
     # ``"provider_error"``: the provider sent a retriable error before any
-    # content (the code is in ``reason``). ``"no_content"``: the provider sent
+    # content, in the stream or as an HTTP status (the code is in ``reason``,
+    # e.g. ``"HTTP 500"``). ``"rate_limited"``: the provider refused the
+    # request with HTTP 429 and the client waits ``delay_seconds`` (at least
+    # the Retry-After it gave) before re-sending. ``"no_content"``: the provider sent
     # only heartbeats for too long and the request was abandoned. None for the
     # other retry kinds (empty or truncated responses, runaway arguments).
     cause: str | None = None

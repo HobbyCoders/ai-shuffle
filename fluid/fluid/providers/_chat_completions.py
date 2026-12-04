@@ -58,6 +58,7 @@ from fluid.providers._transport import (
     provider_error_summary,
     redact_errors,
     refusal_payload,
+    refusal_retry_payload,
     usage_limit_summary,
 )
 from fluid.providers.base import StreamChunk, flatten_system
@@ -726,6 +727,8 @@ async def _stream_chat_completions(
                         wait = retry.refusal_delay(
                             attempt, refusal, resp.headers.get("retry-after"))
                         if wait is not None:
+                            yield StreamChunk("provider_retry", refusal_retry_payload(
+                                attempt, retry.max_retries, resp.status_code, wait))
                             await asyncio.sleep(wait)
                             attempt += 1
                             continue

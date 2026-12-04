@@ -737,6 +737,22 @@ function mergeSuperseded(
 	};
 }
 
+/**
+ * The typed refusal fields an error abort carries (turn_recorder copies them
+ * from the provider's error): the HTTP status, the wait the provider asked for
+ * and whether a 429 is a spent usage allowance. The failure row reads these to
+ * say what happened and when to try again, never the error text.
+ */
+function abortRefusalFields(event: Record<string, unknown>): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const key of ['api_error_status', 'retry_after_seconds', 'retry_at']) {
+		const value = event[key];
+		if (typeof value === 'number' && Number.isFinite(value) && value > 0) out[key] = value;
+	}
+	if (typeof event.usage_limit === 'boolean') out.usage_limit = event.usage_limit;
+	return out;
+}
+
 /** systemData of a `provider_retry` card, or undefined for any other message. */
 function retryCardData(m: ChatMessage): Record<string, unknown> | undefined {
 	if (m.role !== 'system' || m.systemSubtype !== 'provider_retry') return undefined;
@@ -1753,6 +1769,7 @@ function reduceInternal(
 						// competing button for the same head.
 						const folded: Record<string, unknown> = {
 							...retryData,
+							...abortRefusalFields(event),
 							exhausted: true,
 							error: message,
 						};
@@ -1780,12 +1797,14 @@ function reduceInternal(
 						last.systemSubtype === 'error' &&
 						last.content === message;
 					if (!duplicate) {
+						const refusal = abortRefusalFields(event);
 						next = appendMessage(next, {
 							id: event.id,
 							role: 'system',
 							type: 'system',
 							content: message,
 							systemSubtype: 'error',
+							...(Object.keys(refusal).length ? { systemData: refusal } : {}),
 							timestamp: createdAt || undefined,
 						}, seq);
 					}
