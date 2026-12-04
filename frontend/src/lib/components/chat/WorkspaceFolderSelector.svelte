@@ -7,7 +7,9 @@
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import AddProjectModal from '$lib/components/AddProjectModal.svelte';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
-	import { PathText } from '$lib/components/layout/view';
+	// Straight from its file: the layout/view barrel would pull the whole
+	// Settings view grammar and its stylesheet into the chat bundle.
+	import PathText from '$lib/components/settings/rows/PathText.svelte';
 	import { projectPickerAriaShortcut, projectPickerShortcutHint } from '$lib/services/project-picker';
 
 	interface Props {
