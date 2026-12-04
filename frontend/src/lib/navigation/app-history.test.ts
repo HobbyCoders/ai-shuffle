@@ -213,17 +213,84 @@ describe('overlayEntry', () => {
 		expect(leave).not.toHaveBeenCalled();
 	});
 
-	it('pops the pages it pushed above its own entry together with it', async () => {
-		let depth = 0;
-		const settings = overlayEntry('settingsShown', vi.fn(), { depth: () => depth, navigation: true });
+	it('pops the pages it pushed above its own entry together with it, counted by the entry it leaves', async () => {
+		const depth = vi.fn((current: Entry) => Number(current.pagesAbove ?? 0));
+		const settings = overlayEntry('settingsShown', vi.fn(), { depth, navigation: true });
+		const drawer = overlayEntry('drawerOpen', vi.fn());
 		settings.opened();
 		await appHistory.settled();
-		await appHistory.push((current) => ({ ...current, settingsView: 'page' }));
-		depth = 1;
+		await appHistory.push((current) => ({ ...current, pagesAbove: 1 }));
+		drawer.opened();
+		await appHistory.settled();
 		settings.dismissed();
 		await appHistory.settled();
+		// The drawer over it went first; the count came from Settings' own top page.
+		expect(history.back).toHaveBeenCalledOnce();
 		expect(history.go).toHaveBeenCalledExactlyOnceWith(-2);
+		expect(depth).toHaveBeenCalledExactlyOnceWith({ settingsShown: true, pagesAbove: 1 });
 		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('Forward onto the entry of an overlay Back closed shows it again, adding no entry', async () => {
+		let shown = false;
+		const close = vi.fn(() => {
+			shown = false;
+		});
+		const settings = overlayEntry('settingsShown', close, {
+			navigation: true,
+			reopen: () => {
+				shown = true;
+				settings.opened(); // the open the reopen causes
+				return true;
+			}
+		});
+		try {
+			settings.opened();
+			shown = true;
+			await appHistory.settled();
+			readerSteps(-1);
+			expect(shown).toBe(false);
+
+			readerSteps(1);
+			expect(shown).toBe(true);
+			expect(settings.live).toBe(true);
+			await appHistory.settled();
+			expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsShown: true }]);
+			// Not a dead stop: Back from it closes Settings again.
+			readerSteps(-1);
+			expect(close).toHaveBeenCalledTimes(2);
+		} finally {
+			settings.release();
+		}
+	});
+
+	it('a shell’s own overlay claims its entry before an older one with the same marker', async () => {
+		const older = vi.fn(() => true);
+		const newer = vi.fn(() => true);
+		const web = overlayEntry('drawerOpen', vi.fn(), { reopen: older });
+		const shell = overlayEntry('drawerOpen', vi.fn(), { reopen: newer });
+		try {
+			h.stack.push({ chatSession: 'a', drawerOpen: true });
+			readerSteps(1);
+			expect(newer).toHaveBeenCalledOnce();
+			expect(older).not.toHaveBeenCalled();
+			expect(shell.live).toBe(true);
+			expect(web.live).toBe(false);
+		} finally {
+			web.release();
+			shell.release();
+		}
+	});
+
+	it('an overlay that cannot show again stays closed', async () => {
+		const drawer = overlayEntry('drawerOpen', vi.fn(), { reopen: () => false });
+		try {
+			h.stack.push({ chatSession: 'a', drawerOpen: true });
+			readerSteps(1);
+			expect(drawer.live).toBe(false);
+		} finally {
+			drawer.release();
+		}
 	});
 
 	it('leaveOverlays closes the overlay opened last first', async () => {

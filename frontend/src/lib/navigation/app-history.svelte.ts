@@ -128,18 +128,20 @@ export const appHistory = {
 		return enqueue(() => write('replace', build));
 	},
 	/**
-	 * Step back `steps` entries when `still` (asked when the step runs, with the
-	 * state it would leave) agrees. Resolves once the step has landed, with the
-	 * state landed on; null when no step was taken. Followers skip the app's own
-	 * steps, so a caller that needs the place it lands on applied applies it.
+	 * Step back `steps` entries when `still` agrees. Both are asked when the step
+	 * runs, with the state it would leave. Resolves once the step has landed,
+	 * with the state landed on; null when no step was taken. Followers skip the
+	 * app's own steps, so a caller that needs the place it lands on applied
+	 * applies it.
 	 */
 	back(
-		steps: number | (() => number) = 1,
+		steps: number | ((current: HistoryState) => number) = 1,
 		still?: (current: HistoryState) => boolean
 	): Promise<HistoryState | null> {
 		return enqueue(async () => {
-			if (still && !still({ ...((page.state ?? {}) as HistoryState) })) return null;
-			return traverse(typeof steps === 'function' ? steps() : steps);
+			const current = { ...((page.state ?? {}) as HistoryState) };
+			if (still && !still(current)) return null;
+			return traverse(typeof steps === 'function' ? steps(current) : steps);
 		});
 	},
 	/**
@@ -176,20 +178,34 @@ export function leaveOverlays(except?: OverlayEntry): void {
  * `leave` pops it. Returns the release to call once the entry is gone.
  */
 export function holdEntry(leave: () => void): () => void {
-	const layer: OverlayEntry = { opened() {}, dismissed: leave, follow() {}, live: true };
+	const layer: OverlayEntry = { opened() {}, dismissed: leave, follow() {}, reopen: () => false, release() {}, live: true };
 	layers.add(layer);
 	return () => {
 		layers.delete(layer);
 	};
 }
 
+/** Overlays that can show again on their own entry, in the order they were made. */
+const reopeners: OverlayEntry[] = [];
+
 /**
  * `page.state` changed. Back or Forward left an overlay's entry: that overlay
- * closes. A change the app's own queued step made says nothing about overlays.
+ * closes. Forward onto the entry of an overlay that is closed shows it again,
+ * so the entry is never a stop where Back and Forward change nothing. A change
+ * the app's own queued step made says nothing about overlays.
  */
 export function followOverlays(state: HistoryState | null | undefined): void {
 	if (appHistory.busy) return;
 	for (const layer of [...layers].reverse()) layer.follow(state);
+	if (!state) return;
+	const shown = new Set([...layers].map((layer) => layer.marker));
+	// Navigations first (Settings under a drawer opened over it), then covers,
+	// the one made last first: a shell's own drawer outranks the web layout's.
+	const order = [...reopeners.filter((entry) => entry.navigation), ...reopeners.filter((entry) => !entry.navigation).reverse()];
+	for (const entry of order) {
+		if (!entry.marker || shown.has(entry.marker) || !state[entry.marker]) continue;
+		if (entry.reopen()) shown.add(entry.marker);
+	}
 }
 
 export interface OverlayEntry {
@@ -199,27 +215,42 @@ export interface OverlayEntry {
 	dismissed(): void;
 	/** `page.state` changed by Back or Forward: close the overlay when its entry is gone. */
 	follow(state: HistoryState | null | undefined): void;
+	/** Back or Forward landed on its entry while it was closed: show it, adding no entry. */
+	reopen(): boolean;
+	/** Its owner went away: forget it. */
+	release(): void;
 	/** Its entry was asked for and not popped since. */
 	readonly live: boolean;
+	readonly marker?: string;
+	readonly navigation?: boolean;
 }
 
 /**
  * The history entry of one overlay, marked with `marker`. `close` closes the
  * overlay without touching history (Back already left its entry). `depth`
- * counts entries the overlay pushed above its own (Settings' phone pages).
+ * counts entries the overlay pushed above its own (Settings' phone pages),
+ * read from the entry it leaves when the pop runs, since the overlay's own
+ * count can change without history changing (a phone-width Settings widened).
  * `navigation`: opening it leaves what was on screen (Settings), so other
  * overlays leave first and its entry starts empty. Otherwise it covers the
- * page (the drawer, a sheet) and its entry keeps the page's state.
+ * page (the drawer, a sheet) and its entry keeps the page's state. `reopen`
+ * shows the overlay again without touching history and says whether it could.
  */
 export function overlayEntry(
 	marker: string,
 	close: () => void,
-	{ depth = () => 0, navigation = false }: { depth?: () => number; navigation?: boolean } = {}
+	{
+		depth = () => 0,
+		navigation = false,
+		reopen
+	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean } = {}
 ): OverlayEntry {
 	registerOverlayKeys(marker);
 	let live = false;
 	let landed = false;
 	const self: OverlayEntry = {
+		marker,
+		navigation,
 		opened() {
 			if (live) return;
 			if (navigation) leaveOverlays(self);
@@ -253,8 +284,7 @@ export function overlayEntry(
 			if (!live) return;
 			live = false;
 			landed = false;
-			const steps = 1 + depth();
-			void appHistory.back(steps, (current) => !!current[marker]);
+			void appHistory.back((current) => 1 + depth(current), (current) => !!current[marker]);
 		},
 		follow(state) {
 			if (!live || !landed || state?.[marker]) return;
@@ -263,10 +293,28 @@ export function overlayEntry(
 			layers.delete(self);
 			close();
 		},
+		reopen() {
+			if (live || !reopen) return false;
+			// Live before it shows, so the open it causes adds no entry.
+			live = true;
+			landed = true;
+			layers.add(self);
+			if (reopen()) return true;
+			live = false;
+			landed = false;
+			layers.delete(self);
+			return false;
+		},
+		release() {
+			layers.delete(self);
+			const at = reopeners.indexOf(self);
+			if (at >= 0) reopeners.splice(at, 1);
+		},
 		get live() {
 			return live;
 		}
 	};
+	if (reopen) reopeners.push(self);
 	return self;
 }
 

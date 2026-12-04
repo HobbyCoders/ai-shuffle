@@ -8,7 +8,6 @@
  * after the pops of the overlays it closed.
  */
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
-import { settingsNav } from '$lib/settings/navigation.svelte';
 import { backToChats } from '$lib/services/session-navigation';
 import { overlayEntry } from './app-history.svelte';
 
@@ -24,7 +23,12 @@ export const DRAWER_ENTRY = 'mobileDrawer';
  */
 let beneathSettings: ActiveView | null = null;
 
-/** Settings: Back from the page it opened on returns to the page it was opened over. */
+/**
+ * Settings: Back from the page it opened on returns to the page it was opened
+ * over. Closing it pops its phone pages too: the entry it leaves says how many
+ * there are (`settingsDepth`), even after a widening put the pages side by side.
+ * Forward onto its entry opens it again.
+ */
 export const settingsEntry = overlayEntry(
 	SETTINGS_ENTRY,
 	() => {
@@ -33,11 +37,36 @@ export const settingsEntry = overlayEntry(
 		if (beneath && beneath.type !== 'session' && beneath.type !== 'settings') layout.openFeaturePage(beneath.type);
 		else backToChats();
 	},
-	{ depth: () => (settingsNav.stacked ? settingsNav.depth : 0), navigation: true }
+	{
+		depth: (current) => (typeof current.settingsDepth === 'number' ? current.settingsDepth : 0),
+		navigation: true,
+		reopen: () => {
+			layout.openFeaturePage('settings');
+			return true;
+		}
+	}
 );
 
-/** The web sidebar drawer: Back closes it and keeps the page under it. */
-export const webDrawerEntry = overlayEntry(DRAWER_ENTRY, () => layout.setSidebarCollapsed(true));
+/** The web sidebar drawer: Back closes it and keeps the page under it; Forward opens it again. */
+export const webDrawerEntry = overlayEntry(DRAWER_ENTRY, () => layout.setSidebarCollapsed(true), {
+	reopen: () => {
+		if (!layout.current.sidebarOverlay) return false;
+		layout.setSidebarCollapsed(false);
+		return true;
+	}
+});
+
+/**
+ * The drawer is still open but its entry went with an overlay under it
+ * (Settings closed from the rail with its panel open, or opened there): it
+ * gets an entry again, over the page now on screen. Checked once the change
+ * that closed the overlay has finished, so a drawer that same change closes
+ * (a pick from it) gets none.
+ */
+function keepDrawerEntry(): void {
+	const state = layout.current;
+	if (state.sidebarOverlay && !state.sidebarCollapsed && !webDrawerEntry.live) webDrawerEntry.opened();
+}
 
 let installed: (() => void) | null = null;
 
@@ -62,6 +91,7 @@ export function installOverlayHistory(): () => void {
 			if (!settings && settingsShown) settingsEntry.dismissed();
 			if (settings && !settingsShown) settingsEntry.opened();
 			if (drawer && !drawerShown) webDrawerEntry.opened();
+			else if (drawer && !webDrawerEntry.live) queueMicrotask(keepDrawerEntry);
 		}
 		first = false;
 		settingsShown = settings;

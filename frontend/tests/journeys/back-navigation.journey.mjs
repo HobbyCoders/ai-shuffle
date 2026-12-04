@@ -30,6 +30,11 @@ async function openDrawer(page) {
 /** Pick a chat from the sidebar or drawer and wait until it is the open chat. */
 async function pick(page, title) {
 	const row = sidebarRow(await openDrawer(page), title);
+	if (!(await row.isVisible())) {
+		// The icon rail alone (a narrow window): Show sidebar floats the list over the page.
+		await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
+		await row.waitFor({ timeout: 10_000 });
+	}
 	await row.scrollIntoViewIfNeeded();
 	const before = (await chatState(page)).session;
 	await row.click();
@@ -53,7 +58,106 @@ async function back(page, origin, log, what) {
 
 const settingsShown = (page) => visible(settingsNav(page)).isVisible().catch(() => false);
 
-await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [{
+/** Open chat A, then chat B, and open Settings over B. */
+async function settingsOverChatB(page, mark) {
+	await mark('open chat A, then chat B');
+	const chatA = await pick(page, SEEDED.no_project);
+	const chatB = await pick(page, SEEDED.worktree);
+	await mark('open Settings');
+	await openDrawer(page);
+	await openRailPlace(page, 'Settings');
+	await visible(settingsNav(page)).waitFor({ timeout: 10_000 });
+	await page.waitForTimeout(400);
+	return { chatA, chatB };
+}
+
+/** Chat B is on screen with Settings closed, and the next Back returns to chat A. */
+async function backReachesChatA(page, origin, log, mark, { chatA, chatB }) {
+	await waitChat(page, { surface: 'active', loading: 'false' }, { timeout: 10_000 });
+	const now = (await chatState(page)).session;
+	expect(now === chatB, `chat B shows (expected ${chatB}, got ${now})`);
+	expect(!(await settingsShown(page)), 'with Settings closed');
+	await mark('the next Back returns to chat A');
+	await back(page, origin, log, 'chat B');
+	await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 })
+		.catch(async () => { throw new Error(`Back from chat B left ${JSON.stringify(await chatState(page))} on screen instead of chat A: a Back step that changes nothing`); });
+}
+
+/** Web UI only: a window that changes size, browser Forward, the narrow icon rail. */
+const webCases = mobileShell ? [] : [{
+	name: 'forward-reopens-settings',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chats = await settingsOverChatB(page, mark);
+		await mark('Back closes Settings onto chat B');
+		await back(page, origin, log, 'Settings');
+		await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await settingsShown(page)), 'Back closes Settings');
+		await mark('Forward opens Settings again');
+		await page.goForward();
+		await visible(settingsNav(page)).waitFor({ timeout: 5000 })
+			.catch(() => { throw new Error('Forward onto Settings’ entry left Settings closed'); });
+		await page.waitForTimeout(400);
+		await mark('Back closes it again');
+		await back(page, origin, log, 'Settings after Forward');
+		await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		await backReachesChatA(page, origin, log, mark, chats);
+	}
+}, {
+	name: 'settings-closed-after-widening',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chats = await settingsOverChatB(page, mark);
+		await mark('open Providers, a page of its own at phone width');
+		await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).click();
+		await visible(page.getByRole('heading', { name: 'Providers', exact: true, level: 1 })).waitFor({ timeout: 10_000 });
+		await page.waitForTimeout(400);
+		await mark('widen the window to desktop, then go to Chats');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.waitForTimeout(800);
+		await openRailPlace(page, 'Chats');
+		await visible(settingsNav(page)).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		await page.waitForTimeout(800);
+		await backReachesChatA(page, origin, log, mark, chats);
+	}
+}, {
+	name: 'rail-chats-keeps-the-drawer-entry',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		// The icon rail with the sidebar panel floating over the page.
+		await page.setViewportSize({ width: 768, height: 1024 });
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chats = await settingsOverChatB(page, mark);
+		await mark('the rail’s Chats button, with the Settings list open over the page');
+		await openRailPlace(page, 'Chats');
+		// The rail always shows; the list floating over the page comes with its scrim.
+		const floatingList = page.locator('.sidebar-scrim');
+		await floatingList.waitFor({ timeout: 5000 });
+		await visible(sidebarRow(drawer(page), SEEDED.no_project)).waitFor({ timeout: 5000 });
+		await page.waitForTimeout(800);
+		await mark('Back closes the chat list and keeps chat B');
+		await back(page, origin, log, 'chat list open');
+		await floatingList.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await floatingList.isVisible()), 'Back closes the chat list');
+		await backReachesChatA(page, origin, log, mark, chats);
+	}
+}];
+
+await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [...webCases, {
 	name: 'drawer-back-keeps-the-chat',
 	viewports: ['phone'],
 	throttles: ['fast'],

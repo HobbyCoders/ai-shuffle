@@ -168,10 +168,20 @@
 	// Opening adds one history entry (the shared queue in app-history), so the
 	// system Back closes the drawer instead of leaving the app. Closing it any
 	// other way pops that entry again, so Back never needs a second press. A
-	// navigation from the drawer queues its own entry after that pop.
-	const drawerEntry = overlayEntry(DRAWER_ENTRY, () => {
-		if (drawerOpen) closeDrawer();
-	});
+	// navigation from the drawer queues its own entry after that pop. Forward
+	// onto the entry Back left opens the drawer again.
+	const drawerEntry = overlayEntry(
+		DRAWER_ENTRY,
+		() => {
+			if (drawerOpen) closeDrawer();
+		},
+		{
+			reopen: () => {
+				void openDrawer();
+				return true;
+			}
+		}
+	);
 
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape' && !e.defaultPrevented) dismissDrawer();
@@ -207,6 +217,7 @@
 	$effect(() => () => {
 		// The bar goes away with the drawer open: its entry goes too.
 		if (drawerOpen) drawerEntry.dismissed();
+		drawerEntry.release();
 	});
 
 	// --- Swipe ----------------------------------------------------------------
