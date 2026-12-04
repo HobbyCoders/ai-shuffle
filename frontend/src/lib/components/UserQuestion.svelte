@@ -56,6 +56,9 @@
 	// Arrow keys walk a radio group and fire `change` on every step: that moves
 	// the choice, not the tray. A click or Space picks and moves on.
 	let arrowStep = false;
+	// Clicking the option that is already chosen (picked with the arrows) fires
+	// no `change`, so the click itself moves on; this remembers it was chosen.
+	let pressedChosen = false;
 
 	// Hydration can replace an object without replacing the question. Keep drafts.
 	$effect(() => {
@@ -216,11 +219,13 @@
 			<legend class="sr-only">{current.multiSelect ? 'Select all that apply' : 'Choose one answer'}</legend>
 			<div class="choices">
 				{#each current.options ?? [] as option}
-					<label class:selected={(selections[active] ?? []).includes(option.label)}>
+					<label class:selected={(selections[active] ?? []).includes(option.label)}
+						onpointerdown={() => { pressedChosen = !current.multiSelect && (selections[active] ?? []).includes(option.label); }}>
 						{#if current.multiSelect}
 							<input type="checkbox" checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label)} {disabled} />
 						{:else}
-							<input type="radio" name={`${id}-${active}`} checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label, !arrowStep)}
+							<input type="radio" name={`${id}-${active}`} checked={(selections[active] ?? []).includes(option.label)} onchange={() => { pressedChosen = false; select(active, option.label, !arrowStep); }}
+								onclick={() => { if (pressedChosen && !arrowStep) select(active, option.label); pressedChosen = false; }}
 								onkeydown={(event) => radioKey(event, option.label)}
 								onkeyup={() => { arrowStep = false; }} {disabled} />
 						{/if}

@@ -47,6 +47,17 @@ describe('PendingMessages', () => {
 		expect(screen.getByRole('button', { name: 'Interrupt' })).toBeTruthy();
 	});
 
+	it('keeps the attachment render for a row with recorded uploads, even if its words read as an answer', () => {
+		const content = 'Answer to your question:\nColour?\nTeal\nsee @/uploads/log.txt';
+		const questionAnswersFor = vi.fn(() => ({ lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }] }));
+		const { container } = render(PendingMessages, { props: {
+			messages: [makeMessage({ content, uploadPaths: ['/uploads/log.txt'] })],
+			onRemove: vi.fn(), onInterrupt: vi.fn(), questionAnswersFor
+		} });
+		expect(container.querySelector('.qa-pair')).toBeNull();
+		expect(container.textContent).toContain('Answer to your question:');
+	});
+
 	it('renders nothing when there is nothing pending', () => {
 		const { container } = renderPending([]);
 		expect(container.querySelector('.pending-messages')).toBeNull();

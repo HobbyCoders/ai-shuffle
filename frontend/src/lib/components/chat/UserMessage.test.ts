@@ -17,6 +17,14 @@ describe('UserMessage question answers', () => {
 		expect(container.textContent).not.toContain('Answer to your question:');
 	});
 
+	it('keeps attachment chips for a message with recorded uploads', () => {
+		const path = '/data/uploads/s-1/log.txt';
+		const { container } = render(UserMessage, { props: { content: `Answer to your question:\nColour?\nTeal @${path}`, uploadPaths: [path],
+			questionAnswers: { lead: '', pairs: [{ question: 'Colour?', answer: `Teal @${path}` }] } } });
+		expect(container.querySelector('.qa-pair')).toBeNull();
+		expect(container.textContent).not.toContain(path);
+	});
+
 	it('folds a long answer behind the same disclosure as a long prompt', async () => {
 		const trace = Array.from({ length: 40 }, (_, i) => `at frame ${i}`).join('\n');
 		const content = `Answer to your question:\nWhat failed?\n${trace}`;

@@ -189,6 +189,18 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Database/ }));
 		expect((screen.getByLabelText('MySQL', { exact: false }) as HTMLInputElement).checked).toBe(true);
 	});
+	it('clicking the choice the arrows already picked moves on', async () => {
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]) });
+		const [first, second] = screen.getAllByRole('radio') as HTMLInputElement[];
+		await fireEvent.keyDown(first, { key: 'ArrowDown' });
+		await fireEvent.click(second);
+		await fireEvent.keyUp(second, { key: 'ArrowDown' });
+		expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
+		// A checked radio fires no change on a click: the click itself confirms.
+		await fireEvent.pointerDown(second.closest('label')!);
+		await fireEvent.click(second);
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+	});
 	it('a multiple-choice pick stays on its question', async () => {
 		render(UserQuestion, { data: data([question({ multiSelect: true }), question({ question: 'Which cache?', header: 'Cache' })]) });
 		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));

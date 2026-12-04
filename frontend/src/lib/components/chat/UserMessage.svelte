@@ -42,6 +42,8 @@
 	const parts = $derived(userBubbleParts(content, uploadPaths));
 	// A not-sent row's restore is the point of the row, so it never hides behind hover.
 	const showActions = $derived((isHovered || notSent) && !streaming);
+	// A message with recorded uploads keeps its attachment chips: a tray answer has none.
+	const answers = $derived(uploadPaths.length ? null : questionAnswers);
 </script>
 
 <div
@@ -54,8 +56,8 @@
 	<div class="usercol">
 		<div class="bubble" title={formatMessageTimeFull(timestamp)}>
 			{#if notSent}<div class="not-sent-label">Not sent (stopped)</div>{/if}
-			{#if questionAnswers}
-				<div class="qa-body" class:is-collapsed={collapsed}><QuestionAnswerPairs value={questionAnswers} /></div>
+			{#if answers}
+				<div class="qa-body" class:is-collapsed={collapsed}><QuestionAnswerPairs value={answers} /></div>
 			{:else}
 			<div class="bubble-text" class:is-collapsed={collapsed}>{#each parts as part}{#if typeof part === 'string'}{part}{:else}<AttachmentChip path={part.path} />{/if}{/each}</div>
 			{/if}

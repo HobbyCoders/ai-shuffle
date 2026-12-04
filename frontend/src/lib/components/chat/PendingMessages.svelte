@@ -90,7 +90,8 @@
 	<div class="pending-messages" class:is-stale={stale}>
 		{#each messages as msg, i (msg.id)}
 			{@const isAnchor = i === anchor}
-			{@const answers = questionAnswersFor?.(msg.content) ?? null}
+			<!-- A row with recorded uploads keeps its attachment chips: a tray answer has none. -->
+			{@const answers = msg.uploadPaths?.length ? null : questionAnswersFor?.(msg.content) ?? null}
 			<div class="userrow" role="article" data-queue-confirmed={msg.id !== msg.clientMessageId} data-queue-status={msg.status}>
 				<div class="usercol">
 					<div class="bubble" class:is-cancelling={msg.status === 'cancelling'}>

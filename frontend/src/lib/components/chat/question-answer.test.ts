@@ -91,6 +91,24 @@ describe('questionAnswersAt', () => {
 		expect(questionAnswersAt(messages, 2)?.pairs).toEqual([{ question: COLOUR, answer: 'Teal' }]);
 	});
 
+	it('reads an older tab against its own call when a newer one shares a question', () => {
+		const SIZE = 'How big should it be?';
+		const newer = { ...ask([COLOUR, SIZE]), id: 't2', toolId: 'tool-2' } as ChatMessage;
+		const messages = [ask([COLOUR, POSITION]), newer, user(`Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`)];
+		expect(questionAnswersAt(messages, 2)?.pairs).toEqual([
+			{ question: COLOUR, answer: 'Teal' },
+			{ question: POSITION, answer: 'Top' }
+		]);
+	});
+
+	it('needs every question a call asked, and stays plain text when two calls split it differently', () => {
+		// The newer call asked only Colour: alone it would swallow the Position pair.
+		const newer = { ...ask([COLOUR]), id: 't2', toolId: 'tool-2' } as ChatMessage;
+		const content = `Answer to your question:\n${COLOUR}\nTeal\n${POSITION}\nTop`;
+		expect(parseQuestionAnswers(`Answer to your question:\n${COLOUR}\nTeal`, [COLOUR, POSITION])).toBeNull();
+		expect(questionAnswersAt([ask([COLOUR, POSITION]), newer, user(content)], 2)).toBeNull();
+	});
+
 	it('stays plain text when the question call is not loaded', () => {
 		expect(questionAnswersAt([user(`Answer to your question:\n${COLOUR}\nTeal`)], 0)).toBeNull();
 	});

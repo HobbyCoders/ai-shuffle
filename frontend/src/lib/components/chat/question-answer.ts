@@ -72,7 +72,7 @@ export function parseQuestionAnswers(content: string, questions: readonly string
 	const lead = content.slice(0, at).trim();
 	const lines = content.slice(at + marker.length).split('\n');
 	const order = new Map<string, number>();
-	questions.forEach((question, i) => { if (!order.has(question)) order.set(question, i); });
+	questions.forEach((question) => { if (!order.has(question)) order.set(question, order.size); });
 	const pairs: QuestionAnswerPair[] = [];
 	let last = -1;
 	for (const line of lines) {
@@ -84,26 +84,35 @@ export function parseQuestionAnswers(content: string, questions: readonly string
 		} else if (!pairs.length) return null;
 		else pairs[pairs.length - 1].answer += `${pairs[pairs.length - 1].answer ? '\n' : ''}${line}`;
 	}
-	if (!pairs.length || pairs.some((pair) => !pair.question.trim() || !pair.answer.trim())) return null;
+	// The tray sends every question it asked (answered or skipped), so a real
+	// answer names all of them; a partial match is a different request.
+	if (pairs.length !== order.size || pairs.some((pair) => !pair.question.trim() || !pair.answer.trim())) return null;
 	return { lead, pairs: pairs.map((pair) => ({ question: pair.question, answer: pair.answer.trim() })) };
 }
 
 /**
  * The pairs for an answer text, read against the question calls in `messages`
- * before `before`, nearest first: an answer to an older tray tab skips the
- * newer calls whose questions it does not match. Null when no loaded question
- * call reads it cleanly, so the message stays plain text.
+ * before `before`: an answer to an older tray tab skips the newer calls whose
+ * questions it does not match. Null when no loaded question call reads it
+ * cleanly, or when two calls read it differently (one asked a subset of the
+ * other's questions), so the message stays plain text.
  */
 export function questionAnswersFor(
 	content: string | undefined, messages: readonly ChatMessage[], before = messages.length
 ): QuestionAnswerMessage | null {
 	if (!content?.includes(QUESTION_ANSWER_HEADER)) return null;
+	let found: QuestionAnswerMessage | null = null;
+	let split = '';
 	for (let i = Math.min(before, messages.length) - 1; i >= 0; i--) {
 		const asked = askedQuestionTexts(messages[i]);
 		const parsed = asked.length ? parseQuestionAnswers(content, asked) : null;
-		if (parsed) return parsed;
+		if (!parsed) continue;
+		const key = JSON.stringify(parsed.pairs);
+		if (found && key !== split) return null;
+		found = parsed;
+		split = key;
 	}
-	return null;
+	return found;
 }
 
 /** The pairs for the user message at `index`, or null when it is not an answer. */
