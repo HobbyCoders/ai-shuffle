@@ -23,6 +23,7 @@ vi.mock('./v2/sse-feed', () => ({
 }));
 import { getPersistedDeviceIntent, setPersistedDeviceIntent } from '../worker-selection';
 import { composerPreferences } from '../composer-preferences';
+import { takeSentEffortPin } from './sent-effort-pin';
 const voice = vi.hoisted(() => ({
 	isCallActiveFor: vi.fn((_sessionId: string) => false),
 	sendVoiceText: vi.fn((_owner: string, _text: string, _uploads?: unknown): boolean | Promise<boolean> => true),
@@ -868,11 +869,14 @@ describe('message-sender context-window override', () => {
 
 	it('pins the effort a send carried, unless a newer pin arrived', async () => {
 		// A model switch brought back Low; the worker saves it, so it is the base now.
-		const { deps, getState } = makeDeps(baseState({
+		const { deps, getState, wsConn } = makeDeps(baseState({
 			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'low', effortPin: 'medium',
 		}));
 		await createMessageSender(deps).sendMessage('follow-up');
 		expect(getState().effortPin).toBe('low');
+		// Kept by command id, so a refusal of this send can put Medium back.
+		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+		expect(takeSentEffortPin(frame.client_message_id)).toEqual({ sessionId: 'ses-1', before: 'medium', after: 'low' });
 
 		// A new chat is created with what it sent (none: Auto).
 		for (const [effort, pin] of [['high', 'high'], [null, null]] as const) {
