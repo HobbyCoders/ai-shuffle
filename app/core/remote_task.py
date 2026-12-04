@@ -3166,8 +3166,6 @@ async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: s
         "message_id": message_id, "sender_session_id": sender_session_id,
         "text": text, "urgent": bool(urgent), "known_completion_id": None,
     }, kind)
-    from app.network import control
-
     try:
         # The message wakes main there, on its provider row (#1519).
         answer = await _send_tracked(parent["device_id"], body, key, earlier,
