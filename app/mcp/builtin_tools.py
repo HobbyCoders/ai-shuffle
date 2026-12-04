@@ -109,14 +109,15 @@ def _park_doctrine() -> str:
         )
 
 
-def _monitor_description() -> str:
+def _monitor_description(*, park_in_prompt: bool = False) -> str:
     """Monitor's description on the DELEGATED (Claude Code CLI) leg.
 
-    The native leg splices fluid's park doctrine into Monitor's description;
-    this copy states it too, because a description that reads as a tool for
-    dev servers leaves models sleep-polling in blocking Bash calls instead. So
-    the trigger is stated outright — anything expected to outlast a Bash call —
-    and the doctrine comes from fluid's own fragment.
+    A description that reads as a tool for dev servers leaves models
+    sleep-polling in blocking Bash calls instead. So the trigger is stated
+    outright — anything expected to outlast a Bash call — and the park
+    doctrine comes from fluid's own fragment. ``park_in_prompt`` (the host
+    prompt's "# Background work" block already states that doctrine) leaves
+    the sentence out instead of repeating it, as on the native leg.
     """
     from fluid.tools.fragments import CI_WAIT_GUIDANCE
 
@@ -132,8 +133,8 @@ def _monitor_description() -> str:
         "suite, a build or type-check, an install, a CI wait, a deploy — not "
         "just for servers. Waiting happens inside the Monitor command, never "
         "in a foreground Bash call: no sleep loops, no polling with `wait`, no "
-        "re-running the check to see if it is done yet. "
-        f"{_park_doctrine()}\n"
+        "re-running the check to see if it is done yet."
+        + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
         "The command must exit for a completion to fire, so give a watch its "
         "own end condition and time budget. "
@@ -1569,7 +1570,9 @@ def swarm_bridge_spec(task_contract: Any, *, workflow_guidance: bool) -> tuple:
     from fluid.tools.builtins import swarm as swarm_mod
     from fluid.tools.fragments import SWARM_SCOPE_RULES
 
-    description = swarm_mod.describe()
+    # The bridge withholds Swarm without Task, so with workflow guidance the
+    # prompt's "# Background work" block states the park sentence.
+    description = swarm_mod.describe(park_in_prompt=workflow_guidance)
     if workflow_guidance:
         description = f"{description} {SWARM_SCOPE_RULES}"
     worker = ((task_contract.input_schema or {}).get("properties") or {}).get("worker")
@@ -2312,7 +2315,7 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "Monitor",
-        _monitor_description(),
+        _monitor_description(park_in_prompt=workflow_guidance),
         {
             "type": "object",
             "properties": {
