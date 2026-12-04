@@ -136,6 +136,7 @@ from fluid.engine.guardrail import (
     same_model,
 )
 from fluid.engine.recorder import SessionRecorder
+from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -956,6 +957,10 @@ _DROPPED_CALL_TOOL_TEXT = (
 )
 
 
+# The events that end a reply; reply settlement runs ahead of each.
+_TURN_ENDINGS = (TurnComplete, Interrupted, ErrorEvent)
+
+
 LOST_TOOL_RESULT_TEXT = (
     "[interrupted: this tool call never completed (e.g. the server restarted "
     "mid-call); its result was lost]"
@@ -1417,6 +1422,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         # loop still bills what it spent.
         self._turn_usage: dict[str, Any] = {}
         self._tool_deliveries = []  # Includes nested code-mode tool completions.
+        # One result per announced tool call, whatever ends the reply.
+        self._settlement = ReplySettlement()
         # Per session: ids of the tool results its latest request carried
         # verbatim (fluid.tools.view; set before each model call).
         self._request_views: dict[str, frozenset[str]] = {}
@@ -2199,7 +2206,55 @@ class NativeLoop(BackgroundLifecycleMixin):
         :mod:`fluid.engine.recorder`.
         """
         self._turn_progress_at = time.monotonic()
-        return await self._recorder.record(event)
+        if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
+            event = await self._settle_reply(event)
+        recorded = await self._recorder.record(event)
+        self._settlement.observe(recorded)
+        return recorded
+
+    async def _settle_reply(self, ending: Event | None) -> Any:
+        """Answer every tool call this reply announced and left open.
+
+        Runs ahead of the reply's terminal event (``ending``; None from the
+        ``_run_turn`` backstop when none went out). Each call with no
+        published result gets an error ToolResult saying it did not complete
+        and why; the open batch gets its results node — real results for the
+        calls that finished — when the head is still its assistant node. See
+        :mod:`fluid.engine.settlement`. Returns ``ending`` re-anchored on that
+        node. Never raises, cancellation aside: the ending must still go out.
+        """
+        settlement = self._settlement
+        sid = ending.session_id if ending is not None else self.session_id
+        text = unfinished_text(ending)
+        for call_id, turn_id, name in settlement.unanswered():
+            try:
+                await self._emit(ToolResult(
+                    session_id=sid, turn_id=turn_id or None, tool_use_id=call_id,
+                    name=name, output=text, is_error=True,
+                ))
+            except Exception:  # noqa: BLE001 — the ending still goes out
+                log.warning("could not answer tool call %s at reply end", call_id,
+                            exc_info=True)
+        node_id, blocks = settlement.closing_blocks(text)
+        settlement.close_batch()
+        if not blocks:
+            return ending
+        try:
+            meta = await self.store.get_session(sid)
+            if meta is None or meta.head_node_id != node_id:
+                log.warning("not storing the open tool results of %s: the head moved", sid)
+                return ending
+            node = SessionNode(
+                node_id=new_id("node"), parent_id=node_id,
+                message=Message(role="user", content=blocks),
+            )
+            await self._append_node(sid, node)
+        except Exception:  # noqa: BLE001 — the request-time repair covers it
+            log.warning("could not store the open tool results of %s", sid, exc_info=True)
+            return ending
+        if ending is not None and ending.node_id is not None:
+            ending = replace(ending, node_id=node.node_id)
+        return ending
 
     def _note_dropped_event(self, event: Event, exc: BaseException) -> None:
         """Count a delta the store refused, logging once per turn.
@@ -2731,6 +2786,9 @@ class NativeLoop(BackgroundLifecycleMixin):
     # ─── Turn lifecycle ──────────────────────────────────────────────────
 
     async def _emit_terminal_with_park(self, event: Event) -> Event:
+        if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
+            # Before parking or peer delivery moves the head off the batch.
+            event = await self._settle_reply(event)
         if isinstance(event, (TurnComplete, Interrupted, ErrorEvent)):
             # Every terminal path closes admission before its first await,
             # including provider failures and turns blocked before a prompt
@@ -2772,6 +2830,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._turn_progress_at = time.monotonic()
         self._turn_served_model = None
         self._turn_guardrail_prompts = 0
+        self._settlement.reset()
         self._start_turn_watchdog()
         try:
             await self._run_turn_inner(op)
@@ -2823,6 +2882,9 @@ class NativeLoop(BackgroundLifecycleMixin):
             raise
         finally:
             self._stop_turn_watchdog()
+            if self._settlement.pending():
+                # No ending went out (or it could not answer everything).
+                await self._settle_reply(None)
             self._resume_environment = None
             # Covers early hook/Resume exits and cancellation before the
             # agent loop starts, as well as its normal terminal paths. Stop
@@ -3673,7 +3735,9 @@ class NativeLoop(BackgroundLifecycleMixin):
         demonstrably Read as unread and refuses the next Edit to it, pointing
         at a Read that is sitting right there in the history. The replay
         records exactly what the live path records: the resolved absolute path
-        of every Read or Write whose result was not an error.
+        of every Read or Write with a stored result that is not an error. A
+        call with no result at all (a process that died mid-dispatch)
+        authorizes nothing (#1771).
 
         Deliberately tolerant — a call with no ``file_path``, a store that
         cannot replay, or a history written before any of this simply
@@ -3686,15 +3750,18 @@ class NativeLoop(BackgroundLifecycleMixin):
             nodes = await self.store.load_path(sid, head_node_id)
         except Exception:  # a store that cannot replay just re-Reads
             return
+        calls: dict[str, tuple[str, tuple[int, int | None] | None]] = {}
         seen: dict[str, tuple[str, tuple[int, int | None] | None]] = {}
         for node in nodes:
             for block in node.message.content:
                 if isinstance(block, ToolUseBlock):
                     path = _read_ledger_path(block, self.ctx)
                     if path is not None:
-                        seen[block.id] = (path, _read_ledger_window(block))
-                elif isinstance(block, ToolResultBlock) and block.is_error:
-                    seen.pop(block.tool_use_id, None)
+                        calls[block.id] = (path, _read_ledger_window(block))
+                elif isinstance(block, ToolResultBlock):
+                    call = calls.pop(block.tool_use_id, None)
+                    if call is not None and not block.is_error:
+                        seen[block.tool_use_id] = call
         for path, window in seen.values():
             self.ctx.read_files.add(path)
             if window is None:
@@ -4951,6 +5018,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 node_id=new_id("node"), parent_id=parent.node_id, message=result.message
             )
             await self._append_node(sid, node)
+            self._settlement.open_batch(node)
             # One durable Usage event per logical model call. The call index and
             # provider-request attempt metadata in ``raw`` make retries and
             # interrupted turns auditable without inferring from tool events.
@@ -5088,7 +5156,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                 and num_calls >= self.max_model_calls_per_turn
             )
 
-            blocks: list[Any] = []
+            # Settlement stores what is in here if the reply ends mid-batch.
+            blocks: list[Any] = self._settlement.kept()
             if call_cap_reached:
                 # ToolUse events were already emitted by _stream_once. Pair
                 # every one with a deterministic ToolResult before stopping, so
@@ -5128,6 +5197,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 message=Message(role="user", content=blocks),
             )
             await self._append_node(sid, tr_node)
+            self._settlement.close_batch()
             await self._mark_questions_delivered(a.request_id for a in answers)
             parent = tr_node
             if call_cap_reached:
@@ -6525,13 +6595,11 @@ class NativeLoop(BackgroundLifecycleMixin):
                     {dispatch, interrupt_wait}, return_when=asyncio.FIRST_COMPLETED
                 )
             except asyncio.CancelledError:
+                # The turn itself is being cancelled: reply settlement answers
+                # this call ahead of the turn's ending.
                 dispatch.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await dispatch
-                await self._emit(ToolResult(
-                    session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
-                    name=tu["name"], output="Tool cancelled: engine closed.", is_error=True,
-                ))
                 raise
             finally:
                 interrupt_wait.cancel()
@@ -6575,6 +6643,18 @@ class NativeLoop(BackgroundLifecycleMixin):
         )
 
     async def _dispatch_tool(
+        self, sid: str, turn_id: str, tu: dict[str, Any]
+    ) -> ToolResultBlock:
+        """Run one tool call; what it adds to the read-before-edit ledger
+        stands only if the call returns its result block (#1771)."""
+        mark = ReadLedgerMark.take(self.ctx)
+        try:
+            return await self._run_tool_call(sid, turn_id, tu)
+        except BaseException:
+            mark.revoke(self.ctx)
+            raise
+
+    async def _run_tool_call(
         self, sid: str, turn_id: str, tu: dict[str, Any]
     ) -> ToolResultBlock:
         tool_use_id = tu["tool_use_id"]
