@@ -438,8 +438,23 @@ describe('PermissionQueue with a provider safety check queued', () => {
 		await settle();
 		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
 		await settle();
-		const snippet = document.querySelector('.queue-item span[title]:last-child') as HTMLElement;
+		const snippet = document.querySelector('.queue-item span.truncate') as HTMLElement;
 		expect(snippet.textContent?.trim()).toBe('te<U+200B>sts');
 		expect(snippet.title).toBe('te<U+200B>sts');
+		// A separate, untruncated marker that needs no hover.
+		expect(document.querySelector('.queue-item .queue-hidden')?.textContent).toBe('Hidden characters');
+	});
+
+	it('marks a queued chip whose hidden character is past the snippet or outside it', async () => {
+		const zw = String.fromCharCode(0x200b);
+		const longPath = { request_id: 'g-3', tool_name: 'Grep', tool_input: { pattern: 'x', path: `src/quarterly-inventory-report-final.pdf${zw}` } };
+		const inOther = { request_id: 'g-4', tool_name: 'Grep', tool_input: { pattern: `TO${zw}DO`, path: 'src' } };
+		const clean = { request_id: 'g-5', tool_name: 'Grep', tool_input: { pattern: 'TODO', path: 'src' } };
+		render(PermissionQueue, { props: { requests: [bash, longPath, inOther, clean], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const marked = [...document.querySelectorAll('.queue-item')].map((el) => Boolean(el.querySelector('.queue-hidden')));
+		expect(marked).toEqual([true, true, false]);
 	});
 });

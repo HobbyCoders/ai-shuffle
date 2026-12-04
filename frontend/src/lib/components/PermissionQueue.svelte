@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
-	import { approvalSummary, appToolName, revealHidden } from './permission-summary';
+	import { approvalSummary, appToolName, inputHasHidden, revealHidden } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -309,6 +309,11 @@
 											{getShortSummary(req)}
 										</span>
 									{/if}
+									<!-- Never truncated and readable without hovering: Allow All can
+									     answer this request without its prompt being opened. -->
+									{#if inputHasHidden(req.tool_input)}
+										<span class="queue-hidden font-medium">Hidden characters</span>
+									{/if}
 								</div>
 							{/each}
 						</div>
@@ -359,6 +364,12 @@
 	.queue-item:nth-child(4) { animation-delay: 90ms; }
 	.queue-item:nth-child(5) { animation-delay: 120ms; }
 	.queue-item:nth-child(n+6) { animation-delay: 150ms; }
+
+	/* Same colour as the prompt's caution line. */
+	.queue-hidden {
+		color: var(--warning);
+		white-space: nowrap;
+	}
 
 	@keyframes item-enter {
 		from {

@@ -83,6 +83,16 @@ export function revealHidden(text: string): string {
 	return text.replace(DECEPTIVE_ALL, (ch) => `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`);
 }
 
+/** Whether any text in a request's input displays differently from what runs. */
+export function inputHasHidden(value: unknown): boolean {
+	if (typeof value === 'string') return DECEPTIVE.test(value);
+	if (Array.isArray(value)) return value.some(inputHasHidden);
+	if (value && typeof value === 'object') {
+		return Object.entries(value).some(([key, v]) => DECEPTIVE.test(key) || inputHasHidden(v));
+	}
+	return false;
+}
+
 /** The MCP server a tool comes from, when it is not one of the app's own. */
 function foreignServer(toolName: string): string | null {
 	let name = toolName ?? '';
