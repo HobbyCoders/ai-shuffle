@@ -63,8 +63,26 @@ export function baseHistoryState(): HistoryState {
 	return base;
 }
 
+/** Markers of every overlay entry made; see `withoutClosedMarkers`. */
+const overlayMarkers = new Set<string>();
+
+/**
+ * `current` without the marker of an overlay that is not open. An entry Back
+ * or Forward left behind can carry the marker of an overlay that could not
+ * show on it; an entry added over it must not claim that overlay, or the
+ * overlay opening later would take the new entry for its own and pop it.
+ */
+function withoutClosedMarkers(current: HistoryState): HistoryState {
+	const open = new Set([...layers].map((layer) => layer.marker));
+	for (const marker of overlayMarkers) {
+		if (!open.has(marker)) delete current[marker];
+	}
+	return current;
+}
+
 async function write(kind: 'push' | 'replace', build: BuildState): Promise<boolean> {
-	const next = build({ ...((page.state ?? {}) as HistoryState) });
+	const current = { ...((page.state ?? {}) as HistoryState) };
+	const next = build(kind === 'push' ? withoutClosedMarkers(current) : current);
 	if (!next) return false;
 	try {
 		await (kind === 'push' ? pushState : replaceState)('', next as App.PageState);
@@ -119,7 +137,11 @@ function traverse(steps: number): Promise<HistoryState | null> {
 }
 
 export const appHistory = {
-	/** Add an entry over the current one. Resolves true once it has landed. */
+	/**
+	 * Add an entry over the current one. Resolves true once it has landed.
+	 * `build` gets the current state without the markers of overlays that are
+	 * not open.
+	 */
 	push(build: BuildState): Promise<boolean> {
 		return enqueue(() => write('push', build));
 	},
@@ -247,6 +269,7 @@ export function overlayEntry(
 	}: { depth?: (current: HistoryState) => number; navigation?: boolean; reopen?: () => boolean } = {}
 ): OverlayEntry {
 	registerOverlayKeys(marker);
+	overlayMarkers.add(marker);
 	let live = false;
 	let landed = false;
 	const self: OverlayEntry = {

@@ -311,6 +311,26 @@ describe('overlayEntry', () => {
 		}
 	});
 
+	it('an entry pushed while an overlay is closed does not carry its marker, so closing it later keeps that entry', async () => {
+		const close = vi.fn();
+		const drawer = overlayEntry('drawerOpen', close, { reopen: () => false });
+		try {
+			h.stack.push({ chatSession: 'a', drawerOpen: true });
+			readerSteps(1);
+			// A stacked detail (ViewShell) adds its entry over the one Forward left.
+			await appHistory.push((current) => ({ ...current, viewPanelDetail: 'agent' }));
+			expect(h.stack.at(-1)).toEqual({ chatSession: 'a', viewPanelDetail: 'agent' });
+			drawer.opened();
+			await appHistory.settled();
+			drawer.dismissed();
+			await appHistory.settled();
+			expect(page.state).toEqual({ chatSession: 'a', viewPanelDetail: 'agent' });
+			expect(close).not.toHaveBeenCalled();
+		} finally {
+			drawer.release();
+		}
+	});
+
 	it('leaveOverlays closes the overlay opened last first', async () => {
 		const order: string[] = [];
 		const first = overlayEntry('firstOpen', vi.fn());

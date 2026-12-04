@@ -30,9 +30,12 @@ async function openDrawer(page) {
 /** Pick a chat from the sidebar or drawer and wait until it is the open chat. */
 async function pick(page, title) {
 	const row = sidebarRow(await openDrawer(page), title);
+	const showSidebar = page.getByRole('button', { name: 'Show sidebar', exact: true });
+	// The list can still be loading when the drawer first opens.
+	await row.or(showSidebar).filter({ visible: true }).first().waitFor({ timeout: 10_000 });
 	if (!(await row.isVisible())) {
 		// The icon rail alone (a narrow window): Show sidebar floats the list over the page.
-		await page.getByRole('button', { name: 'Show sidebar', exact: true }).click();
+		await showSidebar.click();
 		await row.waitFor({ timeout: 10_000 });
 	}
 	await row.scrollIntoViewIfNeeded();
@@ -187,6 +190,53 @@ const webCases = mobileShell ? [] : [{
 		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
 		expect(!(await drawer(page).isVisible()), 'one Back closes the drawer');
 		await backReachesChatA(page, origin, log, mark, { chatA, chatB });
+	}
+}, {
+	name: 'drawer-closed-over-a-detail-keeps-it',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('open a chat, open the drawer, then Back closes it');
+		await pick(page, SEEDED.worktree);
+		await openDrawer(page);
+		await page.waitForTimeout(400);
+		await back(page, origin, log, 'drawer open');
+		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		await mark('widen to desktop, where the sidebar docks, then Forward onto the drawer’s entry');
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.waitForTimeout(800);
+		await page.goForward();
+		await page.waitForTimeout(800);
+		await mark('open an agent, then narrow to phone width, where its detail is a page of its own');
+		await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Agents', exact: true }).click();
+		await page.locator('.page-panel [data-settings-item]').first().click();
+		await page.locator('[data-view-shell="Agents"] .st-dwrap').waitFor();
+		await page.setViewportSize({ width: 390, height: 844 });
+		const detail = page.locator('[data-view-shell="Agents"][data-stacked][data-pane="detail"]');
+		await detail.waitFor();
+		await page.waitForTimeout(800);
+		await mark('"Message all active chats" from Search everything opens the drawer over the detail; close the dialog');
+		// The stacked detail has no sidebar button; the dialog lives in the sidebar, so it opens it.
+		await page.keyboard.press('Control+Shift+F');
+		const search = page.getByRole('dialog', { name: 'Search everything' });
+		await search.waitFor({ timeout: 10_000 });
+		await search.getByRole('button', { name: /^Message all active chats/ }).first().click();
+		const broadcast = page.getByRole('dialog', { name: 'Message all active chats', exact: true });
+		await broadcast.waitFor({ timeout: 10_000 });
+		await drawer(page).waitFor({ timeout: 10_000 });
+		await broadcast.locator('.ui-dialog-title ~ button[aria-label="Close"], button.icon[aria-label="Close"]').first().click();
+		await broadcast.waitFor({ state: 'hidden', timeout: 5000 });
+		await page.waitForTimeout(400);
+		await mark('close the drawer from the scrim');
+		log(`drawer open: ${JSON.stringify(await page.evaluate(() => ({ state: history.state, length: history.length })))}`);
+		await page.locator('.sidebar-scrim').click({ position: { x: 375, y: 420 } });
+		await drawer(page).waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		await page.waitForTimeout(800);
+		expect(await detail.isVisible(), 'closing the drawer keeps the agent’s detail on screen');
 	}
 }];
 
