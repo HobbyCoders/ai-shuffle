@@ -44,12 +44,18 @@ const ALLOWLIST = new Set([
 // A role attribute in markup or a role prop: role="dialog", role={'dialog'},
 // role="{x ? 'alertdialog' : 'dialog'}". Not data-role, nor a `[role="dialog"]` selector.
 const DIALOG_ROLE = /(?<![\w\-[])role\s*=\s*(?:["']\s*(?:alert)?dialog\b|["']?\{[^}]*['"`](?:alert)?dialog['"`])/;
-// The shared trap, imported and applied: the directive or a call (not a
-// declaration) of wrapTabWithin.
-const IMPORTS_TRAP = /from\s+['"][^'"]*\/focus-trap(?:\.ts)?['"]/;
-const USES_TRAP = /\buse:focusTrap\b|(?<!function\s+)\bwrapTabWithin\s*\(/;
+// Named imports from the shared module: import { focusTrap, ... } from '.../focus-trap'.
+const TRAP_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*\/focus-trap(?:\.ts|\.js)?['"]/g;
+const USES_DIRECTIVE = /\buse:focusTrap\b/;
+const CALLS_WRAP = /(?<!function\s+)\bwrapTabWithin\s*\(/;
 
-/** The source without comments, so a note about the trap is not the trap. */
+/**
+ * The source without comments, so a note about the trap is not the trap.
+ * Only the trap check uses it: a stripper this simple can over-strip (an
+ * attribute like accept="*\/*" opens a block comment), which there can only
+ * hide a real trap and fail loudly. The dialog-role check reads the raw
+ * source, so it can only over-report.
+ */
 function withoutComments(source: string): string {
 	return source
 		.replace(/<!--[\s\S]*?-->/g, '')
@@ -57,9 +63,23 @@ function withoutComments(source: string): string {
 		.replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
+/** Names imported under their own name from the shared focus-trap module. */
+function importedTrapNames(code: string): Set<string> {
+	const names = new Set<string>();
+	for (const [, list] of code.matchAll(TRAP_IMPORT)) {
+		for (const part of list.split(',')) {
+			const name = part.trim().replace(/^type\s+/, '');
+			if (/^\w+$/.test(name)) names.add(name);
+		}
+	}
+	return names;
+}
+
+/** The shared trap applied with the binding it was imported as. */
 function usesSharedTrap(source: string): boolean {
 	const code = withoutComments(source);
-	return IMPORTS_TRAP.test(code) && USES_TRAP.test(code);
+	const names = importedTrapNames(code);
+	return (names.has('focusTrap') && USES_DIRECTIVE.test(code)) || (names.has('wrapTabWithin') && CALLS_WRAP.test(code));
 }
 
 function isCheckedSource(path: string): boolean {
@@ -81,7 +101,7 @@ function* sourceFiles(dir: string): Generator<string> {
 function untrapped(files: Iterable<[string, string]>): string[] {
 	return Array.from(files)
 		.filter(([path]) => isCheckedSource(path) && !isSharedPrimitive(path))
-		.filter(([, source]) => DIALOG_ROLE.test(withoutComments(source)) && !usesSharedTrap(source))
+		.filter(([, source]) => DIALOG_ROLE.test(source) && !usesSharedTrap(source))
 		.map(([path]) => path)
 		.sort();
 }
@@ -124,7 +144,13 @@ describe('dialog detection', () => {
 		['a comment about the trap', importTrap + '<div role="dialog"><!-- TODO: add use:focusTrap --></div>'],
 		['a script comment about the trap', importTrap + '// wrapTabWithin(panel, e) later\n<div role="dialog">'],
 		['a local function of the same name', 'function wrapTabWithin(node, e) {}\n<div role="dialog">'],
-		['the directive without the shared import', '<div role="dialog" use:focusTrap>']
+		['the directive without the shared import', '<div role="dialog" use:focusTrap>'],
+		[
+			'a local wrapTabWithin beside an import of something else',
+			"import { focusableWithin } from '$lib/components/ui/focus-trap';\nconst wrapTabWithin = (n, e) => console.log(e);\n<div role=\"dialog\" onkeydown={(e) => wrapTabWithin(panel, e)}>"
+		],
+		['the directive with only wrapTabWithin imported', "import { wrapTabWithin } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\" use:focusTrap>"],
+		['an aliased import used under its alias', "import { focusTrap as trap } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\" use:trap>"]
 	])('does not count %s as the shared trap', (_, source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
 	});
@@ -134,10 +160,19 @@ describe('dialog detection', () => {
 		'<div role="menu">',
 		'<div role="dialogue">',
 		'<button data-role="dialog">',
-		'<!-- a role="dialog" used to live here -->',
 		"import { focusableWithin } from '$lib/components/ui/focus-trap';\n<div role=\"group\">"
 	])('ignores what is not a dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([]);
+	});
+
+	it('still sees a dialog after an attribute that looks like a comment opener', () => {
+		// accept="*/*" must not swallow the markup up to the next */ in a style block.
+		const source = '<input type="file" accept="*/*" />\n<div role="dialog">\n<style>/* panel */</style>';
+		expect(untrapped([[path, source]])).toEqual([path]);
+	});
+
+	it('errs towards flagging a dialog role that sits in a comment', () => {
+		expect(untrapped([[path, '<!-- role="dialog" -->']])).toEqual([path]);
 	});
 
 	it('does not accept a bare import of the trap as using it', () => {
