@@ -90,8 +90,21 @@ function lacksTrap(path: string, source: string): boolean {
 	const scripts = [ast.instance?.content, ast.module?.content].filter(Boolean);
 
 	// A role taken from a variable or prop (role={role}, {role}) counts as a
-	// dialog when the script names a dialog role anywhere: errs towards flagging.
-	const scriptNamesDialog = [...nodesIn(scripts)].some(isDialogLiteral);
+	// dialog when that name is given a dialog role in the script: its
+	// initializer, its prop default or an assignment to it.
+	const dialogNames = new Set<string>();
+	const nameOf = (node: unknown) => ((node as AstNode | undefined)?.type === 'Identifier' ? String((node as AstNode).name) : null);
+	const hasDialogLiteral = (node: unknown) => [...nodesIn(node)].some(isDialogLiteral);
+	for (const node of nodesIn(scripts)) {
+		const [target, value] =
+			node.type === 'VariableDeclarator' ? [node.id, node.init]
+			: node.type === 'AssignmentPattern' || node.type === 'AssignmentExpression' ? [node.left, node.right]
+			: [null, null];
+		const name = nameOf(target);
+		if (name && hasDialogLiteral(value)) dialogNames.add(name);
+	}
+	const namesDialog = (expression: unknown) =>
+		hasDialogLiteral(expression) || [...nodesIn(expression)].some((node) => dialogNames.has(nameOf(node) ?? ''));
 	let dialog = false;
 	let directive = false;
 	for (const node of nodesIn(ast.fragment)) {
@@ -100,7 +113,7 @@ function lacksTrap(path: string, source: string): boolean {
 		const parts = (Array.isArray(node.value) ? node.value : [node.value]) as AstNode[];
 		for (const part of parts) {
 			if (part.type === 'Text' && namesDialogRole(String(part.data))) dialog = true;
-			if (part.type === 'ExpressionTag' && (scriptNamesDialog || [...nodesIn(part.expression)].some(isDialogLiteral))) dialog = true;
+			if (part.type === 'ExpressionTag' && namesDialog(part.expression)) dialog = true;
 		}
 	}
 	if (!dialog) return false;
@@ -172,6 +185,8 @@ describe('dialog detection', () => {
 		"<div role=\"{items.some(({ selected }) => selected) ? 'dialog' : 'region'}\"></div>",
 		"<div role={previewOpen && text.trimEnd().endsWith('}') ? 'dialog' : 'region'}></div>",
 		script("let { role = 'dialog' }: { role?: 'dialog' | 'menu' } = $props();") + '<div {role}></div>',
+		script("const kind = danger ? 'alertdialog' : 'dialog';") + '<div role={kind}></div>',
+		script("let kind = 'region';\n$effect(() => { if (open) kind = 'dialog'; });") + '<div role={kind}></div>',
 		"{#if open}<Sheet role=\"dialog\" />{/if}"
 	])('flags an untrapped dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
@@ -232,6 +247,12 @@ describe('dialog detection', () => {
 		['a near miss', '<div role="dialogue"></div>'],
 		['a data attribute', '<button data-role="dialog"></button>'],
 		['a role expression without a dialog', "<div role={items.some(({ selected }) => selected) ? 'menu' : 'region'}></div>"],
+		[
+			'an unrelated script string beside a dynamic non-dialog role',
+			script("let { title = 'Could not open the dialog', urgent = false } = $props();\nconst kind = urgent ? 'alert' : 'status';") +
+				'<div role={kind}>{title}</div>'
+		],
+		['a role prop typed with dialog but defaulting to another role', script("let { role = 'menu' }: { role?: 'dialog' | 'menu' } = $props();") + '<div {role}></div>'],
 		['a dialog role in a markup comment', '<!-- <div role="dialog"> --><div></div>'],
 		['a CSS selector', '<div class="panel"></div>\n<style>.panel[role="dialog"] { inset: 0; }</style>'],
 		['an import of something else', script("import { focusableWithin } from '$lib/components/ui/focus-trap';") + '<div role="group"></div>']
