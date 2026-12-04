@@ -166,6 +166,42 @@ class GitBranchMixin:
         """
         return self._list_branches_cli(working_dir, include_remote)
 
+    def _remote_fetch_maps(self, working_dir: str) -> List[tuple]:
+        """Each remote's fetch destinations as (remote, prefix, suffix) of a
+        one-wildcard refspec such as ``+refs/heads/*:refs/remotes/origin/*``."""
+        result = self._run_git(working_dir, ["config", "--get-regexp", r"^remote\..*\.fetch$"], timeout=5)
+        if result.returncode != 0:
+            return []
+        maps = []
+        for line in result.stdout.splitlines():
+            key, _, spec = line.strip().partition(" ")
+            if not key.startswith("remote.") or not key.endswith(".fetch"):
+                continue
+            remote = key[len("remote."):-len(".fetch")]
+            spec = spec.strip().lstrip("+")
+            if not remote or spec.startswith("^") or ":" not in spec:
+                continue
+            dst = spec.split(":", 1)[1]
+            if dst.count("*") != 1 or not dst.startswith("refs/remotes/"):
+                continue
+            prefix, suffix = dst.split("*")
+            maps.append((remote, prefix, suffix))
+        return maps
+
+    @staticmethod
+    def _remote_ref_owner(refname: str, maps: List[tuple]) -> tuple:
+        """(remote, branch on that remote) for a remote-tracking ref, or
+        (None, None) when no remote's refspec writes it or more than one can."""
+        owners = {
+            (remote, refname[len(prefix):len(refname) - len(suffix)])
+            for remote, prefix, suffix in maps
+            if refname.startswith(prefix) and refname.endswith(suffix)
+            and len(refname) > len(prefix) + len(suffix)
+        }
+        if len({remote for remote, _ in owners}) != 1 or len(owners) != 1:
+            return None, None
+        return next(iter(owners))
+
     def _list_branches_cli(
         self,
         working_dir: str,
@@ -177,7 +213,7 @@ class GitBranchMixin:
             # IMPORTANT: %(subject) is placed LAST because commit messages
             # can contain the | delimiter. Using maxsplit ensures the subject
             # (which may contain pipes) is captured as a single trailing field.
-            format_str = "%(refname)|%(refname:short)|%(objectname:short)|%(HEAD)|%(upstream:short)|%(upstream:track)|%(subject)"
+            format_str = "%(refname)|%(refname:short)|%(objectname:short)|%(HEAD)|%(upstream:short)|%(upstream:track)|%(symref)|%(subject)"
             args = [
                 "for-each-ref",
                 f"--format={format_str}",
@@ -191,27 +227,21 @@ class GitBranchMixin:
                 logger.warning(f"Failed to list branches: {result.stderr}")
                 return []
 
-            # A remote's name may hold "/" (refs/remotes/team/fork/main), so a
-            # remote ref's owner is the longest configured remote that prefixes it.
-            remote_names: List[str] = []
-            if include_remote:
-                remotes = self._run_git(working_dir, ["remote"], timeout=5)
-                if remotes.returncode == 0:
-                    remote_names = sorted(
-                        (r.strip() for r in remotes.stdout.splitlines() if r.strip()),
-                        key=len, reverse=True,
-                    )
+            # Which remote wrote each remote-tracking ref, from the remotes'
+            # fetch refspecs (a remote's name may hold "/", and a refspec may
+            # map anywhere), so the picker never guesses from the ref's path.
+            remote_maps = self._remote_fetch_maps(working_dir) if include_remote else []
 
             branches = []
             for line in result.stdout.strip().split("\n"):
                 if not line:
                     continue
 
-                # Split into exactly 7 parts (6 splits). The 7th part
-                # (subject) captures everything after the 6th pipe,
+                # Split into exactly 8 parts (7 splits). The 8th part
+                # (subject) captures everything after the 7th pipe,
                 # including any pipes within the commit message itself.
-                parts = line.split("|", 6)
-                if len(parts) < 6:
+                parts = line.split("|", 7)
+                if len(parts) < 7:
                     continue
 
                 refname = parts[0]
@@ -220,22 +250,21 @@ class GitBranchMixin:
                 is_current = parts[3] == "*"
                 upstream = parts[4]
                 track_info = parts[5]
-                message = parts[6] if len(parts) > 6 else ""
+                symref = parts[6]
+                message = parts[7] if len(parts) > 7 else ""
 
                 # Determine local vs remote from the full ref path
                 is_remote = refname.startswith("refs/remotes/")
 
-                # Skip each remote's HEAD pointer (short name "<remote>/HEAD",
-                # or the bare remote name on newer git).
-                if is_remote and (refname.endswith("/HEAD") or name in remote_names):
+                # Skip each remote's HEAD pointer: a symbolic ref, whatever its
+                # name ("origin/HEAD", or the bare "origin" on newer git). A real
+                # branch named HEAD is not symbolic and stays.
+                if is_remote and symref:
                     continue
 
-                remote = None
-                if is_remote:
-                    tail = refname[len("refs/remotes/"):]
-                    remote = next((r for r in remote_names if tail.startswith(f"{r}/")), None)
-                    if remote is None and "/" in tail:
-                        remote = tail.split("/", 1)[0]
+                remote, remote_branch = (
+                    self._remote_ref_owner(refname, remote_maps) if is_remote else (None, None)
+                )
 
                 # Parse ahead/behind from track info like "[ahead 1, behind 2]"
                 ahead = 0
@@ -300,6 +329,7 @@ class GitBranchMixin:
                     "is_current": is_current,
                     "is_remote": is_remote,
                     "remote": remote,
+                    "remote_branch": remote_branch,
                     "commit": commit,
                     "commit_message": message[:100],
                     "upstream": effective_upstream,

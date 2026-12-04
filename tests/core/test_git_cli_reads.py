@@ -542,10 +542,36 @@ def test_list_branches_names_each_refs_remote(svc, tmp_path, repo):
 
     by_name = {b["name"]: b for b in svc.list_branches(str(repo))}
 
-    assert by_name["upstream/feature"]["remote"] == "upstream"
-    assert by_name["team/fork/feature"]["remote"] == "team/fork"
-    assert by_name["origin/main"]["remote"] == "origin"
+    assert (by_name["upstream/feature"]["remote"], by_name["upstream/feature"]["remote_branch"]) == ("upstream", "feature")
+    assert (by_name["team/fork/feature"]["remote"], by_name["team/fork/feature"]["remote_branch"]) == ("team/fork", "feature")
+    assert (by_name["origin/main"]["remote"], by_name["origin/main"]["remote_branch"]) == ("origin", "main")
     assert not [n for n in by_name if n.endswith("/HEAD") or n in {"upstream", "team/fork", "origin"}]
+
+
+def test_list_branches_remote_ref_edge_shapes(svc, tmp_path, repo):
+    """#1920 review: the owner comes from the fetch refspecs, not the ref's
+    path; a real branch named HEAD stays; a ref two remotes can write is not
+    claimed for either; git's "remotes/" disambiguation does not leak through."""
+    make_origin(tmp_path, repo)
+    git(repo, "push", "-q", "origin", "main:release/HEAD")
+    git(repo, "branch", "origin/main")  # a local branch shadowing origin/main's short name
+    # "team" fetches everything under refs/remotes/team/*, which overlaps "team/fork".
+    for name in ("team", "team/fork"):
+        bare = tmp_path / f"{name.replace('/', '-')}.git"
+        git(tmp_path, "init", "-q", "--bare", str(bare))
+        git(repo, "remote", "add", name, str(bare))
+    git(repo, "push", "-q", "team", "main:fork/feature")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "fetch", "-q", "team")
+
+    remote_refs = {b["name"]: b for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    # git shortens this one to "origin/release"; the worker still names it.
+    assert ("origin", "release/HEAD") in {(b["remote"], b["remote_branch"]) for b in remote_refs.values()}
+    shadowed = remote_refs["remotes/origin/main"]
+    assert (shadowed["remote"], shadowed["remote_branch"]) == ("origin", "main")
+    overlap = remote_refs["team/fork/feature"]
+    assert (overlap["remote"], overlap["remote_branch"]) == (None, None)
 
 
 def test_commit_graph_refs_filter_and_limit(svc, repo):

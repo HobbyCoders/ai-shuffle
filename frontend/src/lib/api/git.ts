@@ -228,6 +228,7 @@ interface RawBranch {
     is_current: boolean;
     is_remote: boolean;
     remote?: string | null;
+    remote_branch?: string | null;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -244,6 +245,8 @@ export interface Branch {
     remote: boolean;
     /** The remote a remote-tracking ref belongs to ("origin", "upstream", ...). */
     remoteName?: string;
+    /** That ref's branch name on its remote ("feat/x"). */
+    remoteBranch?: string;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -268,17 +271,19 @@ function deduplicateBranches(branches: Branch[]): Branch[] {
 
 /**
  * A remote-tracking ref split into its remote and its branch: "upstream/feat"
- * is remote "upstream", branch "feat". The worker names the remote (#1920; a
- * remote's name may hold a slash); an older worker does not, so the first
- * segment stands in.
+ * is remote "upstream", branch "feat". The worker names both from the
+ * remotes' fetch refspecs (#1920; a remote's name may hold a slash). When it
+ * cannot (an older worker, or a ref no single remote writes), the ref's first
+ * segment stands in, as git's default layout has it.
  */
-export function remoteRefParts(branch: Pick<Branch, 'name' | 'remoteName'>): { remote: string; shortName: string } {
-    const named = branch.remoteName;
-    if (named && branch.name.startsWith(`${named}/`)) return { remote: named, shortName: branch.name.slice(named.length + 1) };
-    const slash = branch.name.indexOf('/');
+export function remoteRefParts(branch: Pick<Branch, 'name' | 'remoteName' | 'remoteBranch'>): { remote: string; shortName: string } {
+    if (branch.remoteName && branch.remoteBranch) return { remote: branch.remoteName, shortName: branch.remoteBranch };
+    // Git writes "remotes/<ref>" when a local branch has the same short name.
+    const name = branch.name.startsWith('remotes/') ? branch.name.slice('remotes/'.length) : branch.name;
+    const slash = name.indexOf('/');
     return slash > 0
-        ? { remote: branch.name.slice(0, slash), shortName: branch.name.slice(slash + 1) }
-        : { remote: named || 'remote', shortName: branch.name };
+        ? { remote: name.slice(0, slash), shortName: name.slice(slash + 1) }
+        : { remote: 'remote', shortName: name };
 }
 
 // Transform raw branch to frontend format
@@ -288,6 +293,7 @@ function transformBranch(raw: RawBranch): Branch {
         current: raw.is_current,
         remote: raw.is_remote,
         remoteName: raw.remote ?? undefined,
+        remoteBranch: raw.remote_branch ?? undefined,
         upstream: raw.upstream,
         ahead: raw.ahead,
         behind: raw.behind,
