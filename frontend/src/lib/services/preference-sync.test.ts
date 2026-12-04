@@ -323,19 +323,18 @@ describe('saving only what changed', () => {
   const s = versionedServer({ theme: 'dark' });
   const preview = s.tab(false); await preview.sync.hydrate();
   expect(preview.state.theme).toBe('dark');
-  preview.edit('theme', 'light'); preview.edit('layout', { collapsed: true, width: 320 });
+  preview.edit('theme', 'light'); preview.edit('layout', { collapsed: false, width: 400 });
   await settle(); await preview.sync.reconnect();
   expect(s.transport.put).not.toHaveBeenCalled();
-  expect(preview.state).toEqual({ theme: 'light', layout: { collapsed: true, width: 320 } });
+  expect(preview.state).toEqual({ theme: 'light', layout: { collapsed: false, width: 400 } });
   expect(s.server).toEqual({ theme: 'dark' });
   // Becoming writable drops the preview's local-only edits and re-reads the account;
-  // the layout it collapsed (absent on the server) is not uploaded as a first-boot value.
+  // the layout it resized (absent on the server) goes back to its default.
   preview.sync.setWritable(true); await settle(); await preview.sync.hydrate();
-  expect(preview.state.theme).toBe('dark');
-  expect(s.server).toEqual({ theme: 'dark' });
-  // A real edit afterwards saves as usual.
-  preview.edit('layout', { collapsed: false, width: 300 }); await settle();
-  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: false, width: 300 } });
+  expect(preview.state).toEqual({ theme: 'dark', layout: { collapsed: false, width: 320 } });
+  // A real edit of one field afterwards carries none of the preview's width.
+  preview.edit('layout', { ...(preview.state.layout as object), collapsed: true }); await settle();
+  expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: true, width: 320 } });
  });
  it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
   const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
