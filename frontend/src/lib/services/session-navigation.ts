@@ -71,10 +71,38 @@ export function openSubagentLink(event: MouseEvent, sessionId: string): void {
 	openSessionLink(event, sessionId);
 }
 
-/** What a chat link's history entry carries in `page.state`. */
-type ChatHistoryState = { chatSession?: string };
+/**
+ * What a chat link's history entry carries in `page.state`: the chat, or
+ * `newChat` for the New chat a first pick was made from.
+ */
+type ChatHistoryState = { chatSession?: string; newChat?: true };
+/** `historyChat` for an entry that stands for New chat; never a chat id. */
+const NEW_CHAT = '\u0000new-chat';
 /** The chat the current history entry stands for, as this module last set or followed it. */
 let historyChat: string | null = null;
+
+/** A chat's entry: the state under it, naming `sessionId` and nothing else of chat history. */
+function chatEntry(base: ChatHistoryState, sessionId: string): ChatHistoryState {
+	const { newChat: _newChat, ...rest } = base;
+	return { ...rest, chatSession: sessionId };
+}
+
+/** New chat's entry: the state under it, without a chat. */
+function newChatEntry(base: ChatHistoryState): ChatHistoryState {
+	const { chatSession: _chatSession, ...rest } = base;
+	return { ...rest, newChat: true };
+}
+
+/** Open New chat in place, as the New chat button does. */
+function openNewChat(): void {
+	activeSession.newChat();
+	if (layout.current.sidebarOverlay && !layout.current.sidebarCollapsed) {
+		layout.setSidebarCollapsed(true);
+		requestAnimationFrame(() => layout.openChat(null));
+	} else {
+		layout.openChat(null);
+	}
+}
 
 /**
  * Make a chat link one Back step: mark the current entry with the chat being
@@ -84,13 +112,28 @@ let historyChat: string | null = null;
  */
 function pushChatHistory(sessionId: string): void {
 	const from = get(activeSession).sessionId;
-	if (!from || from === sessionId) return;
+	if (from === sessionId) return;
 	leaveOverlays();
-	void appHistory.replace(() => {
-		const base = baseHistoryState() as ChatHistoryState;
-		return base.chatSession === from ? null : { ...base, chatSession: from };
-	});
-	void appHistory.push(() => ({ ...baseHistoryState(), chatSession: sessionId }));
+	if (from) {
+		void appHistory.replace(() => {
+			const base = baseHistoryState() as ChatHistoryState;
+			return base.chatSession === from && !base.newChat ? null : chatEntry(base, from);
+		});
+	} else {
+		// From New chat: the entry under the pick stands for New chat, so Back
+		// returns there instead of leaving the app (the phone app closed). An
+		// entry still naming the chat New chat was pressed over keeps it: New
+		// chat gets an entry of its own above it.
+		void appHistory.replace(() => {
+			const base = baseHistoryState() as ChatHistoryState;
+			return base.newChat || base.chatSession ? null : newChatEntry(base);
+		});
+		void appHistory.push(() => {
+			const base = baseHistoryState() as ChatHistoryState;
+			return base.chatSession ? newChatEntry(base) : null;
+		});
+	}
+	void appHistory.push(() => chatEntry(baseHistoryState() as ChatHistoryState, sessionId));
 	historyChat = sessionId;
 }
 
@@ -103,16 +146,20 @@ function pushChatHistory(sessionId: string): void {
  */
 export function followChatHistory(state: unknown): void {
 	if (appHistory.busy) return;
-	const id = (state as ChatHistoryState | undefined)?.chatSession;
+	const entry = state as ChatHistoryState | undefined;
+	const id = entry?.chatSession || (entry?.newChat ? NEW_CHAT : null);
 	if (!id || id === historyChat) return;
 	historyChat = id;
-	if (get(activeSession).sessionId !== id) openSession(id);
+	if (id === NEW_CHAT) {
+		if (get(activeSession).sessionId) openNewChat();
+	} else if (get(activeSession).sessionId !== id) openSession(id);
 }
 
 /**
  * A chat picked from a chat list (the sidebar, the phone drawer): one Back
  * step returns to the chat being left, Forward opens the pick again (#953).
- * Picking the chat already open, or opening one from New chat, adds no entry.
+ * The first pick from New chat puts New chat's entry under it, so Back
+ * returns to New chat. Picking the chat already open adds no entry.
  */
 export function openSessionFromList(sessionId: string): void {
 	pushChatHistory(sessionId);
