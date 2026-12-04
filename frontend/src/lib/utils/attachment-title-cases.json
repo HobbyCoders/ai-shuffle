@@ -31,5 +31,13 @@
   {"name": "a leading mention, attachments unknown", "state": "unknown", "prompt": "@alice fix it", "paths": null, "title": "fix it"},
   {"name": "a leading upload-looking path, attachments unknown", "state": "unknown", "prompt": "@/ws/u/my shot.png fix it", "paths": null, "title": "fix it"},
   {"name": "a trailing upload path, attachments unknown", "state": "unknown", "prompt": "fix it @/ws/u/a.png", "paths": null, "title": "fix it @/ws/u/a.png"},
-  {"name": "no attachments", "state": "known-empty", "prompt": "plain words", "paths": [], "title": "plain words", "branchWords": "plain words"}
+  {"name": "no attachments", "state": "known-empty", "prompt": "plain words", "paths": [], "title": "plain words", "branchWords": "plain words"},
+  {"name": "a Markdown heading with bold", "state": "known-empty", "prompt": "## Plan for the orchid release: **check** the build", "paths": [], "title": "Plan for the orchid release: check the build", "branchWords": "## Plan for the orchid release: **check** the build"},
+  {"name": "inline code, italic, strike and a link", "state": "known-empty", "prompt": "*really* urgent: `npm test` fails, ~~old~~ see [the docs](https://example.com/x)", "paths": [], "title": "really urgent: npm test fails, old see the docs", "branchWords": "*really* urgent: `npm test` fails, ~~old~~ see [the docs](https://example.com/x)"},
+  {"name": "quote, list and fence lines", "state": "known-empty", "prompt": "> quoted\n- item one\n1. step\n```python\nprint(1)\n```", "paths": [], "title": "quoted\nitem one\nstep\nprint(1)", "branchWords": "> quoted\n- item one\n1. step\n```python\nprint(1)\n```"},
+  {"name": "identifiers and arithmetic keep their marks", "state": "known-empty", "prompt": "fix __init__.py, snake_case_name, 2*3*4 and a * b in C#", "paths": [], "title": "fix __init__.py, snake_case_name, 2*3*4 and a * b in C#", "branchWords": "fix __init__.py, snake_case_name, 2*3*4 and a * b in C#"},
+  {"name": "markers only", "state": "known-empty", "prompt": "```", "paths": [], "title": "```", "branchWords": "```"},
+  {"name": "Markdown with an attachment", "state": "known", "prompt": "# Review **this** @/ws/u/a.png", "paths": ["/ws/u/a.png"], "title": "Review this", "branchWords": "# Review **this**"},
+  {"name": "markers do not count toward the length cut", "state": "known-empty", "prompt": "**bold opening words** then a long sentence that keeps going well past the title limit so that it must be cut somewhere", "paths": [], "title": "bold opening words then a long sentence that keeps going well past the title limit so that it must...", "branchWords": "**bold opening words** then a long sentence that keeps going well past the title limit so that it must be cut somewhere"},
+  {"name": "a Markdown heading, attachments unknown", "state": "unknown", "prompt": "## Plan: **check**", "paths": null, "title": "Plan: check"}
 ]

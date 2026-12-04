@@ -69,6 +69,26 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
 	return pyStrip(cutKnownReferences(prompt, uploadPaths ?? []));
 }
 
+// Port of `plain_title_text` in `app/core/session_title.py`: the Markdown
+// markers a title drops (line-start heading, quote, list and fence markers;
+// bold, *italic*, strike, code and links). Underscore emphasis stays.
+const MD_TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
+	[/^[ \t]*(?:```|~~~)[^`\n]*(?:\n|$(?![\s\S]))/gm, ''],
+	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
+	[/^[ \t]{0,3}(?:>[ \t]?)+/gm, ''],
+	[/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gm, ''],
+	[/!\[([^\]\n]*)\]\([^)\n]*\)/g, '$1'],
+	[/\[([^\]\n]+)\]\([^)\s]+(?:[ \t]+"[^"\n]*")?\)/g, '$1'],
+	[/(`+)([^`\n]+?)\1/g, '$2'],
+	[/\*\*(?=\S)([^\n]*?\S)\*\*/g, '$1'],
+	[/~~(?=\S)([^\n]*?\S)~~/g, '$1'],
+	[/(?<![A-Za-z0-9_*])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?![A-Za-z0-9_*])/g, '$1'],
+];
+
+function plainTitleText(text: string): string {
+	return MD_TITLE_RULES.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+}
+
 /**
  * A first message's chat title. A port of the server's `derive_session_title`
  * (`app/core/session_title.py`, the definition) for a caller that knows the
@@ -79,7 +99,9 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
  */
 export function deriveSessionTitle(prompt: string, uploadPaths: readonly string[] | undefined, maxChars = 100): string {
 	const known = uploadPaths ?? [];
-	const body = [...(cutKnownReferences(prompt, known) || attachmentNames(prompt, known))];
+	const raw = cutKnownReferences(prompt, known) || attachmentNames(prompt, known);
+	const plain = plainTitleText(raw);
+	const body = [...(plain.trim() ? plain : raw)];
 	let title = pyStrip(body.slice(0, maxChars).join(''));
 	if (body.length > maxChars) {
 		const space = title.lastIndexOf(' ');

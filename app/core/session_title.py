@@ -188,6 +188,36 @@ def _attachment_names(text: str, known_paths: Iterable[str]) -> str:
 _SPACE_RUN = re.compile(r"[ \t]{2,}")
 _LINE_EDGE_SPACES = re.compile(r"[ \t]*\n[ \t]*")
 
+# Markdown markers a title drops so it reads as plain text in the sidebar and
+# the search palette ("## Plan: **check**" -> "Plan: check"). Deliberately
+# small: line-start heading, quote and list markers, fence lines, and the
+# inline pairs a person types (bold, italic with *, strike, code, links).
+# Underscore emphasis is left alone: ``__init__.py`` and ``snake_case`` are
+# far likelier in a prompt than ``_emphasis_``. The client port in
+# ``message-presentation.ts`` (``plainTitleText``) uses the same patterns.
+_WORD = "A-Za-z0-9_"
+_MD_LINE_RULES = (
+    (re.compile(r"^[ \t]*(?:```|~~~)[^`\n]*(?:\n|\Z)", re.M), ""),
+    (re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M), r"\1"),
+    (re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M), ""),
+    (re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.M), ""),
+)
+_MD_INLINE_RULES = (
+    (re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)"), r"\1"),
+    (re.compile(r"\[([^\]\n]+)\]\([^)\s]+(?:[ \t]+\"[^\"\n]*\")?\)"), r"\1"),
+    (re.compile(r"(`+)([^`\n]+?)\1"), r"\2"),
+    (re.compile(r"\*\*(?=\S)([^\n]*?\S)\*\*"), r"\1"),
+    (re.compile(r"~~(?=\S)([^\n]*?\S)~~"), r"\1"),
+    (re.compile(rf"(?<![{_WORD}*])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?![{_WORD}*])"), r"\1"),
+)
+
+
+def plain_title_text(text: str) -> str:
+    """``text`` without the Markdown markers listed above, lines kept."""
+    for pattern, repl in _MD_LINE_RULES + _MD_INLINE_RULES:
+        text = pattern.sub(repl, text)
+    return text
+
 
 def derive_session_title(
     text: str,
@@ -211,6 +241,9 @@ def derive_session_title(
         known = list(known_paths)
         # Only attachments: name it by their files, never the raw paths.
         body = _cut_known_references(text, known) or _attachment_names(text, known)
+    # Plain text, unless the markers were all there was ("```").
+    plain = plain_title_text(body)
+    body = plain if plain.strip() else body
     title = body[:max_chars].strip()
     if len(body) > max_chars:
         if word_boundary:
