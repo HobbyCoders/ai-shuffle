@@ -574,6 +574,37 @@ def test_list_branches_remote_ref_edge_shapes(svc, tmp_path, repo):
     assert (overlap["remote"], overlap["remote_branch"]) == (None, None)
 
 
+def test_list_branches_remote_refspec_shapes(svc, tmp_path, repo):
+    """#1920 review: an exact refspec (``git remote add -t``), a negative one,
+    and a wildcard under a fixed prefix each name the right remote and the
+    branch as it is called on that remote."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "remote", "add", "seed", str(src))
+    for branch in ("release", "releases/1.0", "fork/feature", "feature"):
+        git(repo, "push", "-q", "seed", f"main:{branch}")
+    git(repo, "remote", "remove", "seed")
+
+    # Exact: only "release", into refs/remotes/solo/fork/release; no "solo" remote.
+    git(repo, "remote", "add", "-t", "release", "solo/fork", str(src))
+    # Fixed prefix: refs/heads/releases/* lands under refs/remotes/up/releases/*.
+    git(repo, "remote", "add", "up", str(src))
+    git(repo, "config", "--replace-all", "remote.up.fetch", "+refs/heads/releases/*:refs/remotes/up/releases/*")
+    # "wide" would also write refs/remotes/wide/fork/*, but excludes those sources.
+    git(repo, "remote", "add", "wide", str(src))
+    git(repo, "config", "--add", "remote.wide.fetch", "^refs/heads/fork/*")
+    git(repo, "remote", "add", "wide/fork", str(src))
+    for remote in ("solo/fork", "up", "wide", "wide/fork"):
+        git(repo, "fetch", "-q", remote)
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["solo/fork/release"] == ("solo/fork", "release")
+    assert owner["up/releases/1.0"] == ("up", "releases/1.0")
+    assert owner["wide/fork/feature"] == ("wide/fork", "feature")
+    assert owner["wide/feature"] == ("wide", "feature")
+
+
 def test_commit_graph_refs_filter_and_limit(svc, repo):
     first = git(repo, "rev-parse", "HEAD")
     git(repo, "tag", "v1")

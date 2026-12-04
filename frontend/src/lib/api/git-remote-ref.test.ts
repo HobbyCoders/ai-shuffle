@@ -25,4 +25,12 @@ describe('remoteRefParts', () => {
 		expect(remoteRefParts({ name: 'upstream/feat/x' })).toEqual({ remote: 'upstream', shortName: 'feat/x' });
 		expect(remoteRefParts({ name: 'remotes/origin/main' })).toEqual({ remote: 'origin', shortName: 'main' });
 	});
+
+	it('shows a neutral badge when the worker reports no single owner', () => {
+		expect(remoteRefParts({ name: 'team/fork/feature', remoteName: null, remoteBranch: null })).toEqual({ remote: 'remote', shortName: 'fork/feature' });
+	});
+
+	it('keeps the named remote when its source is not a branch', () => {
+		expect(remoteRefParts({ name: 'origin/pr/7', remoteName: 'origin', remoteBranch: null })).toEqual({ remote: 'origin', shortName: 'pr/7' });
+	});
 });

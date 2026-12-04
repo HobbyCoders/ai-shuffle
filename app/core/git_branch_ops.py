@@ -166,39 +166,66 @@ class GitBranchMixin:
         """
         return self._list_branches_cli(working_dir, include_remote)
 
-    def _remote_fetch_maps(self, working_dir: str) -> List[tuple]:
-        """Each remote's fetch destinations as (remote, prefix, suffix) of a
-        one-wildcard refspec such as ``+refs/heads/*:refs/remotes/origin/*``."""
+    def _remote_fetch_maps(self, working_dir: str) -> Dict[str, Dict[str, List[tuple]]]:
+        """Each remote's fetch refspecs: ``{"maps": [(src, dst)], "excludes":
+        [src]}`` per remote, from ``remote.<name>.fetch`` (``git remote add -t``
+        writes exact ones, a ``^`` one excludes sources)."""
         result = self._run_git(working_dir, ["config", "--get-regexp", r"^remote\..*\.fetch$"], timeout=5)
         if result.returncode != 0:
-            return []
-        maps = []
+            return {}
+        remotes: Dict[str, Dict[str, List[tuple]]] = {}
         for line in result.stdout.splitlines():
             key, _, spec = line.strip().partition(" ")
             if not key.startswith("remote.") or not key.endswith(".fetch"):
                 continue
             remote = key[len("remote."):-len(".fetch")]
-            spec = spec.strip().lstrip("+")
-            if not remote or spec.startswith("^") or ":" not in spec:
+            spec = spec.strip()
+            if not remote or not spec:
                 continue
-            dst = spec.split(":", 1)[1]
-            if dst.count("*") != 1 or not dst.startswith("refs/remotes/"):
+            entry = remotes.setdefault(remote, {"maps": [], "excludes": []})
+            if spec.startswith("^"):
+                entry["excludes"].append(spec[1:])
                 continue
-            prefix, suffix = dst.split("*")
-            maps.append((remote, prefix, suffix))
-        return maps
+            src, sep, dst = spec.lstrip("+").partition(":")
+            if sep and src.count("*") == dst.count("*") <= 1:
+                entry["maps"].append((src, dst))
+        return remotes
 
     @staticmethod
-    def _remote_ref_owner(refname: str, maps: List[tuple]) -> tuple:
+    def _refspec_match(pattern: str, ref: str) -> Optional[str]:
+        """The part of ``ref`` a one-wildcard refspec side's ``*`` stands for
+        ("" for an exact side that equals it), or None when it does not match."""
+        if "*" not in pattern:
+            return "" if pattern == ref else None
+        prefix, suffix = pattern.split("*", 1)
+        if len(ref) > len(prefix) + len(suffix) and ref.startswith(prefix) and ref.endswith(suffix):
+            return ref[len(prefix):len(ref) - len(suffix)]
+        return None
+
+    @classmethod
+    def _remote_ref_owner(cls, refname: str, remotes: Dict[str, Dict[str, List[tuple]]]) -> tuple:
         """(remote, branch on that remote) for a remote-tracking ref, or
-        (None, None) when no remote's refspec writes it or more than one can."""
-        owners = {
-            (remote, refname[len(prefix):len(refname) - len(suffix)])
-            for remote, prefix, suffix in maps
-            if refname.startswith(prefix) and refname.endswith(suffix)
-            and len(refname) > len(prefix) + len(suffix)
-        }
-        if len({remote for remote, _ in owners}) != 1 or len(owners) != 1:
+        (None, None) when no remote's refspecs write it or more than one can.
+        The branch comes from the refspec's source side, so a mapping such as
+        ``refs/heads/releases/*:refs/remotes/up/releases/*`` keeps "releases/";
+        a source that is not a branch yields (remote, None)."""
+        owners = set()
+        for remote, entry in remotes.items():
+            for src, dst in entry["maps"]:
+                capture = cls._refspec_match(dst, refname)
+                if capture is None:
+                    continue
+                source = src.replace("*", capture)
+                if any(cls._refspec_match(ex, source) is not None for ex in entry["excludes"]):
+                    continue
+                if source.startswith("refs/heads/"):
+                    branch = source[len("refs/heads/"):]
+                elif source.startswith("refs/"):
+                    branch = None
+                else:
+                    branch = source  # "main" in a refspec means refs/heads/main
+                owners.add((remote, branch or None))
+        if len(owners) != 1:
             return None, None
         return next(iter(owners))
 
@@ -230,7 +257,7 @@ class GitBranchMixin:
             # Which remote wrote each remote-tracking ref, from the remotes'
             # fetch refspecs (a remote's name may hold "/", and a refspec may
             # map anywhere), so the picker never guesses from the ref's path.
-            remote_maps = self._remote_fetch_maps(working_dir) if include_remote else []
+            remote_maps = self._remote_fetch_maps(working_dir) if include_remote else {}
 
             branches = []
             for line in result.stdout.strip().split("\n"):
