@@ -226,6 +226,12 @@ export class SettingsNavigation {
 	/** The reader chose a page here: a reload or a shrink to one pane keeps it (#1043). */
 	private hasPlace = false;
 	private ownEntry: OwnEntry | null = null;
+	/**
+	 * This stack stands on an entry Settings' overlay pushed. Settled when the
+	 * stack starts: a Forward that shows the overlay again later cannot know
+	 * what is under the pages, so it does not change this.
+	 */
+	private stackOwned = false;
 	/** Counts `noteEntry` calls, so a note still waiting for its entry yields to a later one. */
 	private entryNotes = 0;
 	/** Mounted SettingsShell count; `openSettings` updates in place when > 0. */
@@ -423,10 +429,11 @@ export class SettingsNavigation {
 	 * sitting on: when it is left over from an earlier stack, new steps continue
 	 * above it and Back skips it.
 	 */
-	resetStack(view: SettingsView = 'index', state?: SettingsHistoryState | null): void {
+	resetStack(view: SettingsView = 'index', state?: SettingsHistoryState | null, owned = ownsOverlayEntry('settingsOpen')): void {
 		this.view = view;
 		this.depth = retainedDepth(state);
 		this.staleBelow = this.depth ? this.depth + 1 : 0;
+		this.stackOwned = owned;
 	}
 
 	/**
@@ -440,15 +447,20 @@ export class SettingsNavigation {
 		const place: SettingsView = this.hasPlace && this.view !== 'index' ? this.view : 'index';
 		const written = settingsPosition(state);
 		const position = written ?? this.positionLostToReload(state);
+		const reloaded = !!position && !written;
+		// Settings opened in the app stands on the entry its overlay pushed; one
+		// shown on the page as loaded does not. A reload keeps what the stack was.
+		const owned = reloaded ? this.ownEntry?.owned === true : ownsOverlayEntry('settingsOpen');
+		this.stackOwned = owned;
 		// The one rewrite Settings makes: its own entry, proved by number, so
 		// Back and Forward can land on it again.
-		if (position && !written) this.restoreEntry(position);
+		if (reloaded) this.restoreEntry(position, owned);
 		if (place !== 'index' && this.entryShows(position, place)) {
 			this.staleBelow = position?.settingsStaleBelow ?? 0;
 			this.followHistory(position);
 			return;
 		}
-		this.resetStack('index', position);
+		this.resetStack('index', position, owned);
 		if (place === 'index') return;
 		this.moveTo('page');
 		if (place === 'detail' && this.selected[this.category]) this.moveTo('detail');
@@ -466,10 +478,9 @@ export class SettingsNavigation {
 		return id !== null && this.ownEntry?.id === id ? this.ownEntry.state : null;
 	}
 
-	private restoreEntry(position: SettingsHistoryState): void {
+	private restoreEntry(position: SettingsHistoryState, owned: boolean): void {
 		// Written back, the entry is the overlay's again when it was before the
 		// reload, so closing Settings in the app pops it and the pages under it.
-		const owned = this.ownEntry?.owned === true;
 		// Router not ready: this entry stays empty until the next visit.
 		void appHistory.replace(() => ({ ...position, settingsOpen: true })).then((ok) => {
 			if (ok && owned && get(activeView)?.type === 'settings') claimOverlayEntry('settingsOpen');
@@ -486,9 +497,7 @@ export class SettingsNavigation {
 		const record = () => {
 			if (note !== this.entryNotes) return;
 			const id = position ? currentEntryId() : null;
-			// The same entry stays owned while the reload's claim waits for its rewrite.
-			const owned = ownsOverlayEntry('settingsOpen') || (id !== null && this.ownEntry?.id === id && this.ownEntry.owned === true);
-			this.ownEntry = position && id !== null ? { id, state: position, ...(owned ? { owned } : {}) } : null;
+			this.ownEntry = position && id !== null ? { id, state: position, ...(this.stackOwned ? { owned: true } : {}) } : null;
 			this.persist();
 		};
 		if (landed) void landed.then(record, () => {});
@@ -529,6 +538,7 @@ export class SettingsNavigation {
 	/** Back to a fresh state (tests; never needed in the app). */
 	reset(): void {
 		this.ownEntry = null;
+		this.stackOwned = false;
 		this.category = 'general';
 		this.selected = {};
 		this.tabs = {};

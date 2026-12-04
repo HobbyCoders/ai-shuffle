@@ -219,15 +219,18 @@ const claims = new Map<string, () => void>();
  * own until its owner writes it back (Settings, proved by the entry's number).
  * Then the overlay owns it again, as before the reload: closing the overlay in
  * the app pops its entries, so the next visit does not start on top of them.
- * Only an owner that saw the overlay own the entry before the reload claims
- * it (`ownsOverlayEntry`): an overlay shown on the page as loaded never pushed
- * the entry under its pages, and popping them would leave the app.
+ * Only an owner whose stack the overlay opened claims it: an overlay shown on
+ * the page as loaded never pushed the entry under its pages, and popping them
+ * would leave the app.
  */
 export function claimOverlayEntry(marker: string): void {
 	claims.get(marker)?.();
 }
 
-/** The overlay marked `marker` owns its entry now: it pushed or claimed it, and has not popped it since. */
+/**
+ * The overlay marked `marker` is live: it pushed or claimed its entry, or
+ * Forward showed it again on one, and it has not left that entry since.
+ */
 export function ownsOverlayEntry(marker: string): boolean {
 	return [...layers].some((layer) => layer.marker === marker && layer.live);
 }
