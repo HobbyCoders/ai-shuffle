@@ -632,6 +632,12 @@ async def _on_turn_settled_impl(session_id: str, turn_id: str, outcome: str) -> 
     if await _maybe_auto_continue(session_id, settled, terminal):
         return
 
+    # (3b) STORAGE RESUME — a Claude Code turn a rolled-back storage write cut
+    # off continues once by itself; same rule as (3): only when nothing is
+    # queued.
+    if await _maybe_resume_storage_stop(session_id, settled):
+        return
+
     # A chat the owner's assistant started reports back once its work is at
     # rest (nothing queued, no continuation). Ordinary chats owe nothing.
     if outcome in ("completed", "aborted"):
@@ -843,7 +849,8 @@ async def _maybe_recover_failed_wake(
     if calls:
         logger.info(
             "turn_scheduler: wake %s for %s failed after %d model call(s) — "
-            "not retried (a retry would redo billed work)",
+            "not re-run (a re-run would redo billed work; a storage cut-off "
+            "may still resume, policy 3b)",
             turn_id, session_id, calls,
         )
         return False
@@ -1026,6 +1033,117 @@ async def _maybe_auto_continue(
         "%s then continuation %s (generation %d)",
         session_id, settled.get("id"),
         (turn.get("payload") or {}).get("compact_before_turn_id"), turn["id"], number,
+    )
+    kick(session_id)
+    return True
+
+
+#: Payload latch on the one resume a storage cut-off gets (policy 3b).
+STORAGE_RESUME_KEY = "storage_resume"
+
+#: The prompt of that resume. The engine's own note on the same prompt says
+#: why the previous turn stopped (``fluid.engine.delegated._engine_stop_note``),
+#: so this does not repeat it.
+STORAGE_RESUME_PROMPT = "[auto-resume] Continue where you left off."
+
+#: A turn error that proves a storage write failed and was rolled back: the
+#: engines' transient wording (``fluid.engine.native._describe_engine_failure``)
+#: naming a PostgreSQL lock timeout, serialization failure or deadlock. A lost
+#: connection is transient too, but its commit may have landed, so it is not
+#: proof that nothing was written.
+_ROLLED_BACK_STORAGE_ERROR = re.compile(
+    r"the turn stopped on a transient storage or transport failure "
+    r"\((?:LockNotAvailable|SerializationFailure|DeadlockDetected|TransactionRollbackError):"
+)
+
+
+def is_rolled_back_storage_error(error: Optional[str]) -> bool:
+    return bool(error) and bool(_ROLLED_BACK_STORAGE_ERROR.search(error))
+
+
+async def _maybe_resume_storage_stop(session_id: str, settled: Dict[str, Any]) -> bool:
+    """Policy (3b): resume a Claude Code turn that a rolled-back storage write
+    cut off, once.
+
+    The CLI made model calls in that turn, so it has the prompt and every tool
+    call that finished, with its result, in its own transcript; the loop
+    stopped it when the turn failed. A resume sends one new prompt to the same
+    conversation, so nothing is sent twice and no finished call runs again: the
+    model sees what ran. Only a call the stop cut short shows as cancelled,
+    exactly as after a stop by the user.
+
+    Not on the native or ACP legs: they rebuild the model's context from the
+    host's store, which lost the failed write, so the model could repeat work
+    it already did. Not for a turn that made no model calls: the CLI may never
+    have had its prompt, and "continue" would lose it (a wake is re-run whole
+    by policy 1b). Not for a Task worker: the dispatcher books the worker's
+    outcome the moment it goes idle, before this enqueue, so the parent would
+    already be told it failed.
+
+    Returns True when the resume was enqueued.
+    """
+    from app.core.task_registry import task_registry
+
+    generation = task_registry.stop_generation(session_id)
+    if await _user_stopped(session_id):
+        return False
+    if settled.get("state") != "aborted" or (settled.get("stop_reason") or "") != "error":
+        return False
+    if not is_rolled_back_storage_error(settled.get("error")):
+        return False
+    payload = settled.get("payload") or {}
+    turn_id = settled.get("id")
+    if payload.get(STORAGE_RESUME_KEY):
+        logger.warning(
+            "turn_scheduler: the storage resume %s of %s was cut off too — not "
+            "resuming again", turn_id, session_id,
+        )
+        return False
+    if payload.get(turns_db.CWD_FAILURE_KEY):
+        return False
+
+    from app.core import limit_resume
+    from app.core.provider_agent import WORKER_TURN_SOURCE, is_subagent_row
+    from app.db import sessions
+
+    session = await asyncio.to_thread(sessions.get_session, session_id) or {}
+    if is_subagent_row(session) or turns_db.logical_source(settled) == WORKER_TURN_SOURCE:
+        logger.info(
+            "turn_scheduler: Task worker %s was cut off by a storage error (turn %s) — "
+            "its dispatcher decides, no automatic resume", session_id, turn_id,
+        )
+        return False
+    if limit_resume.session_leg(session) != "delegated":
+        return False
+    if await asyncio.to_thread(turns_db.has_parked_message_continuation, session_id):
+        return False  # never a second turn beside a parked continuation (#123)
+    calls = await asyncio.to_thread(_turn_model_call_count, session_id, turn_id)
+    if not calls:
+        return False
+    if task_registry.stop_invalidated(session_id, generation):
+        return False
+
+    turn = await asyncio.to_thread(
+        _enqueue,
+        session_id,
+        "auto_continue",
+        prompt=STORAGE_RESUME_PROMPT,
+        profile_id=settled.get("profile_id"),
+        project_id=settled.get("project_id"),
+        worktree_id=settled.get("worktree_id"),
+        overrides=settled.get("overrides") or None,
+        payload={**_context_payload(settled), STORAGE_RESUME_KEY: {"resumed_turn_id": turn_id}},
+        parent_turn_id=turn_id,
+    )
+    if not turn.get("id"):
+        return False  # Stop or a filesystem breaker refused the admission
+    if task_registry.stop_invalidated(session_id, generation):
+        await asyncio.to_thread(turns_db.remove_queued_turn, turn["id"])
+        return False
+    logger.info(
+        "turn_scheduler: %s turn %s was cut off by a rolled-back storage write "
+        "after %d model call(s) — resuming once as turn %s",
+        session_id, turn_id, calls, turn["id"],
     )
     kick(session_id)
     return True
