@@ -14,7 +14,7 @@ import {
 	settingsNav
 } from './navigation.svelte';
 import { openSettingsTab } from '$lib/api/account';
-import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { appHistory, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** Every history step asked for so far has been written. */
 const settled = () => appHistory.settled();
@@ -234,6 +234,48 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 		expect(reloaded.view).toBe('page');
 		expect(reloaded.category).toBe('security');
 		expect(reloaded.depth).toBe(1);
+	});
+
+	describe('a reload onto a Settings page, known by its number', () => {
+		const security = { settingsView: 'page', settingsDepth: 1, settingsCategory: 'security' } as const;
+		let overlay: ReturnType<typeof overlayEntry>;
+
+		/** The page reloads onto entry 7, which Settings remembered standing on. */
+		function reloadOnto(owned: boolean): SettingsNavigation {
+			overlay = overlayEntry('settingsOpen', vi.fn(), { depth: (current) => Number(current.settingsDepth ?? 0), navigation: true });
+			history.replaceState({ 'sveltekit:metadata': { historyIndex: 7 } }, '');
+			const entry = { id: 7, state: security, ...(owned ? { owned: true } : {}) };
+			sessionStorage.setItem('settings.nav', JSON.stringify({ category: 'security', selected: {}, tabs: {}, view: 'page', entry }));
+			layout.openFeaturePage('settings');
+			const reloaded = new SettingsNavigation();
+			reloaded.stacked = true;
+			reloaded.startStack({}); // SvelteKit empties the reloaded entry's state
+			return reloaded;
+		}
+		const remembered = () => JSON.parse(sessionStorage.getItem('settings.nav') ?? '{}').entry;
+
+		afterEach(() => {
+			overlay.release();
+			history.replaceState(null, '');
+		});
+
+		it("writes the entry back and gives it to Settings' overlay, which owned it before the reload", async () => {
+			const reloaded = reloadOnto(true);
+			await settled();
+			expect(nav.replaceState).toHaveBeenLastCalledWith('', { ...security, settingsOpen: true });
+			expect(reloaded.view).toBe('page');
+			expect(overlay.live).toBe(true);
+			// Still owned, so a second reload claims it too.
+			expect(remembered()).toEqual({ id: 7, state: security, owned: true });
+		});
+
+		it('leaves the entry unowned when Settings was shown on the page as loaded, so closing it cannot pop past the app', async () => {
+			reloadOnto(false);
+			await settled();
+			expect(nav.replaceState).toHaveBeenLastCalledWith('', { ...security, settingsOpen: true });
+			expect(overlay.live).toBe(false);
+			expect(remembered()).toEqual({ id: 7, state: security });
+		});
 	});
 
 	describe('a resize never brings back an old page', () => {

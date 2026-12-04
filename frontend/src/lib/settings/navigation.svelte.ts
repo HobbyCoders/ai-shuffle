@@ -14,7 +14,7 @@
  * through `followHistory`. Every Settings entry carries `settingsOpen`.
  */
 import { get } from 'svelte/store';
-import { appHistory, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
+import { appHistory, claimOverlayEntry, ownsOverlayEntry, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
 import { isCategoryId, PAGE_TYPES, type CategoryId, type SettingsTarget, type SettingsView } from './types';
 
@@ -144,6 +144,8 @@ interface Persisted {
 interface OwnEntry {
 	id: number;
 	state: SettingsHistoryState;
+	/** Settings' overlay owned the entries of this stack: it pushed the entry Settings opened on. */
+	owned?: boolean;
 }
 
 /**
@@ -465,8 +467,13 @@ export class SettingsNavigation {
 	}
 
 	private restoreEntry(position: SettingsHistoryState): void {
+		// Written back, the entry is the overlay's again when it was before the
+		// reload, so closing Settings in the app pops it and the pages under it.
+		const owned = this.ownEntry?.owned === true;
 		// Router not ready: this entry stays empty until the next visit.
-		void appHistory.replace(() => ({ ...position, settingsOpen: true }));
+		void appHistory.replace(() => ({ ...position, settingsOpen: true })).then((ok) => {
+			if (ok && owned && get(activeView)?.type === 'settings') claimOverlayEntry('settingsOpen');
+		});
 	}
 
 	/**
@@ -479,7 +486,9 @@ export class SettingsNavigation {
 		const record = () => {
 			if (note !== this.entryNotes) return;
 			const id = position ? currentEntryId() : null;
-			this.ownEntry = position && id !== null ? { id, state: position } : null;
+			// The same entry stays owned while the reload's claim waits for its rewrite.
+			const owned = ownsOverlayEntry('settingsOpen') || (id !== null && this.ownEntry?.id === id && this.ownEntry.owned === true);
+			this.ownEntry = position && id !== null ? { id, state: position, ...(owned ? { owned } : {}) } : null;
 			this.persist();
 		};
 		if (landed) void landed.then(record, () => {});
