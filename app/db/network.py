@@ -828,6 +828,15 @@ def ops_since(watermarks: Dict[str, Dict[str, int]], *, limit: int = 500, lane: 
         else:
             streams = sorted((origin, int(inc), int(head))
                              for origin, incarnations in _heads.items() for inc, head in incarnations.items())
+        # Once the caller holds a later incarnation of an origin (it restarted
+        # from a backup), it refuses every earlier one for good ("stale
+        # incarnation" in ``engine.apply_envelope``) and its watermark there
+        # never moves: that tail came back on every exchange. The caller's own
+        # streams keep their own rule below.
+        newest = {origin: max((int(inc) for inc in (held or {}) if str(inc).isdigit()), default=0)
+                  for origin, held in watermarks.items()}
+        streams = [(origin, incarnation, head) for origin, incarnation, head in streams
+                   if origin == exclude_origin or incarnation >= newest.get(origin, 0)]
         lagging = []
         for origin, incarnation, head in streams:
             if origin == exclude_origin:
