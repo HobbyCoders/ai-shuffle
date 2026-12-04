@@ -5,7 +5,8 @@
 call the peer may have carried out. Treating that as "nothing happened" can
 lose work or do it twice. Each such handler must handle ``MaybeApplied``
 itself (an earlier handler of the same ``try`` that catches only
-``MaybeApplied``, or ``MaybeApplied`` / ``may_have_applied`` in its body) or
+``MaybeApplied``, or a branch in its body on ``MaybeApplied`` /
+``may_have_applied``) or
 say why it need not with a ``# maybe-applied: <why>`` comment on its
 ``except`` line or right below it.
 
@@ -87,9 +88,19 @@ def _caught(handler, names):
     return [_resolve(item, names) for item in items]
 
 
-def _mentions_maybe(handler, names):
+def _branches_on_maybe(handler, names):
+    """Whether the handler's body takes a branch on MaybeApplied (an ``if``,
+    conditional expression, ``while`` or comprehension filter whose test reads
+    it). A bare reference, such as one only logged, decides nothing."""
+    tests = []
+    for statement in handler.body:
+        for node in ast.walk(statement):
+            if isinstance(node, (ast.If, ast.IfExp, ast.While)):
+                tests.append(node.test)
+            elif isinstance(node, ast.comprehension):
+                tests.extend(node.ifs)
     return any((meanings := _resolve(node, names)) <= MAYBE and meanings
-               for statement in handler.body for node in ast.walk(statement))
+               for test in tests for node in ast.walk(test))
 
 
 def _comment_lines(source):
@@ -112,7 +123,7 @@ def undecided_handlers(source):
                 # elsewhere; one listing both treats them the same.
                 maybe_first = maybe_first or any(meanings == {"MaybeApplied"} for meanings in caught)
                 continue
-            if maybe_first or _mentions_maybe(handler, names):
+            if maybe_first or _branches_on_maybe(handler, names):
                 continue
             # The except line(s) and comment lines before the first statement.
             last = max(handler.lineno, handler.body[0].lineno - 1)
@@ -180,6 +191,19 @@ async def reads_the_type():
     except (control.RunnerUnreachable, ValueError) as exc:
         if control.may_have_applied(exc):
             raise
+
+async def only_logs_it():
+    try:
+        await call()
+    except control.RunnerUnreachable as exc:
+        logger.warning("lost: %s", control.may_have_applied(exc))
+        retry()
+
+async def picks_by_it():
+    try:
+        await call()
+    except control.RunnerUnreachable as exc:
+        send(**({"maybe_applied": True} if isinstance(exc, control.MaybeApplied) else {}))
 
 async def reads_an_alias():
     try:
@@ -296,5 +320,5 @@ async def two_paths():
 def test_the_check_tells_a_deciding_handler_from_one_that_does_not():
     found = undecided_handlers(SAMPLE)
     assert [function for _, function in found] == [
-        "plain", "both_in_one", "imported_alias", "assigned_alias", "module_meaning", "rebound",
+        "plain", "both_in_one", "only_logs_it", "imported_alias", "assigned_alias", "module_meaning", "rebound",
         "unpacked", "empty_marker", "marker_too_late", "group", "inner", "two_paths", "two_paths"]

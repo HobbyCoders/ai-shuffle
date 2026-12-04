@@ -686,7 +686,12 @@ async def update_away_mode(
         if owner is not None:
             return await control.call(owner, "away-mode", {"session_id": session_id, "away": body.away})
         return await apply_away_mode(session_id, body.away)
-    except control.RunnerUnreachable as exc:  # maybe-applied: setting it again is harmless
+    except control.RunnerUnreachable as exc:
+        if control.may_have_applied(exc):
+            # Turning Away on also answers waiting questions there.
+            raise HTTPException(503, "The session's device did not confirm the Away mode change, so it may "
+                                "have been applied there and waiting questions may already be answered. "
+                                "Reload the chat to check.") from exc
         raise HTTPException(503, "The session's device is unreachable; Away mode was not changed.") from exc
     except (control.ControlRefused, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc

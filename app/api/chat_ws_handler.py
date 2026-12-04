@@ -1701,7 +1701,16 @@ class ChatWebSocketHandler:
                             # runs it labels it at creation (#1877).
                             "provenance_owner": (self.trusted_principal or {}).get("owner"),
                         }, None)
-                    except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
+                    except control.RunnerUnreachable as exc:
+                        if control.may_have_applied(exc):
+                            # Only the chat may exist there: no turn was sent, so this is a
+                            # plain refusal of the send and its draft comes back.
+                            await self.send_json({
+                                "type": "error", "session_id": session_id,
+                                "message": "The worker that runs this chat did not confirm creating it, so the "
+                                           "chat may exist there. Your message was not sent.",
+                            })
+                            return
                         await self._forward_unreachable(session_id, exc)
                         return
                     except control.ControlRefused as exc:
