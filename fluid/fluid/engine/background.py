@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterable
 from typing import Any
 
+from fluid.engine.recorder import EventNotSaved, Policy, policy_for
 from fluid.events.model import (
     ErrorEvent,
     Event,
@@ -23,6 +25,8 @@ from fluid.engine.questions import QuestionLifecycleMixin
 from fluid.store.base import iter_events_of_class
 from fluid.tools.hardening import defang_harness_markers, fence_shell_output
 from fluid.tools.registry import BackgroundTaskReceipt
+
+log = logging.getLogger(__name__)
 
 _TERMINAL_EVENTS = (TurnComplete, Interrupted, ErrorEvent)
 # How much of a long worker report rides the wake turn when the rest is one
@@ -306,13 +310,21 @@ class BackgroundLifecycleMixin(QuestionLifecycleMixin):
             await self._rehydrate_background_lifecycle_unlocked()
             parked_on = self._park_pending_ids()
             if parked_on:
-                await self._emit(SessionParked(
-                    session_id=event.session_id,
-                    node_id=event.node_id,
-                    turn_id=event.turn_id,
-                    pending_task_ids=parked_on,
-                    reason="background_tasks",
-                ))
+                try:
+                    await self._emit(SessionParked(
+                        session_id=event.session_id,
+                        node_id=event.node_id,
+                        turn_id=event.turn_id,
+                        pending_task_ids=parked_on,
+                        reason="background_tasks",
+                    ))
+                except EventNotSaved:
+                    # Never announced. A failing or stopped turn still ends
+                    # where the user can see it; a completed one fails instead.
+                    if policy_for(type(event)) is not Policy.LAST_WORD:
+                        raise
+                    log.warning("could not park %s on its background tasks; ending "
+                                "the turn anyway", event.session_id, exc_info=True)
             emitted = await self._emit(event)
             self._background_turn_terminal = True
             should_wake = bool(self._background_completions)

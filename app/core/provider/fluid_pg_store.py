@@ -2115,14 +2115,29 @@ class PgFluidStore:
         """
         async with self._handle_lock:
             await self._ensure_loaded(session_id)
+            # Cached once the database answered: an update that raised leaves
+            # the cache on the handle a reopened chat would read.
+            written = await run_sync(
+                _set_cli_session_id_sync, session_id, cli_session_id,
+                generation=self._generations.get(session_id),
+            )
             meta = self._sessions.get(session_id)
             if meta is not None:
                 meta.cli_session_id = cli_session_id
-            if not await run_sync(
-                _set_cli_session_id_sync, session_id, cli_session_id,
-                generation=self._generations.get(session_id),
-            ):
+            if not written:
                 self._note_replaced(session_id)
+
+    async def stored_cli_session_id(self, session_id: str) -> Optional[str]:
+        """The resume handle the database holds, read past the cache (which
+        it refreshes). Raises when the database cannot be read. The session
+        recorder judges a handle write that raised by this."""
+        async with self._handle_lock:
+            data = await run_sync(_load_session_sync, session_id, include_nodes=False)
+            handle = data["meta"].cli_session_id if data is not None else None
+            meta = self._sessions.get(session_id)
+            if meta is not None:
+                meta.cli_session_id = handle
+            return handle
 
     async def set_cli_resume_recovery(
         self, session_id: str, recovery: Optional[Dict[str, Any]]

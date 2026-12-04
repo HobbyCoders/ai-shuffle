@@ -297,6 +297,42 @@ async def test_cli_session_id_round_trip(mock_db):
 
 
 @pytest.mark.asyncio
+async def test_a_handle_update_that_raised_is_judged_by_the_database(mock_db, monkeypatch):
+    """A handle update the database did not acknowledge leaves the cached
+    session on the stored handle, and the session recorder judges a write
+    that raised by what the database holds: it never adopts a handle a
+    reopened chat would not resume, nor drops one the database took."""
+    from types import SimpleNamespace
+
+    from app.core.provider import fluid_pg_store as _mod
+    from fluid.engine.recorder import Outcome, SessionRecorder
+
+    store = PgFluidStore()
+    await store.create_session("ses_pg_h")
+    await store.set_cli_session_id("ses_pg_h", "cli-old")
+    recorder = SessionRecorder(SimpleNamespace(bus=None, store=store))
+    original = _mod._set_cli_session_id_sync
+
+    def rolled_back(*args, **kwargs):
+        raise RuntimeError("update rolled back")
+
+    monkeypatch.setattr(_mod, "_set_cli_session_id_sync", rolled_back)
+    with pytest.raises(RuntimeError):
+        await store.set_cli_session_id("ses_pg_h", "cli-new")
+    assert (await store.get_session("ses_pg_h")).cli_session_id == "cli-old"
+    assert await recorder.save_handle("ses_pg_h", "cli-new") is Outcome.REFUSED
+
+    def acknowledgement_lost(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("acknowledgement lost")
+
+    monkeypatch.setattr(_mod, "_set_cli_session_id_sync", acknowledgement_lost)
+    assert await recorder.save_handle("ses_pg_h", "cli-new") is Outcome.COMMITTED
+    assert (await store.get_session("ses_pg_h")).cli_session_id == "cli-new"
+    assert (await PgFluidStore().get_session("ses_pg_h")).cli_session_id == "cli-new"
+
+
+@pytest.mark.asyncio
 async def test_project_root_round_trip(mock_db, tmp_path):
     """create_session(cwd=…) records the session's project identity (v83) —
     the enclosing git repo for a nested cwd — and a cold reload reads it back."""
