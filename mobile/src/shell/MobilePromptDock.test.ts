@@ -245,6 +245,16 @@ describe('permission prompt', () => {
 		expect(dock.querySelector('.cmd')?.textContent).toContain('"Finder"');
 	});
 
+	it('leads a spend approval with its question, saying the total has no limit', () => {
+		const ask = 'Run fal-ai/x for this video with no price limit? fal charges $0.30 per second. The total is not bounded.';
+		renderDock({ permissions: [{ request_id: 'p8', tool_name: 'ApproveGenerationSpend', tool_input: { kind: 'video', model: 'fal-ai/x', price: 'not bounded' }, title: ask, display_name: 'Approve spend', description: ask }] });
+		const dock = screen.getByRole('region', { name: 'Waiting on you' });
+		expect(dock.querySelector('.p-headline')?.textContent).toBe(ask);
+		expect(dock.querySelector('.p-tool')?.textContent).toBe('Approve spend');
+		// Said once, in the headline that wraps whole.
+		expect(dock.querySelector('.p-desc')).toBeNull();
+	});
+
 	it('says a relayed request is a shortened copy and never folds it', () => {
 		renderDock({ permissions: [{ ...bash, tool_input: { command: 'ls -la' }, provider_agent: { worker_name: 'Build box', remote_approval_id: 'r1' } }] });
 		const dock = screen.getByRole('region', { name: 'Waiting on you' });

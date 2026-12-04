@@ -213,7 +213,47 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 
 	it('repeats a URL or a search', () => {
 		expect(approvalSummary({ tool_name: 'WebFetch', tool_input: { url: 'https://example.com/a' } }).headline).toBe('Fetch a web page: https://example.com/a');
-		expect(approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO', path: 'src' } }).headline).toBe('Search file contents for TODO in src');
+		expect(approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO', path: 'src' } }).headline).toBe('Search file contents for “TODO” in “src”');
+	});
+
+	it('quotes a search pattern apart from its folder', () => {
+		const inFolder = approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO', path: 'src' } });
+		const oneString = approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO in src' } });
+		expect(oneString.headline).toBe('Search file contents for “TODO in src”');
+		expect(oneString.headline).not.toBe(inFolder.headline);
+		expect(approvalSummary({ tool_name: 'Glob', tool_input: { pattern: '*.ts', path: 'app' } }).headline).toBe('Find files matching “*.ts” in “app”');
+		// A pattern holding the quote marks themselves is read in full.
+		const quoted = approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'a” in “b' } });
+		expect(quoted.headline).toBe('Search file contents for: read it in full below');
+		expect(quoted.bodyOpen).toBe(true);
+	});
+
+	it('opens a notebook edit or a multi-edit, whose operation the headline leaves out', () => {
+		const nb = approvalSummary({ tool_name: 'NotebookEdit', tool_input: { notebook_path: 'a.ipynb', cell_id: 'c3', edit_mode: 'delete', new_source: '' } });
+		expect(nb.headline).toBe('Edit notebook a.ipynb');
+		expect(nb.caution).toBe('It also sets cell_id, edit_mode, new_source.');
+		expect(nb.body).toContain('"edit_mode": "delete"');
+		expect(nb.bodyOpen).toBe(true);
+		const multi = approvalSummary({ tool_name: 'MultiEdit', tool_input: { file_path: 'a.ts', edits: [{ old_string: 'x', new_string: 'y' }] } });
+		expect(multi.caution).toBe('It also sets edits.');
+		expect(multi.body).toContain('"old_string": "x"');
+		expect(multi.bodyOpen).toBe(true);
+	});
+
+	it('keeps the spend question, with no price limit, as the headline', () => {
+		const question = 'Run fal-ai/x for this video with no price limit? fal charges $0.30 per second. The total is not bounded.';
+		const s = approvalSummary({
+			tool_name: 'ApproveGenerationSpend',
+			tool_input: { kind: 'video', model: 'fal-ai/x', price: 'not bounded', rate: '$0.30 per second' },
+			title: question,
+			display_name: 'Approve spend',
+			description: question
+		});
+		expect(s.headline).toBe(question);
+		expect(s.toolLabel).toBe('Approve spend');
+		expect(s.usesDescription).toBe(true);
+		expect(s.context).toBeNull();
+		expect(s.body).toContain('"price": "not bounded"');
 	});
 
 	it('shows a subagent its instructions open and ignores its description', () => {

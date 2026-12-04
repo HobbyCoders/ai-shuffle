@@ -280,10 +280,14 @@ function summarise(request: ApprovalSummaryInput): Summary {
 			const why = unsummarisable(path);
 			// The fields each folded body accounts for; anything else (Edit's
 			// replace_all, say) is shown open with every argument.
+			// MultiEdit's edits and a notebook's cell, source and edit mode (a
+			// delete, say) are not in the headline, so they always open.
 			const known: Record<string, string[]> = {
 				Read: ['file_path'],
 				Write: ['file_path', 'content'],
-				Edit: ['file_path', 'old_string', 'new_string']
+				Edit: ['file_path', 'old_string', 'new_string'],
+				MultiEdit: ['file_path'],
+				NotebookEdit: ['notebook_path']
 			};
 			const extra = known[bare] ? extraFields(input, known[bare]) : [];
 			const content =
@@ -314,10 +318,15 @@ function summarise(request: ApprovalSummaryInput): Summary {
 		};
 		if (oneLine[bare] && oneLine[bare][1]) {
 			const [verb, value] = oneLine[bare];
-			const folder = bare === 'Glob' || bare === 'Grep' ? str(input.path) : '';
-			const why = unsummarisable(value) || (folder ? unsummarisable(folder) : null);
-			const where = folder ? ` in ${folder}` : '';
-			const headline = why ? `${verb.replace(/:$/, '')}: read it in full below` : `${verb} ${value}${where}`;
+			const search = bare === 'Glob' || bare === 'Grep';
+			const folder = search ? str(input.path) : '';
+			// A pattern and a folder are quoted apart, so "TODO in src" as the
+			// pattern does not read like TODO searched in src.
+			const quoteMarks = search && /[“”]/.test(value + folder) ? 'It contains quote marks that would blur the headline.' : null;
+			const why = unsummarisable(value) || (folder ? unsummarisable(folder) : null) || quoteMarks;
+			const where = folder ? ` in “${folder}”` : '';
+			const shown = search ? `“${value}”` : value;
+			const headline = why ? `${verb.replace(/:$/, '')}: read it in full below` : `${verb} ${shown}${where}`;
 			// Folded only when the headline holds every argument.
 			const known = bare === 'Glob' || bare === 'Grep' ? ['pattern', 'path'] : bare === 'WebFetch' ? ['url'] : ['query'];
 			const extra = extraFields(input, known);
@@ -348,6 +357,23 @@ function summarise(request: ApprovalSummaryInput): Summary {
 		if (bare === 'ModelSwitch') {
 			const question = request.title?.trim() || request.description?.trim() || 'Switch model';
 			return { ...base, headline: question, body: null, bodyLabel: 'Request', bodyOpen: false, usesDescription: question === request.description?.trim() };
+		}
+		// A paid generation above the price limit: the server writes the
+		// question, including when the total has no upper bound
+		// (app/core/generation_confirmations.py), so it is the headline and
+		// never folded away. The request it approves stays below.
+		if (bare === 'ApproveGenerationSpend') {
+			const question = request.title?.trim() || request.description?.trim() || 'Approve a paid generation';
+			const hasInput = Object.keys(input).length > 0;
+			return {
+				...base,
+				toolLabel: 'Approve spend',
+				headline: question,
+				body: hasInput ? allArgs : null,
+				bodyLabel: 'Request',
+				bodyOpen: false,
+				usesDescription: question === request.description?.trim()
+			};
 		}
 	}
 
