@@ -725,11 +725,9 @@
 			padding-right: 4px;
 		}
 
-		/* A tap target up to 32px tall, shrinking to 16px only as the turns fill
-		   the rail, so the rail starts scrolling at the same length as before. */
 		.tick {
 			width: 20px;
-			height: clamp(16px, calc((var(--visible-height) * 0.56 - 21px) / var(--count, 4)), 32px);
+			height: 16px;
 		}
 
 		.bar {

@@ -277,30 +277,6 @@ await runJourney({
 			},
 			async act() {}
 		},
-		{
-			// A short chat leaves the phone's rail room for a 32px tap target per turn;
-			// only a history that fills the rail brings them down to 16px.
-			name: 'phone-tap-targets', viewports: ['phone'], throttles: ['fast'],
-			async setup(ctx) {
-				// A chat of its own, so the seeded chats other cases read keep their turns.
-				// The rail appears from the second turn.
-				await gotoApp(ctx.page, ctx.status);
-				await waitChat(ctx.page, { surface: 'new' });
-				for (const [messages, words] of [[2, 'first turn'], [4, 'second turn']]) {
-					await typeAndSend(ctx.page, `${words} [script:default]`);
-					await waitTurnSettled(ctx.page, { messagesAtLeast: messages });
-				}
-				const taps = await ctx.page.evaluate(() => {
-					const rail = document.querySelector('.turn-rail');
-					const ticks = [...rail.querySelectorAll('.tick')].map((tick) => tick.getBoundingClientRect().height);
-					return { count: ticks.length, cap: parseFloat(getComputedStyle(rail).maxHeight), heights: ticks };
-				});
-				ctx.log(`turn rail ticks ${JSON.stringify(taps)}`);
-				expect(taps.count > 0 && taps.count * 32 < taps.cap - 21, `the chat is short enough to leave room (${JSON.stringify(taps)})`);
-				expect(taps.heights.every((height) => height >= 31.5), `every turn is a 32px tap target (${taps.heights})`);
-			},
-			async act() {}
-		},
 		sendCase({
 			name: 'wrapped-send', setup: openHistory,
 			prepare: ({ page }) => composer(page).fill('please read the deployment notes again and then list every question that is still open for me [script:default]')
