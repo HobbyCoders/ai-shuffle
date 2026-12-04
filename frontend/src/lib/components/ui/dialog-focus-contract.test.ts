@@ -47,7 +47,8 @@ const DIALOG_ROLE = /(?<![\w\-[])role\s*=\s*(?:["']\s*(?:alert)?dialog\b|["']?\{
 // Named imports from the shared module: import { focusTrap, ... } from '.../focus-trap'.
 const TRAP_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*\/focus-trap(?:\.ts|\.js)?['"]/g;
 const USES_DIRECTIVE = /\buse:focusTrap\b/;
-const CALLS_WRAP = /(?<!function\s+)\bwrapTabWithin\s*\(/;
+// A call of the imported function: not a declaration, not a method of something else.
+const CALLS_WRAP = /(?<!function\s+)(?<![.$])\bwrapTabWithin\s*\(/;
 
 /**
  * The source without comments, so a note about the trap is not the trap.
@@ -63,12 +64,15 @@ function withoutComments(source: string): string {
 		.replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
-/** Names imported under their own name from the shared focus-trap module. */
+/**
+ * Runtime names imported under their own name from the shared focus-trap
+ * module. `type x` and `x as y` specifiers do not count.
+ */
 function importedTrapNames(code: string): Set<string> {
 	const names = new Set<string>();
 	for (const [, list] of code.matchAll(TRAP_IMPORT)) {
 		for (const part of list.split(',')) {
-			const name = part.trim().replace(/^type\s+/, '');
+			const name = part.trim();
 			if (/^\w+$/.test(name)) names.add(name);
 		}
 	}
@@ -150,6 +154,10 @@ describe('dialog detection', () => {
 			"import { focusableWithin } from '$lib/components/ui/focus-trap';\nconst wrapTabWithin = (n, e) => console.log(e);\n<div role=\"dialog\" onkeydown={(e) => wrapTabWithin(panel, e)}>"
 		],
 		['the directive with only wrapTabWithin imported', "import { wrapTabWithin } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\" use:focusTrap>"],
+		[
+			'a type-only import beside a call on something else',
+			"import { type wrapTabWithin } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\" onkeydown={(e) => keyboard.wrapTabWithin(panel, e)}>"
+		],
 		['an aliased import used under its alias', "import { focusTrap as trap } from '$lib/components/ui/focus-trap';\n<div role=\"dialog\" use:trap>"]
 	])('does not count %s as the shared trap', (_, source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
