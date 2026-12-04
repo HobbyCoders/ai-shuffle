@@ -394,6 +394,95 @@ await runJourney({
 			}
 		},
 		{
+			// Settle and Snooze from the keyboard and the mouse. The list is one
+			// Tab stop: arrows move between rows and Right steps into a row's
+			// actions. "Skip to chat" is the page's first Tab stop. On a pointer
+			// that hovers, the actions are 32px targets inside the row. Guards: a
+			// row and each of its actions are Tab stops again (the composer
+			// hundreds of Tabs away), an action takes focus while unseen, or the
+			// actions shrink and sit past the sidebar's edge.
+			name: 'keyboard-and-pointer-reach-row-actions',
+			viewports: ['desktop'],
+			async setup({ page, status }) {
+				await gotoApp(page, status);
+				await waitChat(page, { surface: 'new' });
+				page.__keyChats = [];
+				for (let i = 0; i < 2; i++) {
+					const { session_id: id } = await api(page, 'POST', '/sessions', {});
+					page.__keyChats.push(id);
+				}
+				for (const id of page.__keyChats) await waitLane(page, id, 'active');
+			},
+			async act({ page, mark }) {
+				const [first, second] = page.__keyChats;
+				const chats = await showSidebar(page);
+
+				await mark('the first Tab stop is Skip to chat, and it lands in the message box');
+				await page.evaluate(() => { document.activeElement?.blur?.(); window.scrollTo(0, 0); });
+				await page.locator('body').focus().catch(() => {});
+				await page.keyboard.press('Tab');
+				const skip = await page.evaluate(() => {
+					const el = document.activeElement;
+					const box = el?.getBoundingClientRect();
+					return { text: el?.textContent?.trim(), width: box?.width ?? 0 };
+				});
+				expect(skip.text === 'Skip to chat', `the first Tab stop is Skip to chat (got ${JSON.stringify(skip.text)})`);
+				expect(skip.width > 40, `the focused skip link is visible (${skip.width}px wide)`);
+				await page.keyboard.press('Enter');
+				await page.waitForFunction(() => !!document.activeElement?.closest('[data-message-editor]'), null, { timeout: 5000 });
+
+				await mark('the chat list is one Tab stop');
+				const stops = await chats.evaluate((aside) =>
+					[...aside.querySelectorAll('.list [data-session-card] *')].filter((el) => el.tabIndex >= 0 && !el.disabled).length);
+				expect(stops === 1, `one Tab stop for every row and action in the list (got ${stops})`);
+
+				await mark('arrows move to the second row and into its actions');
+				await chats.locator(`${CARD(first)} > .scard`).focus();
+				await page.keyboard.press('ArrowDown');
+				const onSecond = await page.evaluate((id) => document.activeElement?.closest('[data-session-card]')?.getAttribute('data-session-card') === id, second);
+				expect(onSecond, 'Down moves focus to the next row');
+				await page.keyboard.press('ArrowRight');
+				const settleLabel = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+				expect(settleLabel === 'Settle session', `Right reaches Settle (got ${settleLabel})`);
+				// The actions fade in over 120 ms once one holds focus.
+				const shown = await page.waitForFunction(() => {
+					const el = document.activeElement;
+					return getComputedStyle(el.closest('.hover-acts')).opacity === '1' && el.getBoundingClientRect().width >= 24;
+				}, null, { timeout: 3000 }).then(() => true, () => false);
+				const settle = await page.evaluate(() => ({
+					opacity: getComputedStyle(document.activeElement.closest('.hover-acts')).opacity,
+					width: document.activeElement.getBoundingClientRect().width,
+				}));
+				expect(shown, `the focused action is shown (${JSON.stringify(settle)})`);
+				await page.keyboard.press('ArrowRight');
+				await page.keyboard.press('Enter');
+				await snoozePicker(page).getByRole('heading', { name: 'Snooze until' }).waitFor();
+				await page.keyboard.press('Escape');
+				await snoozePicker(page).waitFor({ state: 'hidden' });
+				await waitLane(page, second, 'active');
+
+				await mark('on a hovering mouse the actions are 32px targets inside the row');
+				await page.mouse.move(0, 0);
+				await chats.locator(`${CARD(first)} > .scard`).hover();
+				const geometry = await page.evaluate((selector) => {
+					const frame = document.querySelector(selector);
+					const aside = frame.closest('aside');
+					const edge = Math.min(frame.getBoundingClientRect().right, aside.querySelector('.list').getBoundingClientRect().right);
+					return [...frame.querySelectorAll('.row-action')].map((el) => {
+						const box = el.getBoundingClientRect();
+						return { w: box.width, h: box.height, right: box.right, edge, opacity: getComputedStyle(el.closest('.hover-acts')).opacity };
+					});
+				}, CARD(first));
+				expect(geometry.length >= 2, `Settle and Snooze are on the row (${geometry.length})`);
+				for (const g of geometry) {
+					expect(g.w >= 24 && g.h >= 32, `an action is at least 24 wide and 32 tall (${g.w}x${g.h})`);
+					expect(g.right <= g.edge + 0.5, `an action sits inside the row (${g.right} > ${g.edge})`);
+				}
+				// The hover fade is 120ms.
+				await page.waitForFunction((selector) => getComputedStyle(document.querySelector(`${selector} .hover-acts`)).opacity === '1', CARD(first), { timeout: 2000 });
+			}
+		},
+		{
 			// Settle the open chat, then pick another before the settle finishes:
 			// the picked chat stays open. The settle's request is slowed so the
 			// pick lands inside it every run. Guards: the finished settle sent the

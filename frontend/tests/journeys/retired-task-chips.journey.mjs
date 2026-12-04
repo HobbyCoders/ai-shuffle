@@ -8,8 +8,9 @@
 // Cases:
 //   old-signals    no tray, no row words, nothing in Needs you or the tab title,
 //                  no call to the old endpoints, across a chat switch and a reload
-//   real-question  a real AskUser still lifts its row and counts once in the title
-//                  with old counts arriving beside it; answering moves it back
+//   real-question  a real AskUser counts once in the title with old counts
+//                  arriving beside it and still lifts its row once the chat is
+//                  not open; answering moves it back once the user leaves
 //   stream         a tool turn with old frames arriving mid-turn streams and folds
 //                  as usual and never lands in Needs you
 import { runJourney } from './runner.mjs';
@@ -102,6 +103,13 @@ async function expectNoChips(page, called, { title = TITLE } = {}) {
 	expect(called.length === 0, `no call to the old endpoints: ${called.join(', ')}`);
 }
 
+/** Leave the open chat for a new one, from the sidebar's New chat. */
+async function leaveChat(page) {
+	await showSidebar(page);
+	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+	await waitChat(page, { surface: 'new' });
+}
+
 async function expectLaneEmpty(page) {
 	const { needs } = await lanes(page);
 	expect(needs === '', `nothing waits in Needs you (got "${needs.slice(0, 120)}")`);
@@ -178,14 +186,37 @@ const REAL_QUESTION = {
 		await mark('the question waits while old counts arrive');
 		await deliver(page, oldFrames(chatId));
 		await page.waitForTimeout(1200);
-		expect((await lanes(page)).needs.includes(token), 'the question lifts its row to Needs you');
 		await expectNoChips(page, called, { title: `(1) ${TITLE}` });
 
-		await mark('answer');
+		// The open chat's row keeps its section while the user is on it. The
+		// server's list of waiting chats, sent when the page connects, is what
+		// lifts a row that is not open, so leave the chat and load the page.
+		await mark('leave the chat');
+		await leaveChat(page);
+		await mark('reload');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('page reloaded: the question lifts its row to Needs you');
+		await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
+		await showSidebar(page);
+		const lifted = await page.waitForFunction(
+			(text) => (document.querySelector('[data-group="needs-you"]')?.textContent ?? '').includes(text),
+			token,
+			{ timeout: 15_000 }
+		).then(() => true, () => false);
+		expect(lifted, 'the question lifts its row to Needs you');
+
+		await mark('back to the chat, and answer');
+		await showSidebar(page);
+		await page.locator(`[data-session-card="${chatId}"] > .scard`).click();
+		await waitChatOpen(page);
 		await form.getByRole('radio', { name: /^Amber/ }).check();
 		await form.getByRole('button', { name: 'Send answer', exact: true }).click();
 		await waitTurnSettled(page, { text: 'Thanks. I received:' });
 		await page.waitForFunction((title) => document.title === title, TITLE, { timeout: 15_000 });
+
+		await mark('leave the chat again');
+		await leaveChat(page);
 		const after = await lanes(page);
 		expect(!after.needs.includes(token), 'answering moves the row out of Needs you');
 		expect(after.active.includes(token), 'the row is back in Active');

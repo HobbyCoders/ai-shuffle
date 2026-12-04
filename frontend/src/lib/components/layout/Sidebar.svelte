@@ -1,3 +1,17 @@
+<script module lang="ts">
+	import type { Lane } from './sidebar/lanes';
+
+	/** The section each row was last shown in. Kept outside the component so
+	 *  a narrow window's drawer, which unmounts the list when it closes, still
+	 *  shows the open chat where it was when the drawer opens again. */
+	let lastShownLanes = new Map<string, Lane>();
+
+	/** Tests only: start from a list that has shown nothing. */
+	export function forgetShownLanes(): void {
+		lastShownLanes = new Map();
+	}
+</script>
+
 <script lang="ts">
 	import { sidebarGroups } from '$lib/stores/expansion-preferences';
 	/**
@@ -87,6 +101,8 @@
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
+	import { byStart, placeRows } from './sidebar/lanes';
+	import { rowKeyTarget } from './sidebar/row-keys';
 	import type { WorkspaceNavItem } from './sidebar/workspace-items';
 	import {
 		branchLabel,
@@ -240,9 +256,13 @@
 		rowMenu = { id, x, y };
 	}
 	// The menu floats in <body>: it goes with the list when the list is hidden
-	// (Ctrl+B collapses it, or another page takes the panel).
+	// (Ctrl+B collapses it, or another page takes the panel). So does the row
+	// held under the mouse: a hidden list gets no pointerleave.
 	$effect(() => {
-		if (layout.current.sidebarCollapsed || ownsPanel) rowMenu = null;
+		if (layout.current.sidebarCollapsed || ownsPanel) {
+			rowMenu = null;
+			hoveredRowId = null;
+		}
 	});
 
 	// User-wide run and task updates own sidebar state, not transcript replay.
@@ -528,17 +548,10 @@
 	// comparator used to call sessionTimestamp() — a `Date` parse — on every
 	// comparison, i.e. O(n log n) date parses per recompute.
 	// `started` is when the chat was started, resolved once the same way. It is
-	// the row's place in Needs you and Active; `ts` stays the card's timer and
-	// the order of Settled, which is history paged by last activity.
+	// the row's place in Needs you and Active (see sidebar/lanes.ts); `ts` stays
+	// the card's timer and the order of Settled, which is history paged by last
+	// activity.
 	interface CardRow { session: Session; status: SessionCardStatus; openPr: boolean; ts: number; started: number }
-
-	// Needs you and Active list chats in the order they were started, oldest on
-	// top, so a new chat joins the bottom of its project and nothing above it
-	// moves. A row keeps that place: a reply, a finished turn or a tool call
-	// never moves it. Ties fall to the id, so the store handing over the same
-	// rows in another order cannot swap two of them either.
-	const byStart = (a: CardRow, b: CardRow) =>
-		a.started - b.started || (a.session.id < b.session.id ? -1 : a.session.id > b.session.id ? 1 : 0);
 
 	// Snoozes whose time has passed count as Active at once: the server's wake
 	// lands a moment later and changes nothing on screen. Keyed by a string so
@@ -613,16 +626,49 @@
 	// if the server still reports a wait.
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
 	// Changing lane is the only way a row in Needs you or Active moves: inside
-	// the lane it sits by when it was started.
+	// the lane it sits by when it was started. Between those two it waits while
+	// the user is on it — the open chat, the row under the mouse or holding
+	// focus, the row whose menu is open — and moves once they leave it.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
-	const needsYouRows = $derived(rows.filter((r) => laneOf(r) === 'needs').sort(byStart));
-	const activeRows = $derived(rows.filter((r) => laneOf(r) === 'active').sort(byStart));
-	const snoozedRows = $derived(
-		rows
-			.filter((r) => laneOf(r) === 'snoozed')
-			.sort((a, b) => (snoozeUntilMs(a.session) ?? 0) - (snoozeUntilMs(b.session) ?? 0))
+	let hoveredRowId = $state<string | null>(null);
+	let focusedRowId = $state<string | null>(null);
+	const heldRowIds = $derived(
+		new Set([activeId, hoveredRowId, focusedRowId, rowMenu?.id].filter((id): id is string => !!id))
 	);
-	const settledRows = $derived(rows.filter((r) => laneOf(r) === 'settled'));
+	// `lastShownLanes` (module scope, plain, not $state) is the derived value's
+	// own memory, read and written only inside it.
+	const placed = $derived.by(() => {
+		const out = placeRows(rows, {
+			laneOf,
+			snoozeUntil: (r) => snoozeUntilMs(r.session),
+			held: heldRowIds,
+			shown: lastShownLanes
+		});
+		lastShownLanes = out.shown;
+		return out;
+	});
+	const needsYouRows = $derived(placed.needs);
+	const activeRows = $derived(placed.active);
+	const snoozedRows = $derived(placed.snoozed);
+	const settledRows = $derived(placed.settled);
+
+	/** The row an event happened in, if any. */
+	const rowIdOf = (target: EventTarget | null) =>
+		(target instanceof Element ? target.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard : undefined) ?? null;
+	function trackHover(event: PointerEvent) {
+		// Touch and pen have no hover; their tap is a press, not a stay.
+		if (event.pointerType !== 'mouse') return;
+		hoveredRowId = rowIdOf(event.target);
+	}
+	function trackFocus(event: FocusEvent) {
+		focusedRowId = rowIdOf(event.target);
+		if (focusedRowId) rovingRowId = focusedRowId;
+	}
+	function dropFocus(event: FocusEvent) {
+		// Focus moving to another row (or another control of the same row)
+		// arrives as its own focusin; only leaving the list clears it.
+		if (!(event.relatedTarget instanceof Node && listRef?.contains(event.relatedTarget))) focusedRowId = null;
+	}
 
 	// "Message all active chats": every chat in Needs you and Active, parked
 	// ones included, on every worker, whatever the filters show. Needs you first,
@@ -879,6 +925,58 @@
 		return hidden;
 	});
 
+	// --- keyboard --------------------------------------------------------------
+	// The rows are one Tab stop (see sidebar/row-keys.ts): the row last focused
+	// while it is still listed, else the open chat's, else the first row.
+	let rovingRowId = $state<string | null>(null);
+	const listedRowIds = $derived.by(() => {
+		const ids = new Set<string>();
+		const add = (groups: ProjectGroup[]) => {
+			for (const group of groups) for (const row of group.rows) if (!foldedIds.has(row.session.id)) ids.add(row.session.id);
+		};
+		if (!collapsedGroups.needs) add(needsYouGroups);
+		if (!collapsedGroups.active) add(activeGroups);
+		if (!collapsedGroups.snoozed) for (const row of snoozedRows) ids.add(row.session.id);
+		if (settledLaneShown && !collapsedGroups.settled) for (const day of settledDays) add(day.groups);
+		return ids;
+	});
+	const firstListedRowId = $derived.by(() => {
+		for (const id of listedRowIds) return id;
+		return null;
+	});
+	const tabStopId = $derived(
+		rovingRowId && listedRowIds.has(rovingRowId) ? rovingRowId
+			: activeId && listedRowIds.has(activeId) ? activeId
+			: firstListedRowId
+	);
+
+	function handleListKeydown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!listRef || !(event.target instanceof HTMLElement)) return;
+		const next = rowKeyTarget(listRef, event.target, event.key);
+		if (!next) return;
+		event.preventDefault();
+		next.focus();
+		next.scrollIntoView?.({ block: 'nearest' });
+	}
+
+	/** The skip link: straight to the message box, or the first control of the
+	 *  page beside the sidebar when no chat is open. */
+	function skipToChat(event: MouseEvent) {
+		event.preventDefault();
+		const aside = (event.currentTarget as HTMLElement).closest('aside');
+		// The marked shell holds the editable box; focus the box itself.
+		const editor = document.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]');
+		if (editor) {
+			editor.focus();
+			return;
+		}
+		const after = [...document.querySelectorAll<HTMLElement>(
+			'a[href], button:not(:disabled), input:not(:disabled), textarea, select, [contenteditable="true"], [tabindex="0"]'
+		)].find((el) => aside && !aside.contains(el) && !!(aside.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) && el.getClientRects().length > 0);
+		after?.focus();
+	}
+
 	// --- multi-select --------------------------------------------------------
 	// A long press on a row starts selecting; tapping rows adds or removes
 	// them; clearing the last one ends it.
@@ -1081,6 +1179,7 @@
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
 		onContextMenu={openRowMenu}
+		tabStop={row.session.id === tabStopId}
 	/>
 {/snippet}
 
@@ -1152,6 +1251,10 @@
 {/snippet}
 
 <aside class="sidebar" class:phone aria-label="Chats">
+	{#if !phone}
+		<!-- The first Tab stop on the page: past the rail and every chat row. -->
+		<a class="skip-link" href="#chat" onclick={skipToChat}>Skip to chat</a>
+	{/if}
 	<SidebarRail
 		items={railItems}
 		settings={phone ? null : settingsItem}
@@ -1258,7 +1361,20 @@
 
 		</div>
 
-		<div class="list" class:edge-guard={phone} bind:this={listRef} onclickcapture={dropStrayClick}>
+		<!-- Delegated from the rows, which carry their own roles: arrows move
+		     between rows, and focus or a hovering mouse holds a row's section. -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="list"
+			class:edge-guard={phone}
+			bind:this={listRef}
+			onclickcapture={dropStrayClick}
+			onkeydown={handleListKeydown}
+			onfocusin={trackFocus}
+			onfocusout={dropFocus}
+			onpointerover={trackHover}
+			onpointerleave={() => (hoveredRowId = null)}
+		>
 			{#if needsYouRows.length > 0}
 				{@render sect('needs', 'Needs you', needsYouRows.length)}
 				{#if !collapsedGroups.needs}
@@ -1436,6 +1552,34 @@
 	}
 
 	.sidebar.phone { flex-direction: column-reverse; }
+
+	/* Out of sight until it holds keyboard focus. */
+	.skip-link {
+		position: absolute;
+		top: 8px;
+		left: 8px;
+		z-index: 60;
+		padding: 8px 12px;
+		border-radius: var(--radius-control);
+		background: var(--background);
+		color: var(--foreground);
+		font-size: 13px;
+		font-weight: 600;
+		text-decoration: none;
+		box-shadow: var(--shadow-m);
+		outline: 2px solid var(--ring);
+		outline-offset: 0;
+	}
+	.skip-link:not(:focus) {
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
+		outline: 0;
+	}
 
 	/* Matches the old column's bounds, including the phone drawer's tab row. */
 	.panel-plane { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }

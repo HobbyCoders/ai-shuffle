@@ -391,10 +391,20 @@ async function expectDangerColour(locator, what, log = () => {}) {
 	expect(colour === danger, `${what} is in the danger colour (${colour}, the theme's is ${danger})`);
 }
 
-/** Everything a failed row must say: the sign, the word for assistive tech, the lane, and agreement after a reload. */
-async function expectFailedRow({ page, mark, log, variant }, id) {
+/**
+ * Everything a failed row must say: the sign, the word for assistive tech, the
+ * lane, and agreement after a reload. The open chat (`open`) does not change
+ * section under the user: it stays in Active until they leave it, and a reload
+ * places it in Needs you.
+ */
+async function expectFailedRow({ page, mark, log, variant }, id, { open = false } = {}) {
 	await waitStatus(page, id, 'Failed');
-	await waitLane(page, id, 'needs-you');
+	if (open) {
+		await page.waitForTimeout(500);
+		expect(await laneOf(page, id) === 'active', 'the open chat stays in Active while the user is on it');
+	} else {
+		await waitLane(page, id, 'needs-you');
+	}
 	await expectDangerColour(page.locator(`${CARD(id)} .lead .pip.warn.failed`), 'the row\'s sign', log);
 	await mark('reload');
 	await page.reload({ waitUntil: 'domcontentloaded' });
@@ -417,9 +427,20 @@ async function failedSetup(ctx) {
 	}
 }
 
+/** The user has seen the open chat's row in Active and is back in the chat.
+ *  A narrow window's drawer is shut until something opens it, and a row the
+ *  user never saw has no section to keep. */
+async function seeOpenRow(page, id) {
+	await waitLane(page, id, 'active');
+	await openRow(page, id, { reopen: true });
+}
+
 const FAILED_OPEN = {
 	name: 'failed-open',
-	setup: failedSetup,
+	async setup(ctx) {
+		await failedSetup(ctx);
+		await seeOpenRow(ctx.page, ctx.chat.id);
+	},
 	async act(ctx) {
 		const { page, mark, variant, chat } = ctx;
 		await mark('the provider fails the turn');
@@ -427,14 +448,25 @@ const FAILED_OPEN = {
 		await errorRow(page, /HTTP 500/).first().waitFor({ timeout: 90_000 });
 		await waitChat(page, { streaming: 'false' }, { timeout: 30_000 });
 		await page.waitForTimeout(800);
-		await expectFailedRow(ctx, chat.id);
+		await expectFailedRow(ctx, chat.id, { open: true });
 
-		await mark('a good turn clears it');
+		await mark('a good turn clears it, and the row stays put while the chat is open');
 		await openRow(page, chat.id, { reopen: true });
 		await waitChat(page, { streaming: 'false' }, { timeout: 60_000 });
 		await typeAndSend(page, `all good ${uniq()}`);
 		await waitTurnSettled(page, { messagesAtLeast: 3 });
 		await waitStatus(page, chat.id, 'Done');
+		await page.waitForTimeout(500);
+		expect(await laneOf(page, chat.id) === 'needs-you', 'the sent-again chat does not jump to its project while open');
+
+		await mark('leave the chat: now it moves');
+		if (inMobileShell(variant)) {
+			// The phone shell has no New chat of its own: a reload places the row afresh.
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 90_000 });
+		} else {
+			await backToNew(page);
+		}
 		await waitLane(page, chat.id, 'active');
 	},
 	allow: [{ kind: 'layout_shift', reason: 'the error and the row changing lane both move the layout, which is what this case sets up' }]
@@ -464,6 +496,7 @@ const FAILED_CLAUDE = {
 	viewports: mobileShell ? ['desktop'] : undefined,
 	async setup(ctx) {
 		ctx.chat = await makeChat(ctx, 'failed-claude', { agent: CLAUDE_AGENT, model: CLAUDE_MODEL });
+		await seeOpenRow(ctx.page, ctx.chat.id);
 	},
 	async act(ctx) {
 		const { page, mark, chat } = ctx;
@@ -472,7 +505,7 @@ const FAILED_CLAUDE = {
 		await page.getByRole('log', { name: 'Conversation messages' }).getByText(/API Error|overloaded/i).first().waitFor({ timeout: 90_000 });
 		await waitChat(page, { streaming: 'false' }, { timeout: 30_000 });
 		await page.waitForTimeout(800);
-		await expectFailedRow(ctx, chat.id);
+		await expectFailedRow(ctx, chat.id, { open: true });
 	},
 	allow: [{ kind: 'layout_shift', reason: 'the row changes lane, which is what this case sets up' }]
 };
@@ -510,6 +543,13 @@ const FAILED_CLEARED = {
 		const { page, mark, variant, chat } = ctx;
 		await typeAndSend(page, `fail ${scriptTag(variant, 'error-500')}`);
 		await waitStatus(page, chat.id, 'Failed');
+		// The open chat keeps its section while the user is on it; a reload
+		// places it in Needs you.
+		await mark('reload');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('page reloaded: the failed chat is placed in Needs you');
+		await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 90_000 });
 		await waitLane(page, chat.id, 'needs-you');
 		await mark('clear it: the error it showed is gone with the conversation');
 		await api(page, 'POST', `/sessions/${encodeURIComponent(chat.id)}/clear`);
@@ -517,7 +557,8 @@ const FAILED_CLEARED = {
 			const row = document.querySelector(selector);
 			return row && row.querySelector('.details')?.textContent?.split(' · ')[0].trim() !== 'Failed' && !row.querySelector('.lead .warn.failed');
 		}, CARD(chat.id), { timeout: 30_000 });
-		expect(await laneOf(page, chat.id) !== 'needs-you', 'a cleared chat no longer needs you');
+		// It is still the open chat, so its row keeps its section until the user
+		// leaves it; the reload below places it afresh.
 		await mark('reload');
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
