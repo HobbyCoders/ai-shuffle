@@ -13,6 +13,13 @@ import { overlayEntry } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
+/**
+ * Marks the entry Settings' overlay pushed, and Settings' pages above it copy
+ * it: that stack is the overlay's, so closing Settings pops it, even after a
+ * reload. Settings shown on the page as loaded stands on an entry it did not
+ * push, and its pages carry no such mark.
+ */
+export const SETTINGS_OWNED = 'settingsOwned';
 /** Marks the sidebar drawer's entry (the phone app's drawer uses the same one). */
 export const DRAWER_ENTRY = 'mobileDrawer';
 
@@ -40,6 +47,7 @@ export const settingsEntry = overlayEntry(
 	{
 		depth: (current) => (typeof current.settingsDepth === 'number' ? current.settingsDepth : 0),
 		navigation: true,
+		carries: { [SETTINGS_OWNED]: true },
 		reopen: () => {
 			layout.openFeaturePage('settings');
 			return true;

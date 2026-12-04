@@ -14,7 +14,7 @@
  * through `followHistory`. Every Settings entry carries `settingsOpen`.
  */
 import { get } from 'svelte/store';
-import { appHistory, registerOverlayKeys } from '$lib/navigation/app-history.svelte';
+import { appHistory, claimOverlayEntry, registerOverlayKeys, type HistoryState } from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
 import { isCategoryId, PAGE_TYPES, type CategoryId, type SettingsTarget, type SettingsView } from './types';
 
@@ -26,10 +26,12 @@ export interface SettingsHistoryState {
 	settingsItem?: string;
 	/** Entries below this depth belong to an earlier stack (see `staleBelow`). */
 	settingsStaleBelow?: number;
+	/** The stack stands on the entry Settings' overlay pushed (`SETTINGS_OWNED`). */
+	settingsOwned?: boolean;
 }
 
 // A Settings position belongs to Settings' entries only: a chat entry never copies one.
-registerOverlayKeys('settingsOpen', 'settingsView', 'settingsDepth', 'settingsCategory', 'settingsItem', 'settingsStaleBelow');
+registerOverlayKeys('settingsOpen', 'settingsView', 'settingsDepth', 'settingsCategory', 'settingsItem', 'settingsStaleBelow', 'settingsOwned');
 
 /** Old `openSettingsTab(tab)` names and where they live now. */
 export const LEGACY_TAB_MAP: Readonly<Record<string, SettingsTarget>> = {
@@ -167,6 +169,18 @@ function currentEntryId(): number | null {
 	const entry = (history.state as Record<string, unknown> | null)?.[KIT_ENTRY_KEY];
 	const id = (entry as { historyIndex?: unknown } | null | undefined)?.historyIndex;
 	return typeof id === 'number' ? id : null;
+}
+
+/**
+ * The entry Settings writes over or above `current`: `state`, in the stack
+ * `current` belongs to. Each entry of a stack says whether Settings' overlay
+ * pushed its first one (`settingsOwned`), so a reload knows whether closing
+ * Settings may pop them. Set on `state` too, which `noteEntry` remembers.
+ */
+function inStack(state: SettingsHistoryState, current: HistoryState): HistoryState {
+	if (current.settingsOwned === true) state.settingsOwned = true;
+	else delete state.settingsOwned;
+	return { ...state, settingsOpen: true };
 }
 
 /** A queued step as `noteEntry` expects it: settles once the entry exists, rejects when none was written. */
@@ -309,7 +323,7 @@ export class SettingsNavigation {
 			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
 		};
 		// Settings' own entry, the one it is standing on.
-		this.noteEntry(state, landedOrThrow(appHistory.replace(() => ({ ...state, settingsOpen: true }))));
+		this.noteEntry(state, landedOrThrow(appHistory.replace((current) => inStack(state, current))));
 		this.requestFocus('detail');
 		this.persist();
 	}
@@ -465,8 +479,12 @@ export class SettingsNavigation {
 	}
 
 	private restoreEntry(position: SettingsHistoryState): void {
+		// Written back, the entry is the overlay's again when its stack was (it
+		// says so), so closing Settings in the app pops it and the pages under it.
 		// Router not ready: this entry stays empty until the next visit.
-		void appHistory.replace(() => ({ ...position, settingsOpen: true }));
+		void appHistory.replace(() => ({ ...position, settingsOpen: true })).then((ok) => {
+			if (ok && position.settingsOwned === true && get(activeView)?.type === 'settings') claimOverlayEntry('settingsOpen');
+		});
 	}
 
 	/**
@@ -560,7 +578,7 @@ export class SettingsNavigation {
 				...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
 			};
 			// Router not ready (tests, early boot): the in-UI back still works.
-			landed = landedOrThrow(appHistory.push(() => ({ ...state, settingsOpen: true })));
+			landed = landedOrThrow(appHistory.push((current) => inStack(state, current)));
 			this.depth = depth;
 			pushed = state;
 		}

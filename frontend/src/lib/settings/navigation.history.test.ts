@@ -3,8 +3,8 @@
  * stack stands in for SvelteKit's pushState/replaceState, and Back or Forward
  * replays an entry through both followers, as SettingsShell and AppPage do.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { writable, get } from 'svelte/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writable, get, type Writable } from 'svelte/store';
 import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
@@ -55,7 +55,8 @@ import { followChatHistory, openSession, openSessionFromList } from '$lib/servic
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { settingsNav, SettingsNavigation } from './navigation.svelte';
-import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { appHistory, overlayEntry, resetAppHistoryForTests, type OverlayEntry } from '$lib/navigation/app-history.svelte';
+import { activeView } from '$lib/stores/layout.svelte';
 
 let nav: SettingsNavigation = settingsNav;
 
@@ -331,5 +332,116 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		const client = resolve('node_modules/@sveltejs/kit/src/runtime/client');
 		expect(readFileSync(`${client}/constants.js`, 'utf8')).toContain("HISTORY_METADATA_KEY = 'sveltekit:metadata'");
 		expect(readFileSync(`${client}/client.js`, 'utf8')).toContain('historyIndex: (current_history_index += replace ? 0 : 1)');
+	});
+});
+
+describe("closing Settings after a reload pops only a stack its overlay pushed", () => {
+	/** Settings' overlay as navigation/overlay-history makes it. */
+	const settingsOverlay = () =>
+		overlayEntry('settingsOpen', vi.fn(), {
+			depth: (current) => Number(current.settingsDepth ?? 0),
+			navigation: true,
+			carries: { settingsOwned: true },
+			reopen: () => true
+		});
+	let overlay: OverlayEntry;
+
+	beforeEach(() => {
+		overlay = settingsOverlay();
+		(activeView as unknown as Writable<unknown>).set({ type: 'settings' });
+	});
+	afterEach(() => {
+		overlay.release();
+		(activeView as unknown as Writable<unknown>).set(null);
+	});
+
+	/** A new document: a new overlay with nothing live, and Settings restores its entry by number. */
+	async function reloadOnSettings() {
+		overlay.release();
+		overlay = settingsOverlay();
+		h.stack[h.index] = {};
+		page.state = {};
+		nav = new SettingsNavigation();
+		nav.stacked = true;
+		nav.startStack(page.state as never);
+		await settled();
+	}
+	/** Settings closed in the app (a New chat): its overlay pops the entries it owns. */
+	async function closeSettings() {
+		overlay.dismissed();
+		await settled();
+	}
+	/** Settings shown on the page as loaded, on the first entry (its overlay pushed nothing), then Security. */
+	async function securityShownAsLoaded() {
+		settingsNav.stacked = true;
+		settingsNav.startStack(here() as never);
+		settingsNav.selectCategory('security');
+		await settled();
+		expect(here().settingsOwned).toBeUndefined();
+	}
+
+	it('opened in the app: its pages carry the mark, and closing it after a reload returns to the chat', async () => {
+		openSessionFromList('chat-a');
+		await settled();
+		overlay.opened();
+		settingsNav.stacked = true;
+		settingsNav.startStack(here() as never);
+		settingsNav.selectCategory('security');
+		await settled();
+		expect(here()).toMatchObject({ settingsCategory: 'security', settingsOwned: true });
+
+		await reloadOnSettings();
+		expect(nav.view).toBe('page');
+		expect(overlay.live).toBe(true);
+		await closeSettings();
+		expect(h.index).toBe(1);
+		expect(openChat()).toBe('chat-a');
+	});
+
+	it('shown on the page as loaded: Back and Forward inside it leave its pages unmarked', async () => {
+		await securityShownAsLoaded();
+		land(-1);
+		expect(overlay.reopen()).toBe(true); // Forward onto Security's entry shows the overlay
+		land(+1);
+
+		await reloadOnSettings();
+		expect(overlay.live).toBe(false);
+		await closeSettings();
+		expect(h.index).toBe(1); // nothing popped: the app keeps the entry under Settings
+	});
+
+	it('shown on the page as loaded: a widen and narrow after Forward keeps its pages unmarked', async () => {
+		await securityShownAsLoaded();
+		land(-1);
+		overlay.reopen();
+		land(+1);
+		settingsNav.stacked = false;
+		settingsNav.stacked = true;
+		settingsNav.startStack(here() as never); // the same page: its stack is kept
+		await settled();
+		expect(h.stack).toHaveLength(2);
+
+		await reloadOnSettings();
+		expect(overlay.live).toBe(false);
+		await closeSettings();
+		expect(h.index).toBe(1);
+	});
+
+	it('reopened in the app while its one-pane shell stayed mounted: the new visit is the overlay\'s', async () => {
+		settingsNav.stacked = true;
+		settingsNav.startStack(here() as never); // shown as loaded, at its index
+		openSessionFromList('chat-a'); // a chat over it; the shell stays mounted, so no new stack starts
+		await settled();
+		settingsNav.followHistory(here() as never, false);
+		overlay.opened(); // the gear
+		settingsNav.selectCategory('security');
+		await settled();
+		expect(here()).toMatchObject({ settingsCategory: 'security', settingsOwned: true });
+
+		await reloadOnSettings();
+		expect(overlay.live).toBe(true);
+		await closeSettings();
+		expect(h.index).toBe(1);
+		expect(openChat()).toBe('chat-a');
 	});
 });

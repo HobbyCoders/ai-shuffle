@@ -30,6 +30,7 @@ vi.mock('$app/navigation', async () => {
 import {
 	appHistory,
 	baseHistoryState,
+	claimOverlayEntry,
 	followOverlays,
 	holdEntry,
 	leaveOverlays,
@@ -229,6 +230,28 @@ describe('overlayEntry', () => {
 		expect(history.go).toHaveBeenCalledExactlyOnceWith(-2);
 		expect(depth).toHaveBeenCalledExactlyOnceWith({ settingsShown: true, pagesAbove: 1 });
 		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('after a reload onto its pages, claimed once its owner writes the entry back, it pops them all when closed in the app', async () => {
+		h.stack = [{ chatSession: 'a' }, { settingsShown: true }, { settingsShown: true, pagesAbove: 1 }, { settingsShown: true, pagesAbove: 2 }];
+		h.index = 3;
+		page.state = {} as App.PageState; // SvelteKit empties the reloaded entry
+		const settings = overlayEntry('settingsShown', vi.fn(), { depth: (current) => Number(current.pagesAbove ?? 0), navigation: true });
+		await appHistory.replace(() => ({ settingsShown: true, pagesAbove: 2 }));
+		claimOverlayEntry('settingsShown');
+		expect(settings.live).toBe(true);
+		expect(h.stack).toHaveLength(4); // its own entry, not a new one
+
+		settings.dismissed();
+		await appHistory.settled();
+		expect(history.go).toHaveBeenCalledExactlyOnceWith(-3);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('a cover overlay cannot be claimed: two drawers share its marker', () => {
+		const drawer = overlayEntry('drawerOpen', vi.fn());
+		claimOverlayEntry('drawerOpen');
+		expect(drawer.live).toBe(false);
 	});
 
 	it('Forward onto the entry of an overlay Back closed shows it again, adding no entry', async () => {
