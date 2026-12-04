@@ -128,6 +128,26 @@
 	function closeFloatingSidebar() {
 		if (sidebarFloating) layout.setSidebarCollapsed(true);
 	}
+
+	// --- skip link -------------------------------------------------------------
+	// The first Tab stop: jumps past the rail and every sidebar row to the chat
+	// composer, or to the main panel when a page other than the chat is open.
+	let bodyEl = $state<HTMLDivElement>();
+	let skipLabel = $state('Skip to chat');
+	const chatComposer = () =>
+		bodyEl?.querySelector<HTMLElement>('.chat-row [data-message-editor] .ProseMirror') ?? null;
+	function skipToMain(e: MouseEvent) {
+		e.preventDefault();
+		const composer = chatComposer();
+		composer?.focus();
+		if (composer && document.activeElement === composer) return;
+		// No composer to type in (a page other than the chat, or a chat that
+		// cannot take a message): land at the start of the main panel instead.
+		const main = bodyEl?.querySelector<HTMLElement>('.main-panel');
+		if (!main) return;
+		if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
+		main.focus();
+	}
 	// Navigating from a floating sidebar dismisses it.
 	const sidebarNav = $derived({
 		onNewSession: () => { onNewSession(); closeFloatingSidebar(); },
@@ -139,13 +159,19 @@
 </script>
 
 <div class="app-shell" class:narrow class:with-rail={rail}>
+	<a
+		class="skip-link"
+		href="#main-content"
+		onfocus={() => (skipLabel = chatComposer() ? 'Skip to chat' : 'Skip to main content')}
+		onclick={skipToMain}
+	>{skipLabel}</a>
 	<CredentialStorageBanner />
 	<ClaudeReloginBanner />
 	<PeerTerminalRequestBanner />
 
 	<!-- Start Tab at Workspace after transcript completion, without making empty space clickable. -->
 	<div class="sr-only pointer-events-none" role="group" aria-label="Start of workspace" tabindex="-1" bind:this={workspaceStart}></div>
-	<div class="app-body">
+	<div class="app-body" bind:this={bodyEl}>
 		{#if sidebarFloating}
 			<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 			<div class="sidebar-scrim" onclick={closeFloatingSidebar}></div>
@@ -211,6 +237,26 @@
 		background: var(--background);
 		overflow: hidden;
 	}
+
+	/* Off screen until it takes keyboard focus; the global focus ring marks it. */
+	.skip-link {
+		position: fixed;
+		top: 8px;
+		left: 8px;
+		/* Above the floating sidebar (42) and modal dialogs (50) while focused. */
+		z-index: 60;
+		padding: 6px 12px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-control);
+		background: var(--popover);
+		color: var(--popover-foreground);
+		box-shadow: var(--shadow-m);
+		font-size: var(--fs-small);
+		font-weight: 500;
+		text-decoration: none;
+		transform: translateY(calc(-100% - 16px));
+	}
+	.skip-link:focus { transform: none; }
 
 	.app-body {
 		position: relative;
