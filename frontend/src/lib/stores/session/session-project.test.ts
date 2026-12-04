@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	agentProjectOnThisWorker,
+	openChatStoredProjectId,
 	resolvePersistedProject,
 	resolveSessionProject
 } from './session-project';
@@ -108,5 +109,32 @@ describe('agentProjectOnThisWorker (#1659)', () => {
 		expect(agentProjectOnThisWorker(remote('pv2-elsewhere'), 'mine', projects, catalog)).toBeUndefined();
 		expect(agentProjectOnThisWorker(remote('pv2-theirs'), 'mine', [{ id: 'app' }], catalog)).toBeUndefined();
 		expect(agentProjectOnThisWorker(remote(null), 'mine', projects, catalog)).toBeUndefined();
+	});
+});
+
+describe('openChatStoredProjectId (#1725)', () => {
+	const live = { sessionId: 'chat', projectV2Id: 'pv2-theirs', projectId: 'mine' };
+	const open = { sessionId: 'chat', projectV2Id: 'pv2-theirs', liveStoredProject: live };
+
+	it('reads the sidebar row when the list has the chat', () => {
+		expect(openChatStoredProjectId([{ id: 'chat', project_id: 'row' }], open)).toBe('row');
+		expect(openChatStoredProjectId([{ id: 'chat', project_id: null }], open)).toBeNull();
+	});
+
+	it('falls back to what /live reported for a chat absent from the list', () => {
+		expect(openChatStoredProjectId([{ id: 'other', project_id: 'x' }], open)).toBe('mine');
+	});
+
+	it('ignores a report for another chat or from before a project change', () => {
+		expect(openChatStoredProjectId([], { ...open, sessionId: 'next' })).toBeUndefined();
+		expect(openChatStoredProjectId([], { ...open, projectV2Id: 'pv2-new' })).toBeUndefined();
+		expect(openChatStoredProjectId([], { sessionId: 'chat', projectV2Id: 'pv2-theirs' })).toBeUndefined();
+	});
+
+	it('lists the agents for a chat with no row once /live has answered', () => {
+		const projects = [{ id: 'mine' }];
+		const catalog = [{ project_v2_id: 'pv2-theirs', local_project_id: 'mine' }];
+		const state = { project: '', ...open };
+		expect(agentProjectOnThisWorker(state, openChatStoredProjectId([], state), projects, catalog)).toBe('mine');
 	});
 });
