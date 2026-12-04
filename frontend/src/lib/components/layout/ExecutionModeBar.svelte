@@ -1,3 +1,11 @@
+<script module lang="ts">
+	// Whether the row was in Auto when the active chat last sat idle. Module
+	// scope, not the instance: the first send swaps the new-chat row for the
+	// chat's context bar in the same update that stages the provisional branch
+	// name, and the bar that mounts mid-create must still know it began in Auto.
+	const createLatch = $state<{ idleAuto: boolean | null }>({ idleAuto: null });
+</script>
+
 <script lang="ts">
 	/**
 	 * ExecutionModeBar - Local/Worktree selector with branch management
@@ -208,16 +216,18 @@
 	// relabels twice (product review 2026-12-02).
 	// The sender writes a provisional name before the worker confirms it (and a
 	// suffixed one if that name is taken), sometimes in the same turn it starts
-	// creating. So the row remembers whether it was in Auto while idle: a create
-	// begun from Auto keeps the placeholder until it settles, while an
-	// explicitly picked branch shows.
-	let idleAuto = $state(untrack(() => isAutoMode));
+	// creating. So the row remembers whether it was in Auto while idle
+	// (createLatch, shared across the row swap): a create begun from Auto keeps
+	// the placeholder until it settles, while an explicitly picked branch shows.
+	untrack(() => {
+		if (createLatch.idleAuto === null || !$activeSession.isCreatingWorktree) createLatch.idleAuto = isAutoMode;
+	});
 	$effect.pre(() => {
 		const auto = isAutoMode;
-		if (!$activeSession.isCreatingWorktree) idleAuto = auto;
+		if (!$activeSession.isCreatingWorktree) createLatch.idleAuto = auto;
 	});
 	const branchPending = $derived(
-		($activeSession.isCreatingWorktree && idleAuto) ||
+		($activeSession.isCreatingWorktree && !!createLatch.idleAuto) ||
 			(isAutoMode &&
 				($activeSession.isCreatingWorktree ||
 					(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error)))

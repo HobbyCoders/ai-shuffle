@@ -487,6 +487,20 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
 	});
 
+	it('keeps the placeholder on the chat bar that replaces the new-chat row mid-create', async () => {
+		const row = render(ExecutionModeBar, { props: { variant: 'sentence' } });
+		await tick();
+		// The first send swaps the rows in the same update that stages the name.
+		row.unmount();
+		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
+		activeSession.setWorktreeBaseBranch('main');
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
+	});
+
 	it('shows an explicitly picked branch while its worktree is created', async () => {
 		activeSession.setWorktreeBranch('feat-x');
 		const { container } = render(ExecutionModeBar);

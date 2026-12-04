@@ -4,18 +4,18 @@
 // Cases:
 //   worktree-toggle-holds-still (desktop)
 //                   new chat in a git project: press Worktree off and on again.
-//                   The Worktree control stays under the pointer: the branch
-//                   word before it changes (or goes) inside a reserved track,
-//                   so nothing after it moves (it jumped about 196 px).
-//   branch-word-settles-once (desktop)
-//                   switch to another project and back with Cmd/Ctrl+P: each
-//                   time the branch word shows one fixed-width
-//                   placeholder until the repository's default branch is known,
-//                   then its final label. It used to read "New branch from the
-//                   default branch", then the branch of whatever repository the
-//                   git store held before, then the real one.
+//                   The Worktree control stays under the pointer: it comes
+//                   before the branch word, so the word appearing or going
+//                   after it moves nothing (it jumped about 196 px).
+//   branch-word-settles-once, branch-word-settles-once-attachment (desktop)
+//                   first send in Auto worktree mode (a text message, then an
+//                   attachment-only one, with the worktree create held): from
+//                   the send on, the branch word shows one fixed-width
+//                   placeholder, then its final label. It used to read "Auto
+//                   from the default branch", then a provisional name, then
+//                   the real one.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, expect, openNewChat, settleServiceWorker, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, expect, openNewChat, sendButton, settleServiceWorker, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 
 const hero = (page) => page.getByRole('region', { name: 'New chat' });
 const worktreeSwitch = (page) => hero(page).getByRole('button', { name: /^Runs in (a worktree|the main checkout)/ });
@@ -40,6 +40,98 @@ async function toggle(page, log) {
 	const left = await switchLeft(page);
 	log(`worktree ${before === 'true' ? 'off' : 'on'}: left ${left}`);
 	return left;
+}
+
+/**
+ * The worktree branch word: the new-chat row's, the chat bar's while the
+ * worktree is being created, then the open chat's locked checkout chip.
+ */
+const BRANCH_WORD = '[data-branch-word], button[aria-label^="Worktree branch:"], .checkout-lock';
+
+/**
+ * Hold the first send's worktree create for a moment, page-side (the built
+ * app's service worker makes the requests page.route would see), so the row
+ * swap and the provisional branch name happen while the create is pending.
+ */
+async function holdWorktreeCreate(page, ms) {
+	await page.addInitScript((delay) => {
+		const original = window.fetch.bind(window);
+		window.fetch = async (input, init) => {
+			const url = typeof input === 'string' ? input : input.url;
+			const method = (init?.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
+			if (method === 'POST' && /\/api\/v1\/sessions\/with-worktree(\?|$)/.test(new URL(url, location.href).pathname)) {
+				await new Promise((done) => setTimeout(done, delay));
+			}
+			return original(input, init);
+		};
+	}, ms);
+}
+
+/**
+ * The worktree branch word from the first send on: one fixed-width
+ * placeholder, then its final label. `send` is 'text' or 'attachment' (an
+ * attachment-only message names its branch in the same turn it starts the
+ * create, and the new-chat row gives way to the chat's bar in that update).
+ */
+function branchWordCase(name, send) {
+	return {
+		name,
+		viewports: ['desktop'],
+		async setup(ctx) {
+			await holdWorktreeCreate(ctx.page, 1500);
+			await settleServiceWorker(ctx.page, ctx.status);
+			await openNewChat(ctx, { project: PROJECT });
+			await worktreeSwitch(ctx.page).waitFor({ timeout: 30_000 });
+			if ((await worktreeSwitch(ctx.page).getAttribute('aria-pressed')) !== 'true') await toggle(ctx.page, () => {});
+			await ctx.page.waitForTimeout(1500);
+		},
+		async act({ page, mark, log, variant }) {
+			// Every label and width the worktree branch word shows from the send on.
+			await page.evaluate((BRANCH_WORD) => {
+				const seen = (window.__branchWords = []);
+				const sample = () => {
+					const word = document.querySelector(BRANCH_WORD);
+					const entry = word ? {
+						text: word.querySelector('.sentence-tok-label, .branch-name')?.textContent?.trim() ?? '',
+						pending: word.hasAttribute('data-pending'),
+						width: Math.round(word.getBoundingClientRect().width)
+					} : null;
+					const key = JSON.stringify(entry);
+					if (key !== seen.at(-1)?.key && seen.length < 60) seen.push({ key, ...entry });
+					window.__branchWordsFrame = requestAnimationFrame(sample);
+				};
+				sample();
+			}, BRANCH_WORD);
+			const token = `tok-${uniq()}`;
+			if (send === 'attachment') {
+				await mark('send only an attachment in a worktree');
+				await page.locator('input[type="file"]').first().setInputFiles({ name: `${token}.txt`, mimeType: 'text/plain', buffer: Buffer.from('row\n') });
+				await composer(page).locator('[data-file-chip]').first().waitFor({ timeout: 20_000 });
+				await sendButton(page).click();
+				await waitTurnSettled(page);
+			} else {
+				await mark('send the first message in a worktree');
+				await typeAndSend(page, `row ${token} ${fakeAiTag(variant)}`.trim());
+				await waitTurnSettled(page, { text: `You said: “row ${token}` });
+			}
+			await page.waitForFunction((BRANCH_WORD) => {
+				const word = document.querySelector(BRANCH_WORD);
+				return word && !word.hasAttribute('data-pending');
+			}, BRANCH_WORD, { timeout: 30_000 }).catch(() => log('the branch word never settled; judging what was seen'));
+			const words = await page.evaluate(() => {
+				cancelAnimationFrame(window.__branchWordsFrame);
+				return window.__branchWords.filter((w) => w.key !== 'null').map(({ key, ...w }) => w);
+			});
+			log(`branch words ${JSON.stringify(words)}`);
+			// The new-session word before the send, then the chat's word: one final label after it.
+			const sent = words.slice(words.findIndex((w) => !/^New branch from /.test(w.text)));
+			expect(sent.length > 0, 'the chat shows its worktree branch');
+			const labels = [...new Set(sent.filter((w) => !w.pending).map((w) => w.text))];
+			expect(labels.length === 1, `after the send the branch word shows one final label, not ${JSON.stringify(labels)}`);
+			const widths = [...new Set(sent.filter((w) => w.pending).map((w) => w.width))];
+			expect(widths.length <= 1, `the placeholder keeps one width (${JSON.stringify(widths)})`);
+		}
+	};
 }
 
 await runJourney({
@@ -67,51 +159,8 @@ await runJourney({
 				expect(Math.abs(second - start) <= 1, `the Worktree control stays put when pressed back (moved ${second - start}px)`);
 			}
 		},
-		{
-			name: 'branch-word-settles-once',
-			viewports: ['desktop'],
-			async setup(ctx) {
-				await settleServiceWorker(ctx.page, ctx.status);
-				await openNewChat(ctx, { project: PROJECT });
-				await worktreeSwitch(ctx.page).waitFor({ timeout: 30_000 });
-				if ((await worktreeSwitch(ctx.page).getAttribute('aria-pressed')) !== 'true') await toggle(ctx.page, () => {});
-				await ctx.page.waitForTimeout(1500);
-			},
-			async act({ page, mark, log, variant }) {
-				// Every label and width the worktree branch word shows from the send on.
-				await page.evaluate(() => {
-					const seen = (window.__branchWords = []);
-					const sample = () => {
-						const word = document.querySelector('[data-branch-word], button[aria-label^="Worktree branch:"]');
-						const entry = word ? {
-							text: word.querySelector('.sentence-tok-label, .branch-name')?.textContent?.trim() ?? '',
-							pending: word.hasAttribute('data-pending'),
-							width: Math.round(word.getBoundingClientRect().width)
-						} : null;
-						const key = JSON.stringify(entry);
-						if (key !== seen.at(-1)?.key && seen.length < 60) seen.push({ key, ...entry });
-						window.__branchWordsFrame = requestAnimationFrame(sample);
-					};
-					sample();
-				});
-				const token = `tok-${uniq()}`;
-				await mark('send the first message in a worktree');
-				await typeAndSend(page, `row ${token} ${fakeAiTag(variant)}`.trim());
-				await waitTurnSettled(page, { text: `You said: “row ${token}` });
-				const words = await page.evaluate(() => {
-					cancelAnimationFrame(window.__branchWordsFrame);
-					return window.__branchWords.filter((w) => w.key !== 'null').map(({ key, ...w }) => w);
-				});
-				log(`branch words ${JSON.stringify(words)}`);
-				// The new-session word before the send, then the chat's word: one final label after it.
-				const sent = words.slice(words.findIndex((w) => !/^New branch from /.test(w.text)));
-				expect(sent.length > 0, 'the chat shows its worktree branch');
-				const labels = [...new Set(sent.filter((w) => !w.pending).map((w) => w.text))];
-				expect(labels.length === 1, `after the send the branch word shows one final label, not ${JSON.stringify(labels)}`);
-				const widths = [...new Set(sent.filter((w) => w.pending).map((w) => w.width))];
-				expect(widths.length <= 1, `the placeholder keeps one width (${JSON.stringify(widths)})`);
-			}
-		}
+		branchWordCase('branch-word-settles-once', 'text'),
+		branchWordCase('branch-word-settles-once-attachment', 'attachment')
 	],
 	allow: [
 		{
