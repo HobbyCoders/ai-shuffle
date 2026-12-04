@@ -140,7 +140,9 @@ def slugify_branch(msg: str, prefix: str) -> str:
     so only the words before anything private are used.
     """
     import unicodedata
-    msg = _before_private_text(msg)
+    # Rejoined with ASCII spaces: the ASCII step below would erase a Unicode
+    # separator (U+2028) and glue its words together.
+    msg = ' '.join(_before_private_text(msg).split())
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()

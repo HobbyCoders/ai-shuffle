@@ -30,5 +30,6 @@
 	{ "message": "Don't break the user's saved drafts", "branch": "feat/dont-break-users-saved-drafts" },
 	{ "message": "Implement extraordinarily comprehensive internationalization infrastructure modifications", "branch": "feat/implement-extraordinarily-comprehensive-internatio" },
 	{ "message": "  bump   dependency\tversions\nnow ", "branch": "chore/bump-dependency-versions-now" },
+	{ "message": "Fix login /home/example/app", "branch": "fix/login" },
 	{ "message": "Rename snake_case helpers in utils", "branch": "refactor/rename-snake_case-helpers-utils" }
 ]
