@@ -135,6 +135,29 @@ async def test_api_errors_do_not_expose_credentials(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["503", "connect-error"])
+async def test_plaid_outage_warns_without_credentials(monkeypatch, caplog, answer):
+    """The route turns this into a fast 400, which the access log keeps at
+    INFO, so this warning is the outage's only signal."""
+    import logging
+
+    real = httpx.AsyncClient
+    def handle(request):
+        if answer == "connect-error":
+            raise httpx.ConnectError("private-secret", request=request)
+        return httpx.Response(503, json={"error_message": "private-secret"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
+    with caplog.at_level(logging.WARNING, logger="app.core.connectors.plaid"):
+        with pytest.raises(ValueError):
+            await plaid_request({"environment": "sandbox", "client_id": "id", "client_secret": "private-secret"},
+                                "/link/token/create")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [{"503": "Plaid /link/token/create answered HTTP 503",
+                         "connect-error": "Plaid /link/token/create unreachable: ConnectError"}[answer]]
+    assert "private-secret" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_gmail_is_tool_connection_not_an_incoming_chat_bot():
     incoming, trigger = AsyncMock(), AsyncMock()
     conn = GmailConnector("g", "gmail", {}, incoming, AsyncMock(), trigger)
