@@ -147,16 +147,9 @@ const WORD_CHAR = /[\p{L}\p{N}_]/u;
  * itself a piece of something longer, so that edge gets "…" too.
  */
 export function wordSnippet(text: string, query: string, { radius = 80, cutStart = false, cutEnd = false } = {}): string {
-	const lower = text.toLowerCase();
-	const q = query.trim().toLowerCase();
-	let at = q ? lower.indexOf(q) : -1;
-	let length = q.length;
-	if (at < 0) {
-		const first = q.split(/\s+/)[0] ?? '';
-		at = first ? lower.indexOf(first) : -1;
-		length = first.length;
-	}
-	if (at < 0) { at = 0; length = 0; }
+	const hit = findMatch(text, query) ?? findMatch(text, query.trim().split(/\s+/)[0] ?? '');
+	const at = hit?.index ?? 0;
+	const length = hit?.length ?? 0;
 	let start = Math.max(0, at - radius);
 	let end = Math.min(text.length, at + length + radius);
 	const midWord = (i: number) => i > 0 && i < text.length && WORD_CHAR.test(text[i - 1]) && WORD_CHAR.test(text[i]);
@@ -189,15 +182,16 @@ const CHAT_SNIPPET_LENGTH = 240;
 export function chatSnippet(raw: string, query: string): string {
 	const marked = /<\/?b>/i.test(raw);
 	let text = raw.replace(/<\/?b>/gi, '');
-	const q = query.trim().toLowerCase();
-	const at = q ? text.toLowerCase().indexOf(q) : -1;
+	const hit = findMatch(text, query);
+	const at = hit ? hit.index : -1;
+	const matchLength = hit?.length ?? 0;
 	// strpos finds the first match, so it sits at the window's 60th character
 	// exactly when the window was cut out of a longer message.
 	const cutStart = !marked && at >= CHAT_SNIPPET_BEFORE;
 	const cutEnd = !marked && [...text].length >= CHAT_SNIPPET_LENGTH;
 	if (cutEnd) {
 		const partial = /[\p{L}\p{N}_]+$/u.exec(text);
-		if (partial && (at < 0 || partial.index >= at + q.length)) text = text.slice(0, partial.index);
+		if (partial && (at < 0 || partial.index >= at + matchLength)) text = text.slice(0, partial.index);
 	}
 	if (cutStart) {
 		// Only a word that ends before the match: a match at the end of a long
@@ -205,7 +199,35 @@ export function chatSnippet(raw: string, query: string): string {
 		const partial = /^[\p{L}\p{N}_]+/u.exec(text);
 		if (partial && (at < 0 || partial[0].length <= at)) text = text.slice(partial[0].length);
 	}
-	return wordSnippet(dropStrayBold(markdownToPlainText(text), query), query, { radius: 110, cutStart, cutEnd });
+	return wordSnippet(dropStrayBold(plainKeepingMatch(text, query), query), query, { radius: 110, cutStart, cutEnd });
+}
+
+/**
+ * The query's first case-insensitive occurrence in `text`, as offsets into
+ * `text` itself (lower-casing can change a string's length: "İ").
+ */
+export function findMatch(text: string, query: string): { index: number; length: number } | null {
+	const q = query.trim();
+	if (!q) return null;
+	const hit = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu').exec(text);
+	return hit ? { index: hit.index, length: hit[0].length } : null;
+}
+
+/**
+ * `text` read as plain text. A window can cut one of a pair of marks, and the
+ * Markdown reader may then pair the other with a mark in the match and eat
+ * it; when that happens the text either side is read on its own and the
+ * match is kept as written (without its own code ticks).
+ */
+export function plainKeepingMatch(text: string, query: string): string {
+	const plain = markdownToPlainText(text);
+	const hit = findMatch(text, query);
+	if (!hit || findMatch(plain, query)) return plain;
+	const end = hit.index + hit.length;
+	const before = markdownToPlainText(text.slice(0, hit.index).replace(/`$/, ''));
+	const after = markdownToPlainText(text.slice(end).replace(/^`/, ''));
+	const gap = (side: string, edge: string | undefined) => (side && (!edge || /[\s`]/.test(edge)) ? ' ' : '');
+	return `${before}${gap(before, text[hit.index - 1])}${text.slice(hit.index, end)}${gap(after, text[end])}${after}`;
 }
 
 /**
@@ -216,11 +238,10 @@ export function chatSnippet(raw: string, query: string): string {
  * text in new cases: globs, file names, fences.)
  */
 export function dropStrayBold(text: string, query: string): string {
-	const q = query.trim().toLowerCase();
-	const m = q ? text.toLowerCase().indexOf(q) : -1;
-	if (m < 0) return text.replace(/\*\*/g, '');
-	const end = m + q.length;
-	return text.slice(0, m).replace(/\*\*/g, '') + text.slice(m, end) + text.slice(end).replace(/\*\*/g, '');
+	const hit = findMatch(text, query);
+	if (!hit) return text.replace(/\*\*/g, '');
+	const end = hit.index + hit.length;
+	return text.slice(0, hit.index).replace(/\*\*/g, '') + text.slice(hit.index, end) + text.slice(end).replace(/\*\*/g, '');
 }
 
 /** A note's text around the match, as plain text cut between words. */

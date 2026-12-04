@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 vi.mock('$lib/api/sessions', () => ({ searchSessionsPaginated: vi.fn() }));
-import { chatSnippet, createSearchSources, dropStrayBold, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
+import { chatSnippet, createSearchSources, dropStrayBold, findMatch, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
 import { buildIndex, query } from '$lib/settings/search';
 
 /** What the server's native chat match sends: 60 characters before the first match, 240 in all (`sessions.py`). */
@@ -122,6 +122,22 @@ describe('chatSnippet', () => {
 		expect(dropStrayBold('Use **/src or **/tests', '**/TESTS')).toBe('Use /src or **/tests');
 		// Without a match every leftover mark goes, as chat rows always did.
 		expect(dropStrayBold('needle** and **more', 'absent')).toBe('needle and more');
+	});
+
+	it('keeps an inline-code match whose neighbour lost its opening tick to the cut', () => {
+		const message = `${'Some setup notes that run on for a while first. '.repeat(2)}Run \`npm run test -- --reporter=verbose --coverage --silent=false\` then \`**/tests/**\` for the suite.`;
+		const raw = serverWindow(message, '**/tests/**');
+		// The command's opening tick fell before the window; its closer is left.
+		expect(raw.match(/`/g)).toHaveLength(3);
+		const snippet = chatSnippet(raw, '**/tests/**');
+		expect(snippet).toContain('then **/tests/** for the suite.');
+	});
+
+	it('finds the match by offsets in the text itself, whatever lower-casing does', () => {
+		expect(chatSnippet('İstanbul and İzmir: use `**/tests`.', '**/tests')).toBe('İstanbul and İzmir: use **/tests.');
+		expect(findMatch('İİ needle', 'NEEDLE')).toEqual({ index: 3, length: 6 });
+		// The query is literal text, not a pattern.
+		expect(findMatch('axb a.b', 'a.b')).toEqual({ index: 4, length: 3 });
 	});
 
 	it('flattens a table and keeps code text', () => {
