@@ -178,4 +178,17 @@ def test_viewer_never_sees_another_chats_checkout_for_a_failed_new_branch(pair):
         assert git_ops_db.latest_session_op(LEGACY_B, "ensure_worktree", sid)["status"] == "error"
     refused = viewer_git_status(a, pv2, sid)
     assert_not_chat1(refused, "checkout_refused")
-    assert "will not use another chat's checkout" in refused.json()["detail"]["error"]
+    detail = refused.json()["detail"]
+    assert "will not use another chat's checkout" in detail["error"]
+    # The refusal names the worker that refused, never "this device" for A's user.
+    assert detail["worker_name"], detail
+    assert "on this device" not in detail["error"]
+    # Changes vs base (list and one file's diff) gets the same refusal, not chat-1's work.
+    with a.active(), TestClient(_viewer_app()) as client:
+        base_files = client.get(f"/api/v1/projects/{pv2}/git/changed-files",
+                                params={"session_id": sid, "scope": "base"})
+        base_diff = client.post(f"/api/v1/projects/{pv2}/git/file-diff", params={"session_id": sid},
+                                json={"file_path": "code.txt", "scope": "base"},
+                                headers={"Origin": "http://testserver"})
+    assert_not_chat1(base_files, "checkout_refused")
+    assert_not_chat1(base_diff, "checkout_refused")

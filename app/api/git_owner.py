@@ -300,7 +300,12 @@ def session_git_action(endpoint):
                 logger.debug("Forwarded Git action %s to %s: %s", endpoint.__name__, owner, state["error_code"])
                 raise HTTPException(409, state)
             _warn_forward_failure(owner, endpoint.__name__, values, result["status"], result["detail"])
-            raise HTTPException(result["status"], result["detail"])
+            detail = result["detail"]
+            if isinstance(detail, dict) and detail.get("error_code") == "checkout_refused" \
+                    and not detail.get("worker_name"):
+                # Name the worker that refused (an older owner does not).
+                detail = {**detail, "worker_name": _worker_name(owner)}
+            raise HTTPException(result["status"], detail)
         return result["result"]
 
     return routed

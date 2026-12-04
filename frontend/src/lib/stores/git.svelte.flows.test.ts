@@ -364,11 +364,12 @@ describe('git store — a new worktree chat whose checkout is still being create
 
 	it('a final checkout refusal shows its text and stops polling until a manual retry', async () => {
 		const text = "This chat's new branch could not be created on this device. Start a new chat.";
-		const refused = { status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text } } };
+		const refused = { status: 409, detail: text, body: { detail: { error_code: 'checkout_refused', error: text, worker_name: 'worker-b' } } };
 		mocks.getGitStatus.mockRejectedValue(refused);
 		await git.loadRepository('p', false, 's-refused');
 		expect(git.current.error).toBe(text);
 		expect(git.current.checkoutState).toBeNull();
+		expect(git.current.checkoutRefusal).toEqual({ message: text, workerName: 'worker-b' });
 		expect(git.checkoutRefused).toBe(true);
 		const calls = mocks.getGitStatus.mock.calls.length;
 		await git.refreshStatus();
@@ -380,6 +381,7 @@ describe('git store — a new worktree chat whose checkout is still being create
 		mocks.getGitStatus.mockResolvedValue(status());
 		await git.loadRepository('p', false, 's1');
 		expect(git.checkoutRefused).toBe(false);
+		expect(git.current.checkoutRefusal).toBeNull();
 		expect(shown()).toBe('feat/x');
 	});
 

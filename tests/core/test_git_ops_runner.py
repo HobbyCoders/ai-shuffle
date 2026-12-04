@@ -643,8 +643,10 @@ def _backdate_created(op_id: str, minutes: int):
 
 async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project):
     """Also right after a start: an op queued while this worker was offline
-    for hours expires before the claim, never runs late."""
-    old, fresh = _queue(project, branch="feat/old"), _queue(project, branch="feat/new")
+    for hours, for a chat deleted since, expires before the claim, never runs late."""
+    old = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                               params={"branch": "feat/old", "create_new_branch": True, "session_id": "gone-chat"})
+    fresh = _queue(project, branch="feat/new")
     _backdate_created(old["id"], 31)
     from app.core import checkout_manager
 
@@ -675,6 +677,20 @@ def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(pro
     assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
     assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x", skip_stale_queued=True) is None
     assert git_ops_db.find_queued(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
+
+
+async def test_an_old_peers_unnamed_new_branch_op_never_expires(project):
+    """A pre-#1528 peer queues a new-branch op with no ``session_id``. Nothing
+    says its chat is gone, so a late start still creates the branch."""
+    op = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                              params={"branch": "feat/old-peer", "create_new_branch": True})
+    _backdate_created(op["id"], 600)
+    assert git_ops_db.expire_stale_queued(ME) == []
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-old-peer")):
+        assert await git_ops_runner.claim_once() == 1
+    assert _got(op["id"])["status"] == "done"
 
 
 async def test_a_setup_queued_for_an_offline_worker_never_expires(project, monkeypatch):

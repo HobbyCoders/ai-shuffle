@@ -90,6 +90,9 @@ interface GitState {
 	/** The chat's checkout is absent or being prepared on the worker that owns
 	 *  it: an expected state shown as a neutral line, not an error. */
 	checkoutState: CheckoutState | null;
+	/** The owner refused this chat's checkout for good (`checkout_refused`):
+	 *  shown readable on tap with a separate manual Retry. */
+	checkoutRefusal: CheckoutRefusal | null;
 }
 
 // Subset of GitState that we cache per checkout identity
@@ -125,7 +128,8 @@ const EMPTY_STATE: GitState = {
 	hydrated: false,
 	prStateStale: false,
 	githubAvailable: true,
-	checkoutState: null
+	checkoutState: null,
+	checkoutRefusal: null
 };
 
 const MAX_CACHE_ENTRIES = 10;
@@ -322,16 +326,30 @@ function _refused(): boolean {
 	return _refusedScope !== null && _refusedScope === _loadedScope;
 }
 
-function _isCheckoutRefused(e: unknown): boolean {
-	if (!isApiError(e) || e.status !== 409) return false;
+/** A final `checkout_refused` answer: the owner's words and its name. */
+export interface CheckoutRefusal {
+	message: string;
+	/** The worker that refused, when known. */
+	workerName: string | null;
+}
+
+/** The typed 409 for a final refusal, or null for anything else. */
+function _checkoutRefusalOf(e: unknown, fallback: string): CheckoutRefusal | null {
+	if (!isApiError(e) || e.status !== 409) return null;
 	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
-	return !!detail && typeof detail === 'object' && (detail as { error_code?: unknown }).error_code === 'checkout_refused';
+	if (!detail || typeof detail !== 'object') return null;
+	const d = detail as { error_code?: unknown; worker_name?: unknown; error?: unknown };
+	if (d.error_code !== 'checkout_refused') return null;
+	return {
+		message: (typeof d.error === 'string' && d.error) || e.detail || fallback,
+		workerName: typeof d.worker_name === 'string' && d.worker_name ? d.worker_name : null
+	};
 }
 
 /** The owner refused this scope's checkout for good: show the refusal with its
  *  manual Retry, and drop any repo state still on screen (another chat's, or
  *  this one's from before) so no diff, branch or PR poll keeps running on it. */
-function _refuseCheckout(scope: string, message: string): void {
+function _refuseCheckout(scope: string, refusal: CheckoutRefusal): void {
 	_refusedScope = scope;
 	// A poll already in flight must not land over the refusal (nothing would
 	// correct it: polling stops here). Aborted requests exit silently.
@@ -345,7 +363,8 @@ function _refuseCheckout(scope: string, message: string): void {
 		loading: false,
 		stale: false,
 		hydrated: true,
-		error: message
+		error: refusal.message,
+		checkoutRefusal: refusal
 	}));
 	if (_loadedKey) {
 		_cache.delete(_loadedKey);
@@ -645,7 +664,8 @@ async function _loadCore(
 		hydrated: cached ? true : s.contextKey === key && s.hydrated,
 		loading: true,
 		error: null,
-		checkoutState: s.contextKey === key ? s.checkoutState : null
+		checkoutState: s.contextKey === key ? s.checkoutState : null,
+		checkoutRefusal: null
 	}));
 
 	const statusSeq = _nextSeq();
@@ -767,9 +787,9 @@ async function _loadCore(
 			return;
 		}
 		_leaveCheckoutState();
-		if (_isCheckoutRefused(e)) {
-			const refusal = e as { detail?: string; message?: string };
-			_refuseCheckout(scope, refusal.detail || refusal.message || 'Failed to load repository');
+		const refusal = _checkoutRefusalOf(e, 'Failed to load repository');
+		if (refusal) {
+			_refuseCheckout(scope, refusal);
 			return;
 		}
 		// A 404 on the initial load means the worktree's folder is gone (cleaned-up
@@ -1088,7 +1108,8 @@ export const git = {
 			error: null,
 			contextKey: key,
 			githubAvailable: prev.githubAvailable,
-			checkoutState: sameCheckout ? prev.checkoutState : null
+			checkoutState: sameCheckout ? prev.checkoutState : null,
+			checkoutRefusal: null
 		};
 		if (cached) {
 			_set({
@@ -1262,8 +1283,9 @@ export const git = {
 			if (_isServerError(e)) { _recordServerError(); return; }
 			const checkout = _checkoutStateOf(e);
 			if (checkout) { _awaitCheckout(checkout); return; }
-			if (_isCheckoutRefused(e)) {
-				_refuseCheckout(scope, (e as { detail?: string }).detail || 'Failed to refresh status');
+			const refusal = _checkoutRefusalOf(e, 'Failed to refresh status');
+			if (refusal) {
+				_refuseCheckout(scope, refusal);
 				return;
 			}
 			const error = e as { detail?: string };
@@ -2011,6 +2033,7 @@ export interface GitSnapshot {
 	hydrated: boolean;
 	githubAvailable: boolean;
 	checkoutState: CheckoutState | null;
+	checkoutRefusal: CheckoutRefusal | null;
 }
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({
@@ -2027,5 +2050,6 @@ export const gitSnapshot = createDerived<GitSnapshot>(() => ({
 	stale: _state.stale,
 	hydrated: _state.hydrated,
 	githubAvailable: _state.githubAvailable,
-	checkoutState: _state.checkoutState
+	checkoutState: _state.checkoutState,
+	checkoutRefusal: _state.checkoutRefusal
 }));

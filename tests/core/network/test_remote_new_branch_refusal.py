@@ -119,6 +119,12 @@ def test_refused_new_branch_turn_is_refused_not_run_in_the_other_chats_checkout(
         assert panel.value.detail["error_code"] == git_helpers.CHECKOUT_REFUSED
         assert "Start a new chat" in panel.value.detail["error"]
         assert git_helpers._resolve_working_dir(PROJECT_ID, session_id="chat-1") == (chat1_cwd, True)
+        # Changes vs base resolves only the session checkout: same refusal.
+        with pytest.raises(git_helpers.SessionCheckoutUnavailable) as base:
+            asyncio.run(git_helpers.get_session_review_working_dir_async(PROJECT_ID, session_id=sid))
+        assert base.value.detail["error_code"] == git_helpers.CHECKOUT_REFUSED
+        assert asyncio.run(git_helpers.get_session_review_working_dir_async(
+            PROJECT_ID, session_id="chat-1")) == chat1_cwd
 
 
 def test_choosing_the_existing_branch_still_shares_its_checkout(pair):

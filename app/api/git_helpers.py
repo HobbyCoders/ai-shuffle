@@ -286,6 +286,31 @@ def _own_new_branch_state(session: dict) -> Optional[Tuple[str, str]]:
         return None
 
 
+def _refuse_for_own_new_branch(session: dict) -> None:
+    """Raise the typed 409 while this chat's own new-branch op is not done.
+
+    Until it is done, a checkout already on that branch is ANOTHER chat's, so
+    no Git read or action of this chat may resolve to it. A failed op is final
+    (``checkout_refused``, the turn's own words, #2045): a viewer stops polling.
+    A queued or running one is ``checkout_preparing``; a stale one is
+    ``checkout_absent`` (the chat's next turn deals with it).
+    """
+    own = _own_new_branch_state(session) if session.get("project_v2_id") else None
+    if own is None:
+        return
+    name = own_worker_name()
+    if own[0] == "failed":
+        text = own[1].replace(" on this device", f" on {name}") if name else own[1]
+        raise SessionCheckoutUnavailable(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"error_code": CHECKOUT_REFUSED, "error": text, "worker_name": name},
+        )
+    code = CHECKOUT_PREPARING if own[0] == "preparing" else CHECKOUT_ABSENT
+    raise SessionCheckoutUnavailable(
+        status_code=status.HTTP_409_CONFLICT, detail=checkout_state_detail(code, name),
+    )
+
+
 def _resolve_working_dir(
     project_id: str,
     worktree_id: Optional[str] = None,
@@ -320,18 +345,10 @@ def _resolve_working_dir(
         from app.core.project_resolver import resolve_existing_cwd
 
         if session:
-            own = _own_new_branch_state(session) if session.get("project_v2_id") else None
-            if own and own[0] == "failed":
-                # Not coming: every turn of this chat refuses (#2045), so say
-                # so instead of "prepared the next time the chat runs", and
-                # never show (or let Git actions touch) another chat's checkout
-                # that holds the branch name. Typed so a viewer stops polling
-                # for an answer that will not change; the text is the turn's.
-                raise SessionCheckoutUnavailable(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={"error_code": CHECKOUT_REFUSED, "error": own[1]},
-                )
-            cwd = resolve_existing_cwd(session) if own is None else None
+            # Never show (or let Git actions touch) another chat's checkout
+            # that holds this chat's not-yet-created new branch.
+            _refuse_for_own_new_branch(session)
+            cwd = resolve_existing_cwd(session)
             if cwd:
                 return cwd, True
             if session.get("project_v2_id"):
@@ -339,8 +356,7 @@ def _resolve_working_dir(
                 # checkout lives instead of showing an error: a live
                 # ensure_worktree op will create it (#1342), or it is absent
                 # until the chat's next turn prepares it.
-                preparing = own[0] == "preparing" if own is not None else _checkout_being_prepared(session)
-                code = CHECKOUT_PREPARING if preparing else CHECKOUT_ABSENT
+                code = CHECKOUT_PREPARING if _checkout_being_prepared(session) else CHECKOUT_ABSENT
                 raise SessionCheckoutUnavailable(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=checkout_state_detail(code, own_worker_name()),
@@ -378,6 +394,7 @@ async def get_session_review_working_dir_async(
         session = database.get_session(session_id)
         if not session:
             raise HTTPException(404, "Session not found")
+        _refuse_for_own_new_branch(session)  # Same guard as every other Git read.
         cwd = resolve_existing_cwd(session)
         if not cwd:
             mismatch = describe_checkout_mismatch(session)

@@ -590,6 +590,24 @@ describe('GitHeaderActions panel rows', () => {
 		expect(mocks.recheckCheckout).toHaveBeenCalledOnce();
 	});
 
+	it.each([false, true])('a refused branch shows why on tap, with a separate Retry (compact=%s)', async compact => {
+		const message = "This chat's new branch could not be created on worker-b. Start a new chat.";
+		setSnapshot({ hydrated: true, checkoutRefusal: { message, workerName: 'worker-b' } });
+		const { container } = renderHeader({ compact, error: message });
+		// Not the generic "Git unavailable · Retry" button that retries on tap.
+		expect(screen.queryByText('Git unavailable · Retry')).toBeNull();
+		expect(screen.queryByLabelText('Git unavailable. Retry')).toBeNull();
+		if (compact) expect(screen.getByLabelText('Branch refused on worker-b. Show why')).toBeTruthy();
+		else expect(screen.getByText('Branch refused on worker-b')).toBeTruthy();
+		const details = container.querySelector('details.checkout-elsewhere') as HTMLDetailsElement;
+		expect(details).toBeTruthy();
+		await fireEvent.click(details.querySelector('summary') as HTMLElement);
+		expect(mocks.retryLoad).not.toHaveBeenCalled(); // Opening it only shows the reason.
+		expect(screen.getByRole('alert').textContent).toContain(message);
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(mocks.retryLoad).toHaveBeenCalledOnce();
+	});
+
 	it('offers a retry when a real repository is unavailable', async () => {
 		dirtyFeatureBranch();
 		renderHeader({ error: 'boom' });
