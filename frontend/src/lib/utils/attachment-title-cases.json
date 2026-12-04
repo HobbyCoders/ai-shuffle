@@ -39,5 +39,9 @@
   {"name": "markers only", "state": "known-empty", "prompt": "```", "paths": [], "title": "```", "branchWords": "```"},
   {"name": "Markdown with an attachment", "state": "known", "prompt": "# Review **this** @/ws/u/a.png", "paths": ["/ws/u/a.png"], "title": "Review this", "branchWords": "# Review **this**"},
   {"name": "markers do not count toward the length cut", "state": "known-empty", "prompt": "**bold opening words** then a long sentence that keeps going well past the title limit so that it must be cut somewhere", "paths": [], "title": "bold opening words then a long sentence that keeps going well past the title limit so that it must...", "branchWords": "**bold opening words** then a long sentence that keeps going well past the title limit so that it must be cut somewhere"},
-  {"name": "a Markdown heading, attachments unknown", "state": "unknown", "prompt": "## Plan: **check**", "paths": null, "title": "Plan: check"}
+  {"name": "a Markdown heading, attachments unknown", "state": "unknown", "prompt": "## Plan: **check**", "paths": null, "title": "Plan: check"},
+  {"name": "a heading inside a quote and a list", "state": "known-empty", "prompt": "> ## Plan: **check**\n- ### Step one", "paths": [], "title": "Plan: check\nStep one", "branchWords": "> ## Plan: **check**\n- ### Step one"},
+  {"name": "fenced and inline code stay as typed", "state": "known-empty", "prompt": "```sh\n# Important comment\nls **/*.py\n```\nthen `a **b** [c](d)`", "paths": [], "title": "# Important comment\nls **/*.py\nthen a **b** [c](d)", "branchWords": "```sh\n# Important comment\nls **/*.py\n```\nthen `a **b** [c](d)`"},
+  {"name": "a link whose address has parentheses", "state": "known-empty", "prompt": "read [URI docs](https://example.com/wiki/URI_(computing)) first", "paths": [], "title": "read URI docs first", "branchWords": "read [URI docs](https://example.com/wiki/URI_(computing)) first"},
+  {"name": "an attachment-only title is never read as Markdown", "state": "known", "prompt": "@/ws/u/report [v2](final).txt", "paths": ["/ws/u/report [v2](final).txt"], "title": "report [v2](final).txt", "branchWords": ""}
 ]

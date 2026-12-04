@@ -70,23 +70,41 @@ export function typedWords(prompt: string, uploadPaths: readonly string[] | unde
 }
 
 // Port of `plain_title_text` in `app/core/session_title.py`: the Markdown
-// markers a title drops (line-start heading, quote, list and fence markers;
-// bold, *italic*, strike, code and links). Underscore emphasis stays.
+// markers a title drops (line-start quote, list and heading markers, in that
+// order; fences; bold, *italic*, strike, code and links). Code keeps its
+// contents exactly as typed. Underscore emphasis stays.
+const FENCED_CODE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\n]*(?:\n|(?![\s\S]))(?<code>[\s\S]*?)(?:^[ \t]*\k<fence>[ \t]*$\n?|(?![\s\S]))/gm;
+const INLINE_CODE = /(`+)([^`\n]+?)\1/g;
+const LINK_DEST = String.raw`\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"\n]*")?\)`;
 const MD_TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
-	[/^[ \t]*(?:```|~~~)[^`\n]*(?:\n|$(?![\s\S]))/gm, ''],
-	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
 	[/^[ \t]{0,3}(?:>[ \t]?)+/gm, ''],
 	[/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+/gm, ''],
-	[/!\[([^\]\n]*)\]\([^)\n]*\)/g, '$1'],
-	[/\[([^\]\n]+)\]\([^)\s]+(?:[ \t]+"[^"\n]*")?\)/g, '$1'],
-	[/(`+)([^`\n]+?)\1/g, '$2'],
+	[/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, '$1'],
+	[new RegExp(String.raw`!\[([^\]\n]*)\]` + LINK_DEST, 'g'), '$1'],
+	[new RegExp(String.raw`\[([^\]\n]+)\]` + LINK_DEST, 'g'), '$1'],
 	[/\*\*(?=\S)([^\n]*?\S)\*\*/g, '$1'],
 	[/~~(?=\S)([^\n]*?\S)~~/g, '$1'],
 	[/(?<![A-Za-z0-9_*])\*(?=[^\s*])([^\n*]*?[^\s*])\*(?![A-Za-z0-9_*])/g, '$1'],
 ];
+const PARKED = /(\d+)/g;
 
 function plainTitleText(text: string): string {
-	return MD_TITLE_RULES.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), text);
+	const parked: string[] = [];
+	const park = (code: string): string => `${parked.push(code) - 1}`;
+	let out = text;
+	if (!out.includes('')) {
+		out = out
+			.replace(FENCED_CODE, (...match) => park((match[match.length - 1] as { code: string }).code))
+			.replace(INLINE_CODE, (_all, _ticks, code: string) => park(code));
+	}
+	out = MD_TITLE_RULES.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), out);
+	return parked.length ? out.replace(PARKED, (_all, index: string) => parked[Number(index)]) : out;
+}
+
+/** Plain text, unless the markers were all there was ("```"). */
+function plainOrTyped(text: string): string {
+	const plain = plainTitleText(text);
+	return plain.trim() ? plain : text;
 }
 
 /**
@@ -99,9 +117,9 @@ function plainTitleText(text: string): string {
  */
 export function deriveSessionTitle(prompt: string, uploadPaths: readonly string[] | undefined, maxChars = 100): string {
 	const known = uploadPaths ?? [];
-	const raw = cutKnownReferences(prompt, known) || attachmentNames(prompt, known);
-	const plain = plainTitleText(raw);
-	const body = [...(plain.trim() ? plain : raw)];
+	// Only attachments: titled by their file names, never read as Markdown.
+	const typed = cutKnownReferences(prompt, known);
+	const body = [...(typed ? plainOrTyped(typed) : attachmentNames(prompt, known))];
 	let title = pyStrip(body.slice(0, maxChars).join(''));
 	if (body.length > maxChars) {
 		const space = title.lastIndexOf(' ');
