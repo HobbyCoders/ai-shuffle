@@ -625,19 +625,25 @@ function inferPrefix(message: string): string {
 
 /**
  * A word that names something private rather than the task: an email, a path or
- * URL, an IP address, or a key/ID (16+ letters and digits unbroken, or a UUID).
- * Branch names are public, so these are dropped before slugging. Same rule as
- * `slugify_branch` in app/api/git_ai.py.
+ * URL, an IPv4 or IPv6 address, or a key/ID (16+ letters and digits unbroken
+ * with a digit among them, or a UUID). Branch names are public, so these are
+ * dropped before slugging, after any quoted text holding a path. Same rule as
+ * `slugify_branch` in app/api/git_ai.py. Every pattern is linear: this runs on
+ * Send, whatever was pasted.
  */
-const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}:[0-9a-f]{0,4}:|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const QUOTED = /"[^"]*"|`[^`]*`|“[^”]*”/g;
 
 function isPrivateWord(word: string): boolean {
-    return PRIVATE_WORD.test(word);
+    return PRIVATE_WORD.test(word)
+        || (word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run));
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {
     const resolvedPrefix = prefix || inferPrefix(message);
     const slug = message
+        // A quoted path can hold spaces ("C:\Users\me\Secret Plans.txt"): drop it whole.
+        .replace(QUOTED, q => (/[/\\]/.test(q) ? ' ' : q))
         .split(/\s+/)
         .filter(w => !isPrivateWord(w))
         .join(' ')

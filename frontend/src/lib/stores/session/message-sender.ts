@@ -1314,6 +1314,10 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// back by its whole model call (2-3 s), and a branch is never
 				// renamed once its checkout exists, so a late name has no use.
 				let branchName = generateBranchNameLocal(typedWords(prompt, pendingUploadPaths));
+				// Another worker's own branches are invisible here: one made there by
+				// hand would refuse the checkout on that worker, after this request
+				// returned, with no 409 to retry on. Make that name distinct up front.
+				if (deviceIntentSnap?.id) branchName = uniqueBranchName(branchName);
 
 				// Update the branch label even if the user has navigated away —
 				// generation guard only matters for state that binds to the

@@ -273,6 +273,17 @@ def test_slugify_branch_matches_the_composer_namer(case):
     assert slugify_branch(message, infer_prefix(message)) == case["branch"]
 
 
+def test_slugify_branch_stays_linear_on_a_huge_paste():
+    """The composer's port runs the same patterns on Send; a quadratic one
+    held a 60 KB letters-only paste for 2.5 s before the checkout request."""
+    import time
+
+    started = time.monotonic()
+    for message in ("A" * 200_000, '"' + "/" * 200_000, ":" * 200_000):
+        slugify_branch(message, "feat")
+    assert time.monotonic() - started < 2
+
+
 @pytest.mark.parametrize("reply", [
     "--force; rm -rf /",
     "feat/$(touch pwned)",

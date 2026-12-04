@@ -442,6 +442,19 @@ describe('back-to-back worktree creation keeps each session independent (#1528)'
 		expect(state()).toMatchObject({ worktreeBranch: 'feat/auto-name', worktreeCreateNewBranch: true, isCreatingWorktree: true });
 	});
 
+	it('makes the name distinct up front when another worker is picked', () => {
+		post.mockReturnValueOnce(new Promise(() => {}));
+		const { sender } = setup({ deviceIntent: { id: 'runner-a', name: 'A' } } as Partial<ActiveSessionState>);
+
+		void sender.autoCreateWorktree('Fix login');
+
+		// That worker's own refs are invisible here, so a branch made there by
+		// hand could only refuse later, on that worker, with no 409 to retry on.
+		expect(post).toHaveBeenCalledExactlyOnceWith('/sessions/with-worktree', expect.objectContaining({
+			branch_name: expect.stringMatching(/^feat\/auto-name-[a-z0-9]{4}$/), target_instance_id: 'runner-a',
+		}), { keepalive: true });
+	});
+
 	it('does not retry other conflicts', async () => {
 		post.mockRejectedValueOnce({ status: 409, detail: "This project isn't checked out on this device yet." });
 		const { sender, state } = setup();

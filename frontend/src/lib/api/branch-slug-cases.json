@@ -13,6 +13,9 @@
 	{ "message": "Open session 123e4567-e89b-12d3-a456-426614174000 logs", "branch": "feat/open-session-logs" },
 	{ "message": "Revert commit 9fceb02d0ae598e95dc970b74767f19372d61af8 today", "branch": "feat/revert-commit-today" },
 	{ "message": "Fix crash in auto-attachment-mx8d5gxe4 flow", "branch": "fix/crash-auto-attachment-mx8d5gxe4-flow" },
+	{ "message": "Fix SSH to [fd12:3456:789a::42]", "branch": "fix/ssh" },
+	{ "message": "Review \"C:\\Users\\someone\\Secret Project Northstar.txt\"", "branch": "feat/review" },
+	{ "message": "Rename the \"Save draft\" button", "branch": "refactor/rename-save-draft-button" },
 	{ "message": "Implement extraordinarily comprehensive internationalization infrastructure modifications", "branch": "feat/implement-extraordinarily-comprehensive-internatio" },
 	{ "message": "  bump   dependency\tversions\nnow ", "branch": "chore/bump-dependency-versions-now" },
 	{ "message": "Rename snake_case helpers in utils", "branch": "refactor/rename-snake_case-helpers-utils" }
