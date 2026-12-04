@@ -1081,7 +1081,7 @@ def session_runtime_lines(runtime: Optional[Dict[str, Any]]) -> list:
     ``runtime`` is what ``build_options_from_profile`` stamps as
     ``aih_session_runtime``: ``execution_mode`` (``local``/``worktree``),
     ``base_branch`` (worktree mode only) and ``placement_where``. Renders
-    ``Execution mode: worktree`` + ``Base branch:`` for a worktree session
+    ``Execution mode: worktree`` + ``Base branch:`` (when known) for a worktree session
     (local is the default and says nothing) and the placement line(s) of
     :func:`_placement_lines`.
 
@@ -1096,7 +1096,9 @@ def session_runtime_lines(runtime: Optional[Dict[str, Any]]) -> list:
         lines = []
         if runtime.get("execution_mode") == "worktree":
             lines.append("Execution mode: worktree")
-            lines.append(f"Base branch: {runtime.get('base_branch') or 'main'}")
+            if runtime.get("base_branch"):
+                # An unknown base is left out, never guessed as main (#1964).
+                lines.append(f"Base branch: {runtime['base_branch']}")
         lines.extend(_placement_lines(runtime.get("placement_where")))
         return lines
     except Exception:  # noqa: BLE001 — a prompt nicety never fails a connect

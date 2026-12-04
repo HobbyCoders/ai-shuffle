@@ -18,6 +18,9 @@ const FOCUSABLE = [
 	'select:not([disabled])',
 	'textarea:not([disabled])',
 	'[contenteditable="true"]',
+	// Media with native controls is a Tab stop in every browser.
+	'audio[controls]',
+	'video[controls]',
 	'[tabindex]:not([tabindex="-1"])',
 	'summary'
 ].join(',');
@@ -43,6 +46,9 @@ function summaryOf(details: HTMLDetailsElement): HTMLElement | null {
 export function focusableWithin(node: HTMLElement): HTMLElement[] {
 	return Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => {
 		if (el.getAttribute('tabindex') === '-1' || el.closest('[hidden], [inert]')) return false;
+		// The browser never gives focus to an element with no box of its own
+		// (display: contents); counting one as the last stop lets Tab leave.
+		if (getComputedStyle(el).display === 'contents') return false;
 		if (el.tagName === 'SUMMARY') {
 			const details = el.parentElement;
 			if (!(details instanceof HTMLDetailsElement) || summaryOf(details) !== el) return false;
@@ -80,22 +86,57 @@ export function wrapTabWithin(node: HTMLElement, event: KeyboardEvent) {
 	}
 }
 
+/** Mounted traps, in the order they opened. */
+const openTraps: HTMLElement[] = [];
+/** The open trap that last had focus inside it (the innermost one, if nested). */
+let focusOwner: HTMLElement | null = null;
+
+function focusLost() {
+	const active = document.activeElement;
+	return !active || active === document.body;
+}
+
 export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	let initial = options.initial;
 	let returnFocus = options.returnFocus;
 
 	function focusInitial() {
-		if (!node.isConnected || node.contains(document.activeElement)) return;
-		const target =
-			(initial ? node.querySelector<HTMLElement>(initial) : null) ?? focusableWithin(node)[0] ?? node;
-		target.focus({ preventScroll: true });
+		const active = document.activeElement;
+		// Focus on the node itself only means the observer below caught a lost
+		// opener; still move on to the initial control.
+		if (!node.isConnected || (node.contains(active) && active !== node)) return;
+		// The `initial` element may be unable to take focus (a disabled field,
+		// say); then fall back to the first Tab stop, then the node itself.
+		const candidates = [initial ? node.querySelector<HTMLElement>(initial) : null, focusableWithin(node)[0], node];
+		for (const target of candidates) {
+			target?.focus({ preventScroll: true });
+			if (node.contains(document.activeElement)) return;
+		}
 	}
 
 	function onKeydown(event: KeyboardEvent) {
 		wrapTabWithin(node, event);
 	}
 
+	function onFocusIn(event: FocusEvent) {
+		const target = event.target as Node;
+		// A trap nested inside this one claims its own focus.
+		if (!openTraps.some((other) => other !== node && node.contains(other) && other.contains(target))) focusOwner = node;
+	}
+
+	// Removing the focused control (a "Remove" row button, a toolbar the view
+	// swaps out) drops focus to the page body, where neither the Tab wrap nor
+	// the dialog's own Escape handler would see the next key. The trap that
+	// had that focus puts it back on the dialog itself (whichever trap opened
+	// last); Tab from there goes to its first control.
+	const observer = new MutationObserver(() => {
+		if (focusOwner === node && node.isConnected && focusLost()) node.focus({ preventScroll: true });
+	});
+	observer.observe(node, { childList: true, subtree: true });
+
+	openTraps.push(node);
+	node.addEventListener('focusin', onFocusIn);
 	node.addEventListener('keydown', onKeydown);
 	// A microtask lets a sibling `use:portal` reparent the node and child
 	// components finish mounting before focus moves.
@@ -107,6 +148,11 @@ export function focusTrap(node: HTMLElement, options: FocusTrapOptions = {}) {
 			returnFocus = next.returnFocus;
 		},
 		destroy() {
+			observer.disconnect();
+			const index = openTraps.lastIndexOf(node);
+			if (index !== -1) openTraps.splice(index, 1);
+			if (focusOwner === node) focusOwner = null;
+			node.removeEventListener('focusin', onFocusIn);
 			node.removeEventListener('keydown', onKeydown);
 			if (opener?.isConnected && (returnFocus?.() ?? true)) opener.focus({ preventScroll: true });
 		}

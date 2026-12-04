@@ -284,7 +284,7 @@
 								bind:value={renameValue}
 								use:focusSelect
 								onkeydown={handleRenameKeydown}
-								aria-label="Rename session"
+								aria-label="Rename chat"
 							/>
 							<div class="stm-rename-actions">
 								<button type="button" class="stm-btn" onclick={cancelRename}>Cancel</button>
@@ -304,9 +304,9 @@
 							{/each}
 						</div>
 					{:else}
-						<div class="stm-list" role="group" aria-label="Session actions">
-							<button type="button" class="sheet-row" disabled={renaming} onclick={startRename}><Pencil size={17} aria-hidden="true" />Rename session</button>
-							<button type="button" class="sheet-row" disabled={renaming} onclick={() => handleFork()}><GitFork size={17} aria-hidden="true" />Fork session</button>
+						<div class="stm-list" role="group" aria-label="Chat actions">
+							<button type="button" class="sheet-row" disabled={renaming} onclick={startRename}><Pencil size={17} aria-hidden="true" />Rename chat</button>
+							<button type="button" class="sheet-row" disabled={renaming} onclick={() => handleFork()}><GitFork size={17} aria-hidden="true" />Fork chat</button>
 							{#if targets.length}
 								<button type="button" class="sheet-row" disabled={renaming} onclick={() => (pickingWorker = true)}><GitFork size={17} aria-hidden="true" />Fork to another worker…</button>
 							{/if}
@@ -336,7 +336,7 @@
 				use:focusSelect
 				onkeydown={handleRenameKeydown}
 				onblur={commitRename}
-				aria-label="Rename session"
+				aria-label="Rename chat"
 			/>
 		{:else if bound}
 			<button

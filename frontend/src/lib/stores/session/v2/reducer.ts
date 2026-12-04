@@ -217,7 +217,7 @@ export interface V2SessionState {
 
 /** The neutral transcript record a user stop leaves when nothing was said since
  *  the last delivered message (the turn's own, or one steered into it), so
- *  there is no reply text below it to mark with "[Stopped]" (#1340). */
+ *  there is no reply text below it to mark as stopped (#1340). */
 export const STOPPED_BEFORE_REPLY = 'Stopped before a reply';
 
 /** One failed turn, as the log recorded it: a `turn.aborted` with reason
@@ -676,6 +676,17 @@ function retireAbandonedToolCards(messages: ChatMessage[]): ChatMessage[] {
  */
 export function isTranscriptOnlyTurn(turnId: string | undefined): boolean {
 	return !!turnId && (turnId.startsWith('voice-') || turnId.startsWith('brief-'));
+}
+
+/**
+ * The model a streamed reply names as its speaker: the turn's `model_info`
+ * note, which precedes the reply's text in the log. Streamed text carries no
+ * model of its own, so without this a Fluid reply was labelled with the
+ * profile name, live and after a reload alike (#1643). A from_seq=0 replay
+ * re-applies the note before the text, so a reopened chat gets the same label.
+ */
+function answeredModel(state: V2SessionState): { metadata?: { model: string } } {
+	return state.liveModel ? { metadata: { model: state.liveModel } } : {};
 }
 
 /** Mark `seq` as the end of a model attempt's streamed output. */
@@ -1674,8 +1685,9 @@ function reduceInternal(
 								: m
 					),
 				};
-				// Append the "[Stopped]" marker to the truncated assistant text
-				// (mirrors the legacy end_streaming(interrupted=True) append).
+				// Mark the truncated assistant text as stopped. It is metadata,
+				// not text: the reply renders a badge, and Copy takes only what
+				// the model wrote.
 				// Only mark output produced by THIS turn — scan back no further
 				// than the last user message so a stop-before-first-output never
 				// stamps a previous turn's response. A not-sent row is no barrier:
@@ -1694,11 +1706,11 @@ function reduceInternal(
 						break;
 					}
 				}
-				if (target !== -1 && !msgs[target].content.endsWith('[Stopped]')) {
+				if (target !== -1 && !msgs[target].metadata?.stopped) {
 					const marked = [...msgs];
 					marked[target] = {
 						...marked[target],
-						content: marked[target].content + '\n\n[Stopped]',
+						metadata: { ...marked[target].metadata, stopped: true },
 					};
 					next = { ...next, messages: marked };
 				} else if (target === -1 && !recorded) {
@@ -2036,6 +2048,7 @@ function reduceInternal(
 					timestamp: createdAt || undefined,
 					...logPosition(next, event),
 					...(next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}),
+					...answeredModel(next),
 				};
 				return {
 					...appendMessage({ ...next, pendingPumpAck: null, pumpAckBuffer: '' }, revealMsg, seq),
@@ -2064,6 +2077,7 @@ function reduceInternal(
 				timestamp: createdAt || undefined,
 				...logPosition(next, event),
 				...(next.liveTurnProfileId ? { profileId: next.liveTurnProfileId } : {}),
+				...answeredModel(next),
 			};
 			return { ...appendMessage(next, msg, seq), openTextId: id };
 		}

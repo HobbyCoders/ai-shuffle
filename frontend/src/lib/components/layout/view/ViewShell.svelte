@@ -35,8 +35,7 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 <script lang="ts">
 	import { getAllContexts, getContext, onMount, tick, untrack, type Snippet } from 'svelte';
 	import { page } from '$app/state';
-	import { pushState } from '$app/navigation';
-	import { ignoreRouterNotReady } from '$lib/utils/shallow-history';
+	import { appHistory, holdEntry } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { viewPanel } from '$lib/stores/view-panel.svelte';
@@ -97,22 +96,34 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 	});
 
 	let pushed = false;
+	/** Releases this detail's entry from the navigations that must leave it first. */
+	let releaseEntry: (() => void) | null = null;
+	function letGo() {
+		releaseEntry?.();
+		releaseEntry = null;
+	}
+	const ours = (state: unknown) => (state as { viewPanelDetail?: string } | undefined)?.viewPanelDetail === historyKey;
+	/** Pop this detail's own entry when it is the one on top (leaving, or a navigation away). */
+	function retire() {
+		pushed = false;
+		letGo();
+		if (untrack(() => ours(page.state))) {
+			detailHistory.retiring = historyKey;
+			void appHistory.back(1, ours);
+		}
+	}
+	onMount(() => letGo);
 	let previousOpen = false;
 	$effect(() => {
 		const open = active && stacked && detailOpen && !contentFirst;
 		const retiring = detailHistory.retiring;
 		if (!manageHistory) return;
 		// Leaving a retained destination must remove its invisible Back stop.
-		if (!active && pushed) {
-			pushed = false;
-			if (untrack(() => (page.state as { viewPanelDetail?: string }).viewPanelDetail) === historyKey) {
-				detailHistory.retiring = historyKey;
-				history.back();
-			}
-		}
+		if (!active && pushed) retire();
 		if (active && stacked && !detailOpen && previousOpen && pushed) {
 			pushed = false;
-			history.back();
+			letGo();
+			void appHistory.back(1, ours);
 		}
 		previousOpen = open;
 		if (open && !pushed && !retiring) {
@@ -120,12 +131,15 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 			// Let every retained destination retire first, irrespective of effect order.
 			void tick().then(() => {
 				if (cancelled || detailHistory.retiring) return;
-				try {
-					if ((page.state as { viewPanelDetail?: string }).viewPanelDetail !== historyKey) {
-						ignoreRouterNotReady(pushState('', { ...page.state, viewPanelDetail: historyKey } as App.PageState));
-					}
-					pushed = true;
-				} catch { /* Routerless tests still have an in-page back. */ }
+				pushed = true;
+				void appHistory.push((current) => (ours(current) ? null : { ...current, viewPanelDetail: historyKey }))
+					.then((ok) => {
+						const landed = ours(page.state);
+						// No entry (no router: early boot, tests): the in-page back takes over.
+						if (!ok && !landed) pushed = false;
+						// A navigation (Settings, a chat) pops it before adding its own.
+						else if (pushed && landed && !releaseEntry) releaseEntry = holdEntry(retire);
+					});
 			});
 			return () => { cancelled = true; };
 		}
@@ -140,13 +154,14 @@ Panel contexts and tokens travel automatically. Off-screen feature pages never c
 				// A pop while wide/off screen still releases our step; it must not block
 				// a fresh claim the next time this selected detail becomes stacked.
 				pushed = false;
+				letGo();
 				if (active && stacked) onBack?.();
 			}
 		});
 	});
 	function back() {
 		if (manageHistory && stacked && pushed) {
-			history.back();
+			void appHistory.back(1);
 			return;
 		}
 		onBack?.();

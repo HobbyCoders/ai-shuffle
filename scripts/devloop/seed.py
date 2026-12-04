@@ -277,6 +277,7 @@ async def seed_default() -> dict:
     config.update(provider=provider_id, model=composite)
     update_profile(DEV_AGENT_ID, config=config)
     await run_sync(make_dev_agent_the_default)
+    await run_sync(make_fake_ai_the_subagent_default, composite)
 
     workspace = Path(settings.effective_workspace_dir).resolve()
     # Beside the data and workspace in the launcher's scratch directory: not a
@@ -456,6 +457,21 @@ def make_dev_agent_the_default() -> None:
 
     user_type, user_id = principal_preference_identity({"kind": "admin"})
     database.set_user_preference(user_type, user_id, COMPOSER_PROFILE_KEY, DEV_AGENT_ID)
+
+
+def make_fake_ai_the_subagent_default(composite: str) -> None:
+    """Task and Swarm workers run on the Fake AI without an owner's pick.
+
+    A chat never lists its own agent as a worker target, so the Dev agent's
+    workers are other agents, and an agent with no model for the caller's
+    provider runs on the owner's subagent default. Unset, every Task or Swarm
+    start waits on a "Which model should subagents use?" card. A default
+    already set (picked on this instance) is kept.
+    """
+    from app.core import subagent_default
+
+    if not subagent_default.read().model:
+        subagent_default.write(composite)
 
 
 # ─── Claude Code CLI (the dev loop's fake) ──────────────────────────────────

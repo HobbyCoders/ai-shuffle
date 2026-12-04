@@ -169,6 +169,10 @@ def test_runtime_lines_name_worktree_mode_base_branch_and_placement(monkeypatch)
     assert env_mod.session_runtime_lines(
         {"execution_mode": "worktree", "base_branch": "develop", "placement_where": "anywhere"}
     ) == ["Execution mode: worktree", "Base branch: develop", "Runtime placement: anywhere"]
+    # #1964: an unknown base is not shown as main.
+    assert env_mod.session_runtime_lines(
+        {"execution_mode": "worktree", "base_branch": None, "placement_where": None}
+    ) == ["Execution mode: worktree"]
     runner = env_mod.session_runtime_lines({"placement_where": "runner:dev_abc"})
     assert runner == [
         f"Runtime placement: runner:dev_abc (shared runner). {env_mod.PLACEMENT_RUNNER_NOTE}"
@@ -190,11 +194,13 @@ def test_session_runtime_reads_worktree_and_placement(monkeypatch):
         "execution_mode": "worktree", "base_branch": "release",
         "placement_where": "runner:dev_abc",
     }
-    # No legacy worktree row -> main.
-    monkeypatch.setattr(qo.database, "get_worktree_by_session", lambda sid: None)
-    assert qo._session_runtime(
-        "s2", {"branch": "task/y"}, None, "project-v2"
-    )["base_branch"] == "main"
+    # No legacy worktree row (or an empty base) -> unknown, never a guessed
+    # "main": the chat may have forked from another default branch (#1964).
+    for wt_row in (None, {"base_branch": ""}):
+        monkeypatch.setattr(qo.database, "get_worktree_by_session", lambda sid, r=wt_row: r)
+        assert qo._session_runtime(
+            "s2", {"branch": "task/y"}, None, "project-v2"
+        )["base_branch"] is None
     # A branch-less checkout, a non-v2 cwd and the chat lane are local.
     assert qo._session_runtime("s3", {}, None, "project-v2")["execution_mode"] == "local"
     assert qo._session_runtime("s3", row, row, "override")["execution_mode"] == "local"

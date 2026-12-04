@@ -303,7 +303,7 @@ async function chatAction(page, name) {
 	await page.getByRole('button', { name: 'Chat actions', exact: true })
 		.or(page.locator('button[aria-current="page"][aria-haspopup="menu"]')).first().click();
 	await page.getByRole('menuitem', { name, exact: true })
-		.or(page.getByRole('group', { name: 'Session actions' }).getByRole('button', { name, exact: true })).first().click();
+		.or(page.getByRole('group', { name: 'Chat actions' }).getByRole('button', { name, exact: true })).first().click();
 }
 
 const ROLLBACK_RENAME = {
@@ -316,8 +316,8 @@ const ROLLBACK_RENAME = {
 		await openRow(page, a.id);
 		await mark('rename the open chat; the server holds on to it');
 		await armHold(page, 'PATCH', `/sessions/${a.id}`);
-		await chatAction(page, 'Rename session');
-		const box = page.getByRole('textbox', { name: 'Rename session' });
+		await chatAction(page, 'Rename chat');
+		const box = page.getByRole('textbox', { name: 'Rename chat' });
 		await box.fill('A name the server will refuse');
 		await box.press('Enter');
 

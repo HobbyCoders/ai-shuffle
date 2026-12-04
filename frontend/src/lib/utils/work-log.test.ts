@@ -286,6 +286,11 @@ function text(content: string, timestamp?: string): ChatMessage {
 	return msg({ type: 'text', content, timestamp });
 }
 
+/** A reply the user stopped, as the reducer leaves it. */
+function stoppedText(content: string, timestamp?: string): ChatMessage {
+	return msg({ type: 'text', content, timestamp, metadata: { stopped: true } });
+}
+
 function subagent(over: Partial<ChatMessage> = {}): ChatMessage {
 	return msg({ type: 'subagent', agentName: 'General Purpose', agentStatus: 'completed', ...over });
 }
@@ -806,7 +811,7 @@ describe('buildDisplayItems — settled turns', () => {
 			user('go', '2026-08-19T10:00:00.000Z', 't1'),
 			tool({ timestamp: '2026-08-19T10:00:30.000Z' }),
 			user('stop and summarize', '2026-08-19T10:02:46.000Z', 't1'),
-			text('half an answer\n\n[Stopped]', '2026-08-19T10:02:52.000Z')
+			stoppedText('half an answer', '2026-08-19T10:02:52.000Z')
 		];
 		const fold = buildDisplayItems(messages, SETTLED).find((item) => item.kind === 'work_log');
 		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
@@ -833,7 +838,7 @@ describe('buildDisplayItems — settled turns', () => {
 		const interrupted = [
 			user('go', '2026-08-19T10:00:00.000Z'),
 			tool({ timestamp: '2026-08-19T10:00:05.000Z' }),
-			text('half an answer\n\n[Stopped]', '2026-08-19T10:00:12.000Z')
+			stoppedText('half an answer', '2026-08-19T10:00:12.000Z')
 		];
 		let fold = buildDisplayItems(interrupted, SETTLED).find((item) => item.kind === 'work_log');
 		if (fold?.kind !== 'work_log') throw new Error('expected a work_log');
@@ -1463,9 +1468,11 @@ describe('duration helpers', () => {
 		expect(isProtectedProse('Finding: the cache is stale.\nIt was never invalidated.')).toBe(true);
 	});
 
-	it('detects the interrupt marker', () => {
-		expect(turnWasInterrupted([text('partial\n\n[Stopped]')])).toBe(true);
+	it('detects the stopped mark', () => {
+		expect(turnWasInterrupted([stoppedText('partial')])).toBe(true);
 		expect(turnWasInterrupted([text('all done')])).toBe(false);
+		// The fold lifts an old chat's text marker into the mark; text alone is not one.
+		expect(turnWasInterrupted([text('it printed [Stopped]')])).toBe(false);
 	});
 });
 

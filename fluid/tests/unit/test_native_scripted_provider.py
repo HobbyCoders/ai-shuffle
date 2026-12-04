@@ -686,7 +686,9 @@ async def test_a_reply_cut_without_its_terminal_event_is_an_error_not_an_answer(
     # What streamed is kept, marked as interrupted rather than finished.
     assert _roles(stored) == ["user", "assistant"]
     assert stored[1].text() == "The answer is"
-    assert stored[1].provider_meta == {"interrupted": "provider_error"}
+    meta = dict(stored[1].provider_meta)
+    assert meta.pop("model")  # the model that answered (#1643)
+    assert meta == {"interrupted": "provider_error"}
     assert error.node_id is not None
 
 
@@ -778,7 +780,9 @@ async def test_a_socket_dropped_mid_reply_keeps_the_text_and_says_so(server):
     assert "connection was interrupted" in error.message
     assert "again after 2 automatic retries" in error.message
     assert _roles(stored) == ["user", "assistant"] and stored[1].text() == "Partial"
-    assert stored[1].provider_meta == {"interrupted": "transport_failure"}
+    meta = dict(stored[1].provider_meta)
+    assert meta.pop("model")  # the model that answered (#1643)
+    assert meta == {"interrupted": "transport_failure"}
     # No tool call closed, so the same request was re-sent within the budget.
     assert len(server.requests) == 1 + native_mod.TRANSPORT_DROP_MAX_RETRIES
     assert [r.cause for r in _of(events, ProviderRetry)] == ["connection_dropped"] * 2
@@ -922,6 +926,9 @@ async def test_a_complete_chat_stream_without_a_usage_chunk_is_still_an_answer(
     done = _terminal(events)
     assert isinstance(done, TurnComplete) and done.stop_reason == "end_turn"
     assert stored[-1].text() == "Complete answer."
+    # Labelled with the model the stream named, not the requested one (#1643).
+    assert stored[-1].provider_meta["model"] == Chat.MODEL
+    assert server.requests[0].body["model"] != Chat.MODEL
     # Billed all the same: estimated like an interrupted call, and flagged.
     [usage] = _of(events, Usage)
     assert usage.input_tokens > 0 and usage.output_tokens > 0
@@ -1196,7 +1203,9 @@ async def test_text_streamed_before_a_failure_is_kept_as_interrupted(server, sha
     assert streamed == "Half an answer"
     assert _roles(stored) == ["user", "assistant"]
     assert stored[1].text() == streamed
-    assert stored[1].provider_meta == {"interrupted": "provider_error"}
+    meta = dict(stored[1].provider_meta)
+    assert meta.pop("model")  # the model that answered (#1643)
+    assert meta == {"interrupted": "provider_error"}
     assert error.node_id is not None and len(server.requests) == 1
 
 
@@ -1588,7 +1597,10 @@ async def test_openrouters_documented_mid_stream_error_is_an_error_not_an_answer
     assert (error.status, error.provider_message) == (500, "Provider disconnected unexpectedly")
     assert _roles(stored) == ["user", "assistant"]
     assert stored[1].text() == "Half an ans"
-    assert stored[1].provider_meta == {"interrupted": "provider_error"}
+    meta = dict(stored[1].provider_meta)
+    # The model the stream named, not the requested alias (#1643).
+    assert meta.pop("model") == Chat.MODEL != server.requests[0].body["model"]
+    assert meta == {"interrupted": "provider_error"}
     assert len(server.requests) == 1  # never replayed after content
 
 
@@ -1621,7 +1633,9 @@ async def test_a_finish_reason_of_error_without_an_error_object_is_still_an_erro
 
     error = _terminal(events)
     assert isinstance(error, ErrorEvent) and "ended the stream with an error" in error.message
-    assert stored[-1].provider_meta == {"interrupted": "provider_error"}
+    meta = dict(stored[-1].provider_meta)
+    assert meta.pop("model")  # the model that answered (#1643)
+    assert meta == {"interrupted": "provider_error"}
 
 
 # ─── Resume after a reply cut off by a provider error ───────────────────────

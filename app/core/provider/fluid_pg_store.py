@@ -35,6 +35,7 @@ import time
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+import psycopg2.errors
 import psycopg2.extensions
 from psycopg2.extras import Json
 
@@ -94,6 +95,15 @@ def _as_dict(value: Any) -> Dict[str, Any]:
 # Inside the 60s connect budget, so a stuck writer fails the connect cleanly
 # rather than leaving this update queued behind a caller that has gone.
 _CLAIM_LOCK_TIMEOUT_MS = 15_000
+
+# Waits between re-sends of a node append that PostgreSQL refused with a lock
+# timeout (55P03). That is the server saying the whole transaction rolled back,
+# so a re-send cannot duplicate the node, and each attempt re-checks the writer
+# generation. The schedule is the event recorder's: about 43 s with a 5 s
+# lock_timeout, longer than the server's 30 s statement limit lets one lock
+# holder last. Before this, one ~25 s table lock ended every turn that saved a
+# message during it.
+_NODE_LOCK_RETRY_DELAYS_SECONDS = (0.1, 0.25, 0.5, 1.0, 2.0, 4.0)
 
 
 class _ClaimAbandoned(Exception):
@@ -932,8 +942,14 @@ def _local_search_filter(where: str, me: Optional[str]) -> tuple[str, List[Any],
         "mirrored_ids AS MATERIALIZED (SELECT id AS mirrored_id FROM mirrored_sessions "
         "UNION SELECT sdk_session_id FROM mirrored_sessions WHERE sdk_session_id IS NOT NULL), "
     )
+    # NOT IN over the small materialized id set plans as one hashed subplan
+    # probe per row. The equivalent NOT EXISTS became a nested-loop join
+    # filter inside each per-term arm (rows x moved ids comparisons), which
+    # roughly doubled a broad native search on a large install. Both sides
+    # are NOT NULL (session_id columns; ids and non-null sdk ids), so the
+    # NULL semantics of NOT IN cannot drop a row NOT EXISTS would keep.
     return ctes, [me], (
-        f"{where} AND NOT EXISTS (SELECT 1 FROM mirrored_ids WHERE mirrored_id = session_id)"
+        f"{where} AND session_id NOT IN (SELECT mirrored_id FROM mirrored_ids)"
     )
 
 
@@ -1203,8 +1219,37 @@ def _first_readable(items: List[Any], reader: Dict[str, Any], cap: int, *, key) 
     return kept
 
 
+class SessionSearchTimedOut(RuntimeError):
+    """The search hit the statement time limit; the text says why and what to do."""
+
+
+def _cancelled_reason(exc: BaseException, indexed: Optional[bool]) -> str:
+    # Worded from what the search already knew: the database may be the slow
+    # part, so explaining the failure must not query it again.
+    if "statement timeout" not in str(exc):
+        return "SessionSearch was cancelled before it finished. Try again."
+    if indexed is False:
+        # Until the projection is backfilled (first start, or a rebuild)
+        # search scans raw transcripts, which cannot finish in time on a
+        # large history.
+        return ("SessionSearch timed out: its search index is still being built, so search "
+                "scans raw transcripts, which is too slow on a large history. Try again later.")
+    return ("SessionSearch timed out because the database is busy. Try again in a minute, "
+            "or search with fewer, rarer words.")
+
+
 def _search_sync(
     terms: List[str], limit: int, exclude_session_id: Optional[str]
+) -> List[SessionSearchHit]:
+    path: Dict[str, bool] = {}
+    try:
+        return _run_search(terms, limit, exclude_session_id, path)
+    except psycopg2.errors.QueryCanceled as exc:
+        raise SessionSearchTimedOut(_cancelled_reason(exc, path.get("indexed"))) from exc
+
+
+def _run_search(
+    terms: List[str], limit: int, exclude_session_id: Optional[str], path: Dict[str, bool]
 ) -> List[SessionSearchHit]:
     patterns = [f"%{t}%" for t in terms]
     acc: Dict[str, Dict[str, Any]] = {}
@@ -1225,7 +1270,20 @@ def _search_sync(
         # The maintained projection once backfilled; until then the legacy
         # raw-JSON queries (over the opt-in stored cache when present).
         indexed = session_recall.ready(cur)
+        path["indexed"] = bool(indexed)
         cached = not indexed and session_recall_cache_ready(cur, legacy_only=True)
+        if indexed:
+            # Transaction-local, like the cost floor below. A broad search's
+            # plans cross the JIT cost thresholds, and compiling them (hundreds
+            # of functions per arm) cost about 2 s of CPU per arm on a large
+            # install for no gain on these index-driven statements. A little
+            # more sort memory keeps the per-term candidate sorts off disk.
+            # Never lowers an operator's larger work_mem.
+            cur.execute(
+                "SELECT set_config('jit', 'off', true) AS jit, set_config('work_mem', CASE "
+                "WHEN pg_size_bytes(current_setting('work_mem')) < 16777216 THEN '16MB' "
+                "ELSE current_setting('work_mem') END, true) AS work_mem"
+            )
         if cached:
             # The heap can contain little but TOAST pointers. PG's default
             # per-tuple cost misses fetching/scanning the stored transcript,
@@ -1937,10 +1995,21 @@ class PgFluidStore:
     async def append(self, session_id: str, node: SessionNode) -> None:
         await self.flush_events(session_id)
         await self._ensure_loaded(session_id)
-        size = await run_sync(
-            _append_node_sync, session_id, node, measure_bytes=self.cache_nodes,
-            generation=self._generations.get(session_id),
-        )
+        for delay in (*_NODE_LOCK_RETRY_DELAYS_SECONDS, None):
+            try:
+                size = await run_sync(
+                    _append_node_sync, session_id, node, measure_bytes=self.cache_nodes,
+                    generation=self._generations.get(session_id),
+                )
+                break
+            except psycopg2.errors.LockNotAvailable:
+                if delay is None:
+                    raise
+                logger.warning(
+                    "lock timeout saving node %s of %s; rolled back, retrying in %.2fs",
+                    node.node_id, session_id, delay,
+                )
+                await asyncio.sleep(delay)
         if size is None:
             self._note_replaced(session_id)
             # Not saved, but the old engine's turn still builds its next prompt
@@ -2115,14 +2184,29 @@ class PgFluidStore:
         """
         async with self._handle_lock:
             await self._ensure_loaded(session_id)
+            # Cached once the database answered: an update that raised leaves
+            # the cache on the handle a reopened chat would read.
+            written = await run_sync(
+                _set_cli_session_id_sync, session_id, cli_session_id,
+                generation=self._generations.get(session_id),
+            )
             meta = self._sessions.get(session_id)
             if meta is not None:
                 meta.cli_session_id = cli_session_id
-            if not await run_sync(
-                _set_cli_session_id_sync, session_id, cli_session_id,
-                generation=self._generations.get(session_id),
-            ):
+            if not written:
                 self._note_replaced(session_id)
+
+    async def stored_cli_session_id(self, session_id: str) -> Optional[str]:
+        """The resume handle the database holds, read past the cache (which
+        it refreshes). Raises when the database cannot be read. The session
+        recorder judges a handle write that raised by this."""
+        async with self._handle_lock:
+            data = await run_sync(_load_session_sync, session_id, include_nodes=False)
+            handle = data["meta"].cli_session_id if data is not None else None
+            meta = self._sessions.get(session_id)
+            if meta is not None:
+                meta.cli_session_id = handle
+            return handle
 
     async def set_cli_resume_recovery(
         self, session_id: str, recovery: Optional[Dict[str, Any]]

@@ -4,6 +4,39 @@ import UserMessage from './UserMessage.svelte';
 
 afterEach(cleanup);
 
+describe('UserMessage question answers', () => {
+	it('shows each question over its answer, and a skip as Skipped', () => {
+		const content = 'Answer to your question:\nColour?\nTeal\nPosition?\nUser skipped this question.';
+		const { container } = render(UserMessage, { props: { content, questionAnswers: {
+			lead: '', pairs: [{ question: 'Colour?', answer: 'Teal' }, { question: 'Position?', answer: 'User skipped this question.' }]
+		} } });
+		const pairs = [...container.querySelectorAll('.qa-pair')].map((pair) => [
+			pair.querySelector('dt')?.textContent, pair.querySelector('dd')?.textContent
+		]);
+		expect(pairs).toEqual([['Colour?', 'Teal'], ['Position?', 'Skipped']]);
+		expect(container.textContent).not.toContain('Answer to your question:');
+	});
+
+	it('keeps attachment chips for a message with recorded uploads', () => {
+		const path = '/data/uploads/s-1/log.txt';
+		const { container } = render(UserMessage, { props: { content: `Answer to your question:\nColour?\nTeal @${path}`, uploadPaths: [path],
+			questionAnswers: { lead: '', pairs: [{ question: 'Colour?', answer: `Teal @${path}` }] } } });
+		expect(container.querySelector('.qa-pair')).toBeNull();
+		expect(container.textContent).not.toContain(path);
+	});
+
+	it('folds a long answer behind the same disclosure as a long prompt', async () => {
+		const trace = Array.from({ length: 40 }, (_, i) => `at frame ${i}`).join('\n');
+		const content = `Answer to your question:\nWhat failed?\n${trace}`;
+		const { container } = render(UserMessage, { props: { content, questionAnswers: {
+			lead: '', pairs: [{ question: 'What failed?', answer: trace }]
+		} } });
+		expect(container.querySelector('.qa-body')?.classList.contains('is-collapsed')).toBe(true);
+		await fireEvent.click(screen.getByRole('button', { name: 'Expand full user message' }));
+		expect(container.querySelector('.qa-body')?.classList.contains('is-collapsed')).toBe(false);
+	});
+});
+
 describe('UserMessage disclosure', () => {
 	it('does not add disclosure chrome to a short prompt', () => {
 		render(UserMessage, { props: { content: 'Keep this short prompt visible.' } });

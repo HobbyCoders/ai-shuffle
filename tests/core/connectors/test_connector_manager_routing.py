@@ -656,6 +656,12 @@ class TestIncomingMessage:
         assert (log["direction"], log["status"]) == ("inbound", "delivered")
         routed.update_connector_event_dispatched.assert_called_once_with("c1", success=True)
 
+    async def test_markdown_first_message_titles_the_chat_in_plain_text(self, mgr, routed, not_enrolled, turns):
+        running(mgr)
+        await mgr.handle_incoming_message(incoming("## Plan: **check** @alice"))
+        assert routed.create_session.call_args.kwargs["title"] == "Plan: check @alice"
+        assert turns.submit.await_args.kwargs["prompt"] == "## Plan: **check** @alice"
+
     async def test_completed_then_parked_reply_uses_latest_attempt(
         self, mgr, routed, not_enrolled, turns, mock_db, monkeypatch, session_factory,
     ):
