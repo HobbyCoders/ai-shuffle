@@ -25,11 +25,10 @@
 	 * On desktop the sidebar itself replaces this bar's old tab row, and the main
 	 * panel's StudioTopBar carries the breadcrumbs and actions.
 	 */
-	import { tick, untrack, type Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
-	import { pushState } from '$app/navigation';
-	import { ignoreRouterNotReady } from '$lib/utils/shallow-history';
-	import { page } from '$app/state';
+	import { overlayEntry } from '$lib/navigation/app-history.svelte';
+	import { DRAWER_ENTRY } from '$lib/navigation/overlay-history.svelte';
 	import { ChevronLeft, Menu, Mic, X } from 'lucide-svelte';
 	import { phonePanelActions } from '$lib/components/layout/view/ViewPanel.svelte';
 	import { phoneBack } from '$lib/components/settings/shell/BackRow.svelte';
@@ -144,11 +143,10 @@
 	// Opening moves focus into the drawer (it covers the whole screen), and a
 	// dismissal hands it back to the ☰ instead of dropping it on <body>.
 	async function openDrawer() {
-		pendingTarget = null;
 		mounted = true;
 		if (!drawerOpen) {
 			drawerOpen = true;
-			pushDrawerEntry();
+			drawerEntry.opened();
 		}
 		await tick();
 		drawerRef?.querySelector<HTMLElement>('.drawer-close')?.focus({ preventScroll: true });
@@ -161,59 +159,18 @@
 	}
 
 	function dismissDrawer() {
-		// Any newer navigation calls off a Settings target still waiting.
-		pendingTarget = null;
 		if (!drawerOpen) return;
 		closeDrawer();
-		popDrawerEntry();
+		drawerEntry.dismissed();
 	}
 
 	// --- Android Back ---------------------------------------------------------
-	// Opening pushes one shallow history entry, so the system Back closes the
-	// drawer instead of leaving the app. Closing it any other way pops that
-	// entry again, so Back never needs a second press to do something.
-	let entryLive = false;
-	/** Opens a drawer Settings target still waiting for the pop; cleared to call it off. */
-	let pendingTarget: (() => void) | null = null;
-
-	function pushDrawerEntry() {
-		try {
-			ignoreRouterNotReady(pushState('', { ...(page.state ?? {}), mobileDrawer: true }));
-		} catch {
-			// Router not ready (early boot, tests): Back just won't close it.
-		}
-	}
-
-	function popDrawerEntry() {
-		if (!entryLive) return;
-		entryLive = false;
-		history.back();
-	}
-
-	$effect(() => {
-		const inHistory = !!page.state?.mobileDrawer;
-		untrack(() => {
-			if (inHistory) {
-				entryLive = true;
-				return;
-			}
-			if (entryLive) {
-				// Back popped our entry: close without popping a second one.
-				entryLive = false;
-				if (drawerOpen) closeDrawer();
-			}
-			// Our entry is gone: a Settings target that waited for that opens
-			// once this update has been applied. Opening it from inside the
-			// update (the router is still finishing the pop) breaks the page.
-			const open = pendingTarget;
-			if (!open) return;
-			void tick().then(() => {
-				// Still the same wait: nothing newer called it off meanwhile.
-				if (pendingTarget !== open) return;
-				pendingTarget = null;
-				open();
-			});
-		});
+	// Opening adds one history entry (the shared queue in app-history), so the
+	// system Back closes the drawer instead of leaving the app. Closing it any
+	// other way pops that entry again, so Back never needs a second press. A
+	// navigation from the drawer queues its own entry after that pop.
+	const drawerEntry = overlayEntry(DRAWER_ENTRY, () => {
+		if (drawerOpen) closeDrawer();
 	});
 
 	function handleWindowKeydown(e: KeyboardEvent) {
@@ -241,22 +198,15 @@
 	}
 
 	// A Settings target (a deep link into one setting) pushes its own history
-	// step. The drawer's pop above is asynchronous and would land after that
-	// step and undo it, leaving Settings on its index, so open it only once
-	// that pop is seen. Never on elapsed time: a slow pop would still undo it.
-	// Reopening the drawer, any newer navigation (dismissDrawer) or the bar
-	// going away calls a waiting open off.
+	// steps. They queue behind the drawer's pop, so they land after it.
 	function drawerOpenFeature(type: ViewType, itemId?: string | null) {
-		const popping = drawerOpen && entryLive;
 		dismissDrawer();
-		if (!itemId) return onOpenFeature(type);
-		if (!popping) return onOpenFeature(type, itemId);
-		// SvelteKit updates page.state some time after `popstate`, so the wait
-		// ends in the effect above, when the state no longer has our entry.
-		pendingTarget = () => onOpenFeature(type, itemId);
+		if (itemId) onOpenFeature(type, itemId);
+		else onOpenFeature(type);
 	}
 	$effect(() => () => {
-		pendingTarget = null;
+		// The bar goes away with the drawer open: its entry goes too.
+		if (drawerOpen) drawerEntry.dismissed();
 	});
 
 	// --- Swipe ----------------------------------------------------------------

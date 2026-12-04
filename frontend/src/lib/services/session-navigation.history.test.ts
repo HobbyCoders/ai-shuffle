@@ -1,7 +1,8 @@
 /**
  * #953: a chat picked from the sidebar is one Back step. A fake shallow-routing
- * history stack stands in for SvelteKit's pushState/replaceState, and Back or
- * Forward replays an entry's state through followChatHistory, as AppPage does.
+ * history stack stands in for SvelteKit's pushState/replaceState and for the
+ * browser's Back; every entry landed on is replayed through the followers, as
+ * AppPage does.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writable, get } from 'svelte/store';
@@ -41,118 +42,113 @@ vi.mock('$lib/stores/layout.svelte', () => ({
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 
 import { followChatHistory, openSession, openSessionFromList } from './session-navigation';
+import { appHistory, followOverlays, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
-function step(delta: number) {
-	h.index += delta;
+/** The browser lands on an entry; AppPage replays it through both followers. */
+function land(delta: number) {
+	h.index = Math.max(0, Math.min(h.stack.length - 1, h.index + delta));
 	page.state = h.stack[h.index];
+	followOverlays(page.state as Entry);
 	followChatHistory(page.state);
 }
 const openChat = () => get(active.store).sessionId;
+const settled = () => appHistory.settled();
+const closeDrawer = vi.fn();
+const drawer = overlayEntry('mobileDrawer', closeDrawer);
 
 beforeEach(() => {
+	resetAppHistoryForTests();
 	h.stack = [{}];
 	h.index = 0;
 	page.state = {};
 	active.store.set({ sessionId: null });
+	closeDrawer.mockReset();
+	vi.spyOn(history, 'back').mockImplementation(() => land(-1));
+	vi.spyOn(history, 'go').mockImplementation((delta = 0) => land(delta));
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
 describe('sidebar chat switches and browser history (#953)', () => {
-	it('Back after a sidebar switch A → B opens A in place, Forward opens B again', () => {
+	it('Back after a sidebar switch A → B opens A in place, Forward opens B again', async () => {
 		openSession('chat-a'); // boot / deep-link restore: no entry
 		expect(h.stack).toHaveLength(1);
 		openSessionFromList('chat-b');
 		expect(openChat()).toBe('chat-b');
+		await settled();
 		expect(h.stack).toHaveLength(2);
 
-		step(-1);
+		land(-1);
 		expect(openChat()).toBe('chat-a');
-		step(+1);
+		land(+1);
 		expect(openChat()).toBe('chat-b');
 	});
 
-	it('picking the open chat or opening one from New chat adds no entry', () => {
+	it('picking the open chat or opening one from New chat adds no entry', async () => {
 		openSessionFromList('chat-a'); // from New chat
+		await settled();
 		expect(h.stack).toHaveLength(1);
 		openSessionFromList('chat-a'); // already open
+		await settled();
 		expect(h.stack).toHaveLength(1);
 		expect(openChat()).toBe('chat-a');
 	});
 
-	it('a pick from the phone drawer pushes only after the drawer entry is popped', () => {
-		vi.useFakeTimers();
+	it('a pick from the drawer leaves the drawer entry first, so the chat entry takes its place', async () => {
 		openSession('chat-a');
-		// The drawer opened with its own entry, and its dismissal called history.back().
-		h.stack = [{}, { mobileDrawer: true }];
-		h.index = 1;
-		page.state = h.stack[1];
+		drawer.opened();
+		await settled();
+		expect(h.stack).toEqual([{}, { mobileDrawer: true }]);
+
 		openSessionFromList('chat-b');
 		expect(openChat()).toBe('chat-b');
-		expect(h.stack).toHaveLength(2); // nothing pushed on top of the drawer entry
-
-		// The pending Back lands on the entry under the drawer.
-		step(-1);
+		await settled();
 		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }]);
 		expect(openChat()).toBe('chat-b');
-		step(-1);
+		expect(closeDrawer).not.toHaveBeenCalled(); // the app closed it; its own pop is not Back
+		land(-1);
 		expect(openChat()).toBe('chat-a');
 	});
 
-	it('waits for the router state, not popstate: the drawer marker is never copied onto chat entries', async () => {
-		vi.useFakeTimers();
-		// A chat entry already exists, then the drawer opened on top of it.
+	it('two picks while the drawer entry is still popping each get an entry, in order', async () => {
 		openSession('chat-a');
+		drawer.opened();
+		await settled();
 		openSessionFromList('chat-b');
-		h.stack = [...h.stack, { chatSession: 'chat-b', mobileDrawer: true }];
-		h.index = 2;
-		page.state = h.stack[2];
 		openSessionFromList('chat-c');
-
-		// SvelteKit 3: popstate arrives while page.state is still the drawer's entry.
-		h.index = 1;
-		window.dispatchEvent(new PopStateEvent('popstate'));
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(h.stack).toHaveLength(3); // nothing written yet
-
-		// The router then moves page.state to the entry under the drawer.
-		page.state = h.stack[1];
-		followChatHistory(page.state);
+		await settled();
 		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }, { chatSession: 'chat-c' }]);
 		expect(openChat()).toBe('chat-c');
-
-		// Nothing is left waiting: the give-up timer writes nothing more.
-		vi.advanceTimersByTime(5000);
-		expect(h.stack).toHaveLength(3);
-		step(-1);
-		expect(openChat()).toBe('chat-b');
 	});
 
-	it('a Back the router never reports still gives the pick an entry, without the drawer marker', () => {
+	it('Back with the drawer open closes the drawer and keeps the chat', async () => {
+		openSession('chat-a');
+		openSessionFromList('chat-b');
+		drawer.opened();
+		await settled();
+		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }, { chatSession: 'chat-b', mobileDrawer: true }]);
+
+		land(-1);
+		expect(closeDrawer).toHaveBeenCalledOnce();
+		expect(openChat()).toBe('chat-b');
+		land(-1);
+		expect(openChat()).toBe('chat-a');
+	});
+
+	it('a Back the browser never performs still gives the pick an entry, without the drawer marker', async () => {
+		vi.mocked(history.back).mockImplementation(() => {});
 		vi.useFakeTimers();
 		openSession('chat-a');
-		h.stack = [{}, { mobileDrawer: true }];
-		h.index = 1;
-		page.state = h.stack[1];
+		drawer.opened();
+		await vi.advanceTimersByTimeAsync(0);
 		openSessionFromList('chat-b');
-		vi.advanceTimersByTime(5000);
+		await vi.advanceTimersByTimeAsync(5000);
 		expect(h.stack).toEqual([{}, { chatSession: 'chat-a' }, { chatSession: 'chat-b' }]);
 		// A state change after that is ordinary history again.
-		step(-1);
+		land(-1);
 		expect(openChat()).toBe('chat-a');
-	});
-
-	it('two picks before the drawer entry is popped each get an entry, in order', () => {
-		vi.useFakeTimers();
-		openSession('chat-a');
-		h.stack = [{}, { mobileDrawer: true }];
-		h.index = 1;
-		page.state = h.stack[1];
-		openSessionFromList('chat-b');
-		openSessionFromList('chat-c');
-		step(-1);
-		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }, { chatSession: 'chat-c' }]);
-		expect(openChat()).toBe('chat-c');
 	});
 });
 

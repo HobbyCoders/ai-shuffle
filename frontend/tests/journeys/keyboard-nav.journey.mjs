@@ -484,6 +484,21 @@ await runJourney({
 			await page.waitForFunction((a) => document.querySelector('[data-ui-state="chat"]')?.getAttribute('data-ui-session') !== a, chatA);
 			await page.waitForTimeout(800);
 			const origin = new URL(page.url()).origin;
+			if (isPhone(variant)) {
+				// The drawer is a Back step of its own: Back closes it and keeps the chat.
+				const chatB = (await chatState(page)).session;
+				await mark('open the drawer, then browser Back');
+				const drawer = await showSidebar(page);
+				await page.waitForTimeout(400);
+				await page.goBack();
+				await drawer.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+				await page.waitForTimeout(400);
+				log(`after Back with the drawer open: ${page.url()} ${JSON.stringify(await chatState(page))}`);
+				expect(new URL(page.url()).origin === origin, 'Back with the drawer open stays in the app');
+				expect(!(await drawer.isVisible()), 'Back closes the drawer');
+				const now = (await chatState(page)).session;
+				expect(now === chatB, `and keeps the chat open (expected ${chatB}, got ${now})`);
+			}
 			await mark('browser Back');
 			await page.goBack();
 			await page.waitForTimeout(800);

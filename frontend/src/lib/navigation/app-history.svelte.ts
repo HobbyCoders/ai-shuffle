@@ -1,0 +1,279 @@
+/**
+ * The one writer of the app's own browser history steps (SvelteKit shallow
+ * routing), shared by the web UI and the phone app.
+ *
+ * Chats, Settings, the sidebar drawer and the phone's Chat controls sheet each
+ * add history entries. Browser history is asynchronous: `history.back()`
+ * lands some time later (SvelteKit applies the entry's `page.state` after the
+ * `popstate` event), and SvelteKit's `pushState` resolves its target before it
+ * writes. Writers acting on their own interleaved: a push made while a pop was
+ * still in flight landed first and the pop then took it away again, which is
+ * why callers used to wait on timers.
+ *
+ * Every step here goes through one queue and starts only once the step before
+ * it has landed, so callers ask in the order they mean and never wait. A
+ * step's state is built when it runs, from the entry it is applied to.
+ *
+ * Overlays (the drawer, Settings, the controls sheet) own entries on top of
+ * the stack. Each is an `overlayEntry`: opening pushes its marked entry,
+ * closing it in the app pops it, and Back off it closes the overlay. A
+ * navigation that adds an entry of its own (a chat pick, opening Settings)
+ * first leaves the other overlays, so its entry lands where they were opened.
+ */
+import { pushState, replaceState } from '$app/navigation';
+import { page } from '$app/state';
+
+export type HistoryState = Record<string, unknown>;
+/** Builds a step's state from the state of the entry it is applied to; null skips the step. */
+export type BuildState = (current: HistoryState) => HistoryState | null;
+
+let tail: Promise<unknown> = Promise.resolve();
+/** Steps asked for and not yet landed. */
+let pending = 0;
+/** Bumped by the test reset, so a step from before it never counts after. */
+let generation = 0;
+
+function enqueue<T>(step: () => Promise<T>): Promise<T> {
+	const idle = pending === 0;
+	const mine = generation;
+	pending += 1;
+	// With nothing in flight the step starts now, in the caller's own turn.
+	const started = idle ? step() : tail.then(step);
+	const run = started.finally(() => {
+		if (mine === generation) pending -= 1;
+	});
+	tail = run.catch(() => {});
+	return run;
+}
+
+/** Keys only an overlay's own entries carry; never copied onto another entry. */
+const overlayKeys = new Set<string>();
+
+/** Mark state keys as belonging to one overlay's entries only. */
+export function registerOverlayKeys(...keys: string[]): void {
+	for (const key of keys) overlayKeys.add(key);
+}
+
+/** The state of the entry the app stands on, without any overlay's own keys. */
+export function baseHistoryState(): HistoryState {
+	const base: HistoryState = {};
+	for (const [key, value] of Object.entries((page.state ?? {}) as HistoryState)) {
+		if (!overlayKeys.has(key)) base[key] = value;
+	}
+	return base;
+}
+
+async function write(kind: 'push' | 'replace', build: BuildState): Promise<boolean> {
+	const next = build({ ...((page.state ?? {}) as HistoryState) });
+	if (!next) return false;
+	try {
+		await (kind === 'push' ? pushState : replaceState)('', next as App.PageState);
+		return true;
+	} catch {
+		// Router not ready (early boot, tests): there is no entry, the UI still works.
+		return false;
+	}
+}
+
+/**
+ * Only for a traversal the browser never performs (fewer entries behind than
+ * asked for): the queue must not stay blocked. Not a coordination delay; a
+ * traversal that happens always ends the wait first.
+ */
+const TRAVERSAL_SAFETY_MS = 3000;
+
+/**
+ * Wait until the browser has traversed and SvelteKit has applied the entry it
+ * landed on. SvelteKit sets a new `page.state` for every entry it lands on
+ * (after `popstate`, once it has resolved the route), and nothing else writes
+ * an entry while this step holds the queue. Resolves with the state landed on,
+ * or null when the browser did not move.
+ */
+function traverse(steps: number): Promise<HistoryState | null> {
+	if (typeof window === 'undefined' || steps < 1) return Promise.resolve(null);
+	return new Promise((resolve) => {
+		const before = page.state;
+		let finished = false;
+		const finish = (landed: HistoryState | null) => {
+			if (finished) return;
+			finished = true;
+			clearTimeout(safety);
+			stop();
+			resolve(landed);
+		};
+		const stop = $effect.root(() => {
+			$effect(() => {
+				// The router's own work for this entry ends with this update.
+				const state = page.state;
+				if (state !== before) queueMicrotask(() => finish({ ...((state ?? {}) as HistoryState) }));
+			});
+		});
+		const safety = setTimeout(() => finish(null), TRAVERSAL_SAFETY_MS);
+		try {
+			if (steps === 1) history.back();
+			else history.go(-steps);
+		} catch {
+			finish(null);
+		}
+	});
+}
+
+export const appHistory = {
+	/** Add an entry over the current one. Resolves true once it has landed. */
+	push(build: BuildState): Promise<boolean> {
+		return enqueue(() => write('push', build));
+	},
+	/** Rewrite the current entry. Resolves true once it has landed. */
+	replace(build: BuildState): Promise<boolean> {
+		return enqueue(() => write('replace', build));
+	},
+	/**
+	 * Step back `steps` entries when `still` (asked when the step runs, with the
+	 * state it would leave) agrees. Resolves once the step has landed, with the
+	 * state landed on; null when no step was taken. Followers skip the app's own
+	 * steps, so a caller that needs the place it lands on applied applies it.
+	 */
+	back(
+		steps: number | (() => number) = 1,
+		still?: (current: HistoryState) => boolean
+	): Promise<HistoryState | null> {
+		return enqueue(async () => {
+			if (still && !still({ ...((page.state ?? {}) as HistoryState) })) return null;
+			return traverse(typeof steps === 'function' ? steps() : steps);
+		});
+	},
+	/**
+	 * True while a step asked for here has not landed. A `page.state` change
+	 * then comes from the app's own step, not from the reader's Back or Forward.
+	 */
+	get busy(): boolean {
+		return pending > 0;
+	},
+	/** Resolves once every step asked for so far has landed. */
+	settled(): Promise<void> {
+		return enqueue(async () => {});
+	}
+};
+
+/** Overlays whose entry is in history (or on its way), in the order they opened. */
+const layers = new Set<OverlayEntry>();
+
+/**
+ * A navigation adds an entry of its own: every open overlay but `except`
+ * leaves first, the one opened last (whose entry is on top) first.
+ */
+export function leaveOverlays(except?: OverlayEntry): void {
+	for (const layer of [...layers].reverse()) {
+		if (layer === except) continue;
+		layers.delete(layer);
+		layer.dismissed();
+	}
+}
+
+/**
+ * An entry its owner pushes and follows itself (a phone feature page's open
+ * detail), which a navigation still has to remove before adding its own:
+ * `leave` pops it. Returns the release to call once the entry is gone.
+ */
+export function holdEntry(leave: () => void): () => void {
+	const layer: OverlayEntry = { opened() {}, dismissed: leave, follow() {}, live: true };
+	layers.add(layer);
+	return () => {
+		layers.delete(layer);
+	};
+}
+
+/**
+ * `page.state` changed. Back or Forward left an overlay's entry: that overlay
+ * closes. A change the app's own queued step made says nothing about overlays.
+ */
+export function followOverlays(state: HistoryState | null | undefined): void {
+	if (appHistory.busy) return;
+	for (const layer of [...layers].reverse()) layer.follow(state);
+}
+
+export interface OverlayEntry {
+	/** The overlay opened in the app: push its entry. */
+	opened(): void;
+	/** The overlay closed in the app: pop its entries. */
+	dismissed(): void;
+	/** `page.state` changed by Back or Forward: close the overlay when its entry is gone. */
+	follow(state: HistoryState | null | undefined): void;
+	/** Its entry was asked for and not popped since. */
+	readonly live: boolean;
+}
+
+/**
+ * The history entry of one overlay, marked with `marker`. `close` closes the
+ * overlay without touching history (Back already left its entry). `depth`
+ * counts entries the overlay pushed above its own (Settings' phone pages).
+ * `navigation`: opening it leaves what was on screen (Settings), so other
+ * overlays leave first and its entry starts empty. Otherwise it covers the
+ * page (the drawer, a sheet) and its entry keeps the page's state.
+ */
+export function overlayEntry(
+	marker: string,
+	close: () => void,
+	{ depth = () => 0, navigation = false }: { depth?: () => number; navigation?: boolean } = {}
+): OverlayEntry {
+	registerOverlayKeys(marker);
+	let live = false;
+	let landed = false;
+	const self: OverlayEntry = {
+		opened() {
+			if (live) return;
+			if (navigation) leaveOverlays(self);
+			live = true;
+			landed = false;
+			layers.add(self);
+			// A navigation's entry is its own page: it carries nothing of the chat under it.
+			const below = (current: HistoryState) => (navigation ? {} : current);
+			void appHistory.push((current) => ({ ...below(current), [marker]: true })).then((ok) => {
+				if (!live) return;
+				if (ok) landed = true;
+				else {
+					live = false;
+					layers.delete(self);
+				}
+			});
+		},
+		dismissed() {
+			// Layers opened above this one sit above its entry; they leave first,
+			// even when the change closing them comes a moment later (a feature
+			// page opened from the drawer over Settings).
+			const open = [...layers];
+			const at = open.indexOf(self);
+			if (at >= 0) {
+				for (const layer of open.slice(at + 1).reverse()) {
+					layers.delete(layer);
+					layer.dismissed();
+				}
+			}
+			layers.delete(self);
+			if (!live) return;
+			live = false;
+			landed = false;
+			const steps = 1 + depth();
+			void appHistory.back(steps, (current) => !!current[marker]);
+		},
+		follow(state) {
+			if (!live || !landed || state?.[marker]) return;
+			live = false;
+			landed = false;
+			layers.delete(self);
+			close();
+		},
+		get live() {
+			return live;
+		}
+	};
+	return self;
+}
+
+/** Test hook: forget queued steps and open overlays. */
+export function resetAppHistoryForTests(): void {
+	generation += 1;
+	tail = Promise.resolve();
+	pending = 0;
+	layers.clear();
+}

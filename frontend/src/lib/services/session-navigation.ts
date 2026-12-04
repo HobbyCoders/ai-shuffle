@@ -5,9 +5,7 @@ import { layout } from '$lib/stores/layout.svelte';
 import { archivedChats } from '$lib/stores/archived-chats';
 import { subagentChats } from '$lib/stores/subagent-chats';
 import type { Session } from '$lib/api/client';
-import { pushState, replaceState } from '$app/navigation';
-import { ignoreRouterNotReady } from '$lib/utils/shallow-history';
-import { page } from '$app/state';
+import { appHistory, baseHistoryState, leaveOverlays } from '$lib/navigation/app-history.svelte';
 import { get } from 'svelte/store';
 
 /** A same-origin deep link whose fallback stays in the current desktop or phone UI. */
@@ -79,73 +77,32 @@ type ChatHistoryState = { chatSession?: string };
 let historyChat: string | null = null;
 
 /**
- * A chat pick waiting for the phone drawer's own entry to be popped: its push,
- * and the timer that gives up on a Back the router never reports.
+ * Make a chat link one Back step: mark the current entry with the chat being
+ * left, then push the target. Open overlays (the drawer, Settings) leave
+ * first, so the chat entries land where they were opened; the shared queue
+ * applies the steps in this order, each once the one before it has landed.
  */
-let afterDrawerPop: { push: (gaveUp?: boolean) => void; giveUp: ReturnType<typeof setTimeout> } | null = null;
-
-function takeDrawerWait(): ((gaveUp?: boolean) => void) | null {
-	if (!afterDrawerPop) return null;
-	const { push, giveUp } = afterDrawerPop;
-	afterDrawerPop = null;
-	clearTimeout(giveUp);
-	return push;
-}
-
-/** Make a chat link one Back step: mark the current entry with the chat being left, then push the target. */
 function pushChatHistory(sessionId: string): void {
 	const from = get(activeSession).sessionId;
 	if (!from || from === sessionId) return;
-	const push = (gaveUp = false) => {
-		const { mobileDrawer, ...rest } = (page.state ?? {}) as App.PageState & ChatHistoryState & { mobileDrawer?: boolean };
-		// Gave up waiting: `page.state` may still be the drawer's entry, and
-		// its marker must not be copied onto chat entries.
-		const base: ChatHistoryState & Record<string, unknown> = gaveUp || !mobileDrawer ? rest : { ...rest, mobileDrawer };
-		try {
-			// Both are queued in this order and land in it (SvelteKit 3 applies them asynchronously).
-			if (base.chatSession !== from) ignoreRouterNotReady(replaceState('', { ...base, chatSession: from } as App.PageState));
-			ignoreRouterNotReady(pushState('', { ...base, chatSession: sessionId } as App.PageState));
-			historyChat = sessionId;
-		} catch {
-			// Router not ready (tests, early boot): the link still opens the chat.
-		}
-	};
-	// A pick still waiting keeps its place: its entry goes in first.
-	const earlier = takeDrawerWait();
-	const run = earlier ? (gaveUp?: boolean) => { earlier(gaveUp); push(gaveUp); } : push;
-	// The phone drawer's own entry is being popped (its dismissal calls
-	// history.back(), which lands later). Push after that Back lands, or the
-	// pending Back would step off the new chat entry again. SvelteKit updates
-	// `page.state` some time after `popstate`, so the wait ends when
-	// followChatHistory is handed a state without the drawer, never on the
-	// event or on elapsed time: pushing earlier would copy the drawer's marker
-	// onto both chat entries.
-	if ((page.state as { mobileDrawer?: boolean } | undefined)?.mobileDrawer && typeof window !== 'undefined') {
-		afterDrawerPop = {
-			push: run,
-			// The router never reported the Back (a newer navigation cancelled
-			// its update): the pick still gets its entry.
-			giveUp: setTimeout(() => takeDrawerWait()?.(true), DRAWER_BACK_WAIT_MS)
-		};
-		return;
-	}
-	run();
+	leaveOverlays();
+	void appHistory.replace(() => {
+		const base = baseHistoryState() as ChatHistoryState;
+		return base.chatSession === from ? null : { ...base, chatSession: from };
+	});
+	void appHistory.push(() => ({ ...baseHistoryState(), chatSession: sessionId }));
+	historyChat = sessionId;
 }
-/** How long a chat pick waits for the router to report the phone drawer's Back before pushing anyway. */
-const DRAWER_BACK_WAIT_MS = 600;
 
 /**
  * Called by AppPage whenever `page.state` changes: a Back/Forward step onto
  * a chat link's entry opens that chat. Other entries (Settings, the phone
  * drawer) carry the same chat along or none at all, so they open nothing.
+ * The app's own queued steps (an overlay's entry popped before a pick's
+ * entry is pushed) are not the reader's Back: the pick decides the chat.
  */
 export function followChatHistory(state: unknown): void {
-	if (afterDrawerPop && !(state as { mobileDrawer?: boolean } | undefined)?.mobileDrawer) {
-		// The drawer's entry is gone and this is the entry under it: the pick
-		// in progress decides which chat is open, not the entry being left.
-		takeDrawerWait()?.();
-		return;
-	}
+	if (appHistory.busy) return;
 	const id = (state as ChatHistoryState | undefined)?.chatSession;
 	if (!id || id === historyChat) return;
 	historyChat = id;
