@@ -209,4 +209,26 @@ describe('session-switcher · persistSession (writes both slots)', () => {
 		setItemSpy.mockRestore();
 		switcher.destroy();
 	});
+
+	it('sends a value once: a repeat is skipped, a change or a failed save writes again', async () => {
+		const fetchMock = vi.fn(async () => ({ ok: true }));
+		global.fetch = fetchMock as unknown as typeof fetch;
+		const switcher = makeSwitcher();
+		const sent = () => fetchMock.mock.calls.map(c => JSON.parse((c as unknown as [string, RequestInit])[1].body as string).value.title);
+		const debounce = () => new Promise(r => setTimeout(r, 700));
+
+		// A send persisted the same chat twice, each after its own debounce.
+		switcher.persistSession(); await debounce();
+		switcher.persistSession(); await debounce();
+		expect(sent()).toEqual(['T']);
+
+		// The server refuses one save: the same value is tried again next time.
+		fetchMock.mockResolvedValueOnce({ ok: false });
+		const renamed = makeSwitcher({ title: 'U' });
+		renamed.persistSession(); await debounce();
+		renamed.persistSession(); await debounce();
+		expect(sent()).toEqual(['T', 'U', 'U']);
+
+		switcher.destroy(); renamed.destroy();
+	});
 });

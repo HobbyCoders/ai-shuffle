@@ -585,17 +585,27 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		return value;
 	}
 
+	// The last body this tab saved to the device key. A send used to PUT the same
+	// value twice (the immediate save and the debounced one); a repeat is skipped.
+	let lastSavedBody: string | null = null;
+
 	async function doPersist() {
 		const value = writeTabSlot();
 		// (b) Server device key: unchanged behavior (debounce/keepalive intact).
 		try {
 			const prefKey = serverPrefKey();
-			await fetch(`${apiBase()}/preferences/${encodeURIComponent(prefKey)}`, withAuth({
+			const body = JSON.stringify({ key: prefKey, value });
+			if (body === lastSavedBody) return;
+			lastSavedBody = body;
+			const response = await fetch(`${apiBase()}/preferences/${encodeURIComponent(prefKey)}`, withAuth({
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ key: prefKey, value }),
+				body,
 			}));
+			// Not saved: let the next persist try again.
+			if (!response?.ok && lastSavedBody === body) lastSavedBody = null;
 		} catch (e) {
+			lastSavedBody = null;
 			console.error('[ActiveSession] Failed to persist session:', e);
 		}
 	}
