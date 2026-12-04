@@ -805,9 +805,9 @@ def _entry_epoch(entry: dict[str, Any]) -> float | None:
 # flattened to its JSON (``flatten_tool_content``).
 _TOOL_REFERENCE = re.compile(r'\{[^{}]*"tool_reference"[^{}]*\}')
 UNLOADED_TOOLS_NOTE = (
-    "Tools you loaded with ToolSearch before this compaction are unloaded again: "
-    "{names}. A call to one fails until it is loaded, so first call ToolSearch "
-    'with query "select:{select}".'
+    "Tools you loaded with ToolSearch before this compaction may be unloaded again: "
+    "{names}. A call to one that is not in your tool list fails, so if one is "
+    'missing and ToolSearch is available, first call ToolSearch with query "select:{select}".'
 )
 
 
@@ -6149,9 +6149,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         queue = RestorationQueue(compaction_id, COMPACT_CONTEXT_MAX_CHARS)
         self._restoration = queue
         nodes = await self._path_nodes()
+        # The short tools note first: a long instructions section of the same
+        # rank must not push it past the first answer.
         own = [
-            await self._instructions_section(txns[-1] if txns else None, nodes),
             self._unloaded_tools_section(nodes) if txns else None,
+            await self._instructions_section(txns[-1] if txns else None, nodes),
         ]
         if any(own):
             queue.add([section for section in own if section is not None])
@@ -6252,9 +6254,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
         A put-back larger than one hook answer goes out in parts by design
         (memory alone is often bigger than ``HOOK_CONTEXT_INLINE_CHARS``), so a
-        part with more queued is logged at info. It is a warning only when
-        nothing more follows (a section cut at the bound, a late note, or the
-        tail itself left some): what did not go out is not put back."""
+        part with more queued, or with a late note still to come, is logged at
+        info. It is a warning only when nothing more follows (a section cut at
+        the bound, or the tail itself left some): what did not go out is not
+        put back."""
         receipts = queue.receipts()
         complete = queue.complete and not late
         record = {
@@ -6267,7 +6270,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         summary = ", ".join(f"{r.name}={r.status}" for r in receipts)
         if complete:
             logger.info("put back after the compaction (%d units): %s", utf16_len(text), summary)
-        elif final or not queue.waiting:
+        elif final or not (queue.waiting or late):
             logger.warning("put back after the compaction incomplete, nothing more follows "
                            "(%d units): %s", utf16_len(text), summary)
         else:
@@ -6371,11 +6374,16 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         text only, so even a ToolSearch row kept with its handle comes back
         empty (CLI 2.1.335, ``test_delegated_post_compaction_tools``). So every
         tool loaded since the previous Fluid answer is named, with the one call
-        that loads them again. Tools the bridge always loads are left out.
+        that loads them again. Tools the bridge always loads are left out. The
+        mark moves past these loads only once the note went out whole, so a
+        note a later compaction replaces names them again.
         """
         since = self.__dict__.get("_tools_note_through")
-        if nodes:
-            self._tools_note_through = nodes[-1].node_id
+        through = nodes[-1].node_id if nodes else since
+
+        def delivered() -> None:
+            self._tools_note_through = through
+
         deferred = self.bridge_deferred
         names = sorted({
             name for found in tools_loaded_by_search(nodes, since).values() for name in found
@@ -6383,9 +6391,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     and (deferred is None or not deferred(name[len(_BUNDLED_PREFIX):])))
         })
         if not names:
+            delivered()  # nothing to name: no load before here can be missed
             return None
         return RestorationSection(
-            name="tools", priority=0,
+            name="tools", priority=0, on_delivered=delivered,
             text=UNLOADED_TOOLS_NOTE.format(names=", ".join(names), select=",".join(names)),
         )
 
