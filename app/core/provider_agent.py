@@ -1427,6 +1427,23 @@ async def _worker_showed_progress(feed: Any) -> bool:
 PARK_RECHECK_SECONDS = 5.0
 
 
+async def _drained_work_left_a_wake(worker_session_id: str) -> bool:
+    """True when a queued or running turn exists after a drain emptied.
+
+    The drain's idle read can land just before the finishing work queues its
+    wake; that wake, not the turn read earlier, is the worker's report. An
+    unreadable state answers False (settle as before). Never raises.
+    """
+    try:
+        from app.db import turns as turns_db
+
+        return bool(await asyncio.to_thread(turns_db.session_has_unsettled_turns, worker_session_id))
+    except Exception:  # noqa: BLE001
+        logger.debug("ProviderAgent: post-drain wake check failed for %s",
+                     worker_session_id, exc_info=True)
+        return False
+
+
 def _worker_still_working(worker_session_id: str) -> bool:
     """True when a worker that LOOKS idle has not actually finished.
 
@@ -3387,6 +3404,14 @@ async def _dispatch_worker(
             else:
                 outstanding = _active_worker_background_work(worker_session_id)
                 if not outstanding:
+                    if announced_drain and await _drained_work_left_a_wake(worker_session_id):
+                        # The drained work's wake was queued after the idle
+                        # read above: wait that turn out and read it instead.
+                        wait_verdict = await _await_worker_idle(
+                            worker_session_id, provider_id, feed=feed,
+                            first_frame_deadline=None, wall_cap=wall_cap,
+                        )
+                        continue
                     break
                 now = asyncio.get_event_loop().time()
                 if all(record.get("pending_retry") for record in outstanding):

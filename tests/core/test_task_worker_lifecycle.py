@@ -1991,6 +1991,68 @@ class TestWorkerEndsWithOutstandingWork:
         assert outcome.report == "Child reported back."
         task_registry.clear_session(outcome.session_id)
 
+    def test_a_wake_queued_as_the_drain_empties_is_read_as_the_report(
+        self, worker_env, mock_db, monkeypatch
+    ):
+        """The retry finishes between the drain's idle read and its work read.
+
+        Its hold is gone and its wake is queued, but not yet run: the drain
+        must wait that wake out rather than report the interim reply.
+        """
+        from app.db import turns as turns_db
+
+        state = {"wake_queued": False, "woke": False}
+        original_still_working = pa._worker_still_working
+
+        def _still_working(sid):
+            answer = original_still_working(sid)
+            if state.get("release_now"):
+                # The race: right after the idle read, the child's retry ends,
+                # its hold is released and the owner's wake is queued.
+                state.pop("release_now")
+                pa.release_pending_retry(sid, "child-1")
+                state["wake_queued"] = True
+            return answer
+
+        monkeypatch.setattr(pa, "_worker_still_working", _still_working)
+        monkeypatch.setattr(
+            turns_db, "session_has_unsettled_turns", lambda sid: state["wake_queued"]
+        )
+        original_wait = worker_env.tm.wait_session_idle
+
+        async def _wait(session_id, timeout=300.0):
+            if state["wake_queued"]:
+                state["wake_queued"] = False
+                state["woke"] = True
+            return await original_wait(session_id, timeout)
+
+        monkeypatch.setattr(worker_env.tm, "wait_session_idle", _wait)
+        from app.core import turn_manager as tm_mod
+        monkeypatch.setattr(tm_mod, "wait_session_idle", _wait)
+
+        def _child_backing_off(sid):
+            pa.hold_pending_retry(sid, "child-1", "child")
+
+            async def _arm():
+                await asyncio.sleep(0.05)
+                state["release_now"] = True
+
+            state["task"] = asyncio.ensure_future(_arm())
+
+        worker_env.tm.on_wait = _child_backing_off
+        monkeypatch.setattr(
+            pa, "final_assistant_text",
+            lambda sid: "Child reported back." if state["woke"] else "Waiting on the child.",
+        )
+
+        outcome = _run(pa.dispatch_worker(
+            parent_session_id="parent-1", profile_id="p1", prompt="go", background=True,
+        ))
+
+        assert state["woke"] is True, "the queued wake was never waited out"
+        assert outcome.report == "Child reported back."
+        task_registry.clear_session(outcome.session_id)
+
     def test_a_clean_worker_pays_nothing_for_the_drain(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
             parent_session_id="parent-1", profile_id="p1", prompt="go",
