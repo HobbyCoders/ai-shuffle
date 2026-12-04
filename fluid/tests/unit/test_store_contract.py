@@ -9,16 +9,22 @@ the store does, three pairs must agree once the engine has settled:
 - **head**: the node the engine builds its next turn on (live), the head the
   store last wrote (saved) and the head a fresh store reads back (reopened);
 - **resume handle** (delegated and ACP only): the CLI conversation the engine
-  resumes next (live) and the one a restarted engine reads back (saved);
+  continues next (live: the running CLI's own conversation while it can still
+  take a turn, else the handle it would resume) and the one a restarted engine
+  reads back (saved);
 - **lifecycle**: the turn starts, ends, errors and interrupts the engine
-  announced on its bus and the ones a reopened store replays.
+  announced on its bus and the ones a reopened store replays, with exactly one
+  end per turn.
 
 While a write hangs, nothing the store has not saved may already have been
-announced, and a turn's end may not be saved ahead of the handle it ran on.
+announced, and while a resume handle's write hangs no turn end may be saved.
 
-Cases a path fails today are marked ``xfail(strict=True)`` with the defect they
-show: they are known defects, not intended behaviour, and the strict mark makes
-the fix remove the mark.
+Every case also checks that its fault fired and that the turn finished, so a
+case cannot pass by not exercising the fault. Cases a path fails today are
+marked ``xfail(strict=True, raises=<the broken pair>)`` with the defect they
+show: they are known defects, not intended behaviour. The strict mark makes the
+fix remove the mark, and ``raises`` keeps any other failure (a timeout, a fault
+that never fired, a different pair) red.
 """
 
 from __future__ import annotations
@@ -86,6 +92,35 @@ BUILD: dict[str, Callable[[FaultyStore, EventBus, Path], Any]] = {
 PROMPT = {"native": "hello", "delegated": "hello", "acp": "stream"}
 
 
+class PairBroken(AssertionError):
+    """One of the contract's pairs disagrees: the failure an xfail may expect."""
+
+
+class HeadDiffers(PairBroken):
+    """Live, saved and reopened heads are not one node."""
+
+
+class HandleDiffers(PairBroken):
+    """The conversation the engine continues is not the one a restart resumes."""
+
+
+class LifecycleDiffers(PairBroken):
+    """The bus announced lifecycle events the store did not save, or the reverse."""
+
+
+class EndedWrongly(PairBroken):
+    """A turn did not end exactly once."""
+
+
+class EndedBeforeHandle(PairBroken):
+    """A turn end was saved while the resume handle it ran on was not."""
+
+
+def _check(ok: bool, broken: type[PairBroken], message: str) -> None:
+    if not ok:
+        raise broken(message)
+
+
 @dataclass
 class Leg:
     name: str
@@ -98,20 +133,37 @@ class Leg:
     async def submit(self) -> None:
         await self.loop.submit(UserTurn(content=PROMPT[self.name]))
 
-    async def settle(self, timeout: float = 30) -> None:
-        """Wait for the turn without cancelling it.
+    async def settle(self, timeout: float = 30, *, must_finish: bool = True) -> None:
+        """Wait for the turn without cancelling it; fail if it never finishes.
 
         A timeout must not cancel: an engine may shield its terminal write, so
         cancelling a turn stuck on a hung write would wait on that write. A
         turn whose store failed may also end by raising out of its task; the
         contract is judged on what the engine announced and saved, not on how
-        its task ended.
+        its task ended. ``must_finish=False`` is for a look while a write is
+        still hung, when a turn blocked on it is right not to finish.
         """
         waiter = asyncio.ensure_future(self.loop.wait_turn())
         self.waiters.append(waiter)
         await asyncio.wait({waiter}, timeout=timeout)
-        if waiter.done() and not waiter.cancelled():
+        if not waiter.done():
+            if must_finish:
+                pytest.fail(f"the {self.name} turn had not finished after {timeout}s")
+            return
+        if not waiter.cancelled():
             waiter.exception()  # retrieved: the outcome is judged by the pairs
+
+    def live_handle(self) -> str | None:
+        """The CLI conversation the engine continues on its next turn.
+
+        A delegated CLI that can still take a turn carries on its own
+        conversation (the one it reported) whatever the loop recorded; only a
+        fresh CLI resumes ``cli_session_id``.
+        """
+        loop = self.loop
+        if self.name == "delegated" and loop._proc_usable() and loop._surface_cli_session_id:
+            return loop._surface_cli_session_id
+        return loop.cli_session_id
 
     def announced(self) -> list[tuple[str, int]]:
         return [(type(e).__name__, e.seq) for e in self.bus.log(SID) if isinstance(e, LIFECYCLE)]
@@ -150,17 +202,22 @@ class Leg:
         reopened = await self.reopened_meta()
         assert live is not None and saved is not None, "the engine never opened its session"
         assert reopened is not None, "the session was never saved"
-        assert (live.head_node_id, saved.head_node_id) == (reopened.head_node_id,) * 2, (
-            f"head: live {live.head_node_id}, saved {saved.head_node_id}, "
-            f"reopened {reopened.head_node_id}")
+        _check((live.head_node_id, saved.head_node_id) == (reopened.head_node_id,) * 2,
+               HeadDiffers, f"head: live {live.head_node_id}, saved {saved.head_node_id}, "
+                            f"reopened {reopened.head_node_id}")
         if self.name != "native":  # the native loop has no CLI conversation to resume
-            assert self.loop.cli_session_id == reopened.cli_session_id, (
-                f"resume handle: live {self.loop.cli_session_id}, "
-                f"saved {reopened.cli_session_id}")
+            _check(self.live_handle() == reopened.cli_session_id, HandleDiffers,
+                   f"resume handle: live {self.live_handle()}, saved {reopened.cli_session_id}")
         stored = await self.stored()
-        assert self.announced() == stored, "announced lifecycle != stored lifecycle"
+        announced = self.announced()
+        _check(announced == stored, LifecycleDiffers,
+               f"announced lifecycle {announced} != stored lifecycle {stored}")
         ends = [kind for kind, _ in stored if kind in ("TurnComplete", "ErrorEvent", "Interrupted")]
-        assert len(ends) == 1, f"the turn must end exactly once; it ended {ends}"
+        _check(len(ends) == 1, EndedWrongly, f"the turn must end exactly once; it ended {ends}")
+
+    def assert_faults_fired(self) -> None:
+        unfired = [(f.method, f.mode) for f in self.store.faults if not f.fired]
+        assert not unfired, f"armed faults never fired, so the case tested nothing: {unfired}"
 
 
 @contextlib.asynccontextmanager
@@ -185,6 +242,7 @@ async def _run(name: str, tmp_path: Path, arm: Callable[[FaultyStore], Any]) -> 
         arm(leg.store)
         await leg.submit()
         await leg.settle()
+        leg.assert_faults_fired()
         await leg.assert_pairs()
 
 
@@ -196,8 +254,9 @@ def _role(role: str) -> Callable[[Any], bool]:
     return lambda node: node.message.role == role
 
 
-def _xfail(reason: str) -> Any:
-    return pytest.mark.xfail(strict=True, reason=reason)
+def _xfail(reason: str, *broken: type[PairBroken]) -> Any:
+    """A known defect: the case must fail, and only by breaking one of ``broken``."""
+    return pytest.mark.xfail(strict=True, raises=broken, reason=reason)
 
 
 def _cases(table: dict[str, Any]) -> list[Any]:
@@ -224,29 +283,45 @@ async def test_a_healthy_store_holds_every_pair(tmp_path, leg) -> None:
 ANNOUNCED_FIRST = (
     "#1769: {kind} is announced on the bus before it is saved, so a refused save "
     "leaves the live chat with an event a reopened session never replays")
+# The delegated loop adopts the conversation the CLI reported only after a turn
+# that returns normally, and saves it after that.
+HANDLE_SKIPPED = (
+    "; #1776: the turn's error path also skips saving the conversation the live "
+    "CLI reported, so a restart cannot resume the one the CLI carries on")
+NO_TERMINAL = "; the native turn then ends with no terminal event at all"
 
 
 @pytest.mark.parametrize("leg", _cases({
-    "native": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted")
-                     + "; the native turn then ends with no terminal event at all"),
-    "delegated": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted")),
-    "acp": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted")),
+    "native": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted") + NO_TERMINAL,
+                     LifecycleDiffers, EndedWrongly),
+    "delegated": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted"), LifecycleDiffers),
+    "acp": _xfail(ANNOUNCED_FIRST.format(kind="TurnStarted"), LifecycleDiffers),
 }))
 async def test_a_refused_turn_start(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append_event", "refuse",
                                                       match=_is(TurnStarted)))
 
 
-@pytest.mark.parametrize("leg", _cases(dict.fromkeys(
-    LEGS, _xfail(ANNOUNCED_FIRST.format(kind="TurnComplete")))))
+@pytest.mark.parametrize("leg", _cases({
+    "native": _xfail(ANNOUNCED_FIRST.format(kind="TurnComplete"), LifecycleDiffers),
+    "delegated": _xfail(ANNOUNCED_FIRST.format(kind="TurnComplete") + HANDLE_SKIPPED,
+                        HandleDiffers, LifecycleDiffers),
+    "acp": _xfail(ANNOUNCED_FIRST.format(kind="TurnComplete"), LifecycleDiffers),
+}))
 async def test_a_refused_turn_end(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append_event", "refuse",
                                                       match=_is(TurnComplete)))
 
 
-@pytest.mark.parametrize("leg", _cases(dict.fromkeys(LEGS, _xfail(
-    "#1769: a TurnComplete the store saved but whose call then failed is followed by "
-    "an ErrorEvent, so the turn ends twice, live and on replay"))))
+ENDED_TWICE = ("#1769: a TurnComplete the store saved but whose call then failed is "
+               "followed by an ErrorEvent, so the turn ends twice, live and on replay")
+
+
+@pytest.mark.parametrize("leg", _cases({
+    "native": _xfail(ENDED_TWICE, EndedWrongly),
+    "delegated": _xfail(ENDED_TWICE + HANDLE_SKIPPED, HandleDiffers, EndedWrongly),
+    "acp": _xfail(ENDED_TWICE, EndedWrongly),
+}))
 async def test_a_turn_end_saved_then_failed(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append_event", "commit_then_raise",
                                                       match=_is(TurnComplete)))
@@ -254,30 +329,39 @@ async def test_a_turn_end_saved_then_failed(tmp_path, leg) -> None:
 
 @pytest.mark.parametrize("leg", _cases(dict.fromkeys(LEGS, _xfail(
     "#1769: TurnComplete reaches the bus while its save is still pending; a crash "
-    "then loses an end the live chat already showed"))))
+    "then loses an end the live chat already showed", LifecycleDiffers))))
 async def test_a_hung_turn_end_is_not_announced_before_it_is_saved(tmp_path, leg) -> None:
     await _hang(leg, tmp_path, "append_event", _is(TurnComplete))
 
 
 # ─── Message writes ──────────────────────────────────────────────────────────
 
+CLI_CONVERSATION_UNSAVED = (
+    "#1776: the CLI reported its conversation and goes on running it, but the delegated "
+    "loop saves that handle only after a turn that returns normally; a store failure "
+    "mid-turn skips it, so a restart cannot resume the conversation the live CLI carries on")
+
 
 @pytest.mark.parametrize("leg", _cases({
-    "native": _xfail("native announces TurnStarted before the user message is saved, "
-                     "and a refused save ends the turn with no terminal event at all"),
+    "native": _xfail("a refused user message ends the native turn with no terminal event, "
+                     "live or saved: the failure escapes the turn task", EndedWrongly),
     "delegated": None, "acp": None,
 }))
 async def test_a_refused_user_message(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append", "refuse", match=_role("user")))
 
 
-@pytest.mark.parametrize("leg", _cases(dict.fromkeys(LEGS)))
+@pytest.mark.parametrize("leg", _cases({
+    "native": None, "delegated": _xfail(CLI_CONVERSATION_UNSAVED, HandleDiffers), "acp": None,
+}))
 async def test_a_refused_reply(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append", "refuse",
                                                       match=_role("assistant")))
 
 
-@pytest.mark.parametrize("leg", _cases(dict.fromkeys(LEGS)))
+@pytest.mark.parametrize("leg", _cases({
+    "native": None, "delegated": _xfail(CLI_CONVERSATION_UNSAVED, HandleDiffers), "acp": None,
+}))
 async def test_a_reply_saved_then_failed(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("append", "commit_then_raise",
                                                       match=_role("assistant")))
@@ -295,9 +379,9 @@ HANDLE_LEGS = ("delegated", "acp")
 
 @pytest.mark.parametrize("leg", _cases({
     "delegated": _xfail("#1776: the delegated loop resumes a handle the store refused; the "
-                        "background save logs the refusal at debug level only"),
+                        "background save logs the refusal at debug level only", HandleDiffers),
     "acp": _xfail("#1776: the ACP loop adopts the new handle first and hides the refused "
-                  "save behind suppress(Exception)"),
+                  "save behind suppress(Exception)", HandleDiffers),
 }))
 async def test_a_refused_resume_handle(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("set_cli_session_id", "refuse"))
@@ -311,7 +395,7 @@ async def test_a_resume_handle_saved_then_failed(tmp_path, leg) -> None:
 @pytest.mark.parametrize("leg", _cases({
     "delegated": _xfail("#1776: the delegated loop saves the turn's end first and its new "
                         "resume handle afterwards, in the background; a crash between them "
-                        "resumes the conversation from before the turn"),
+                        "resumes the conversation from before the turn", EndedBeforeHandle),
     "acp": None,
 }))
 async def test_a_turn_end_is_not_saved_ahead_of_its_resume_handle(tmp_path, leg) -> None:
@@ -330,17 +414,17 @@ async def _hang(name: str, tmp_path: Path, method: str, match: Callable[..., boo
         if any(kind in ("TurnComplete", "ErrorEvent", "Interrupted")
                for kind, _ in await run.stored()):
             # The turn is not blocked on the write: let it finish its bookkeeping.
-            await run.settle(timeout=10)
+            await run.settle(timeout=10, must_finish=False)
         # Nothing the store has not saved may be out already...
-        assert run.announced() == await run.stored(), (
-            "announced lifecycle != stored lifecycle while a write hangs")
-        # ...and a turn's end may not be saved ahead of the handle it ran on.
-        if name != "native" and any(kind in ("TurnComplete", "ErrorEvent", "Interrupted")
-                                    for kind, _ in await run.stored()):
-            reopened = await run.reopened_meta()
-            assert run.loop.cli_session_id == reopened.cli_session_id, (
-                f"turn end saved while its resume handle {run.loop.cli_session_id} is not "
-                f"(saved: {reopened.cli_session_id})")
+        announced, stored = run.announced(), await run.stored()
+        stored_ends = [kind for kind, _ in stored
+                       if kind in ("TurnComplete", "ErrorEvent", "Interrupted")]
+        _check(announced == stored, LifecycleDiffers,
+               f"while a write hangs, announced lifecycle {announced} != stored {stored}")
+        # ...and no turn may end on disk while its resume handle is not there.
+        if method == "set_cli_session_id":
+            _check(not stored_ends, EndedBeforeHandle,
+                   f"turn end {stored_ends} saved while the resume handle write still hangs")
         fault.release.set()
         await asyncio.wait_for(submitting, 30)
         await run.settle()
