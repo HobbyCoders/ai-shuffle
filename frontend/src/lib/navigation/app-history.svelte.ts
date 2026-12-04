@@ -270,8 +270,20 @@ export const appHistory = {
 		// keeps `busy` set, which would hide a Back the reader takes meanwhile
 		// from the followers. With steps in flight it waits for the entry they
 		// land on; several calls then make one rewrite.
-		if (pending === 0) return Promise.resolve(rewriteAddress());
-		return new Promise((resolve) => addressWaiters.push(resolve));
+		//
+		// Asked once the change that called it has finished: the same change
+		// can also close an overlay, whose pop is queued only then (the web
+		// drawer over a medium-width Settings closes on the page pick). Decided
+		// now, the rewrite would name the new page on the drawer's entry, and the
+		// pop would then land on the entry under it, still naming the old page,
+		// until a second rewrite. Decided after, it waits for the pop and names
+		// the entry the pop lands on, once.
+		return new Promise((resolve) =>
+			queueMicrotask(() => {
+				if (pending === 0) resolve(rewriteAddress());
+				else addressWaiters.push(resolve);
+			})
+		);
 	},
 	/**
 	 * Step back `steps` entries when `still` agrees. Both are asked when the step
