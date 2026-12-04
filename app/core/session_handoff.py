@@ -1091,7 +1091,9 @@ def busy_state(session_id: str) -> Dict[str, Any]:
     from app.db import turns as turns_db
     from app.db import wakeups
 
-    tasks = [str(task.get("subject") or task.get("agent") or "Background task")
+    from app.network.handoff import task_subject
+
+    tasks = [task_subject(task.get("subject") or task.get("agent")) or "Background task"
              for task in task_registry.get_active(session_id)]
     if not tasks:
         # Match the transfer's idle gate: pending local launches and durable
@@ -1371,8 +1373,11 @@ async def _wait_idle(session_id: str, pending: PendingHandoff) -> bool:
             if "wake_due_at" in state:
                 wake_detail = (f" (wake due_at={state['wake_due_at']:.3f}, "
                                f"overdue={state['wake_overdue']}, timer={state['wake_armed']})")
+            # Task subjects can be command lines: the log counts tasks instead.
+            count = len(state.get("tasks") or [])
+            logged = {**state, "tasks": [f"{count} background {'task' if count == 1 else 'tasks'}"] if count else []}
             logger.info("Hand-off waiting for session %s: %s%s", session_id,
-                        _busy_words(state) or "preparing question cards or target capabilities", wake_detail)
+                        _busy_words(logged) or "preparing question cards or target capabilities", wake_detail)
             last_log = now
         await asyncio.sleep(POLL_S)
     return False

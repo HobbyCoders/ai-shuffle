@@ -574,10 +574,13 @@ def test_background_refusal_names_the_process_and_the_stop_path():
         handoff._idle(conn.cursor(), "server-chat")
     assert str(raised.value) == (
         'This chat\'s background work is still running: "npm run dev" (task bg_7) and "Build the docs" '
-        "(task remote-child, running on another worker). Moving now would orphan it. Wait for it to finish, "
-        "stop it from the chat's background tasks, or choose Stop them and move now in the move menu. "
+        "(task remote-child, running on another worker). Moving now would orphan it. "
         "A background command stops only when it ends: wait for it, or ask the agent to stop it. "
-        "Nothing was moved.")
+        "Wait for the others to finish, or stop them from the chat's background tasks. Nothing was moved.")
+    # Stop them and move now would mark the command stopped while it still runs.
+    assert "Stop them and move now" not in str(raised.value)
+    # The log line leaves the subjects out: a subject can be a command line.
+    assert raised.value.log_text == "background work is still running (2 tasks)"
 
 
 def test_a_background_command_alone_is_not_offered_a_stop_that_only_clears_its_record():

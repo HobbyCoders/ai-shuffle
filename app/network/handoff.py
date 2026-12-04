@@ -143,17 +143,23 @@ def _has_live_tasks(cursor, sid):
 LABEL_MAX = 80
 
 
-def _task_label(subject, task_id, remote=False):
-    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses.
+def task_subject(subject):
+    """A task's subject as the chat shows it: recognized credentials redacted, shortened.
 
-    A subject can be a command line: credentials in it are redacted and it is
-    shortened, because the label reaches logs and the chat.
+    A subject can be a command line, so it is never written to a log (see
+    ``BackgroundBusy``); redaction here only narrows what the chat repeats.
     """
     from app.core.export_redaction import redact_export_text
 
-    if subject:
-        subject = " ".join(redact_export_text(str(subject)).split())
-        subject = subject if len(subject) <= LABEL_MAX else subject[:LABEL_MAX - 3] + "..."
+    if not subject:
+        return ""
+    subject = " ".join(redact_export_text(str(subject)).split())
+    return subject if len(subject) <= LABEL_MAX else subject[:LABEL_MAX - 3] + "..."
+
+
+def _task_label(subject, task_id, remote=False):
+    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses."""
+    subject = task_subject(subject)
     label = f'"{subject}"' if subject else "Background task"
     where = ", running on another worker" if remote else ""
     return f"{label} (task {task_id}{where})" if task_id else label
@@ -210,6 +216,18 @@ def _join(parts):
 STOP_TASK = ("Wait for it to finish, stop it from the chat's background tasks, or choose Stop them "
              "and move now in the move menu.")
 STOP_SHELL = "A background command stops only when it ends: wait for it, or ask the agent to stop it."
+# Stop them and move now would mark a background command stopped while it
+# still runs, so with one among the blockers only the per-task Stop is offered.
+STOP_OTHERS = "Wait for the others to finish, or stop them from the chat's background tasks."
+
+
+class BackgroundBusy(ValueError):
+    """The background-work refusal. ``log_text`` leaves out the task subjects:
+    a subject can be a command line with a credential in it."""
+
+    def __init__(self, message, count):
+        super().__init__(message)
+        self.log_text = f"background work is still running ({count} {'task' if count == 1 else 'tasks'})"
 
 
 def background_refusal(work):
@@ -217,8 +235,9 @@ def background_refusal(work):
     labels = [label for label, _shell in work]
     named = (_join(labels) if len(labels) <= 5
              else ", ".join(labels[:5]) + f" and {len(labels) - 5} more")
-    ways = [STOP_TASK] if not all(shell for _label, shell in work) else []
-    ways += [STOP_SHELL] if any(shell for _label, shell in work) else []
+    shells = sum(shell for _label, shell in work)
+    ways = ([STOP_TASK] if not shells else [STOP_SHELL] if shells == len(work)
+            else [STOP_SHELL, STOP_OTHERS])
     return (f"This chat's background work is still running: {named}. Moving now would orphan it. "
             + " ".join(ways) + " Nothing was moved.")
 
@@ -279,7 +298,7 @@ def _idle(cursor, sid):
     _check_unfinished_wakes(cursor, sid)
     work = _live_work(cursor, sid)
     if work:
-        raise ValueError(background_refusal(work))
+        raise BackgroundBusy(background_refusal(work), len(work))
     _check_open_turns(cursor, sid)
     if open_prompt(cursor, sid):
         raise ValueError(OPEN_PROMPT)
