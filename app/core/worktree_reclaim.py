@@ -1118,9 +1118,12 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
         items = []
         started = time.monotonic()
         context = await asyncio.to_thread(_context, source)
+        # Time per checkout: its plan, and any recheck and removal.
+        item_seconds, slowest = 0.0, 0.0
         for candidate in candidates[offset:offset + min(max(limit, 1), 200)]:
             if time.monotonic() - started >= PASS_SECONDS:
                 break
+            item_started = time.monotonic()
             row = _ambiguous_row(candidate)
             try:
                 if not candidate.get("ambiguous"):
@@ -1147,6 +1150,8 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
                 logger.warning("Checkout reclaim item failed", exc_info=True)
                 row = {**row, "decision": "keep", "reason": "safety check or reclaim failed; refresh preview before retry", "error": True}
             items.append(row)
+            took = time.monotonic() - item_started
+            item_seconds, slowest = item_seconds + took, max(slowest, took)
         reclaimed = sum(i["applied"] for i in items)
         # Applied rows disappear from the next candidate list. Do not skip the
         # next page as registrations shrink under an automatic/bulk pass.
@@ -1155,7 +1160,7 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
         return {"project_id": project_id, "dry_run": dry_run, "items": items,
                 "total": len(candidates), "next_offset": next_offset if next_offset < remaining else None,
                 "reclaimable": sum(i["decision"] != "keep" for i in items),
-                "reclaimed": reclaimed}
+                "reclaimed": reclaimed, "item_seconds": item_seconds, "slowest_seconds": slowest}
     finally:
         _pass_lock.release()
 
@@ -1419,6 +1424,7 @@ async def automatic_pass():
     if not settings.worktree_auto_reclaim_enabled:
         logger.info("Checkout reclaim: disabled")
         return
+    started, rss_before = time.monotonic(), _rss_mb()
     state = await asyncio.to_thread(_load_state)
     sources = await asyncio.to_thread(_local_sources)
     if not sources:
@@ -1427,7 +1433,8 @@ async def automatic_pass():
     observations = state.setdefault("observations", {})
     offsets = state.setdefault("offsets", {})
     branch_offsets = state.setdefault("branch_offsets", {})
-    totals = {"inspected": 0, "eligible": 0, "reclaimed": 0, "branches_deleted": 0}
+    totals = {"inspected": 0, "eligible": 0, "reclaimed": 0, "branches_deleted": 0,
+              "item_seconds": 0.0, "slowest_seconds": 0.0}
     for source in sources:
         project_id = source["aliases"][0]
         try:
@@ -1437,6 +1444,8 @@ async def automatic_pass():
             totals["inspected"] += len(result["items"])
             totals["eligible"] += result["reclaimable"]
             totals["reclaimed"] += result["reclaimed"]
+            totals["item_seconds"] += result["item_seconds"]
+            totals["slowest_seconds"] = max(totals["slowest_seconds"], result["slowest_seconds"])
             branches = await reclaim_branches(project_id, dry_run=False, offset=branch_offsets.get(project_id, 0),
                                               observations=observations)
             branch_offsets[project_id] = branches["next_offset"] or 0
@@ -1450,9 +1459,23 @@ async def automatic_pass():
     now = time.time()
     state["observations"] = {k: v for k, v in observations.items() if now - v["since"] < 30 * GRACE_SECONDS}
     await asyncio.to_thread(_save_state, state)
-    logger.info("Checkout reclaim: projects=%d inspected=%d eligible=%d reclaimed=%d branches_deleted=%d",
+    # checkout_s/slowest_s: time spent on checkouts (plan, recheck, removal);
+    # took_s and rss_mb before->after show what the whole pass cost.
+    logger.info("Checkout reclaim: projects=%d inspected=%d eligible=%d reclaimed=%d branches_deleted=%d "
+                "checkout_s=%.1f slowest_s=%.1f took_s=%.1f rss_mb=%s->%s",
                 len(sources), totals["inspected"], totals["eligible"], totals["reclaimed"],
-                totals["branches_deleted"])
+                totals["branches_deleted"], totals["item_seconds"], totals["slowest_seconds"],
+                time.monotonic() - started, rss_before, _rss_mb())
+
+
+def _rss_mb():
+    """This process's resident memory in MB for the pass log line; "?" if unknown."""
+    try:
+        import psutil
+
+        return str(psutil.Process().memory_info().rss // (1024 * 1024))
+    except Exception:  # noqa: BLE001 - a log detail only
+        return "?"
 
 
 # --- Report preview -------------------------------------------------------------
