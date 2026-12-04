@@ -78,16 +78,37 @@ def infer_prefix(msg: str) -> str:
     return 'feat'
 
 
+_PRIVATE_WORD_RE = re.compile(
+    r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{16,}'
+    r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _is_private_word(word: str) -> bool:
+    """An email, path or URL, IP address, or key/ID (16+ letters and digits
+    unbroken, or a UUID): not the task."""
+    return bool(_PRIVATE_WORD_RE.search(word))
+
+
 def slugify_branch(msg: str, prefix: str) -> str:
-    """Fallback: extract meaningful words from message into a branch name."""
+    """Extract meaningful words from message into a branch name.
+
+    The web UI names a new chat's branch with a port of this
+    (``generateBranchNameLocal`` in frontend/src/lib/api/git.ts); both pass
+    ``frontend/src/lib/api/branch-slug-cases.json``. Branch names are public,
+    so words that name something private are dropped first.
+    """
     import unicodedata
+    msg = ' '.join(w for w in msg.split() if not _is_private_word(w))
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()
     # Remove non-word chars (keep spaces and hyphens)
     value = re.sub(r'[^\w\s-]', '', value)
-    # Filter out stop words and single-char words, take first 5 meaningful words
-    words = [w for w in value.split() if len(w) > 1 and w not in STOP_WORDS][:5]
+    # Filter out stop words, single-char words and the prefix itself
+    # ("fix/login", not "fix/fix-login"); take the first 5 meaningful words
+    words = [w for w in value.split() if len(w) > 1 and w not in STOP_WORDS and w != prefix][:5]
     slug = '-'.join(words)
     # Truncate and clean
     slug = slug[:50].rstrip('-')

@@ -1,0 +1,19 @@
+[
+	{ "message": "The login page is broken on Safari", "branch": "fix/login-page-broken-safari" },
+	{ "message": "Fix the composer layout shift", "branch": "fix/composer-layout-shift" },
+	{ "message": "Add dark mode toggle to settings page please", "branch": "feat/add-dark-mode-toggle-settings" },
+	{ "message": "Refactor and fix the parser", "branch": "fix/refactor-parser" },
+	{ "message": "Fix: crash when saving!", "branch": "fix/crash-when-saving" },
+	{ "message": "test the login flow", "branch": "test/login-flow" },
+	{ "message": "Update the README docs", "branch": "docs/update-readme" },
+	{ "message": "Café menu résumé rendering", "branch": "feat/cafe-menu-resume-rendering" },
+	{ "message": "Deploy to 192.168.1.20 for user@example.com from /home/user/app", "branch": "feat/deploy" },
+	{ "message": "Read C:\\Users\\someone\\notes.txt and summarise https://example.com/page", "branch": "feat/read-summarise" },
+	{ "message": "Rotate key token_9f8e7d6c5b4a3f2e1d0c now", "branch": "feat/rotate-key-now" },
+	{ "message": "Open session 123e4567-e89b-12d3-a456-426614174000 logs", "branch": "feat/open-session-logs" },
+	{ "message": "Revert commit 9fceb02d0ae598e95dc970b74767f19372d61af8 today", "branch": "feat/revert-commit-today" },
+	{ "message": "Fix crash in auto-attachment-mx8d5gxe4 flow", "branch": "fix/crash-auto-attachment-mx8d5gxe4-flow" },
+	{ "message": "Implement extraordinarily comprehensive internationalization infrastructure modifications", "branch": "feat/implement-extraordinarily-comprehensive-internatio" },
+	{ "message": "  bump   dependency\tversions\nnow ", "branch": "chore/bump-dependency-versions-now" },
+	{ "message": "Rename snake_case helpers in utils", "branch": "refactor/rename-snake_case-helpers-utils" }
+]

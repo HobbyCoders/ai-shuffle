@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { runJourney } from "./runner.mjs";
 import {
+  api,
   openNewChat,
   withChatSetup,
   pickAccess,
@@ -28,17 +28,18 @@ function reloadCase(outcome) {
           .click();
         await hero.getByRole("button", { name: /^Worktree branch:/ }).waitFor();
       });
+      const stamp = Date.now();
+      ctx.words = "Keep this worktree message " + stamp;
+      // The branch the composer names these words after, locally at Send.
+      ctx.branch = `feat/keep-worktree-message-${stamp}`;
       // Neither of these creates materializes its requested branch. The desktop
-      // Git panel still resolves that branch on reload. Give the naming step
-      // a real checkout from this devloop rather than mocking its Git status.
+      // Git panel still resolves that branch on reload. Give that name a real
+      // checkout on this devloop first rather than mocking its Git status.
       if (outcome === "ambiguous" || outcome === "refused") {
-        const branch = execFileSync("git", ["branch", "--show-current"], {
-          cwd: ctx.status.seed.worktree_path, encoding: "utf8",
-        }).trim();
-        expect(branch === "feature/second", "devloop's seeded branch checkout");
-        await page.route("**/projects/dev-sandbox/git/generate-branch-name", route =>
-          route.fulfill({ json: { branch_name: branch, display_name: branch } }),
-        );
+        await api(page, "POST", "/sessions/with-worktree", {
+          project_id: "dev-sandbox", branch_name: ctx.branch, base_branch: "main",
+          profile_id: "dev-agent", create_new_branch: true,
+        });
       }
       const evidence = { creates: 0, queries: 0, receipts: 0, id: null };
       ctx.evidence = evidence;
@@ -77,20 +78,13 @@ function reloadCase(outcome) {
           evidence.id = body.session_id;
         });
       }
-      await page.evaluate((outcome) => {
+      await page.evaluate(({ outcome, branch }) => {
         const original = window.fetch.bind(window);
         window.fetch = async (input, init) => {
           const path = new URL(
             typeof input === "string" ? input : input.url,
             location.href,
           ).pathname;
-          if (
-            outcome === "before-dispatch" &&
-            path.endsWith("/git/generate-branch-name")
-          ) {
-            window.__reloadReady = true;
-            return new Promise(() => {});
-          }
           // Let the real transport error reach sendMessage before reloading;
           // receipt delivery resumes normally in the next document.
           if (
@@ -99,9 +93,8 @@ function reloadCase(outcome) {
           )
             return new Promise(() => {});
           if (path.endsWith("/sessions/with-worktree")) {
-            if ((outcome === "ambiguous" || outcome === "refused") &&
-                JSON.parse(init.body).branch_name !== "feature/second") {
-              throw Error("opening did not target the seeded checkout");
+            if (JSON.parse(init.body).branch_name !== branch) {
+              throw Error("opening was not named locally from the typed words");
             }
             if (outcome === "ambiguous") {
               window.__reloadReady = true;
@@ -138,8 +131,7 @@ function reloadCase(outcome) {
           }
           return original(input, init);
         };
-      }, outcome);
-      ctx.words = "Keep this worktree message " + Date.now();
+      }, { outcome, branch: ctx.branch });
       await composer(page).fill(ctx.words);
       if (outcome === "live-loss") {
         await page.route("**/sessions/with-worktree", async route => {
@@ -268,9 +260,10 @@ function reloadCase(outcome) {
 await runJourney({
   name: "auto-worktree-reload",
   browser: async () => ({ context: { serviceWorkers: "block" } }),
+  // No "before-dispatch" case: the opening is named locally and its create is
+  // sent in the same task as Send, so no reload can land between the two.
   cases: [
     "live-loss",
-    "before-dispatch",
     "admitted",
     "ambiguous",
     "delivery-lost",

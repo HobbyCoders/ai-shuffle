@@ -8,11 +8,14 @@ behaviour documented in docs/content/api-reference/miscellaneous.md for
 ``generate-branch-name``.
 """
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.git_ai import infer_prefix, slugify_branch
 from app.core import config
 from app.core.environment import ProviderConfigError
 from app.db import database
@@ -258,6 +261,18 @@ def test_branch_name_ai_unavailable_falls_back_to_message_words(env):
                                "display_name": "Login Page Broken Safari"}
 
 
+_SLUG_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "frontend/src/lib/api/branch-slug-cases.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", _SLUG_CASES, ids=[c["branch"] for c in _SLUG_CASES])
+def test_slugify_branch_matches_the_composer_namer(case):
+    """The web composer names a new chat's branch locally with a port of this
+    (generateBranchNameLocal); both pass the same cases, private words dropped."""
+    message = case["message"]
+    assert slugify_branch(message, infer_prefix(message)) == case["branch"]
+
+
 @pytest.mark.parametrize("reply", [
     "--force; rm -rf /",
     "feat/$(touch pwned)",
@@ -281,7 +296,8 @@ def test_branch_name_option_like_prefix_is_ignored(env, prefix):
 
     data = _branch_name(env, message="Refactor the auth service", prefix=prefix).json()
 
-    assert data["branch_name"] == "refactor/refactor-auth-service"
+    # The inferred prefix, not the forced one (the word that set it is not repeated).
+    assert data["branch_name"] == "refactor/auth-service"
     assert "Use the prefix" not in env.model.prompts[0]
 
 

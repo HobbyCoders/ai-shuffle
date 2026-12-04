@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { generateBranchNameLocal } from './git';
+import cases from './branch-slug-cases.json';
+
+// A new chat's branch is named here, at Send, with no model call. The server's
+// `slugify_branch` (app/api/git_ai.py) passes the same cases
+// (tests/api/test_git_ai_fake_model.py), so both namers agree.
+describe('generateBranchNameLocal', () => {
+	it.each(cases)('names $message as $branch', ({ message, branch }) => {
+		expect(generateBranchNameLocal(message)).toBe(branch);
+	});
+
+	it('keeps a caller-forced prefix', () => {
+		expect(generateBranchNameLocal('Fix the composer layout shift', 'chore')).toBe('chore/fix-composer-layout-shift');
+	});
+
+	it('falls back to a unique auto name when no meaningful word is left', () => {
+		expect(generateBranchNameLocal('')).toMatch(/^feat\/auto-[0-9a-z]+$/);
+		expect(generateBranchNameLocal('please help me with this')).toMatch(/^feat\/auto-[0-9a-z]+$/);
+		expect(generateBranchNameLocal('see user@example.com')).toBe('feat/see');
+	});
+
+	it('always gives a name Git accepts', () => {
+		for (const { message } of cases) {
+			expect(generateBranchNameLocal(message)).toMatch(/^[a-z]+\/[a-z0-9_-]+$/);
+		}
+	});
+});

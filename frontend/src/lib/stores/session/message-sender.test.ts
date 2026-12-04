@@ -36,7 +36,6 @@ vi.mock('$lib/services/voiceExecutionContext', () => context);
 // rest are stubbed so the import binding resolves.
 vi.mock('$lib/api/git', () => ({
 	reopenWorktree: vi.fn(async () => {}),
-	generateBranchName: vi.fn(async () => ({ branch_name: 'auto/x' })),
 	generateBranchNameLocal: vi.fn(() => 'auto/x'),
 }));
 

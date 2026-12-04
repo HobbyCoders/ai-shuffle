@@ -16,8 +16,7 @@ vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false),
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(async () => {}), voiceContextFor: vi.fn(() => ({})) }));
 vi.mock('$lib/api/git', () => ({
 	reopenWorktree: vi.fn(async () => {}),
-	generateBranchName: vi.fn(async () => ({ branch_name: 'feat/auto-name' })),
-	generateBranchNameLocal: vi.fn(() => 'local/auto-name'),
+	generateBranchNameLocal: vi.fn(() => 'feat/auto-name'),
 }));
 const post = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', () => ({ api: { post, get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
@@ -28,7 +27,7 @@ vi.mock('./v2/feed-controller', () => ({
 
 import { feedController } from './v2/feed-controller';
 import { pendingOpening, finishOpening, recoveringOpening } from './worktree-opening';
-import { generateBranchName } from '$lib/api/git';
+import { generateBranchNameLocal } from '$lib/api/git';
 
 function setup(overrides: Partial<ActiveSessionState> = {}, options: { realActiveSession?: boolean } = {}) {
 	let state = {
@@ -332,7 +331,7 @@ describe('autoCreateWorktree', () => {
 
 		await sender.autoCreateWorktree(prompt, paths);
 
-		expect(generateBranchName).toHaveBeenCalledWith('proj-1', 'QA E4 worktree B');
+		expect(generateBranchNameLocal).toHaveBeenCalledWith('QA E4 worktree B');
 		expect(state().title).toBe('QA E4 worktree B');
 		// The prompt itself still names its attachments.
 		expect((post.mock.calls[0][1] as { prompt: string }).prompt).toBe(prompt);
@@ -428,26 +427,19 @@ describe('back-to-back worktree creation keeps each session independent (#1528)'
 		});
 	});
 
-	it('a branch name generated after navigation is never staged on the next compose', async () => {
-		let resolveName!: (v: { branch_name: string }) => void;
-		vi.mocked(generateBranchName).mockReturnValueOnce(new Promise((r) => { resolveName = r; }) as never);
-		post.mockResolvedValueOnce({ session_id: 'wt-1', branch_name: 'fix/desktop-update', base_branch: 'develop', worktree_path: '/w', status: 'ok', query_started: true });
-		const { sender, internal, state, deps } = setup();
+	it('asks for the checkout at once, named locally, without waiting on a naming request', () => {
+		post.mockReturnValueOnce(new Promise(() => {}));
+		const { sender, state } = setup();
 
-		const pending = sender.autoCreateWorktree('Fix desktop update feedback');
-		await vi.waitFor(() => expect(generateBranchName).toHaveBeenCalled());
-		// The user starts the next task before the first one's name arrives.
-		internal.worktreeCreationGeneration++;
-		deps.update((s) => ({ ...s, messages: [], isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false }));
-		resolveName({ branch_name: 'fix/desktop-update' });
-		await pending;
+		void sender.autoCreateWorktree('Fix desktop update feedback');
 
-		// The first task still gets its own branch and session...
+		// Synchronously, before any network reply: an awaited AI namer (2-3 s
+		// on a real model) used to sit between Send and this request.
+		expect(generateBranchNameLocal).toHaveBeenCalledWith('Fix desktop update feedback');
 		expect(post).toHaveBeenCalledExactlyOnceWith('/sessions/with-worktree', expect.objectContaining({
-			branch_name: 'fix/desktop-update', prompt: 'Fix desktop update feedback',
+			branch_name: 'feat/auto-name', prompt: 'Fix desktop update feedback', create_new_branch: true,
 		}), { keepalive: true });
-		// ...and the next compose inherits neither the name nor the session.
-		expect(state()).toMatchObject({ sessionId: null, worktreeBranch: '', worktreeCreateNewBranch: false });
+		expect(state()).toMatchObject({ worktreeBranch: 'feat/auto-name', worktreeCreateNewBranch: true, isCreatingWorktree: true });
 	});
 
 	it('does not retry other conflicts', async () => {
