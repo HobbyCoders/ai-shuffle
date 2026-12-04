@@ -252,8 +252,12 @@ def _activity(store, rule_text: dict[str, str],
         if not isinstance(row, dict):
             continue
         changed = [str(c) for c in row.get("changed") or []]
-        rules = [c.split(":", 1)[1] for c in changed if c.startswith("rule:")]
-        merged = [c.split(":", 1)[1] for c in changed if c.startswith("merged-rule:")]
+        # A rule two steps of one pass changed (merged into twice) is one rule.
+        rules = list(dict.fromkeys(c.split(":", 1)[1] for c in changed if c.startswith("rule:")))
+        merged = list(dict.fromkeys(c.split(":", 1)[1] for c in changed if c.startswith("merged-rule:")))
+        # A pass that changed something without a model call (a deterministic
+        # merge) did its work: it is not "skipped".
+        landed = bool(rules or merged)
         usage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
         error = str(row.get("error") or "")
         reflected = row.get("kind") == "reflection"
@@ -274,7 +278,8 @@ def _activity(store, rule_text: dict[str, str],
             "output_tokens": int(usage.get("output_tokens") or 0) or None,
             "outcome": (_reflection_outcome(row, error) if reflected
                         else "budget" if error.startswith("InferenceBudgetExhausted")
-                        else "skipped" if row.get("ran") is False or error.startswith("skipped:")
+                        else "skipped" if ((row.get("ran") is False and not landed)
+                                           or error.startswith("skipped:"))
                         else "error" if error else "ok"),
             "error_kind": error.split(":", 1)[0][:60] if error else None,
             "reason": row.get("reason") if reflected and isinstance(row.get("reason"), str) else None,

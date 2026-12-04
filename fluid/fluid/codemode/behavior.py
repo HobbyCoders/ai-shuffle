@@ -110,48 +110,53 @@ def rule_key(applies_to: str, text: str) -> str:
     return f"{KEY_PREFIX}{applies_to}.{digest}"
 
 
-# The learner's refusal when a rule it writes repeats one the owner kept.
-OWNER_SAYS_THIS = "already says this (kept by the owner)"
+# The learner's refusal when a rule it writes adds nothing to a live one.
+ALREADY_SAID = "already says this"
 
 _RULE_WORD = re.compile(r"[a-z0-9]+")
-# Left out of a rule's situation: articles, and who is named (the learner
-# writes "the user" and "the owner" for the same person).
-_SITUATION_FILLER = frozenset({"a", "an", "the"})
+# Words that carry no instruction. Kept short on purpose: "not", "only",
+# "before", "never" change what a rule asks, so they always count.
+_FILLER = frozenset("a an the and to of it its this that these those is are be".split())
+# The learner writes "the user" and "the owner" for the same person.
 _SAME_PERSON = {"user": "owner", "users": "owner", "owners": "owner"}
-# Joining words that do not say what to do.
-_ACTION_FILLER = frozenset(
-    "with that this them they their than then when what which while from into onto over "
-    "about your have been were will would should could also just only very more most some "
-    "such each every other another before after".split())
+# Joining words a merged wording may add to the rules it combines.
+_JOINERS = frozenset("also then but or".split())
+
+
+def _words(text: str) -> list[str]:
+    return [_SAME_PERSON.get(w, w) for w in _RULE_WORD.findall(text.casefold()) if w not in _FILLER]
+
+
+def _stem(word: str) -> str:
+    return word[:-1] if len(word) > 4 and word.endswith("s") else word
 
 
 def rule_parts(text: Any) -> tuple[tuple[str, ...], frozenset[str]]:
-    """A "When X: do Y" rule as (the words of X, the content words of Y).
-    X keeps its word order; a rule without a colon has no situation."""
-    situation, colon, action = str(text or "").casefold().partition(":")
+    """A "When X: do Y" rule as (the words of X in order, the words of Y).
+    A rule without a colon has no situation."""
+    situation, colon, action = str(text or "").partition(":")
     if not colon:
         return (), frozenset()
-    words = tuple(_SAME_PERSON.get(w, w) for w in _RULE_WORD.findall(situation)
-                  if w not in _SITUATION_FILLER)
-    content = frozenset(w[:-1] if len(w) > 4 and w.endswith("s") else w
-                        for w in _RULE_WORD.findall(action)
-                        if len(w) >= 4 and w not in _ACTION_FILLER)
-    return words, content
+    return tuple(_words(situation)), frozenset(_stem(w) for w in _words(action))
 
 
-def same_rule(a: Any, b: Any) -> bool:
-    """Whether two rules say the same thing: word for word the same situation
-    (articles and user/owner aside) and mostly the same action, at least half
-    of the shorter action's content words and three of them (all of a shorter
-    one's). Many preference rules share a generic situation ("When working
-    with the owner"), so the situation alone is never enough."""
+def rule_covers(a: Any, b: Any) -> bool:
+    """Whether rule ``a`` says everything rule ``b`` says, so ``b`` can go
+    with nothing lost: word for word the same situation (articles and
+    user/owner aside) and every word of ``b``'s action in ``a``'s. Many
+    preference rules share a generic situation ("When working with the
+    owner"), so the situation alone is never enough, and an extra word in
+    ``b`` ("never", "customer") keeps it."""
     situation_a, action_a = rule_parts(a)
     situation_b, action_b = rule_parts(b)
-    if not situation_a or situation_a != situation_b or not action_a or not action_b:
-        return False
-    shared = len(action_a & action_b)
-    shorter = min(len(action_a), len(action_b))
-    return shared >= min(3, shorter) and shared * 2 >= shorter
+    return bool(situation_a and situation_a == situation_b and action_b and action_b <= action_a)
+
+
+def adds_words(text: Any, sources: list[Any]) -> list[str]:
+    """The words ``text`` uses that none of ``sources`` does (joining words
+    aside): a merged wording may combine rules, not add an instruction."""
+    known = {_stem(w) for source in sources for w in _words(str(source or ""))} | _JOINERS
+    return sorted({_stem(w) for w in _words(str(text or ""))} - known)
 
 
 def validate_rule(text: Any) -> str:

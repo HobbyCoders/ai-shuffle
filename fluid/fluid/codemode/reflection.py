@@ -695,7 +695,7 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
                 counts["rules"] += sum(c.startswith("rule:") for c in rules)
                 continue
             errors.extend(f"{label}: {reason}" for reason in refused)
-            if any(behavior.OWNER_SAYS_THIS in reason for reason in refused):
+            if any(behavior.ALREADY_SAID in reason for reason in refused):
                 continue  # the owner's own rule says it: nothing to review
         scope = synth._resolve_scope(scope_attr) or "global"
         try:

@@ -236,14 +236,16 @@ _RULE_RE = re.compile(r'<rule((?:\s+[a-z_]+="[^"]*")*)\s*>\n?(.*?)</rule>', re.D
 MAX_RULES_PER_PASS = 3
 
 _MERGE_RULES_RE = re.compile(
-    r'<merge-rules\s+keep="([A-Za-z0-9_:.\-]{1,160})"\s+replaces="([^"<>]{1,2000})"\s*/>')
+    r'<merge-rules\s+keep="([A-Za-z0-9_:.\-]{1,160})"\s+replaces="([^"<>]{1,2000})"\s*'
+    r'(?:/>|>(.*?)</merge-rules>)', re.S)
 
 # The one-time merge of near-duplicate learned rules saved before the learner
 # checked for them (Synthesizer.merge_duplicate_rules). Raising the version
 # runs it once more on every store.
 RULE_MERGE_VERSION = 1
 RULE_MERGE_KIND = "rule-merge"
-# The rules one merge call may list (MAX_LEARNED_RULES at 300 chars fit).
+# The groups of rules one merge call lists (MAX_LEARNED_RULES at 300 chars
+# fit); more groups take further calls, and one group is never split.
 RULE_MERGE_PROMPT_CHARS = 12_000
 
 _RULE_MERGE_SYSTEM = """\
@@ -253,11 +255,12 @@ are listed in groups (the models they apply to, the projects they cover); only
 rules in one group can be merged.
 
 Find rules that repeat each other: following one means following the other.
-For each such set keep ONE rule, the broadest and clearest wording, and name
-the rest. A replaced rule may be a narrower case of the kept one, but never
-merge rules that only share a topic, or one that adds an instruction the kept
-rule lacks.
+For each such set keep ONE rule and name the rest. Never merge rules that only
+share a topic. If the kept rule already says everything the others say:
 <merge-rules keep="m7" replaces="m9 m12"/>
+If each adds a detail, give the kept rule one wording that says all of it,
+using their words, at most 300 characters:
+<merge-rules keep="m7" replaces="m9">When X: do Y.</merge-rules>
 
 If no rules repeat each other: NO_CHANGES. Output only the tags or NO_CHANGES.
 """
@@ -278,49 +281,55 @@ def _rule_age(m: Any) -> tuple[float, float, str]:
             f"{m.origin}:{str(m.id).split(':')[-1]}")
 
 
-def _same_rule_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
-    """Sets of rules in one group that say the same thing
-    (behavior.same_rule): each set's newest rule with the rest. A rule
-    belongs to one set at most. The order uses only what syncs (times and
-    the replica-stable id), so two workers that merge the same copies keep
-    the same rule."""
-    from fluid.codemode.behavior import same_rule
+def _covered_sets(members: list[Any]) -> list[tuple[Any, list[Any]]]:
+    """Sets of rules in one group where one rule says everything the rest
+    say (behavior.rule_covers): that rule with the rules it covers. A rule
+    belongs to one set at most. Longest action first, then newest, using
+    only what syncs (text, times, the replica-stable id), so two workers
+    that merge the same copies keep the same rule."""
+    from fluid.codemode.behavior import rule_covers, rule_parts
 
-    newest_first = sorted(members, key=_rule_age, reverse=True)
+    order = sorted(members, key=lambda m: (len(rule_parts(m.text)[1]), *_rule_age(m)), reverse=True)
     taken: set[str] = set()
     sets: list[tuple[Any, list[Any]]] = []
-    for keeper in newest_first:
+    for keeper in order:
         if keeper.id in taken:
             continue
-        twins = [m for m in newest_first
-                 if m.id != keeper.id and m.id not in taken and same_rule(keeper.text, m.text)]
-        if twins:
-            taken.update([keeper.id, *(m.id for m in twins)])
-            sets.append((keeper, twins))
+        covered = [m for m in order
+                   if m.id != keeper.id and m.id not in taken and rule_covers(keeper.text, m.text)]
+        if covered:
+            taken.update([keeper.id, *(m.id for m in covered)])
+            sets.append((keeper, covered))
     return sets
 
 
 def _rule_merge_listing(groups: dict[tuple[str, str], list[Any]]
-                        ) -> tuple[str, dict[tuple[str, str], list[Any]]]:
-    """The one-time merge call's input: each group's rules under a heading,
-    whole groups only, at most RULE_MERGE_PROMPT_CHARS. Returns the text and
-    the groups it lists (only those can be merged)."""
+                        ) -> tuple[str, dict[tuple[str, str], list[Any]],
+                                   dict[tuple[str, str], list[Any]]]:
+    """One merge call's input: whole groups, each rule under its group's
+    heading, while they fit in RULE_MERGE_PROMPT_CHARS. The first group is
+    listed whole even past it, so every rule is compared with every other
+    rule of its group (a group is at most MAX_LEARNED_RULES per worker the
+    store syncs with). Returns the text, the groups listed (only their rules
+    can be merged) and the groups left for further calls."""
     from fluid.codemode.behavior import FAMILY_LABELS
 
     lines: list[str] = []
     shown: dict[tuple[str, str], list[Any]] = {}
+    left: dict[tuple[str, str], list[Any]] = {}
     used = 0
     for (family, scope), members in groups.items():
         where = "all projects" if scope == "global" else "one project"
         block = [f"## {FAMILY_LABELS.get(family, family)}, {where}",
                  *(f"[{m.id}] {m.text}" for m in members), ""]
         size = sum(len(line) + 1 for line in block)
-        if used + size > RULE_MERGE_PROMPT_CHARS:
+        if shown and used + size > RULE_MERGE_PROMPT_CHARS:
+            left[(family, scope)] = members
             continue
         used += size
         lines += block
         shown[(family, scope)] = members
-    return "\n".join(lines).strip(), shown
+    return "\n".join(lines).strip(), shown, left
 
 _WORD_RE = re.compile(r"[a-z0-9]{4,}")
 # Journal kinds whose text a user wrote (or asked to have remembered).
@@ -1973,19 +1982,21 @@ class Synthesizer:
         """Fold the near-duplicate learned rules a store already holds, once
         (RULE_MERGE_VERSION in the store's meta.json), through the same merge
         the learner's ``replaces`` uses: each duplicate is archived with a
-        pointer to the rule it was merged into, never deleted, and no text is
-        written. Rules the owner kept are not listed, merged or changed.
+        pointer to the rule it was merged into, never deleted. Rules the
+        owner kept are not listed, merged or changed.
 
         Runs after a learner pass (on a chat's close by default) once the
-        learner is on. Rules for the same models and scope that say the same
-        thing (behavior.same_rule) merge first, into the newest of them, with
-        no model call; one call then picks which of the remaining rules
-        repeat each other. The record is written only when the merge
-        finished, so an interrupted merge runs again, and a rule archived
-        already is no longer listed. Each worker merges its own copy; two
-        that archive the same rule into the same one sync as the same change,
-        and two that kept each other's rule leave both live (the store voids
-        a supersession cycle), never neither.
+        learner is on. A rule another rule for the same models and scope
+        fully covers (behavior.rule_covers) merges first, with no model call.
+        Model calls then name rules that repeat each other, groups of rules
+        RULE_MERGE_PROMPT_CHARS at a time; a kept rule may get a wording that
+        combines them, using only their words. Completion is recorded only
+        once every group was checked, so an interrupted merge runs again,
+        and a rule archived already is no longer listed. Each worker merges
+        its own copy; two that archive the same rule into the same one sync
+        as the same change, two that kept each other's rule leave both live
+        (the store voids a supersession cycle), never neither, and an owner's
+        Keep on another worker wins over the archive.
         """
         store = self._store
         record = store.rule_merge()
@@ -2005,39 +2016,60 @@ class Synthesizer:
                 if isinstance(v, list)}
             changed: list[str] = []
             errors: list[str] = []
+            usage: dict[str, int] = {}
+            called = False
+
+            def finish(*, done: bool = False, error: str | None = None,
+                       retry: bool = False, quiet: bool = False) -> list[str]:
+                # Every exit records what landed, so the Learner page shows
+                # each archive even when a later call is deferred or fails.
+                # A ``quiet`` exit (a spent daily budget, which every chat's
+                # close would meet again) is logged only when something landed.
+                progress: dict[str, Any] = {"merged": merged}
+                if done:
+                    progress.update(version=RULE_MERGE_VERSION, at=time.time())
+                elif retry:
+                    progress["retry_at"] = time.time() + CONSOLIDATE_RETRY_SECONDS
+                store.set_rule_merge(progress)
+                result = list(dict.fromkeys(changed))
+                if result or (not quiet and (called or error)):
+                    self._log_pass(RULE_MERGE_KIND, result,
+                                   error="; ".join([*([error] if error else []), *errors]) or None,
+                                   usage=usage or None, ran=called, counts_toward_yield=False,
+                                   retry_after_s=CONSOLIDATE_RETRY_SECONDS if retry else None,
+                                   extra={"merged": merged})
+                return result
+
+            def add_usage(more: dict[str, int] | None) -> None:
+                for k, v in (more or {}).items():
+                    if isinstance(v, int):
+                        usage[k] = usage.get(k, 0) + v
+
             for members in self._rule_groups().values():
-                for keeper, twins in _same_rule_sets(members):
-                    changed += self._merge_into(keeper, twins, errors, merged)
-            prompt, groups = _rule_merge_listing(self._rule_groups())
-            usage: dict[str, int] | None = None
-            if groups:
+                for keeper, covered in _covered_sets(members):
+                    changed += self._merge_into(keeper, covered, None, errors, merged)
+            pending = self._rule_groups()
+            while pending:
+                prompt, shown, pending = _rule_merge_listing(pending)
+                if not shown:
+                    continue
                 self._budget(refresh=True)
                 self._apply_target()
                 self._size_request()
-                progress = {**record, "merged": merged}
                 if self._backing_off(self.backoff_key()):
-                    store.set_rule_merge(progress)
-                    return changed
+                    return finish()
+                called = True
                 try:
-                    text, usage = await self._complete(prompt, _RULE_MERGE_SYSTEM, reserve=0)
-                except InferenceBudgetExhausted:
-                    store.set_rule_merge(progress)
-                    raise
+                    text, call_usage = await self._complete(prompt, _RULE_MERGE_SYSTEM, reserve=0)
+                except InferenceBudgetExhausted as exc:
+                    self._latch_spent_day()
+                    return finish(error=f"InferenceBudgetExhausted: {exc}", quiet=True)
                 except (SynthesisIncomplete, SynthesisProviderError) as exc:
-                    store.set_rule_merge(
-                        {**progress, "retry_at": time.time() + CONSOLIDATE_RETRY_SECONDS})
-                    self._log_pass(RULE_MERGE_KIND, changed, error=str(exc), usage=exc.usage,
-                                   counts_toward_yield=False,
-                                   retry_after_s=CONSOLIDATE_RETRY_SECONDS)
-                    return changed
-                changed += self._apply_rule_merges(text, groups, errors, merged)
-            store.set_rule_merge({"version": RULE_MERGE_VERSION, "at": time.time(),
-                                  "merged": merged})
-            if changed or usage is not None:
-                self._log_pass(RULE_MERGE_KIND, changed, error="; ".join(errors) or None,
-                               usage=usage, ran=usage is not None, counts_toward_yield=False,
-                               extra={"merged": merged})
-        return changed
+                    add_usage(exc.usage)
+                    return finish(error=str(exc), retry=True)
+                add_usage(call_usage)
+                changed += self._apply_rule_merges(text, shown, errors, merged)
+            return finish(done=True)
 
     def _rule_groups(self) -> dict[tuple[str, str], list[Any]]:
         """The live learned rules (not user-kept, not disputed) by
@@ -2050,11 +2082,43 @@ class Synthesizer:
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 
-    def _merge_into(self, keeper: Any, twins: list[Any], errors: list[str],
-                    merged: dict[str, list[str]]) -> list[str]:
+    def _merge_into(self, keeper: Any, twins: list[Any], wording: str | None,
+                    errors: list[str], merged: dict[str, list[str]]) -> list[str]:
+        """Archive ``twins`` into ``keeper``, as the merge evaluated them. A
+        ``wording`` that combines them is saved on the keeper first: only
+        their words (behavior.adds_words), so a merge can join instructions
+        but never add one; a wording that fails keeps every rule as it is."""
+        from fluid.codemode import behavior
+
+        label = f"merge {keeper.id!r}"
+        reworded = False
+        if wording is not None and wording.strip() and wording.strip() != keeper.text:
+            try:
+                body = behavior.validate_rule(wording)
+            except ValueError as exc:
+                errors.append(f"{label}: {exc}")
+                return []
+            extra = behavior.adds_words(body, [keeper.text, *(m.text for m in twins)])
+            if extra:
+                errors.append(f"{label}: the merged wording adds {', '.join(extra[:5])}")
+                return []
+            action = behavior.rule_parts(body)[1]
+            if not all(behavior.rule_parts(m.text)[1] <= action for m in (keeper, *twins)):
+                errors.append(f"{label}: the merged wording leaves out part of a rule")
+                return []
+            try:
+                keeper = self._store.save_memory(
+                    body, memory_id=keeper.id, scope=None, provenance="user",
+                    durable=True, key=keeper.key,
+                    when="When working with the owner (learned behaviour rule)",
+                    expected_revision=keeper.revision, automatic=True)
+            except ValueError as exc:
+                errors.append(f"{label}: {exc}")
+                return []
+            reworded = True
         archived = self._fold_rules(keeper, twins, errors)
         if not archived:
-            return []
+            return [f"rule:{keeper.id}"] if reworded else []
         merged[keeper.id] = list(dict.fromkeys(merged.get(keeper.id, []) + archived))
         return [f"rule:{keeper.id}", *(f"merged-rule:{rid}" for rid in archived)]
 
@@ -2081,7 +2145,7 @@ class Synthesizer:
                     twins.append(listed[rid][1])
             if twins:
                 used.update([keep_id, *(m.id for m in twins)])
-                changed += self._merge_into(keeper, twins, errors, merged)
+                changed += self._merge_into(keeper, twins, match.group(3), errors, merged)
         return changed
 
     # ─── consolidation (whole-store curation, interval-gated) ────────────
@@ -2608,11 +2672,13 @@ class Synthesizer:
 
         Near-duplicates update a rule instead of adding one: ``replaces``
         folds listed rules for the same models into the rule a tag writes
-        (a new rule with ``replaces`` rewrites the first of them), each
-        archived with a pointer to it; and a new rule that says what a live
-        rule for the same models and scope already says
-        (:func:`behavior.same_rule`) rewrites that rule, or is refused when
-        the owner kept it."""
+        (a new rule with ``replaces`` rewrites the first of them for the same
+        models and scope), each archived with a pointer to it. A new rule
+        with a live rule's situation (same models and scope) where one says
+        all the other says (:func:`behavior.rule_covers`) never adds a row:
+        a broader new rule rewrites a learned one, a learned rule that
+        already says it is re-learned as it stands, and one the owner kept
+        refuses it."""
         from fluid.codemode import behavior
 
         tags = list(_RULE_RE.finditer(text or ""))
@@ -2649,8 +2715,6 @@ class Synthesizer:
                 continue
             scope = self._resolve_scope(attrs.get("scope"))
             replaced = _id_list(attrs.get("replaces"))
-            if not rule_id and replaced:
-                rule_id, replaced = replaced[0], replaced[1:]
             old = listed.get(rule_id) if rule_id else None
             if rule_id and old is None:
                 errors.append(f"{label}: not a rule listed this pass")
@@ -2659,12 +2723,24 @@ class Synthesizer:
                 errors.append(f"{label}: kept by the owner")
                 continue
             if old is None:
-                twin = self._same_live_rule(body, applies_to, scope or "global")
-                if twin is not None and twin.protected:
-                    errors.append(f"{label}: rule {twin.id} {behavior.OWNER_SAYS_THIS}")
+                # A new rule with ``replaces`` rewrites the first rule it
+                # names for the same models and scope; the rest fold into it.
+                old = next((prior for prior in map(listed.get, replaced)
+                            if prior is not None and not prior.protected
+                            and behavior.rule_family(prior.key) == applies_to
+                            and (scope is None or prior.scope == scope)), None)
+                rule_id = old.id if old is not None else None
+            if old is None:
+                twin, covers_new = self._same_live_rule(body, applies_to, scope or "global")
+                if twin is not None and covers_new and twin.protected:
+                    errors.append(f"{label}: rule {twin.id} {behavior.ALREADY_SAID}")
                     continue
                 if twin is not None:
+                    # A live learned rule that says all of it is re-learned
+                    # as it stands; one the new rule says all of is rewritten.
                     old, rule_id = twin, twin.id
+                    if covers_new:
+                        body = twin.text
             folds = []
             for other in replaced:
                 prior = listed.get(other)
@@ -2706,37 +2782,44 @@ class Synthesizer:
                            for rid in self._fold_rules(saved, folds, errors))
         return changed
 
-    def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
-        """The live rule for ``applies_to`` in ``scope`` that already says
-        what ``body`` says (behavior.same_rule): the owner's own first, else
-        the newest learned one. None when no rule matches."""
+    def _same_live_rule(self, body: str, applies_to: str, scope: str) -> tuple[Any, bool]:
+        """The live rule for ``applies_to`` in ``scope`` with ``body``'s
+        situation where one of the two says everything the other says
+        (behavior.rule_covers), and whether it covers ``body``. A rule that
+        covers it comes first, the owner's own before a learned one, then the
+        newest; a rule the owner kept that ``body`` only covers is left out
+        (the owner's wording is never rewritten). (None, False) when none."""
         from fluid.codemode import behavior
 
-        twins = [m for m in self._store.memories()
-                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                 and m.scope == scope and not (m.conflicted or m.conflict_settled)
-                 and behavior.same_rule(body, m.text)]
-        twins.sort(key=lambda m: (bool(m.protected), *_rule_age(m)))
-        return twins[-1] if twins else None
+        found: list[tuple[bool, bool, Any]] = []
+        for m in self._store.memories():
+            if not (is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
+                    and m.scope == scope and not (m.conflicted or m.conflict_settled)):
+                continue
+            if behavior.rule_covers(m.text, body):
+                found.append((True, bool(m.protected), m))
+            elif not m.protected and behavior.rule_covers(body, m.text):
+                found.append((False, False, m))
+        if not found:
+            return None, False
+        covers, _, twin = max(found, key=lambda f: (f[0], f[1], *_rule_age(f[2])))
+        return twin, covers
 
     def _fold_rules(self, keeper: Any, folds: list[Any], errors: list[str]) -> list[str]:
-        """Archive each rule of ``folds`` (read before the call, so one that
-        changed since is left alone) into ``keeper``, pointing at it. Returns
-        the archived ids."""
+        """Archive each rule of ``folds`` into ``keeper``, pointing at it.
+        Both are the revisions the merge was decided on: a rule that changed
+        since (a sync, an owner's edit) is left alone, since the decision
+        read the older wording. Returns the archived ids."""
         archived: list[str] = []
         for prior in folds:
-            current = next((m for m in self._store.memories() if m.id == keeper.id), None)
-            if current is None:
-                errors.append(f"rule {keeper.id!r}: gone before the rules merged into it were archived")
-                break
             try:
                 if self._store.propose_memory_supersession(
                         prior.id, keeper.id, old_revision=prior.revision,
-                        new_revision=current.revision, merged_rule=True):
+                        new_revision=keeper.revision, merged_rule=True):
                     archived.append(prior.id)
                 else:
                     errors.append(f"rule {prior.id!r}: not merged into {keeper.id} "
-                                  "(another scope, or a rule disputed between workers)")
+                                  "(gone, another scope, or a rule disputed between workers)")
             except ValueError as exc:
                 errors.append(f"rule {prior.id!r}: {exc}")
         return archived

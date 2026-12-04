@@ -2322,6 +2322,25 @@ class FactStore:
                         winner.pop("alternatives", None)
                         entries[entry["id"]] = winner
                         continue
+                    # The owner's Keep or edit on one worker wins over an
+                    # automatic archive of the same fact on another (a learned
+                    # rule merged into a near-duplicate, say): every worker
+                    # picks the kept copy, so the two converge.
+                    kept_copies = [e for e in (old, entry)
+                                   if e.get("protected") and not e.get("retired_at")]
+                    archived_copies = [e for e in (old, entry)
+                                       if not e.get("protected") and e.get("retired_at")
+                                       and e.get("retired_reason") == "superseded"]
+                    if len(kept_copies) == 1 and len(archived_copies) == 1:
+                        winner = dict(kept_copies[0])
+                        _union_rule_fences(winner, old)
+                        self._merge_metadata(winner, old, entry, prefer=winner)
+                        winner["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
+                        winner["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
+                        for k in ("conflicted", "alternatives", "superseded_by", "supersession_confirmed"):
+                            winner.pop(k, None)
+                        entries[entry["id"]] = winner
+                        continue
                     old["conflicted"] = True
                     old["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
                     old["revision"] = max(old.get("revision", 1), entry.get("revision", 1))

@@ -18,6 +18,7 @@ from .test_learner_coverage import NoChanges, rows
 OWNER_WHEN = "When working with the owner (learned behaviour rule)"
 
 # Six learned variants of one rule, each a separate row before this change.
+# Their situations are worded differently: the model call merges them.
 REVIEW = [
     "When a later review round is scoped to a diff: assess only that diff and defects it introduces; "
     "do not reopen earlier resolved or declined findings.",
@@ -32,13 +33,21 @@ REVIEW = [
     "When the owner scopes a follow-up review to named findings: assess only those findings and do "
     "not reopen resolved items.",
 ]
-# Two learned variants with the same situation: merged with no model call.
+# Two learned variants with the same situation, each with a detail the other
+# lacks: neither may be archived into the other as it stands.
 NOTIFY = [
     "When a completed task notification arrives: inspect the result and any truncated output, finish "
     "requested work that remains outstanding, and otherwise stop with a brief acknowledgement.",
     "When a completed task notification arrives: check whether its outcome is already reflected, "
     "finish any requested outstanding work, and otherwise stop with a brief acknowledgement.",
 ]
+# The wording a merge gives the kept notification rule: both rules' words.
+NOTIFY_MERGED = (
+    "When a completed task notification arrives: inspect the result and any truncated output, check "
+    "whether its outcome is already reflected, finish requested work that remains outstanding, and "
+    "otherwise stop with a brief acknowledgement.")
+# A narrower copy NOTIFY[1] says all of: merged with no model call.
+NOTIFY_PART = "When a completed task notification arrives: check whether its outcome is already reflected."
 UNRELATED = "When starting a long-running server: confirm the port responds before saying it runs."
 OWNER_REVIEW = "When the owner limits a review to one change: review only that change."
 
@@ -63,15 +72,23 @@ class Reply(NoChanges):
         yield StreamChunk("usage", {"usage": {"output_tokens": 20}, "stop_reason": "end_turn"})
 
 
+def listed_ids(prompt: str) -> dict[str, str]:
+    return {text: rid for rid, text in re.findall(r"^\[(\S+)\] (.+)$", prompt, re.M)}
+
+
 def merge_reviews(prompt: str, extra: str = "") -> str:
-    """What a model answers for the review set: keep the first variant, by
-    text, so every worker's answer names its own copies' ids."""
-    listed = dict((text, rid) for rid, text in re.findall(r"^\[(\S+)\] (.+)$", prompt, re.M))
-    if REVIEW[0] not in listed:
-        return "NO_CHANGES"
-    others = " ".join(listed[t] for t in REVIEW[1:] if t in listed)
-    return f'<merge-rules keep="{listed[REVIEW[0]]}" replaces="{others} {extra}".strip()/>'.replace(
-        '".strip()', '"')
+    """What a model answers: keep the first review variant and fold the rest
+    into it; keep the second notification rule with a wording that says both.
+    By text, so every worker's answer names its own copies' ids."""
+    listed = listed_ids(prompt)
+    tags = []
+    if REVIEW[0] in listed:
+        others = " ".join([*(listed[t] for t in REVIEW[1:] if t in listed), *([extra] if extra else [])])
+        tags.append(f'<merge-rules keep="{listed[REVIEW[0]]}" replaces="{others}"/>')
+    if NOTIFY[0] in listed and NOTIFY[1] in listed:
+        tags.append(f'<merge-rules keep="{listed[NOTIFY[1]]}" replaces="{listed[NOTIFY[0]]}">'
+                    f'{NOTIFY_MERGED}</merge-rules>')
+    return "\n".join(tags) or "NO_CHANGES"
 
 
 def learned(store, text, applies="all"):
@@ -92,36 +109,56 @@ def archived(store) -> dict[str, dict]:
     return {e["id"]: e for e in store._facts.snapshot()["archived"]}
 
 
+def pointer(store, memory_id) -> str:
+    return facts.global_id(next(e for e in store._facts.snapshot()["entries"] if e["id"] == memory_id))
+
+
+FINAL = {REVIEW[0], NOTIFY_MERGED, UNRELATED, OWNER_REVIEW}
+
+
 def seed(store):
     reviews = [learned(store, t) for t in REVIEW]
     notifies = [learned(store, t) for t in NOTIFY]
-    return reviews, notifies, learned(store, UNRELATED), owner_rule(store, OWNER_REVIEW)
+    part = learned(store, NOTIFY_PART)
+    return reviews, notifies, part, learned(store, UNRELATED), owner_rule(store, OWNER_REVIEW)
 
 
 def synth(store, provider=None, **kw) -> Synthesizer:
     return Synthesizer(provider or Reply(), "gpt-test", store, session_model="gpt-6.2-sol", **kw)
 
 
-# ─── same_rule ──────────────────────────────────────────────────────────────
+# ─── rule_covers ────────────────────────────────────────────────────────────
 
-def test_same_situation_and_mostly_the_same_action_is_the_same_rule():
-    assert behavior.same_rule(*NOTIFY)
+def test_a_rule_covers_one_whose_every_instruction_it_also_gives():
+    assert behavior.rule_covers(NOTIFY[1], NOTIFY_PART)
+    assert behavior.rule_covers(NOTIFY_MERGED, NOTIFY[0]) and behavior.rule_covers(NOTIFY_MERGED, NOTIFY[1])
     # Articles and user/owner aside, the situation must match word for word.
-    assert behavior.same_rule("When the user asks for a PR: open a real PR, never a draft PR.",
-                              "When an owner asks for a PR: always open a real PR, not a draft.")
+    assert behavior.rule_covers("When the user asks for a PR: open a real PR, never a draft.",
+                                "When an owner asks for a PR: open a real PR.")
 
 
 @pytest.mark.parametrize("a, b", [
+    # Each says something the other does not: archiving either loses it.
+    (NOTIFY[0], NOTIFY[1]),
+    (NOTIFY[1], NOTIFY[0]),
+    # A restriction the broader-looking rule lacks.
+    ("When posting a summary: post it in the project channel.",
+     "When posting a summary: post it in the project channel, but never include customer names."),
     # A generic situation many preference rules share: the action decides.
     ("When working with the owner: lead with the result.",
      "When working with the owner: keep status reports short."),
-    # The review variants word their situations differently: the model call merges those.
-    (REVIEW[0], REVIEW[3]),
+    # The review variants word their situations differently.
+    (REVIEW[0], REVIEW[4]),
     ("No situation here: lead with the result.", "Another one: lead with the result."),
     ("Lead with the result", "Lead with the result"),
 ])
-def test_different_rules_are_not_the_same(a, b):
-    assert not behavior.same_rule(a, b)
+def test_a_rule_does_not_cover_one_that_says_more_or_else(a, b):
+    assert not behavior.rule_covers(a, b)
+
+
+def test_a_merged_wording_may_join_rules_but_not_add_to_them():
+    assert behavior.adds_words(NOTIFY_MERGED, NOTIFY) == []
+    assert behavior.adds_words(NOTIFY_MERGED + " Never skip it.", NOTIFY) == ["never", "skip"]
 
 
 # ─── the learner's writes ───────────────────────────────────────────────────
@@ -137,30 +174,64 @@ def apply(store, tag):
     return learner._apply_rules(tag, ENTRIES, errors), errors
 
 
-def test_a_new_rule_that_repeats_a_live_one_rewrites_it(tmp_path):
+def rule_tag(text, **attrs):
+    extra = "".join(f' {k}="{v}"' for k, v in attrs.items())
+    return f'<rule applies_to="all"{extra} quote="stop with a short ack">{text}</rule>'
+
+
+def test_a_new_rule_that_says_all_a_learned_rule_says_rewrites_it(tmp_path):
     store = SkillStore(tmp_path)
-    first = learned(store, NOTIFY[0])
-    changed, errors = apply(store, f'<rule applies_to="all" quote="stop with a short ack">{NOTIFY[1]}</rule>')
+    first = learned(store, NOTIFY_PART)
+    changed, errors = apply(store, rule_tag(NOTIFY[1]))
     assert changed == [f"rule:{first.id}"] and not errors
     (rule,) = live_rules(store)
     assert (rule.id, rule.text, rule.revision) == (first.id, NOTIFY[1], first.revision + 1)
 
 
+def test_a_new_rule_a_learned_rule_already_says_relearns_it_as_it_stands(tmp_path):
+    store = SkillStore(tmp_path)
+    first = learned(store, NOTIFY[1])
+    changed, errors = apply(store, rule_tag(NOTIFY_PART))
+    assert changed == [f"rule:{first.id}"] and not errors
+    (rule,) = live_rules(store)
+    assert (rule.id, rule.text, rule.revision) == (first.id, NOTIFY[1], first.revision)
+    # Saved again as a use: its lifetime is renewed, as for any re-learned rule.
+    (entry,) = [e for e in store._facts.snapshot()["entries"] if e["id"] == first.id]
+    assert entry.get("last_recalled_at")
+
+
+def test_a_new_rule_with_a_detail_the_live_rule_lacks_is_added_not_folded(tmp_path):
+    store = SkillStore(tmp_path)
+    learned(store, NOTIFY[0])
+    changed, errors = apply(store, rule_tag(NOTIFY[1]))
+    assert len(changed) == 1 and not errors
+    assert sorted(m.text for m in live_rules(store)) == sorted(NOTIFY)
+
+
 def test_a_new_rule_the_owners_own_rule_already_says_is_refused(tmp_path):
     store = SkillStore(tmp_path)
-    kept = owner_rule(store, NOTIFY[0])
-    changed, errors = apply(store, f'<rule applies_to="all" quote="stop with a short ack">{NOTIFY[1]}</rule>')
-    assert changed == [] and behavior.OWNER_SAYS_THIS in errors[0]
+    kept = owner_rule(store, NOTIFY[1])
+    changed, errors = apply(store, rule_tag(NOTIFY_PART))
+    assert changed == [] and behavior.ALREADY_SAID in errors[0]
     assert [(m.id, m.text, m.revision) for m in live_rules(store)] == [(kept.id, kept.text, kept.revision)]
+
+
+def test_the_owners_own_rule_is_never_rewritten_by_a_broader_one(tmp_path):
+    store = SkillStore(tmp_path)
+    kept = owner_rule(store, NOTIFY_PART)
+    changed, errors = apply(store, rule_tag(NOTIFY[1]))
+    assert len(changed) == 1 and not errors
+    assert next(m for m in live_rules(store) if m.id == kept.id).revision == kept.revision
+    assert sorted(m.text for m in live_rules(store)) == sorted([NOTIFY_PART, NOTIFY[1]])
 
 
 def test_a_rule_for_other_models_or_a_different_action_is_still_added(tmp_path):
     store = SkillStore(tmp_path)
-    learned(store, NOTIFY[0], applies="gpt")
+    learned(store, NOTIFY_PART, applies="gpt")
     learned(store, "When working with the owner: lead with the result.")
     changed, errors = apply(store, (
-        f'<rule applies_to="all" quote="stop with a short ack">{NOTIFY[1]}</rule>'
-        '<rule applies_to="all" quote="Review only that diff">When working with the owner: '
+        rule_tag(NOTIFY[1])
+        + '<rule applies_to="all" quote="Review only that diff">When working with the owner: '
         'keep status reports short.</rule>'))
     assert len(changed) == 2 and not errors and len(live_rules(store)) == 4
 
@@ -179,11 +250,11 @@ def test_replaces_folds_listed_duplicates_into_the_rule_and_archives_them(tmp_pa
     assert any("same models" in e for e in errors)
     live = {m.id for m in live_rules(store)}
     assert live == {keeper.id, kept.id, other_family.id}
-    pointer = facts.global_id(next(e for e in store._facts.snapshot()["entries"] if e["id"] == keeper.id))
+    to = pointer(store, keeper.id)
     gone = archived(store)
     # Archived, never deleted: each keeps its text and points at the rule it was merged into.
     assert {i: (gone[i]["text"], gone[i]["superseded_by"]) for i in (folded[0].id, folded[1].id)} == {
-        folded[0].id: (REVIEW[1], pointer), folded[1].id: (REVIEW[2], pointer)}
+        folded[0].id: (REVIEW[1], to), folded[1].id: (REVIEW[2], to)}
 
 
 def test_a_new_rule_with_replaces_rewrites_the_first_rule_it_names(tmp_path):
@@ -196,32 +267,84 @@ def test_a_new_rule_with_replaces_rewrites_the_first_rule_it_names(tmp_path):
     assert [(m.id, m.text) for m in live_rules(store)] == [(first.id, REVIEW[0])]
 
 
+def test_replaces_never_rewrites_a_rule_for_other_models(tmp_path):
+    """A rule for every model naming a GPT-only rule first rewrites the
+    first rule it names for the same models; the GPT rule stays as it is."""
+    store = SkillStore(tmp_path)
+    gpt = learned(store, REVIEW[1], applies="gpt")
+    every = learned(store, REVIEW[2])
+    changed, errors = apply(store, (
+        f'<rule replaces="{gpt.id} {every.id}" applies_to="all" quote="Review only that diff">'
+        f'{REVIEW[0]}</rule>'))
+    assert changed == [f"rule:{every.id}"] and any("same models" in e for e in errors)
+    rules = {m.id: m for m in live_rules(store)}
+    assert (rules[gpt.id].text, behavior.rule_family(rules[gpt.id].key)) == (REVIEW[1], "gpt")
+    assert (rules[every.id].text, behavior.rule_family(rules[every.id].key)) == (REVIEW[0], "all")
+
+
 # ─── the one-time merge ─────────────────────────────────────────────────────
 
 async def test_six_review_variants_end_as_one_rule_and_the_owners_rule_is_untouched(tmp_path):
     store = SkillStore(tmp_path)
-    reviews, notifies, unrelated, kept = seed(store)
+    reviews, notifies, part, unrelated, kept = seed(store)
     provider = Reply(lambda prompt: merge_reviews(prompt, extra=kept.id))
     changed = await synth(store, provider).merge_duplicate_rules()
 
-    live = {m.text for m in live_rules(store)}
-    assert live == {REVIEW[0], NOTIFY[1], UNRELATED, OWNER_REVIEW}
+    assert {m.text for m in live_rules(store)} == FINAL
     assert next(m for m in live_rules(store) if m.id == kept.id).revision == kept.revision
     # One model call, for the rules the deterministic merge left; the owner's rule is not shown.
     (prompt,) = provider.prompts
-    assert OWNER_REVIEW not in prompt and NOTIFY[0] not in prompt and REVIEW[0] in prompt
+    assert OWNER_REVIEW not in prompt and NOTIFY_PART not in prompt and REVIEW[0] in prompt
     gone = archived(store)
-    review_keeper = facts.global_id(next(e for e in store._facts.snapshot()["entries"]
-                                         if e["id"] == reviews[0].id))
-    assert {gone[m.id]["superseded_by"] for m in reviews[1:]} == {review_keeper}
+    assert {gone[m.id]["superseded_by"] for m in reviews[1:]} == {pointer(store, reviews[0].id)}
+    # The narrower copy and the other variant point at the notification rule kept.
+    assert {gone[m.id]["superseded_by"] for m in (part, notifies[0])} == {pointer(store, notifies[1].id)}
     assert gone[notifies[0].id]["text"] == NOTIFY[0]
-    assert set(changed) >= {f"merged-rule:{m.id}" for m in [*reviews[1:], notifies[0]]}
+    assert set(changed) >= {f"merged-rule:{m.id}" for m in [*reviews[1:], notifies[0], part]}
     # What was merged is on record, for the owner and for the Learner page's activity.
     record = store.rule_merge()
     assert record["version"] == continual_mod.RULE_MERGE_VERSION
-    assert record["merged"] == {reviews[0].id: [m.id for m in reviews[1:]], notifies[1].id: [notifies[0].id]}
+    assert record["merged"] == {reviews[0].id: [m.id for m in reviews[1:]],
+                                notifies[1].id: [part.id, notifies[0].id]}
     (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
     assert row["merged"] == record["merged"] and f"rule:{reviews[0].id}" in row["changed"]
+    assert row["changed"].count(f"rule:{notifies[1].id}") == 1
+
+
+async def test_rules_that_each_add_a_detail_stay_when_the_model_merges_nothing(tmp_path):
+    store = SkillStore(tmp_path)
+    for text in NOTIFY:
+        learned(store, text)
+    await synth(store, Reply()).merge_duplicate_rules()
+    assert sorted(m.text for m in live_rules(store)) == sorted(NOTIFY) and archived(store) == {}
+
+
+@pytest.mark.parametrize("wording, why", [
+    (NOTIFY_MERGED + " Never skip a result.", "adds"),
+    ("When a completed task notification arrives: finish any requested outstanding work.", "leaves out"),
+])
+async def test_a_merged_wording_that_adds_or_drops_an_instruction_merges_nothing(tmp_path, wording, why):
+    store = SkillStore(tmp_path)
+    first, second = (learned(store, t) for t in NOTIFY)
+    await synth(store, Reply(lambda p: f'<merge-rules keep="{second.id}" replaces="{first.id}">'
+                                       f'{wording}</merge-rules>')).merge_duplicate_rules()
+    assert sorted(m.text for m in live_rules(store)) == sorted(NOTIFY)
+    (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
+    assert why in row["error"]
+
+
+async def test_a_merge_decided_on_an_older_wording_of_the_kept_rule_archives_nothing(tmp_path):
+    store = SkillStore(tmp_path)
+    first, second = learned(store, REVIEW[0]), learned(store, REVIEW[1])
+
+    def answer(prompt):
+        # A sync rewords the kept rule while the model decides.
+        store.save_memory(REVIEW[0] + " Ask before widening it.", memory_id=first.id,
+                          provenance="user", durable=True, key=first.key, when=OWNER_WHEN)
+        return f'<merge-rules keep="{first.id}" replaces="{second.id}"/>'
+
+    await synth(store, Reply(answer)).merge_duplicate_rules()
+    assert second.id in {m.id for m in live_rules(store)} and archived(store) == {}
 
 
 async def test_the_merge_runs_once(tmp_path):
@@ -233,23 +356,56 @@ async def test_the_merge_runs_once(tmp_path):
     assert await synth(store, again).merge_duplicate_rules() == [] and again.prompts == []
 
 
-async def test_an_interrupted_merge_finishes_later_without_redoing_its_work(tmp_path, monkeypatch):
+async def test_an_interrupted_merge_finishes_later_without_redoing_its_work(tmp_path):
     store = SkillStore(tmp_path)
-    reviews, notifies, _, _ = seed(store)
+    reviews, notifies, part, _, _ = seed(store)
     failing = Reply(merge_reviews, fail={1})
     await synth(store, failing).merge_duplicate_rules()
-    # The deterministic merge landed; the failed call leaves the merge to run again later.
-    assert notifies[0].id in archived(store) and reviews[1].id not in archived(store)
+    # The deterministic merge landed, and is on record; the failed call
+    # leaves the merge to run again later.
+    assert part.id in archived(store) and reviews[1].id not in archived(store)
+    (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
+    assert f"merged-rule:{part.id}" in row["changed"] and row["error"]
     record = store.rule_merge()
     assert "version" not in record and record["retry_at"] > 0
     retry = Reply(merge_reviews)
     assert await synth(store, retry).merge_duplicate_rules() == [] and retry.prompts == []  # waits
     store.set_rule_merge({**record, "retry_at": 0})
     await synth(store, retry).merge_duplicate_rules()
-    assert {m.text for m in live_rules(store)} == {REVIEW[0], NOTIFY[1], UNRELATED, OWNER_REVIEW}
-    # The archived notification rule is not listed or merged a second time.
-    assert NOTIFY[0] not in retry.prompts[0]
-    assert store.rule_merge()["merged"][notifies[1].id] == [notifies[0].id]
+    assert {m.text for m in live_rules(store)} == FINAL
+    # The archived rule is not listed or merged a second time.
+    assert NOTIFY_PART not in retry.prompts[0]
+    assert store.rule_merge()["merged"][notifies[1].id] == [part.id, notifies[0].id]
+
+
+async def test_a_deferred_call_still_reports_the_merges_that_landed(tmp_path, monkeypatch):
+    store = SkillStore(tmp_path)
+    _, _, part, _, _ = seed(store)
+    learner = synth(store, Reply(merge_reviews))
+    monkeypatch.setattr(learner, "_backing_off", lambda key: True)
+    assert f"merged-rule:{part.id}" in await learner.merge_duplicate_rules()
+    (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
+    assert f"merged-rule:{part.id}" in row["changed"]
+    assert "version" not in store.rule_merge() and store.rule_merge()["merged"]
+
+
+async def test_rule_groups_too_many_for_one_call_are_all_checked_before_the_merge_is_done(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(continual_mod, "RULE_MERGE_PROMPT_CHARS", 300)
+    store = SkillStore(tmp_path)
+    ids = {learned(store, t, applies=applies).id
+           for applies in ("all", "gpt", "claude") for t in REVIEW[:3]}
+    failing = Reply(fail={2})
+    await synth(store, failing).merge_duplicate_rules()
+    assert len(failing.prompts) == 2 and "version" not in store.rule_merge()
+    store.set_rule_merge({**store.rule_merge(), "retry_at": 0})
+    provider = Reply()
+    await synth(store, provider).merge_duplicate_rules()
+    # One group per call here, each listed whole although past the cap.
+    assert len(provider.prompts) == 3
+    assert all(len(listed_ids(p)) == 3 for p in provider.prompts)
+    assert {rid for p in provider.prompts for rid in listed_ids(p).values()} == ids
+    assert store.rule_merge()["version"] == continual_mod.RULE_MERGE_VERSION
 
 
 async def test_two_workers_that_both_merge_their_synced_copies_agree(tmp_path):
@@ -262,7 +418,7 @@ async def test_two_workers_that_both_merge_their_synced_copies_agree(tmp_path):
     b._facts.merge(a._facts.export())
     for store in (a, b):
         rules = live_rules(store)
-        assert sorted(m.text for m in rules) == sorted([REVIEW[0], NOTIFY[1], UNRELATED, OWNER_REVIEW])
+        assert sorted(m.text for m in rules) == sorted(FINAL)
         assert not any(m.conflicted for m in rules)
 
 
@@ -280,12 +436,36 @@ async def test_two_workers_that_kept_each_others_rule_lose_neither(tmp_path):
     assert sorted(m.text for m in live_rules(a)) == sorted(REVIEW[:2])
 
 
+@pytest.mark.parametrize("first_sync", ["a_to_b", "b_to_a"])
+async def test_an_owners_keep_on_one_worker_wins_over_a_merge_on_another(tmp_path, first_sync):
+    """Worker A merges a learned rule away while the owner keeps that rule
+    on worker B: after syncing either way round, both workers hold it live
+    and kept, and stay that way."""
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    learned(a, NOTIFY[1])
+    part = learned(a, NOTIFY_PART)
+    b._facts.merge(a._facts.export())
+    await synth(a, Reply()).merge_duplicate_rules()
+    assert part.id in archived(a)
+    b_part = next(m for m in b.memories() if m.text == NOTIFY_PART)
+    b.save_memory(NOTIFY_PART, memory_id=b_part.id, expected_revision=b_part.revision,
+                  protected=True, provenance="user", key=b_part.key, when=OWNER_WHEN)
+    pair = [(b, a), (a, b)] if first_sync == "a_to_b" else [(a, b), (b, a)]
+    for _ in range(2):
+        for target, source in pair:
+            target._facts.merge(source._facts.export())
+    for store in (a, b):
+        rules = {m.text: m for m in live_rules(store)}
+        assert set(rules) == {NOTIFY[1], NOTIFY_PART}
+        assert rules[NOTIFY_PART].protected and not rules[NOTIFY_PART].conflicted
+
+
 async def test_no_merge_while_the_learner_is_off(tmp_path):
     store = SkillStore(tmp_path)
     seed(store)
     provider = Reply(merge_reviews)
     assert await synth(store, provider, enabled=False).merge_duplicate_rules() == []
-    assert provider.prompts == [] and store.rule_merge() == {} and len(live_rules(store)) == 10
+    assert provider.prompts == [] and store.rule_merge() == {} and len(live_rules(store)) == 11
 
 
 async def test_a_store_without_duplicates_records_the_merge_with_no_call(tmp_path):
@@ -307,7 +487,7 @@ async def test_the_merge_follows_a_chat_reflection(tmp_path, monkeypatch):
 
     monkeypatch.setattr(continual_mod.reflection, "reflect", reflected)
     changed = await synth(store, Reply(merge_reviews))._reflect_safe()
-    assert {m.text for m in live_rules(store)} == {REVIEW[0], NOTIFY[1], UNRELATED, OWNER_REVIEW}
+    assert {m.text for m in live_rules(store)} == FINAL
     assert any(c.startswith("merged-rule:") for c in changed)
 
 
