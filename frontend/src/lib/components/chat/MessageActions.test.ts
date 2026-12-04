@@ -404,11 +404,9 @@ describe('MessageActions rewind', () => {
 		const confirm = screen.getByRole('button', { name: 'Rewind' });
 		await fireEvent.click(confirm);
 		expect(confirm.textContent).toContain('Rewinding…');
-		// It stays focusable while busy, so focus does not fall out of the dialog.
-		expect(confirm.getAttribute('aria-disabled')).toBe('true');
-		expect(confirm.hasAttribute('disabled')).toBe(false);
+		expect((confirm as HTMLButtonElement).disabled).toBe(true);
 		await fireEvent.click(backdrop());
-		await fireEvent.keyDown(window, { key: 'Escape' });
+		await fireEvent.keyDown(dialog()!, { key: 'Escape' });
 		await fireEvent.click(cancelButton());
 		await fireEvent.click(confirm);
 		await fireEvent.keyDown(dialog()!, { key: 'Enter' });
@@ -441,7 +439,7 @@ describe('MessageActions rewind', () => {
 			expect(document.activeElement).toBe(confirm);
 			expect(modal.contains(document.activeElement)).toBe(true);
 
-			await fireEvent.keyDown(window, { key: 'Escape' });
+			await fireEvent.keyDown(confirm, { key: 'Escape' });
 			expect(dialog()).toBeNull();
 			expect(rewind).not.toHaveBeenCalled();
 			expect(document.activeElement).toBe(opener);

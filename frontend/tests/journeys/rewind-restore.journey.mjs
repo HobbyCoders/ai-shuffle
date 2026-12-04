@@ -1,6 +1,8 @@
 // Journey: a rewound sent message always comes back to the composer whole.
 //
 // Cases:
+//   keyboard-dialog       the confirmation takes focus, keeps Tab inside, closes
+//                         on Escape and gives focus back to the rewind button.
 //   reload-before-answer  (#1083) the server rewinds, but the page reloads before
 //                         its answer arrives; the reopened chat still hands the
 //                         rewound words back.
@@ -80,9 +82,49 @@ async function holdRewindAnswer(page) {
 	return { carriedOut, release };
 }
 
+/** What has focus: its accessible text, and whether it sits in the rewind dialog. */
+const focused = (page) => page.evaluate(() => {
+	const el = document.activeElement;
+	return {
+		label: el?.getAttribute('title') || el?.textContent?.trim() || el?.tagName || '',
+		inDialog: !!el?.closest('[role="dialog"][aria-modal="true"]')
+	};
+});
+
 await runJourney({
 	name: 'rewind-restore',
 	cases: [
+		{
+			// The confirmation is a real modal for the keyboard: focus moves in,
+			// Tab stays inside, Escape closes it and focus goes back to the button.
+			name: 'keyboard-dialog',
+			async setup(ctx) {
+				await openNewChat(ctx);
+				const kept = `kept-${uniq()}`;
+				await sendAndSettle(ctx.page, ctx.variant, kept, 2);
+				ctx.state = { kept };
+			},
+			async act({ page, mark, state }) {
+				await mark('open the rewind confirmation from the keyboard');
+				await page.getByTitle('Rewind to before this message', { exact: true }).last().focus();
+				await page.keyboard.press('Enter');
+				const dialog = page.getByRole('dialog', { name: 'Rewind conversation?', exact: true });
+				await dialog.waitFor();
+				await page.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'));
+				expect((await focused(page)).label === 'Rewind', `focus moves onto Rewind: ${JSON.stringify(await focused(page))}`);
+				for (const [keys, label] of [['Tab', 'Cancel'], ['Tab', 'Rewind'], ['Shift+Tab', 'Cancel'], ['Shift+Tab', 'Rewind']]) {
+					await page.keyboard.press(keys);
+					const now = await focused(page);
+					expect(now.inDialog && now.label === label, `${keys} stays in the dialog on ${label}: ${JSON.stringify(now)}`);
+				}
+				await mark('Escape closes it');
+				await page.keyboard.press('Escape');
+				await dialog.waitFor({ state: 'hidden' });
+				const after = await focused(page);
+				expect(after.label === 'Rewind to before this message', `focus returns to the rewind button: ${JSON.stringify(after)}`);
+				expect((await countUserRows(page, state.kept)) === 1, 'Escape rewound nothing');
+			}
+		},
 		{
 			name: 'reload-before-answer',
 			async setup(ctx) {

@@ -27,9 +27,9 @@
 .ui-button.ghost { border-color: transparent; color: var(--muted-foreground); }
 .ui-button.icon { width: 32px; padding: 0; flex: none; }
 .ui-button:active:not(:disabled) { transform: translateY(1px); }
-.ui-button:disabled, .ui-button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.ui-button:disabled { opacity: .5; cursor: not-allowed; }
 /* A disabled primary is the primary colour faded, not a solid grey (app.css token). */
-.ui-button.primary:disabled, .ui-button.primary[aria-disabled="true"] { opacity: var(--action-disabled-opacity, .4); }
+.ui-button.primary:disabled { opacity: var(--action-disabled-opacity, .4); }
 .ui-surface :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .ui-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ui-label { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }

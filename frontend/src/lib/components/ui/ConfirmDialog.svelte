@@ -17,7 +17,6 @@
 	 *     onConfirm={doDelete}
 	 *     onCancel={() => (pending = null)} />
 	 */
-	import type { Snippet } from 'svelte';
 	import { focusTrap } from './focus-trap';
 
 	interface Props {
@@ -28,15 +27,6 @@
 		cancelLabel?: string;
 		/** Style the confirm action as destructive. */
 		danger?: boolean;
-		/** The confirmed action is in flight: both actions, Enter, Escape and the
-		 *  backdrop do nothing, and the confirm action reads `busyLabel`. The
-		 *  buttons stay focusable (aria-disabled) so focus stays in the dialog. */
-		busy?: boolean;
-		busyLabel?: string;
-		/** A failure to show above the actions (announced as an alert). */
-		error?: string | null;
-		/** Extra body content under the message, such as a preview. */
-		children?: Snippet;
 		/** Optional opt-in checkbox rendered between the message and the actions.
 		 *  When set, a checkbox with this label appears; its state is exposed via
 		 *  the bindable `checkboxChecked` prop so the caller can branch on confirm.
@@ -55,27 +45,11 @@
 		confirmLabel = 'Confirm',
 		cancelLabel = 'Cancel',
 		danger = false,
-		busy = false,
-		busyLabel = undefined,
-		error = null,
-		children = undefined,
 		checkboxLabel = undefined,
 		checkboxChecked = $bindable(false),
 		onConfirm,
 		onCancel
 	}: Props = $props();
-
-	// Several dialogs can be in the page at once: each labels itself.
-	const uid = $props.id();
-	const titleId = `confirm-title-${uid}`;
-
-	function confirm() {
-		if (!busy) onConfirm();
-	}
-
-	function cancel() {
-		if (!busy) onCancel();
-	}
 
 	/**
 	 * Portal the overlay to document.body so its `position: fixed` box resolves
@@ -101,14 +75,14 @@
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
-			cancel();
+			onCancel();
 		} else if (e.key === 'Enter') {
 			// Enter on a focused button or link is that control's own activation
 			// (e.g. Cancel), not a confirm.
 			const target = e.target instanceof Element ? e.target : null;
 			if (target?.closest('button, a[href]')) return;
 			e.stopPropagation();
-			confirm();
+			onConfirm();
 		}
 	}
 </script>
@@ -122,13 +96,12 @@
 		class="ui-overlay ui-surface"
 		role="dialog"
 		aria-modal="true"
-		aria-labelledby={titleId}
-		aria-busy={busy}
+		aria-labelledby="confirm-title"
 		tabindex="-1"
 	>
 		<button
 			class="ui-scrim"
-			onclick={cancel}
+			onclick={onCancel}
 			tabindex="-1"
 			aria-label={cancelLabel}
 		></button>
@@ -136,35 +109,27 @@
 		<div
 			class="ui-dialog"
 		>
-			<header class="ui-dialog-header"><h2 id={titleId} class="ui-dialog-title">{title}</h2></header>
+			<header class="ui-dialog-header"><h2 id="confirm-title" class="ui-dialog-title">{title}</h2></header>
 			<div class="ui-dialog-body"><p class="mt-2 text-sm text-muted-foreground whitespace-pre-line">{message}</p>
-
-			{@render children?.()}
 
 			{#if checkboxLabel}
 <Checkbox bind:checked={checkboxChecked}>{checkboxLabel}</Checkbox>
 			{/if}
 
-			{#if error}
-				<p class="mt-3 rounded-sm border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">{error}</p>
-			{/if}
-
 			</div>
 			<div class="ui-dialog-footer">
 				<button
-					onclick={cancel}
+					onclick={onCancel}
 					class="ui-button"
-					aria-disabled={busy || undefined}
 				>
 					{cancelLabel}
 				</button>
 				<button
-					onclick={confirm}
+					onclick={onConfirm}
 					data-confirm-action
 					class="ui-button {danger ? 'danger' : 'primary'}"
-					aria-disabled={busy || undefined}
 				>
-					{busy && busyLabel ? busyLabel : confirmLabel}
+					{confirmLabel}
 				</button>
 			</div>
 		</div>

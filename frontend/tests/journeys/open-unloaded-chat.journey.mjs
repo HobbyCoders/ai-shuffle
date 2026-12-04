@@ -706,7 +706,7 @@ await runJourney({
 				else await showSidebar(page);
 				await page.getByTitle('Rewind to before this message', { exact: true }).first().focus();
 				await page.keyboard.press('Enter');
-				await page.getByRole('heading', { name: 'Rewind Conversation?', exact: true }).waitFor();
+				await page.getByRole('heading', { name: 'Rewind conversation?', exact: true }).waitFor();
 				await page.evaluate(() => {
 					window.__staleRewindRequests = 0;
 					const original = window.fetch.bind(window);
@@ -726,11 +726,11 @@ await runJourney({
 				await target.focus();
 				await page.keyboard.press('Enter');
 				await page.waitForFunction(() => window.__switchHydrationHold.started !== null);
-				expect(await page.getByRole('heading', { name: 'Rewind Conversation?', exact: true }).count() === 0,
+				expect(await page.getByRole('heading', { name: 'Rewind conversation?', exact: true }).count() === 0,
 					'outgoing body-portaled rewind confirmation closes before incoming history is released');
 				expect(await page.evaluate(() => window.__staleRewindRequests) === 0, 'no outgoing rewind request during incoming hydration');
 				await waitChatOpen(page, { messagesAtLeast: 2, hold: 250 });
-				expect(await page.getByRole('heading', { name: 'Rewind Conversation?', exact: true }).count() === 0, 'the old confirmation never reopens over B');
+				expect(await page.getByRole('heading', { name: 'Rewind conversation?', exact: true }).count() === 0, 'the old confirmation never reopens over B');
 				log('rewind portal closed on target divergence; no cross-session mutation');
 			},
 			verify: composer('bottom')
