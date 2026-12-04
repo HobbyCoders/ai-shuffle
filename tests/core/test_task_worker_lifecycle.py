@@ -2122,6 +2122,9 @@ class TestAbandonedRetryStillTellsTheParent:
             return None, 0.0
 
         monkeypatch.setattr(td, "_reserve_admission", _admit)
+        # A root stopped and resumed earlier: its Stop generation is no longer
+        # the fresh owner's, and the retry must still go out.
+        monkeypatch.setitem(task_registry._stop_generations, "root-1", 1)
         attempts = []
 
         async def dispatcher(**kwargs):
@@ -2148,8 +2151,8 @@ class TestAbandonedRetryStillTellsTheParent:
             dispatcher=dispatcher,
         ))
 
+        assert attempts[0] == "w-1" and len(attempts) == 2, "the retry was cancelled"
         assert outcome.ok is True
-        assert attempts[0] == "w-1" and len(attempts) == 2
         assert retired == [("owner-1", "w-1")]
 
     def test_the_announcement_reaches_the_scheduler(self, worker_env, mock_db):
