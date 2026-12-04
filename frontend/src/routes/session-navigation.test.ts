@@ -259,7 +259,7 @@ describe('chat link history (#859)', () => {
 		// The child's parent crumb.
 		openSessionLink(click(), 'parent');
 		await waitFor(() => expect(activeSession.current.sessionId).toBe('parent'));
-		expect(chatHistory.entries.map((entry) => entry.chatSession)).toEqual(['parent', 'worker-child', 'parent']);
+		await waitFor(() => expect(chatHistory.entries.map((entry) => entry.chatSession)).toEqual(['parent', 'worker-child', 'parent']));
 
 		step(-1);
 		await waitFor(() => expect(activeSession.current.sessionId).toBe('worker-child'));

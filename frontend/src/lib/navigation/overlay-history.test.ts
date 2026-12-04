@@ -1,0 +1,209 @@
+/**
+ * The layout's overlays (Settings, the web sidebar drawer) as history entries:
+ * one layout change can close both, and their entries must then pop top-first.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from '$app/state';
+
+type Entry = Record<string, unknown>;
+type LayoutState = { activeView: { type: string } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
+const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0 }));
+const store = vi.hoisted(() => {
+	let state = { activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true } as LayoutState;
+	const listeners = new Set<(value: LayoutState) => void>();
+	return {
+		get current() { return state; },
+		subscribe(listener: (value: LayoutState) => void) {
+			listeners.add(listener);
+			listener(state);
+			return () => listeners.delete(listener);
+		},
+		set(next: Partial<LayoutState>) {
+			state = { ...state, ...next };
+			for (const listener of listeners) listener(state);
+		},
+		setSidebarCollapsed: vi.fn(),
+		openFeaturePage: vi.fn()
+	};
+});
+
+vi.mock('$app/navigation', async () => {
+	const { page } = await import('$app/state');
+	return {
+		pushState: async (_url: string, state: Entry) => {
+			h.stack = [...h.stack.slice(0, h.index + 1), state];
+			h.index = h.stack.length - 1;
+			page.state = state as App.PageState;
+		},
+		replaceState: async (_url: string, state: Entry) => {
+			h.stack[h.index] = state;
+			page.state = state as App.PageState;
+		}
+	};
+});
+vi.mock('$lib/stores/layout.svelte', () => ({ layout: store }));
+vi.mock('$lib/services/session-navigation', () => ({ backToChats: vi.fn() }));
+
+import { appHistory, followOverlays, resetAppHistoryForTests } from './app-history.svelte';
+import { installOverlayHistory } from './overlay-history.svelte';
+import { backToChats } from '$lib/services/session-navigation';
+
+/** The reader's Back or Forward, as the page's follower hears it. */
+function browserStep(delta: number) {
+	h.index = Math.max(0, Math.min(h.stack.length - 1, h.index + delta));
+	page.state = h.stack[h.index] as App.PageState;
+	followOverlays(page.state as Entry);
+}
+const browserBack = () => browserStep(-1);
+
+let uninstall: () => void;
+beforeEach(() => {
+	resetAppHistoryForTests();
+	vi.mocked(backToChats).mockClear();
+	store.openFeaturePage.mockClear();
+	h.stack = [{ chatSession: 'a' }];
+	h.index = 0;
+	page.state = h.stack[0] as App.PageState;
+	store.set({ activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true });
+	const land = (delta: number) =>
+		setTimeout(() => {
+			h.index = Math.max(0, h.index + delta);
+			page.state = h.stack[h.index] as App.PageState;
+		}, 5);
+	vi.spyOn(history, 'back').mockImplementation(() => land(-1));
+	vi.spyOn(history, 'go').mockImplementation((delta = 0) => land(delta));
+	// The layout acts on what the overlays ask of it, as the real store does.
+	store.setSidebarCollapsed.mockImplementation((collapsed: boolean) => store.set({ sidebarCollapsed: collapsed }));
+	store.openFeaturePage.mockImplementation((type: string) => store.set({ activeView: { type } }));
+	vi.mocked(backToChats).mockImplementation(() => store.set({ activeView: { type: 'session' } }));
+	uninstall = installOverlayHistory();
+});
+afterEach(async () => {
+	// Leave nothing open for the next case: the overlays outlive one.
+	store.set({ activeView: { type: 'session' }, sidebarCollapsed: true });
+	await appHistory.settled();
+	uninstall();
+	vi.restoreAllMocks();
+});
+
+describe('installOverlayHistory', () => {
+	it('pops the drawer opened over Settings before Settings when one change closes both', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+
+		// A feature page opened from the drawer: Settings and the drawer close together.
+		store.set({ activeView: { type: 'automations' }, sidebarCollapsed: true });
+		await appHistory.settled();
+		expect(h.index).toBe(0);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('pops the drawer first when Settings closes before the drawer does', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+
+		// The drawer's More menu opens a feature page, and the drawer closes after.
+		store.set({ activeView: { type: 'automations' } });
+		store.set({ sidebarCollapsed: true });
+		await appHistory.settled();
+		expect(h.index).toBe(0);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('Back from Settings returns to the feature page it was opened from', async () => {
+		store.set({ activeView: { type: 'automations' } });
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+
+		browserBack();
+		expect(store.openFeaturePage).toHaveBeenCalledWith('automations');
+		expect(backToChats).not.toHaveBeenCalled();
+	});
+
+	it('Back from Settings opened over a chat returns to the chat', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+	});
+
+	it('closing Settings pops its phone pages as its own entry counts them, even after a widening', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		// A phone page (Providers). Widening to two panes then forgets the count
+		// on screen, but not in history.
+		await appHistory.push((current) => ({ ...current, settingsView: 'page', settingsDepth: 1, settingsCategory: 'integrations' }));
+		store.set({ activeView: { type: 'session' } });
+		await appHistory.settled();
+		expect(history.go).toHaveBeenCalledExactlyOnceWith(-2);
+		expect(h.index).toBe(0);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('Forward onto Settings’ entry opens Settings again, and Back from it closes it again', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		browserBack();
+		expect(store.current.activeView?.type).toBe('session');
+
+		browserStep(1);
+		expect(store.openFeaturePage).toHaveBeenCalledWith('settings');
+		expect(store.current.activeView?.type).toBe('settings');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		expect(h.index).toBe(1);
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledTimes(2);
+		expect(store.current.activeView?.type).toBe('session');
+	});
+
+	it('Forward onto the drawer’s entry opens the drawer again', async () => {
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		browserBack();
+		expect(store.current.sidebarCollapsed).toBe(true);
+
+		browserStep(1);
+		expect(store.current.sidebarCollapsed).toBe(false);
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
+		expect(h.index).toBe(1);
+	});
+
+	it('a drawer left open when Settings closes under it gets its entry again, over the chat', async () => {
+		// The narrow rail: Settings opened with the sidebar panel open over it.
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+
+		// The panel's Chats button: Settings closes, the panel stays open.
+		store.set({ activeView: { type: 'session' } });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
+		expect(h.index).toBe(1);
+
+		browserBack();
+		expect(store.current.sidebarCollapsed).toBe(true);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('a drawer open when Settings opens from the rail gets its entry over Settings’', async () => {
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		store.set({ activeView: { type: 'settings' } });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }, { settingsOpen: true, mobileDrawer: true }]);
+	});
+});

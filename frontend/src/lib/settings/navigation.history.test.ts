@@ -55,21 +55,28 @@ import { followChatHistory, openSession, openSessionFromList } from '$lib/servic
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { settingsNav, SettingsNavigation } from './navigation.svelte';
+import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 let nav: SettingsNavigation = settingsNav;
 
-/** Land on an entry the way the app does; a stale entry can move again. */
+/**
+ * Land on an entry the way the app does; a stale entry can move again. Like
+ * SettingsShell, Settings skips a Settings entry the app's own step lands on
+ * (the step that asked for it applies it).
+ */
 function land(delta: number, settingsOnScreen = true) {
 	h.index += delta;
 	page.state = h.stack[h.index];
 	numberEntry();
-	nav.followHistory(page.state as never, settingsOnScreen);
+	if (!(appHistory.busy && here().settingsOpen)) nav.followHistory(page.state as never, settingsOnScreen);
 	followChatHistory(page.state);
 }
 const openChat = () => get(active.store).sessionId;
 const here = () => page.state as Entry;
+const settled = () => appHistory.settled();
 
 beforeEach(() => {
+	resetAppHistoryForTests();
 	h.stack = [{}];
 	h.index = 0;
 	page.state = {};
@@ -79,28 +86,33 @@ beforeEach(() => {
 	settingsNav.reset();
 	sessionStorage.clear();
 	vi.spyOn(history, 'go').mockImplementation((delta = 0) => land(delta));
+	vi.spyOn(history, 'back').mockImplementation(() => land(-1));
 });
 
 describe('Settings and chat in one history', () => {
 	/** Chat A, a phone-width Settings page, then a sidebar pick of chat B. */
-	function chatBOverSettingsPage() {
+	async function chatBOverSettingsPage() {
 		openSession('chat-a');
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
 		openSessionFromList('chat-b');
+		await settled();
 		settingsNav.followHistory(here() as never, false);
 		expect(h.stack.map((entry) => entry.chatSession)).toEqual([undefined, 'chat-a', 'chat-b']);
-		expect(here().settingsView).toBe('page'); // the copy this rule exists for
+		expect(here().settingsView).toBeUndefined(); // a chat entry never copies Settings' place
 	}
+	/** Builds before the shared history service copied Settings' place onto chat entries. */
+	const copiedPlace = { settingsView: 'page', settingsDepth: 1, settingsCategory: 'security' };
 
-	it('narrowing on a chat entry leaves it alone, so Back and Forward still reach both chats', () => {
-		chatBOverSettingsPage();
+	it('narrowing on a chat entry leaves it alone, so Back and Forward still reach both chats', async () => {
+		await chatBOverSettingsPage();
 		const chatEntry = { ...here() };
 
 		settingsNav.stacked = false;
 		settingsNav.selectCategory('cloud');
 		settingsNav.stacked = true;
 		settingsNav.startStack(here() as never);
+		await settled();
 
 		expect(h.stack[2]).toEqual(chatEntry);
 		expect(h.stack).toHaveLength(4);
@@ -118,73 +130,84 @@ describe('Settings and chat in one history', () => {
 		expect(openChat()).toBe('chat-b');
 	});
 
-	it('a chat entry is never read as a Settings position when Settings is on screen', () => {
-		chatBOverSettingsPage();
-		settingsNav.followHistory(here() as never);
+	it('a chat entry is never read as a Settings position when Settings is on screen', async () => {
+		await chatBOverSettingsPage();
+		settingsNav.followHistory({ ...here(), ...copiedPlace } as never);
 		expect(settingsNav.view).toBe('index');
 		expect(settingsNav.depth).toBe(0);
 	});
 
-	it('a reload on a chat entry does not adopt the Settings position it copied', () => {
-		chatBOverSettingsPage();
+	it('a reload on a chat entry does not adopt the Settings position it copied', async () => {
+		await chatBOverSettingsPage();
 		settingsNav.selectCategory('security');
+		await settled();
 		h.stack.length = 3;
 		h.index = 2;
+		h.stack[2] = { ...h.stack[2], ...copiedPlace };
 		page.state = h.stack[2];
 		settingsNav.startStack(here() as never);
+		await settled();
 		expect(h.stack).toHaveLength(4);
 		expect(settingsNav.depth).toBe(1);
 	});
 
-	it('the phone drawer over a Settings page keeps the reader on that page', () => {
+	it('the phone drawer over a Settings page keeps the reader on that page', async () => {
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
+		await settled();
 		settingsNav.followHistory({ ...here(), mobileDrawer: true } as never);
 		expect(settingsNav.view).toBe('page');
 		expect(settingsNav.depth).toBe(1);
 	});
 
-	it('never rewrites an entry Settings left behind: it adds one above and Back skips the old', () => {
+	it('never rewrites an entry Settings left behind: it adds one above and Back skips the old', async () => {
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
 		settingsNav.selectCategory('voice');
+		await settled();
 		const left = h.stack.map((entry) => ({ ...entry }));
 
 		settingsNav.stacked = false;
 		settingsNav.selectCategory('cloud');
 		settingsNav.stacked = true;
 		settingsNav.startStack(here() as never);
+		await settled();
 
 		expect(h.stack.slice(0, left.length)).toEqual(left);
 		expect(here()).toMatchObject({ settingsCategory: 'cloud', settingsDepth: 3, settingsStaleBelow: 3 });
 
 		land(-1);
+		await settled();
 		expect(h.index).toBe(0);
 		expect(settingsNav.view).toBe('index');
 		expect(settingsNav.category).toBe('cloud');
 	});
 
-	it('a second round of widening and narrowing still skips everything left below', () => {
+	it('a second round of widening and narrowing still skips everything left below', async () => {
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
+		await settled();
 		for (const category of ['voice', 'cloud'] as const) {
 			settingsNav.stacked = false;
 			settingsNav.depth = 0;
 			settingsNav.selectCategory(category);
 			settingsNav.stacked = true;
 			settingsNav.startStack(here() as never);
+			await settled();
 		}
 		expect(h.stack.map((entry) => entry.settingsCategory)).toEqual([undefined, 'security', 'voice', 'cloud']);
 
 		land(-1);
+		await settled();
 		expect(h.index).toBe(0);
 		expect(settingsNav.view).toBe('index');
 		expect(settingsNav.category).toBe('cloud');
 	});
 
-	it('Settings closed on a leftover entry: the next pick still skips it on Back', () => {
+	it('Settings closed on a leftover entry: the next pick still skips it on Back', async () => {
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
+		await settled();
 		settingsNav.forgetPlace();
 		const reopened = here();
 		settingsNav.view = 'index';
@@ -194,35 +217,57 @@ describe('Settings and chat in one history', () => {
 		expect(settingsNav.depth).toBe(1);
 
 		settingsNav.selectCategory('cloud');
+		await settled();
 		expect(here()).toMatchObject({ settingsCategory: 'cloud', settingsDepth: 2 });
 		land(-1);
+		await settled();
 		expect(h.index).toBe(0);
 		expect(settingsNav.view).toBe('index');
+	});
+
+	it('the on-screen Back applies the step it lands on, which the shell skips', async () => {
+		settingsNav.stacked = true;
+		settingsNav.selectCategory('devices');
+		settingsNav.selectItem('w-1');
+		await settled();
+		expect(settingsNav.view).toBe('detail');
+		settingsNav.back();
+		await settled();
+		expect(h.index).toBe(1);
+		expect(settingsNav.view).toBe('page');
+		expect(settingsNav.depth).toBe(1);
+		settingsNav.showIndex();
+		await settled();
+		expect(h.index).toBe(0);
+		expect(settingsNav.view).toBe('index');
+		expect(settingsNav.depth).toBe(0);
 	});
 });
 
 describe('a reload, which SvelteKit answers by emptying the current entry', () => {
 	/** A new document: the entry loses its state, Settings restores from storage. */
-	function reload() {
+	async function reload() {
 		h.stack[h.index] = {};
 		page.state = {};
 		nav = new SettingsNavigation();
 		nav.stacked = true;
 		nav.startStack(page.state as never);
+		await settled();
 	}
 
-	function atClaudeDetail() {
+	async function atClaudeDetail() {
 		settingsNav.stacked = true;
 		settingsNav.resetStack('index');
 		settingsNav.go({ category: 'providers', item: 'claude:subscription' });
+		await settled();
 		expect(h.stack).toHaveLength(3);
 	}
 
-	it('stays on its entry and Back walks out through the list', () => {
-		atClaudeDetail();
+	it('stays on its entry and Back walks out through the list', async () => {
+		await atClaudeDetail();
 		const detail = { ...here() };
 
-		reload();
+		await reload();
 
 		expect(h.stack).toHaveLength(3);
 		expect(here()).toEqual(detail);
@@ -235,20 +280,20 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		expect(h.index).toBe(0); // the next Back leaves Settings
 	});
 
-	it('leaves the reloaded entry whole for Forward', () => {
-		atClaudeDetail();
-		reload();
+	it('leaves the reloaded entry whole for Forward', async () => {
+		await atClaudeDetail();
+		await reload();
 		land(-1);
 		land(+1);
 		expect(nav.view).toBe('detail');
 		expect(nav.depth).toBe(2);
 	});
 
-	it('survives a second reload further down the stack', () => {
-		atClaudeDetail();
-		reload();
+	it('survives a second reload further down the stack', async () => {
+		await atClaudeDetail();
+		await reload();
 		land(-1);
-		reload();
+		await reload();
 		expect(h.index).toBe(1); // no new step: the page's own entry was adopted
 		expect(nav.view).toBe('page');
 		expect(nav.depth).toBe(1);
@@ -256,25 +301,29 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		expect(nav.view).toBe('index');
 	});
 
-	it('never claims a chat entry, even one carrying copied markers', () => {
+	it('never claims a chat entry, even one carrying copied markers', async () => {
 		openSession('chat-a');
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
 		openSessionFromList('chat-b');
+		await settled();
 		settingsNav.followHistory(here() as never, false);
 		expect(here().chatSession).toBe('chat-b');
 		const chatEntryAt = h.index;
+		// As builds before the shared history service copied them.
+		h.stack[chatEntryAt] = { ...here(), settingsView: 'page', settingsDepth: 1, settingsCategory: 'security' };
+		page.state = h.stack[chatEntryAt];
 
-		reload();
+		await reload();
 
 		expect(h.stack[chatEntryAt]).toEqual({});
 		expect(h.stack).toHaveLength(chatEntryAt + 2);
 	});
 
-	it('does not claim an entry whose number it does not know', () => {
-		atClaudeDetail();
+	it('does not claim an entry whose number it does not know', async () => {
+		await atClaudeDetail();
 		history.replaceState({ 'sveltekit:metadata': { historyIndex: 5 } }, '');
-		reload();
+		await reload();
 		expect(h.stack).toHaveLength(5);
 	});
 
