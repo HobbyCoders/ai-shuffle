@@ -87,7 +87,7 @@ import re
 import ssl
 import time
 import weakref
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
 
@@ -736,7 +736,8 @@ class HarnessAdapter(ProviderAdapter):
         # A one-shot generation sends the caller's prompt alone: no system
         # prompt, no app text, no per-turn notes (see _turn_context_note).
         one_shot = bool((options.extra or {}).get("one_shot"))
-        # Set below from the compiled claude prompt; False on every other leg.
+        # Set below from the prompt the claude or Antigravity path actually
+        # sends (it decides whether their turn note repeats the rule).
         self._time_rule_in_prompt = False
 
         if kind == _ANTIGRAVITY_KIND:
@@ -2134,6 +2135,11 @@ class HarnessAdapter(ProviderAdapter):
             # parameters, so a resumed agent keeps whatever it was created
             # with (if agy kept it at all; unverified).
             instructions = "\n\n".join(part for part in (system, append) if part) or None
+        # The append has no environment section, so the per-turn note carries
+        # the rule (#1764). Even a profile whose own text has the rule does not
+        # count: a successful session/resume sends no append, so the agent
+        # may never have received it.
+        self._time_rule_in_prompt = False
         blocked = _delegated_disallowed(options, self._registry)
         _install_bridge_tool_filter(options)
         surface = _delegated_allowed(options)
@@ -2473,7 +2479,11 @@ class HarnessAdapter(ProviderAdapter):
 
         if not (getattr(self._options, "extra", None) or {}).get("one_shot"):
             ctx.extra["time_context"] = self._time_context
-            ctx.extra["time_rule_in_prefix"] = self._time_rule_in_prompt or not self._is_delegated
+            # Native: its loop's own reminder decides; the external agents:
+            # whether the prompt this path actually sent carries the rule.
+            ctx.extra["time_rule_in_prefix"] = self._time_rule_in_prompt or not (
+                PromptPlan.for_leg(self._leg()).turn_env_note
+            )
         ctx.extra["auto_answer_questions"] = make_question_auto_answer(
             self._resolve_app_session_id
         )
@@ -2493,7 +2503,7 @@ class HarnessAdapter(ProviderAdapter):
         thread. Never raises: a turn is never worth losing over a reminder.
         A one-shot generation on the delegated leg gets none.
         """
-        if getattr(self, "_is_delegated", False) and (
+        if self._leg() != "native" and (
             getattr(self._options, "extra", None) or {}
         ).get("one_shot"):
             return None
@@ -2993,13 +3003,21 @@ class HarnessAdapter(ProviderAdapter):
             logger.warning("[HarnessAdapter] scratch context failed", exc_info=True)
             return ""
 
-    def _env_note(self) -> Optional[str]:
-        """Fresh owner-local time and checkout facts for either delegated leg.
+    def _leg(self) -> str:
+        """This connection's path: "native", "claude" or "antigravity"."""
+        if getattr(self, "_is_delegated", False):
+            return "claude"
+        kind = getattr(self, "_provider_kind", None)
+        return "antigravity" if kind == _ANTIGRAVITY_KIND else "native"
 
-        The replaced CLI prompt carried no owner timezone or gap. Native turns
-        get these through ``NativeLoop._environment_reminder`` instead.
+    def _env_note(self) -> Optional[str]:
+        """Fresh owner-local time and checkout facts for the external agents.
+
+        Neither the replaced CLI prompt nor Antigravity's own carries the
+        owner's timezone or gap. Native turns get these through
+        ``NativeLoop._environment_reminder`` instead (``PromptPlan``).
         """
-        if not self._is_delegated:
+        if not PromptPlan.for_leg(self._leg()).turn_env_note:
             return None
         note = self._checkout_env_note()
         self._host_time_note_rendered = bool(note)
@@ -3238,10 +3256,14 @@ class HarnessAdapter(ProviderAdapter):
         finally:
             self._memory_held_for_turn = None
             self._native_scratch_held_for_turn = None
+        # The saved prompt keeps the clock it was first sent with; the
+        # external agents get a fresh one after it (the note's header says
+        # earlier copies may be stale). None on native, which renders its own.
+        env_note = await run_sync(self._env_note)
         self._mark_turn_floor()
         await self._submit_turn(Resume(
             source=self._take_turn_source(),
-            context_note="\n\n".join(n for n in (memory_note, scratch_note) if n) or None,
+            context_note="\n\n".join(n for n in (env_note, memory_note, scratch_note) if n) or None,
         ))
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
@@ -6014,8 +6036,20 @@ class HarnessAdapter(ProviderAdapter):
         """
         try:
             from fluid.context.compiler import (
-                CompiledPrompt, PromptInputs, PromptSection, compile_prompt,
+                CompiledPrompt, PromptInputs, PromptSection, compile_prompt, degrade,
             )
+
+            # Each optional step below runs in its own guard: one that raises
+            # costs its own text, recorded here and logged once at the end,
+            # instead of dropping every section for the raw profile (#1763).
+            degraded: List[Tuple[str, str]] = []
+
+            def guarded(name: str, build: Callable[[], Any], default: Any) -> Any:
+                try:
+                    return build()
+                except Exception as exc:  # noqa: BLE001 — logged once below
+                    degrade(degraded, name, exc)
+                    return default
 
             # The prompt never describes a tool the session cannot
             # call. ``tools`` is the permitted name set; fluid drops its skills
@@ -6029,16 +6063,18 @@ class HarnessAdapter(ProviderAdapter):
             if wired is not None:
                 permitted = _wired_tool_names(registry, permitted, wired)
             if native or registry is None:
-                workflow_blocks = _workflow_prompt_blocks(options, permitted)
+                workflow_blocks = guarded(
+                    "workflow", lambda: _workflow_prompt_blocks(options, permitted), [],
+                )
                 task_offered = permitted is None or "Task" in permitted
             else:
                 offered = _delegated_offered(options, registry)
                 task_offered = offered("Task")
-                workflow_blocks = _workflow_prompt_blocks(
+                workflow_blocks = guarded("workflow", lambda: _workflow_prompt_blocks(
                     options, _delegated_permitted_names(options, registry),
                     swarm_available=offered("Swarm"), task_available=task_offered,
                     monitor_available=offered("Monitor"),
-                )
+                ), [])
             # ``memories_dir=None``, always: the continual learner's
             # ``# Memory`` snapshot no longer belongs to the system prompt.
             # The store is INSTALL-GLOBAL, so any session's Remember rewrote
@@ -6063,12 +6099,18 @@ class HarnessAdapter(ProviderAdapter):
                     # instruction files, skills, agents, and plugin discovery.
                     # None = every scope, the leg's historical behavior.
                     setting_sources=_fluid_setting_sources(options),
+                    describe_shell=PromptPlan.for_leg(
+                        "native" if native else "claude"
+                    ).shell_line,
                 )
             )
+            degraded.extend(compiled.degraded)
             permit = _tool_predicate(options)
             if wired is not None:
                 permit = _permit_within(permit, permitted)
-            index, _ = _agent_context(options, code_mode=code_mode)
+            index, _ = guarded(
+                "agents", lambda: _agent_context(options, code_mode=code_mode), (None, None),
+            )
             if index and not task_offered:
                 # The app's merged agents index is the app's own section (see
                 # the docstring), so fluid's ``tools`` filter cannot reach it —
@@ -6092,14 +6134,19 @@ class HarnessAdapter(ProviderAdapter):
                 # .claude/skills, never the app's built-in or .fluid skills
                 # the compiler listed ("Unknown skill", #1793). Name each
                 # SKILL.md file to Read instead.
-                delegated_skills = _delegated_skills_index(options)
+                # Nothing to render (or a failure) drops the section: the
+                # compiler's list would name skills this Skill tool cannot load.
+                delegated_skills = guarded(
+                    "skills", lambda: _delegated_skills_index(options), None,
+                )
                 sections = [
                     (
                         replace(section, text=delegated_skills)
-                        if section.kind == "skills" and delegated_skills
+                        if section.kind == "skills"
                         else section
                     )
                     for section in sections
+                    if section.kind != "skills" or delegated_skills
                 ]
             if index:
                 insert_at = len(sections)
@@ -6125,46 +6172,49 @@ class HarnessAdapter(ProviderAdapter):
             sections.append(PromptSection(kind="extra", text=PEER_MESSAGE_BLOCK))
             # The app's guidance, one composition for every leg (see
             # _app_guidance_blocks for the blocks that differ and why).
-            for block in _app_guidance_blocks(
+            for block in guarded("guidance", lambda: _app_guidance_blocks(
                 options, leg="native" if native else "claude",
                 permitted=permitted, registry=registry,
                 commit_attribution=commit_attribution,
                 external_servers=external_servers,
-            ):
+            ), []):
                 sections.append(PromptSection(kind="extra", text=block))
             if code_mode:
                 # LAST, after env and the app's extra blocks: it is the
                 # operating rule for every "use the X tool" line above it.
                 # Carried as a real section (not a text-only append) so the
                 # leg's get_context_usage() prices it like the rest.
-                sections.append(
-                    PromptSection(
-                        kind="extra",
-                        text=_code_mode_section(
-                            permitted,
-                            workflow_background=bool(
-                                (options.extra or {}).get("automatic_workflows")
-                            ),
-                        ),
-                    )
-                )
+                rule = guarded("code mode", lambda: _code_mode_section(
+                    permitted,
+                    workflow_background=bool(
+                        (options.extra or {}).get("automatic_workflows")
+                    ),
+                ), None)
+                if rule:
+                    sections.append(PromptSection(kind="extra", text=rule))
                 # ... and the catalog it points at. ONE section per fully
                 # documented tool (kind "tools", tool_name set) so the usage
                 # breakdown prices each block under System/MCP tools like a
                 # JSON schema would be; the deferred tier collapses into one
                 # trailing name+one-liner section. Empty (no projection) simply
                 # omits it.
-                for tool_text, tool_name in _code_mode_tool_sections(
-                    codemode, permit, registry=registry
+                for tool_text, tool_name in guarded(
+                    "tool catalog",
+                    lambda: _code_mode_tool_sections(codemode, permit, registry=registry), [],
                 ):
                     sections.append(
                         PromptSection(kind="tools", text=tool_text,
                                       tool_name=tool_name)
                     )
-            if sections == list(compiled.sections):
+            if degraded:
+                logger.warning(
+                    "[HarnessAdapter] prompt compiled without: %s",
+                    "; ".join(f"{name} ({reason})" for name, reason in degraded),
+                )
+            if sections == list(compiled.sections) and degraded == list(compiled.degraded):
                 return compiled
             return CompiledPrompt(
-                sections=tuple(sections),
+                sections=tuple(sections), degraded=tuple(degraded),
                 text="\n\n".join(s.text for s in sections) if sections else None,
             )
         except Exception:
@@ -7353,20 +7403,77 @@ def _delegated_bridge_filter(options: SessionOptions, registry: Any):
     return lambda name: _bridged_tool_permitted(name, surface, blocked)
 
 
-def _claude_bash_callable(options: SessionOptions, registry: Any) -> bool:
-    """Whether the claude CLI's own Bash survives the deny list it is handed.
+def _delegated_shell_callable(options: SessionOptions, registry: Any) -> bool:
+    """Whether the agent's own shell survives the lists its PreToolUse policy applies.
 
-    Prompt text that tells the model to use Bash is written on the claude leg
-    only when this holds. ``_delegated_disallowed`` is the CLI's
-    ``--disallowed-tools``; an entry walls Bash when ``matches_any`` (exact
-    name or fnmatch, what the PreToolUse policy applies) matches it, judged
-    on the tool part before any ``(`` so a scoped rule such as ``Bash(git:*)``
-    counts too: conservative, since such a rule may leave other commands.
+    On both delegated legs that shell is called ``Bash``: the claude CLI's
+    own tool, and Antigravity's ``execute`` permission kind, which the ACP
+    loop maps to ``Bash`` (``fluid.engine.acp.mapping``). Prompt text that
+    tells the model to use Bash is written only when this holds. Three
+    checks, all conservative: the session's predicate must permit it, no
+    entry of ``_delegated_disallowed`` (the CLI's ``--disallowed-tools``,
+    the ACP policy's ``blocked``) may match, judged on the tool part before
+    any ``(`` so a scoped rule such as ``Bash(git:*)`` counts too, and the
+    surface must name the bare tool (``_delegated_tool_policy`` judges the
+    bare name, so a bundled ``mcp__fluid_bundled__Bash`` entry or a
+    ``PowerShell``-only list leaves this shell refused).
     """
-    from app.core.tool_access import matches_any
+    from app.core.tool_access import matches_any, tool_permitted
 
+    permit = _delegated_tool_predicate(options)
+    if permit is not None and not permit("Bash"):
+        return False
     denied = _delegated_disallowed(options, registry)
-    return not matches_any("Bash", [str(entry).split("(", 1)[0] for entry in denied])
+    if matches_any("Bash", [str(entry).split("(", 1)[0] for entry in denied]):
+        return False
+    surface = _delegated_surface(options)
+    return not surface or tool_permitted("Bash", surface, None)
+
+
+@dataclass(frozen=True)
+class PromptPlan:
+    """What one engine path is told about its own capabilities, decided once.
+
+    Every prompt-assembly decision that differs by path reads this object
+    instead of testing the path itself (#1764, #1811):
+
+    * ``shell``: the agent can call the shell the prompt names (``Bash``).
+      Gates the file-tool rule, the GitHub block and the search note.
+    * ``shell_line``: the compiled environment section names Fluid's shell.
+      Only the native path runs Fluid's shell; the claude CLI's Bash is its
+      own and the CLI states its shell in its own environment block, so a
+      second ``Shell:`` line there could name another one. Antigravity's
+      prompt is an append without Fluid's environment section.
+    * ``turn_env_note``: the adapter renders the per-turn clock and branch
+      note (``HarnessAdapter._env_note``). The native loop renders its own
+      (``NativeLoop._environment_reminder``); both external agents need the
+      adapter's, which carries the relative-time rule whenever the prompt
+      that path actually sent lacks it.
+    """
+
+    leg: str
+    shell: bool = True
+    shell_line: bool = True
+    turn_env_note: bool = False
+
+    @classmethod
+    def for_leg(
+        cls, leg: str, options: Optional[SessionOptions] = None, registry: Any = None,
+        permitted: Optional[frozenset] = None,
+    ) -> PromptPlan:
+        """The plan for ``leg`` ("native", "claude" or "antigravity").
+
+        ``options`` absent (an adapter not yet connected) keeps ``shell``
+        True; the turn-note and environment decisions need only the leg.
+        """
+        native = leg == "native"
+        if options is None:
+            shell = True
+        elif native:
+            shell = permitted is None or "Bash" in permitted
+        else:
+            shell = _delegated_shell_callable(options, registry)
+        return cls(leg=leg, shell=shell, shell_line=native, turn_env_note=not native)
 
 
 def _bridged_tool_permitted(name: str, surface: Optional[list], blocked: Optional[list]) -> bool:
@@ -9020,6 +9127,7 @@ def _antigravity_guidance_blocks(
     *,
     commit_attribution: bool = True,
     host_servers: Any = (),
+    plan: Optional[PromptPlan] = None,
 ) -> List[str]:
     """App rules for an agent that keeps its own system prompt and tools.
 
@@ -9033,6 +9141,7 @@ def _antigravity_guidance_blocks(
     from fluid.context.steering import NOTICE_CLOSE, NOTICE_OPEN
     from fluid.tools.builtins.plan import guidance as plan_guidance
 
+    plan = plan or PromptPlan.for_leg("antigravity", options, registry)
     # AcpLoop._steer sends a person’s words as a separate prompt. Only the
     # custom provenance for non-user messages needs to be explained here.
     blocks = [
@@ -9077,7 +9186,9 @@ def _antigravity_guidance_blocks(
         return permit is None or permit(name)
 
     github_playbook = False
-    if options.extra.get("github_connected") and permits("Bash"):
+    # The agent's ``execute`` kind maps to Bash: the same gate as the claude
+    # leg's (the PreToolUse policy refuses a Bash the deny list walls).
+    if options.extra.get("github_connected") and plan.shell:
         if not options.extra.get("no_project_cwd") and options.cwd and _is_git_repo(options.cwd):
             blocks.append(GITHUB_BLOCK)
             github_playbook = True
@@ -9139,9 +9250,11 @@ def _app_guidance_blocks(
     guidance uses the CLI's spelling for its actual server map. Tool names
     are bare on the native leg and MCP-qualified on the Claude leg.
     """
+    plan = PromptPlan.for_leg(leg, options, registry, permitted)
     if leg == "antigravity":
         return _antigravity_guidance_blocks(
             options, registry, commit_attribution=commit_attribution, host_servers=host_servers,
+            plan=plan,
         )
     native = leg == "native"
     blocks: List[str] = []
@@ -9193,7 +9306,7 @@ def _app_guidance_blocks(
         ))
     if not native:
         blocks.extend(_delegated_tool_blocks(
-            options, registry, leg=leg, external_servers=external_servers,
+            options, registry, leg=leg, external_servers=external_servers, plan=plan,
         ))
     if native:
         recall = _recall_backend_available() and (
@@ -9220,13 +9333,10 @@ def _app_guidance_blocks(
 
         def permits(name: str) -> bool:
             return delegated_permit is None or delegated_permit(name)
-    if (options.extra or {}).get("github_connected") and permits("Bash") and (
-        leg != "claude" or _claude_bash_callable(options, registry)
-    ):
+    if (options.extra or {}).get("github_connected") and plan.shell:
         # The install's gh CLI is signed in. Gated on Bash: a block about a
         # command-line tool would describe something a Bash-less agent
-        # cannot call. On the claude leg that is the CLI's bare Bash, which
-        # the deny list can wall while the surface ticks a bundled spelling.
+        # cannot call (``PromptPlan.shell``).
         blocks.append(GITHUB_BLOCK)
     lane = (options.extra or {}).get("session_mode") or "code"
     if lane == "code" and (permits("Edit") or permits("Write")):
@@ -9296,6 +9406,7 @@ def _delegated_names_deferred(
 def _delegated_tool_blocks(
     options: SessionOptions, registry: Any, *, leg: str = "claude",
     external_servers: Optional[Dict[str, Any]] = None,
+    plan: Optional[PromptPlan] = None,
 ) -> List[str]:
     """The delegated legs' "# Tool use" and "# App tools" blocks.
 
@@ -9314,6 +9425,7 @@ def _delegated_tool_blocks(
     """
     offered = _delegated_offered(options, registry)
     permit = _delegated_tool_predicate(options)
+    plan = plan or PromptPlan.for_leg(leg, options, registry)
 
     def permitted(name: str) -> bool:
         return permit is None or permit(name)
@@ -9341,21 +9453,18 @@ def _delegated_tool_blocks(
     # Both Read and Edit: the block forbids file work through Bash, so a
     # session without either would be left with no permitted way to do it.
     # It forbids shell search only for the kinds a callable Glob or Grep covers.
+    # The rule tells the model to keep Bash for builds and git, so it is
+    # written only where that Bash is callable (``PromptPlan.shell``): a
+    # PowerShell-only surface or a deny list walling Bash gets none.
     file_rule = None
-    if _session_mode(options) != "chat" and (
-        permitted("Bash") or permitted("PowerShell")
-    ) and permitted("Read") and permitted("Edit"):
+    if _session_mode(options) != "chat" and plan.shell and permitted("Read") \
+            and permitted("Edit"):
         if len(callable_search) == 2:
             file_rule = DELEGATED_TOOL_USE_BLOCK
         elif callable_search:
             file_rule = DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH[callable_search[0]]
         else:
             file_rule = DELEGATED_TOOL_USE_BLOCK_NO_SEARCH
-    # The rule tells the model to keep Bash for builds and git; on the claude
-    # leg a surface can qualify through PowerShell alone while the deny list
-    # walls Bash, so it is written only where Bash survives that list.
-    if file_rule and leg == "claude" and not _claude_bash_callable(options, registry):
-        file_rule = None
     # The batching rule rides every session, with the file-tool rule when
     # there is one.
     blocks.append(
@@ -9373,9 +9482,11 @@ def _delegated_tool_blocks(
         verb = "are" if len(search) > 1 else "is"
         # A file-tool rule already names every callable search tool.
         shell = "/".join({"Glob": "find", "Grep": "grep"}[tool] for tool in search)
+        # Shell-neutral where this session's Bash is walled.
         prefer = (
             "" if file_rule
-            else f"Search files with {own} rather than {shell} through Bash. "
+            else f"Search files with {own} rather than {shell} through Bash. " if plan.shell
+            else f"Search files with {own}. "
         )
         notes.append(
             f"{prefer}If Claude Code's own {own} {verb} not in your tool list, use "
@@ -9386,9 +9497,9 @@ def _delegated_tool_blocks(
         suffixes = ", ".join(f"__{t}" for t in tasks)
         notes.append(
             f"{', '.join(tasks)} in this prompt mean the app's tools ending "
-            f"in {suffixes}. Claude Code's own are not available, and Bash "
-            "cannot run in the "
-            "background: hand long-running work to the app's Monitor or Task."
+            f"in {suffixes}. Claude Code's own are not available"
+            + (", and Bash cannot run in the background" if plan.shell else "")
+            + ": hand long-running work to the app's Monitor or Task."
         )
     for app_tools, purpose, cli_tools in _DELEGATED_STAND_INS:
         shown = [t for t in app_tools if offered(t)]
@@ -9421,41 +9532,44 @@ DELEGATED_SKILLS_HEADER = (
 DELEGATED_SKILL_SUMMARY_CHARS = 100
 
 
-def _delegated_fluid_context(options: SessionOptions) -> List[str]:
-    """fluid's instruction files and skills, for the delegated leg.
+def _delegated_instructions_block(options: SessionOptions) -> Optional[str]:
+    """fluid's instruction files, for Antigravity's appended text.
 
-    Claude Code reads CLAUDE.md and .claude/skills, never fluid's
-    AGENTS.md family (``~/.fluid/AGENTS.md``, project ``AGENTS.md``,
-    ``.fluid/AGENTS.md``, ``.agents/AGENTS.md``) or the skills under
-    ``.fluid/skills``, ``.agents/skills`` and ``~/.fluid/skills``. On the
-    claude leg the compiled prompt carries them; Antigravity's appended text
-    (:func:`_delegated_append_text`) carries them here, gated by the profile's
-    ``setting_sources`` the way the compiler gates them. Never raises.
+    Antigravity reads neither fluid's AGENTS.md family (``~/.fluid/AGENTS.md``,
+    project ``AGENTS.md``, ``.fluid/AGENTS.md``, ``.agents/AGENTS.md``) nor
+    CLAUDE.md, so :func:`_delegated_append_text` carries them, gated by the
+    profile's ``setting_sources`` the way the compiler gates them. May raise:
+    the caller guards it separately from the skills (one bad import must not
+    cost the skills).
     """
     sources = _fluid_setting_sources(options)
     user_on = sources is None or "user" in sources
     project_on = sources is None or "project" in sources
-    cwd = options.cwd or "."
-    blocks: List[str] = []
-    try:
-        from fluid.context.instructions import build_instruction_blocks, discover_skills
+    if not (user_on or project_on):
+        return None
+    from fluid.context.instructions import build_instruction_blocks
 
-        if user_on or project_on:
-            files = [
-                text for _, text in build_instruction_blocks(
-                    cwd, include_global=user_on, include_project=project_on,
-                )
-                if text.strip()
-            ]
-            if files:
-                blocks.append("\n\n".join([DELEGATED_INSTRUCTIONS_HEADER, *files]))
-            skills = discover_skills(cwd, include_global=user_on, include_project=project_on)
-            skills_block = _delegated_skills_block(skills) if skills else None
-            if skills_block:
-                blocks.append(skills_block)
-    except Exception:  # noqa: BLE001 — a prompt block never fails a connect
-        logger.warning("[HarnessAdapter] fluid instructions for the delegated leg failed", exc_info=True)
-    return blocks
+    files = [
+        text for _, text in build_instruction_blocks(
+            options.cwd or ".", include_global=user_on, include_project=project_on,
+        )
+        if text.strip()
+    ]
+    return "\n\n".join([DELEGATED_INSTRUCTIONS_HEADER, *files]) if files else None
+
+
+def _delegated_fluid_skills_block(options: SessionOptions) -> Optional[str]:
+    """fluid's skills (``.fluid/skills``, ``.agents/skills``, ``~/.fluid/skills``),
+    for Antigravity's appended text, with the same scope gating. May raise."""
+    sources = _fluid_setting_sources(options)
+    user_on = sources is None or "user" in sources
+    project_on = sources is None or "project" in sources
+    if not (user_on or project_on):
+        return None
+    from fluid.context.instructions import discover_skills
+
+    skills = discover_skills(options.cwd or ".", include_global=user_on, include_project=project_on)
+    return _delegated_skills_block(skills) if skills else None
 
 
 def _delegated_skills_block(skills: Any) -> Optional[str]:
@@ -9513,30 +9627,30 @@ def _delegated_skills_index(options: SessionOptions) -> Optional[str]:
     Discovers the same skills the compiler's ``skills_index`` lists (same
     scope gating, plugins included) but renders them with
     :func:`_delegated_skills_block`, which tells the agent which file to
-    Read. None when there are none or discovery fails (the caller keeps the
-    compiler's section). Never raises.
+    Read. A plugin discovery failure lists the other skills, as the compiler
+    does (which already recorded it); a skill discovery failure raises for
+    the caller's guard. None when there are none.
     """
     sources = _fluid_setting_sources(options)
     user_on = sources is None or "user" in sources
     project_on = sources is None or "project" in sources
     cwd = options.cwd or "."
-    try:
-        from fluid.context.instructions import discover_skills
+    from fluid.context.instructions import discover_skills
 
-        plugins = None
-        if user_on:
+    plugins = None
+    if user_on:
+        try:
             from fluid.context.plugins import discover_plugins
 
             plugins = discover_plugins(
                 cwd, sources=sources if sources is not None else ("user", "project", "local"),
             )
-        skills = discover_skills(
-            cwd, include_global=user_on, include_project=project_on,
-            include_plugins=plugins is not None, plugins=plugins,
-        )
-    except Exception:  # noqa: BLE001 — a prompt block never fails a connect
-        logger.warning("[HarnessAdapter] delegated skills index failed", exc_info=True)
-        return None
+        except Exception:  # noqa: BLE001 — the compiler records it as degraded
+            plugins = None
+    skills = discover_skills(
+        cwd, include_global=user_on, include_project=project_on,
+        include_plugins=plugins is not None, plugins=plugins,
+    )
     if not skills:
         return None
     return _delegated_skills_block(sorted(skills, key=lambda skill: skill.name))
@@ -9559,7 +9673,8 @@ def _delegated_append_text(
     profile's append (security and media rules, the profile's instructions,
     app-config text) with the merged agents index, the ``# Worker`` block,
     the workspace card, the peer-message block, the workflow blocks, fluid's
-    AGENTS.md-family files and skills (:func:`_delegated_fluid_context`),
+    AGENTS.md-family files and skills (:func:`_delegated_instructions_block`,
+    :func:`_delegated_fluid_skills_block`),
     then the app's ACP guidance (:func:`_antigravity_guidance_blocks`).
     Every input is fixed at connect, so the
     text is byte-identical across the session's turns.
@@ -9572,9 +9687,24 @@ def _delegated_append_text(
     ``# Worker`` block: the agent's own environment block has no idea which
     of the owner's machines it runs on.
     """
+    from fluid.context.compiler import degrade
+
+    # Each optional part in its own guard, as on the other legs
+    # (``_compile_prompt_sections``): one that raises costs its own text.
+    degraded: List[Tuple[str, str]] = []
+
+    def guarded(name: str, build: Callable[[], Any], default: Any) -> Any:
+        try:
+            return build()
+        except Exception as exc:  # noqa: BLE001 — logged once below
+            degrade(degraded, name, exc)
+            return default
+
     offered = _delegated_offered(options, registry)
     task_offered = offered("Task")
-    agents_index = _agent_context(options)[0] if task_offered else None
+    agents_index = guarded(
+        "agents", lambda: _agent_context(options)[0], None,
+    ) if task_offered else None
     _, text = _with_agents_index(None, append_system or None, agents_index)
     parts = [text] if text else []
     if worker:
@@ -9583,16 +9713,26 @@ def _delegated_append_text(
         parts.append(workspace_card)
     # Receiving delegation does not require an outgoing messaging tool.
     parts.append(PEER_MESSAGE_BLOCK)
-    parts.extend(_workflow_prompt_blocks(
+    parts.extend(guarded("workflow", lambda: _workflow_prompt_blocks(
         options, _delegated_permitted_names(options, registry),
         swarm_available=offered("Swarm"), task_available=task_offered,
         monitor_available=offered("Monitor"),
-    ))
-    parts.extend(_delegated_fluid_context(options))
-    parts.extend(_app_guidance_blocks(
+    ), []))
+    for name, build in (
+        ("instructions", _delegated_instructions_block), ("skills", _delegated_fluid_skills_block),
+    ):
+        block = guarded(name, lambda build=build: build(options), None)
+        if block:
+            parts.append(block)
+    parts.extend(guarded("guidance", lambda: _app_guidance_blocks(
         options, leg="antigravity", registry=registry,
         commit_attribution=commit_attribution, host_servers=host_servers,
-    ))
+    ), []))
+    if degraded:
+        logger.warning(
+            "[HarnessAdapter] Antigravity prompt append built without: %s",
+            "; ".join(f"{name} ({reason})" for name, reason in degraded),
+        )
     return "\n\n".join(parts) or None
 
 

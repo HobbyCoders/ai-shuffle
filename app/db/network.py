@@ -1788,13 +1788,32 @@ def list_conflicts(limit: int = 200) -> List[dict]:
 def delete_conflict(conflict_id: int) -> bool:
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM sync_conflicts WHERE id = %s", (conflict_id,))
-        return bool(cursor.rowcount)
+        cursor.execute("DELETE FROM sync_conflicts WHERE id = %s RETURNING collection, losing_record",
+                       (conflict_id,))
+        row = cursor.fetchone()
+    if row is None:
+        return False
+    losing = _load(row["losing_record"]) if row["collection"] == "note_attachments" else None
+    if isinstance(losing, dict) and isinstance(losing.get("blob_hash"), str):
+        _sweep_kept_bytes(losing["blob_hash"])
+    return True
 
 
 def expire_conflicts(*, stop=None) -> int:
     from app.db.retention import mutate_batches
-    return mutate_batches("sync_conflicts", "expires_at <= %s", (_now(),), stop=stop)
+    expired = mutate_batches("sync_conflicts", "expires_at <= %s", (_now(),), stop=stop)
+    if stop is None or not stop.is_set():
+        _sweep_kept_bytes(None)
+    return expired
+
+
+def _sweep_kept_bytes(hash_value: Optional[str]) -> None:
+    """Free attachment bytes a conflict kept (#1693) once none names them."""
+    from app.network import blobs
+    try:
+        blobs.sweep_kept(hash_value)
+    except Exception:  # noqa: BLE001 - the conflict change itself is committed
+        logger.warning("Could not sweep kept attachment bytes", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

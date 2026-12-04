@@ -102,7 +102,7 @@
 						{/if}
 					</div>
 					{#if isAnchor || (msg.status && msg.status !== 'stopped')}
-						<div class="pending-actions">
+						<div class="pending-actions" class:is-anchor={isAnchor}>
 							{#if msg.status}
 								<span
 									class="pending-status"
@@ -267,14 +267,26 @@
 		opacity: 0.45;
 	}
 
-	/* ── The quiet metadata row under the last bubble ── */
+	/* ── The quiet metadata row under the last bubble ──
+	   The words sit where they always did (4px under the bubble); Interrupt and
+	   × are real 32px boxes (44px on touch) that grow down from that line, so
+	   the row is taller but the words stay put and no target covers the bubble. */
 	.pending-actions {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 5px;
-		margin-top: 4px;
 		font-size: 11px;
 		color: var(--subtle-foreground);
+	}
+
+	/* The last bubble's row keeps the buttons' height after it loses them
+	   ("Not sent" after Stop, "Already sent"), so the bubble above never drops. */
+	.pending-actions.is-anchor {
+		min-height: 32px;
+	}
+
+	.pending-actions > span {
+		padding-top: 4px;
 	}
 
 	.pending-sep {
@@ -283,7 +295,11 @@
 
 	.pending-action,
 	.pending-remove {
-		padding: 0 2px;
+		display: inline-flex;
+		align-items: flex-start;
+		justify-content: center;
+		min-height: 32px;
+		padding: 4px 2px 0;
 		border: none;
 		border-radius: 0.25rem;
 		background: none;
@@ -294,8 +310,11 @@
 	}
 
 	.pending-remove {
+		min-width: 32px;
+		/* Its own box is most of the spacing, so the glyph stays close to
+		   Interrupt; 2px of clear gap keeps the two boxes from touching. */
+		margin-inline-start: -3px;
 		font-size: 13px;
-		line-height: 1;
 	}
 
 	.pending-action:hover:not(:disabled),
@@ -322,14 +341,19 @@
 			border-radius: 0;
 		}
 
-		/* Extend touch targets without growing the glyph or action row. */
+		/* Finger-sized boxes; the glyphs and words keep their size. */
+		.pending-action,
 		.pending-remove {
-			position: relative;
-			/* The target extends ~6px beyond the glyph: keep it off Interrupt. */
-			margin-inline-start: 6px;
+			min-width: 44px;
+			min-height: 44px;
 		}
 
-		.pending-remove::before,
+		.pending-actions.is-anchor {
+			min-height: 44px;
+		}
+
+		/* The hovering × sits on the bubble's corner: a bigger target would cover
+		   the bubble's words, so it keeps its 24px reach. */
 		.hover-remove::before {
 			content: '';
 			position: absolute;

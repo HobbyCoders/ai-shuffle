@@ -1288,8 +1288,15 @@ class StreamJsonMapper:
         # frame of the same message continues where this one stopped.
         self._block_cursor += len(blocks)
 
+        # The model that answered, read back as the message's model (#1643);
+        # the CLI's own <synthetic> lines name none.
+        meta = (
+            {"model": model}
+            if isinstance(model, str) and model and model != "<synthetic>" else {}
+        )
         return Mapped(
-            events=events, message=Message(role="assistant", content=content),
+            events=events,
+            message=Message(role="assistant", content=content, provider_meta=meta),
             node_id=node_id, opened_call=opened,
         )
 

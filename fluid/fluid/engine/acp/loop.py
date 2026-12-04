@@ -1545,6 +1545,9 @@ class AcpLoop:
                             unwrap_bridged=self._unwrap_bridged)
         self._mapper = mapper
         self._turn_unsaved = None
+        # The model this prompt goes to, stored on its replies (#1643): a
+        # switch while the turn runs applies to the next prompt.
+        answered_by = self._served_model()
         self._steering_open = True
         failure: AcpError | None = None
         result: Any = None
@@ -1578,8 +1581,10 @@ class AcpLoop:
         parent = user_node
         reply: list[Any] = []
         for role, blocks in segments:
+            meta = {"model": answered_by} if role == "assistant" and answered_by else {}
             node = SessionNode(node_id=new_id("node"), parent_id=parent.node_id,
-                               message=Message(role="assistant" if role == "assistant" else "user", content=blocks))
+                               message=Message(role="assistant" if role == "assistant" else "user",
+                                               content=blocks, provider_meta=meta))
             await self.store.append(sid, node)
             parent = node
             if role == "assistant":
