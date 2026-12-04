@@ -99,6 +99,24 @@ def test_switching_to_a_fork_keeps_one_project_and_points_this_copy_at_it(client
     assert project_remote.pinned_remote(projects_v2.get_project_v2(pv2["id"])) == fork
 
 
+def test_switching_drops_the_git_panels_cached_pull_request(client, ws, test_db, fresh_records):
+    from app.api import git_operations as gitops
+
+    upstream = _bare_remote(ws)
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
+    _set_up_here(client, pv2)
+    fork = _fork(ws, upstream)
+    key = f"{ws / 'demo'}:main"
+    gitops._pr_state_cache.set(key, {"current_branch": "main", "has_github": True,
+                                     "open_pr": {"number": 7}, "merged_head_sha": None})
+    try:
+        assert _change(client, pv2, fork).status_code == 200
+        # Same path and branch, another repository: the old PR must not be served.
+        assert gitops._pr_state_cache.peek(key) is None
+    finally:
+        gitops._invalidate_pr_state_cache()
+
+
 def test_a_new_copy_elsewhere_clones_the_new_repository(client, ws, test_db, fresh_records):
     from app.core import checkout_manager
 

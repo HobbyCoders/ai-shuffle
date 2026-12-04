@@ -409,6 +409,10 @@ def _apply_to_folder(folder: str, url: str, keep_upstream: bool) -> Dict[str, An
                                    "behind" if not ahead else "ahead" if not behind else "diverged")
                 out["ahead"], out["behind"] = ahead, behind
         git_service.invalidate_status_cache(folder)
+        if changed:
+            # The same path and branch now name another repository's PRs.
+            from app.api.git_operations import _invalidate_pr_state_cache
+            _invalidate_pr_state_cache()
     except Exception as exc:  # noqa: BLE001 - reported per worker, never raised
         logger.warning("project remote: applying to %s failed", folder, exc_info=True)
         out.update(status="error", error=f"Couldn't update this copy: {type(exc).__name__}")

@@ -402,6 +402,26 @@ class TestStaleWhileRevalidate:
         assert third["stale"] is False
         assert third["pr_lookup_failed"] is False
 
+    def test_signed_out_refresh_evicts_the_old_answer(self, pr_client, mock_github_service):
+        """gh signed out (in a terminal, say): once a refresh confirms there is
+        no forge, polls stop serving the old open PR."""
+        assert pr_client.get("/api/v1/projects/p1/git/pr-state").json()["open_pr"]["number"] == 7
+        _expire(self.KEY)
+        mock_github_service.is_authenticated.return_value = False
+        pr_client.get("/api/v1/projects/p1/git/pr-state")  # served; the refresh finds no forge
+        _drain_refreshes()
+        data = pr_client.get("/api/v1/projects/p1/git/pr-state").json()
+        assert data["has_github"] is False
+        assert data["open_pr"] is None
+
+    def test_github_sign_in_or_out_through_the_app_drops_answers(self, pr_client):
+        from app.api.auth import _invalidate_github_auth_caches
+
+        pr_client.get("/api/v1/projects/p1/git/pr-state")
+        assert gitops._pr_state_cache.peek(self.KEY) is not None
+        _invalidate_github_auth_caches(False)  # what github_logout does on success
+        assert gitops._pr_state_cache.peek(self.KEY) is None
+
     def test_stale_answer_expires_eventually(self, pr_client, mock_github_service):
         """Past the staleness ceiling the state is reported as unknown rather
         than serving something arbitrarily old."""

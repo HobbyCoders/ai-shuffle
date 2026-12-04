@@ -1452,8 +1452,12 @@ async def _read_pr_state(working_dir: str, branch: str, cache_key: str, project_
     if lookup_ok:
         _pr_state_failures.invalidate(cache_key)
         # Only a complete, authoritative answer is cached. "No GitHub remote" /
-        # "not signed in" stay uncached so they cost nothing to correct.
-        if result["has_github"]:
+        # "not signed in" stay uncached so they cost nothing to correct, and
+        # they evict an older answer, which polls would otherwise keep serving.
+        if not result["has_github"]:
+            if current:
+                _pr_state_cache.invalidate(cache_key)
+        else:
             # A create/merge may invalidate while gh is running. An older
             # flight may answer its waiters, but must not repopulate the cache.
             if current:
