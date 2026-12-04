@@ -1019,6 +1019,50 @@ def test_removing_from_a_peer_forgets_it_in_the_cached_catalog(client, ws, test_
     assert setup_db.peer_catalogs()[PEER] == ["pv2-other"]
 
 
+def test_a_removal_whose_answer_was_lost_clears_this_workers_setup_rows(client, ws, test_db, network):
+    """The peer removed its record but the answer never came back. The failed
+    setup row kept here used to stay, so the worker read "failed" for good: a
+    second removal is refused there ("no record") and never reached the cleanup."""
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    setup_db.insert_request("op-old", pv2["id"], PEER, {}, setup_db.REQUEST_ERROR,
+                            error_code="clone_failed", error="clone failed")
+    held = {"ids": [pv2["id"]]}
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            held["ids"] = []  # applied there; the answer is lost on the way back
+            raise network.control.MaybeApplied("Studio did not answer in time. It may still have been applied.")
+        return {"project_ids": list(held["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    response = client.delete(f"/api/v1/projects/workers/{PEER}", params={"project_v2_id": pv2["id"]})
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert isinstance(detail, str) and "Studio" in detail and "may have" in detail
+    assert "offline" not in detail.lower()
+    assert setup_db.list_requests(project_v2_id=pv2["id"]) == []
+    _drain_peer_reads()
+    body = client.get("/api/v1/projects/workers", params={"project_v2_id": pv2["id"]}).json()
+    assert _worker(body, PEER)["state"] == "missing"
+
+
+def test_a_removal_that_never_reached_the_peer_keeps_this_workers_setup_rows(client, ws, test_db, network):
+    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
+    setup_db.insert_request("op-old", pv2["id"], PEER, {}, setup_db.REQUEST_ERROR,
+                            error_code="clone_failed", error="clone failed")
+
+    async def peer_worker(device_id, action, body):
+        if body.get("action") == "remove":
+            raise network.control.RunnerUnreachable("no route")
+        return {"project_ids": [], "workspace": "/data/ws", "ops": [], "projects": {}}
+
+    network.state["handler"] = peer_worker
+    response = client.delete(f"/api/v1/projects/workers/{PEER}", params={"project_v2_id": pv2["id"]})
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == project_setup.OFFLINE
+    assert [row["id"] for row in setup_db.list_requests(project_v2_id=pv2["id"])] == ["op-old"]
+
+
 def test_session_count_follows_a_project_linked_to_its_remote_after_its_first_chats(client, ws, test_db):
     database.create_project(project_id="late", name="Late", description=None, path="late")
     (ws / "late").mkdir()
