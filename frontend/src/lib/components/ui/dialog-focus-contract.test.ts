@@ -41,9 +41,26 @@ const ALLOWLIST = new Set([
 	'mobile/src/shell/ConnectedWorkerBar.svelte'
 ]);
 
-// A role attribute in markup or a role prop, not a `[role="dialog"]` selector.
-const DIALOG_ROLE = /(?<!\[)\brole\s*=\s*(?:"|'|\{[^}]*['"])(?:alert)?dialog\b/;
-const USES_TRAP = /\buse:focusTrap\b|\bwrapTabWithin\s*\(/;
+// A role attribute in markup or a role prop: role="dialog", role={'dialog'},
+// role="{x ? 'alertdialog' : 'dialog'}". Not data-role, nor a `[role="dialog"]` selector.
+const DIALOG_ROLE = /(?<![\w\-[])role\s*=\s*(?:["']\s*(?:alert)?dialog\b|["']?\{[^}]*['"`](?:alert)?dialog['"`])/;
+// The shared trap, imported and applied: the directive or a call (not a
+// declaration) of wrapTabWithin.
+const IMPORTS_TRAP = /from\s+['"][^'"]*\/focus-trap(?:\.ts)?['"]/;
+const USES_TRAP = /\buse:focusTrap\b|(?<!function\s+)\bwrapTabWithin\s*\(/;
+
+/** The source without comments, so a note about the trap is not the trap. */
+function withoutComments(source: string): string {
+	return source
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+function usesSharedTrap(source: string): boolean {
+	const code = withoutComments(source);
+	return IMPORTS_TRAP.test(code) && USES_TRAP.test(code);
+}
 
 function isCheckedSource(path: string): boolean {
 	return /\.(svelte|ts|js|mjs)$/.test(path) && !/\.(test|spec)\./.test(path);
@@ -64,7 +81,7 @@ function* sourceFiles(dir: string): Generator<string> {
 function untrapped(files: Iterable<[string, string]>): string[] {
 	return Array.from(files)
 		.filter(([path]) => isCheckedSource(path) && !isSharedPrimitive(path))
-		.filter(([, source]) => DIALOG_ROLE.test(source) && !USES_TRAP.test(source))
+		.filter(([, source]) => DIALOG_ROLE.test(withoutComments(source)) && !usesSharedTrap(source))
 		.map(([path]) => path)
 		.sort();
 }
@@ -87,23 +104,37 @@ describe('dialog detection', () => {
 		"<div role='alertdialog'>",
 		'<div\n\trole="dialog"\n>',
 		"<div role={open ? 'dialog' : undefined}>",
-		'<section role={"alertdialog"}>'
+		'<section role={"alertdialog"}>',
+		"<div role=\"{danger ? 'alertdialog' : 'dialog'}\">"
 	])('flags an untrapped dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
 	});
 
+	const importTrap = "import { focusTrap, wrapTabWithin } from '$lib/components/ui/focus-trap';\n";
+
 	it.each([
 		'<div role="dialog" use:focusTrap>',
 		"<div role=\"dialog\" use:focusTrap={{ initial: '[data-x]' }}>",
-		'<div role="dialog" onkeydown={(e) => wrapTabWithin(e, panel)}>'
+		'<div role="dialog" onkeydown={(e) => wrapTabWithin(panel, e)}>'
 	])('accepts a dialog that uses the shared trap: %s', (source) => {
-		expect(untrapped([[path, source]])).toEqual([]);
+		expect(untrapped([[path, importTrap + source]])).toEqual([]);
+	});
+
+	it.each([
+		['a comment about the trap', importTrap + '<div role="dialog"><!-- TODO: add use:focusTrap --></div>'],
+		['a script comment about the trap', importTrap + '// wrapTabWithin(panel, e) later\n<div role="dialog">'],
+		['a local function of the same name', 'function wrapTabWithin(node, e) {}\n<div role="dialog">'],
+		['the directive without the shared import', '<div role="dialog" use:focusTrap>']
+	])('does not count %s as the shared trap', (_, source) => {
+		expect(untrapped([[path, source]])).toEqual([path]);
 	});
 
 	it.each([
 		"panel.closest('[role=\"dialog\"]')",
 		'<div role="menu">',
 		'<div role="dialogue">',
+		'<button data-role="dialog">',
+		'<!-- a role="dialog" used to live here -->',
 		"import { focusableWithin } from '$lib/components/ui/focus-trap';\n<div role=\"group\">"
 	])('ignores what is not a dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([]);
