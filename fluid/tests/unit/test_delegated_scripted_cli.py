@@ -1649,3 +1649,98 @@ async def test_a_storage_cut_off_after_the_cli_took_an_owed_replay_pays_it(tmp_p
         assert [c["restore"] for c in host.calls] == [False]
     finally:
         await run.aclose()
+
+
+async def test_a_storage_cut_off_on_the_first_streamed_block_pays_an_owed_replay(tmp_path) -> None:
+    """The same, when the write cut off is the first streamed event of the
+    answer (before any node is mapped): a streamed answer is the CLI taking
+    the prompt too."""
+    run, host = await _replay_never_recorded(tmp_path)
+    try:
+        run.script_path.write_text(json.dumps({
+            "turns": [[{"op": "stream_text", "text": "Working on it."}, {"op": "hang"}]],
+        }), encoding="utf-8")
+        append_event = run.store.append_event
+        failed: list[str] = []
+
+        async def cut_off(session_id: str, event: Any) -> None:
+            if not failed and type(event).__name__ == "BlockStart":
+                failed.append(type(event).__name__)
+                raise LockNotAvailable(_LOCK_TIMEOUT)
+            await append_event(session_id, event)
+
+        run.store.append_event = cut_off  # type: ignore[method-assign]
+        error = (await run.turn("three"))[-1]
+        assert failed
+        assert isinstance(error, ErrorEvent), error
+        meta = await run.store.get_session(run.sid)
+        assert meta.cli_resume_recovery["handle"] == "cli-new"
+        assert not meta.cli_resume_recovery["pending"]
+    finally:
+        await run.aclose()
+
+
+async def test_a_storage_cut_off_after_a_stop_adds_no_not_the_user_note(tmp_path) -> None:
+    """The user stopped the turn, then a write of its ending was cut off: the
+    CLI is still stopped, but the next prompt must not claim the user did not
+    stop it."""
+    store = _FailingStore()
+    done = [{"op": "text", "text": "Done."}, {"op": "result", "cost": 0.0}]
+    stopped = _interruptible_turn("success")
+    # An answer frame the CLI writes after the Stop: its write is cut off.
+    stopped.insert(2, {"op": "text", "text": "Stopping."})
+    run = Scripted(tmp_path, {"turns": [stopped, done],
+                              "resume_turns": [done, done]}, store=store, partial=True)
+    try:
+        async def on_event(event: Any) -> None:
+            if isinstance(event, TextDelta) and not run.loop._interrupted.is_set():
+                await run.loop.submit(Interrupt())
+                store.fail = LockNotAvailable(_LOCK_TIMEOUT)
+
+        error = (await run.turn("long job", on_event=on_event))[-1]
+        assert store.fail is None  # the write was cut off
+        assert isinstance(error, ErrorEvent), error
+        assert run.loop._proc is None
+        assert isinstance((await run.turn("next"))[-1], TurnComplete)
+        prompts = [json.dumps(f["message"]["content"]) for f in run.stdin_frames("user")]
+        assert len(prompts) == 2
+        assert _NOT_THE_USER not in prompts[1]
+    finally:
+        await run.aclose()
+
+
+class _FailingPromptStore(MemoryStore):
+    """Fails the next write of a user (prompt) node with ``self.fail``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail: Exception | None = None
+
+    async def append(self, session_id: str, node: Any) -> None:
+        if self.fail is not None and node.message.role == "user":
+            exc, self.fail = self.fail, None
+            raise exc
+        await super().append(session_id, node)
+
+
+async def test_a_prompt_whose_own_insert_timed_out_says_to_send_it_again(tmp_path) -> None:
+    """The prompt never reached the store nor the CLI: there is nothing to
+    resume, so the words say to send it again, and no note is owed."""
+    store = _FailingPromptStore()
+    done = [{"op": "text", "text": "Done."}, {"op": "result", "cost": 0.0}]
+    run = Scripted(tmp_path, {"turns": [done, done]}, store=store)
+    try:
+        assert isinstance((await run.turn("one"))[-1], TurnComplete)
+        store.fail = LockNotAvailable(_LOCK_TIMEOUT)
+        error = (await run.turn("two"))[-1]
+        assert store.fail is None
+        assert isinstance(error, ErrorEvent), error
+        assert "before its prompt was saved (LockNotAvailable: " in error.message, error.message
+        assert "send it again" in error.message
+        assert "resume the turn" not in error.message
+        assert isinstance((await run.turn("three"))[-1], TurnComplete)
+        prompts = [json.dumps(f["message"]["content"]) for f in run.stdin_frames("user")]
+        assert len(prompts) == 2
+        assert _NOT_THE_USER not in prompts[1]
+    finally:
+        await run.aclose()

@@ -340,15 +340,27 @@ def _spawn_failure_message(exc: BaseException) -> str:
     return f"spawn failed: {exc!r}"
 
 
-def _engine_failure_message(exc: BaseException) -> tuple[str, bool]:
+def _engine_failure_message(exc: BaseException, *, prompt_saved: bool = True) -> tuple[str, bool]:
     """A turn-ending loop exception in the native loop's words (a transient
     storage failure says so and that resuming works), and whether it was
     transient. Never ``repr(exc)``: that reached the owner and a Task's
-    outcome as ``LockNotAvailable('canceling statement …')``."""
+    outcome as ``LockNotAvailable('canceling statement …')``.
+
+    A failure before the turn's prompt was stored (its own insert rolled
+    back) says to send it again: nothing holds it to resume from."""
     from fluid.engine.native import _describe_engine_failure, _is_transient_error
 
     transient = _is_transient_error(exc)
-    return _describe_engine_failure(exc, transient=transient), transient
+    if prompt_saved:
+        return _describe_engine_failure(exc, transient=transient), transient
+    cause = ("a transient storage or transport failure" if transient
+             else "an unexpected harness error")
+    detail = str(exc).strip() or repr(exc)
+    return (
+        f"the turn stopped on {cause} before its prompt was saved "
+        f"({type(exc).__name__}: {detail}). The prompt was not sent — send it again.",
+        transient,
+    )
 
 
 #: ``SessionMeta.cli_resume_recovery`` key: the CLI turn on that handle was cut
@@ -1308,6 +1320,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._resume_recovery_loaded = False
         # The running turn's frame reached the CLI (it is working on it).
         self._turn_frame_sent = False
+        # The running turn's prompt is stored (a failure after it can resume).
+        self._turn_prompt_saved = False
         # The running turn carries the note about a turn a loop failure cut
         # off (``ENGINE_STOP_KEY``); cleared once its frame is written.
         self._turn_engine_stop_note = False
@@ -3157,6 +3171,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._active_turn_id = turn_id
         self._stop_continuations = 0
         self._turn_frame_sent = False
+        self._turn_prompt_saved = False
         self._turn_engine_stop_note = False
         # Everything from here to the result sits under one guard: a failure
         # anywhere in it must still end the turn with a terminal event, or
@@ -3232,6 +3247,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 **({"ts": op.accepted_at} if op.accepted_at is not None else {}),
             )
             await self.store.append(sid, user_node)
+            self._turn_prompt_saved = True
             await self._mark_questions_delivered(question_ids)
             await self._mark_background_woken(op, sid, user_node.node_id, turn_id)
             # TurnStarted is emitted here (not from the init frame): a
@@ -3253,9 +3269,14 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            message, transient = _engine_failure_message(exc)
+            message, transient = _engine_failure_message(exc, prompt_saved=self._turn_prompt_saved)
             if self._turn_frame_sent:
-                await self._end_cut_off_cli_turn(sid, "storage" if transient else "internal")
+                # A turn the user stopped stays theirs: the CLI is still
+                # stopped, but no "not the user" note follows it.
+                await self._end_cut_off_cli_turn(
+                    sid, "storage" if transient else "internal",
+                    mark=not self._interrupted.is_set(),
+                )
             await self._emit_terminal_with_park(
                 ErrorEvent(session_id=sid, turn_id=turn_id, message=message)
             )
@@ -3416,7 +3437,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                         # replay is paid. Left owed, the next turn would write
                         # the host's history back over the CLI's transcript,
                         # dropping what this turn ran but could not save.
-                        if mapper.produced_nodes:
+                        if mapper.answered:
                             with contextlib.suppress(Exception):
                                 await self._settle_owed_replay(sid)
                         raise
@@ -3601,10 +3622,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 # says nothing about how the handle was made.
                 and recovery.get("reseed") is not False)
 
-    async def _end_cut_off_cli_turn(self, sid: str, kind: str) -> None:
+    async def _end_cut_off_cli_turn(self, sid: str, kind: str, *, mark: bool = True) -> None:
         """A loop failure ended a turn the CLI is still running. Stop it now,
         as for a desynced stream: its tools must not run on with nobody
-        reading. Then mark the handle, so the next prompt (on this loop or a
+        reading. Then, unless ``mark`` is false (the user had stopped the
+        turn), mark the handle, so the next prompt (on this loop or a
         recreated one) says the user did not stop that turn.
 
         The marker lives with the handle (``SessionMeta.cli_resume_recovery``),
@@ -3617,7 +3639,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         except Exception:  # noqa: BLE001 — the turn must still end
             logger.warning("could not stop the claude CLI after a failed turn", exc_info=True)
         handle = self.cli_session_id
-        if not handle:
+        if not handle or not mark:
             return
         recovery = self._resume_recovery
         if recovery is not None and recovery.get("handle") == handle:
