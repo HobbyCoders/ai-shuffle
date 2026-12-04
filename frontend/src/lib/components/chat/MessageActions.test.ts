@@ -20,6 +20,10 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const base = { sessionId: 's1', messageContent: '**Fix** the `build`', messageRole: 'user' as const };
 const rewindButton = () => screen.queryByTitle('Rewind to before this message');
 const dialog = () => screen.queryByRole('dialog');
+// The dialog's backdrop is also a "Cancel" button, outside the Tab order.
+const cancelButtons = () => screen.getAllByRole('button', { name: 'Cancel' });
+const cancelButton = () => cancelButtons().find((b) => b.getAttribute('tabindex') !== '-1')!;
+const backdrop = () => cancelButtons().find((b) => b.getAttribute('tabindex') === '-1')!;
 
 describe('MessageActions gating', () => {
 	it.each(['original words', ''])('restores a not-sent row and uploads without invoking transcript rewind semantics: %s', async (prompt) => {
@@ -393,13 +397,57 @@ describe('MessageActions rewind', () => {
 		});
 	});
 
-	it('cannot be dismissed from the backdrop once the rewind was asked for', async () => {
+	it('cannot be dismissed from the backdrop, Escape or Cancel, nor confirmed twice, once the rewind was asked for', async () => {
 		rewind.mockReturnValue(new Promise(() => {}));
 		render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
 		await fireEvent.click(rewindButton()!);
-		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+		const confirm = screen.getByRole('button', { name: 'Rewind' });
+		await fireEvent.click(confirm);
+		expect(confirm.textContent).toContain('Rewinding…');
+		// It stays focusable while busy, so focus does not fall out of the dialog.
+		expect(confirm.getAttribute('aria-disabled')).toBe('true');
+		expect(confirm.hasAttribute('disabled')).toBe(false);
+		await fireEvent.click(backdrop());
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await fireEvent.click(cancelButton());
+		await fireEvent.click(confirm);
+		await fireEvent.keyDown(dialog()!, { key: 'Enter' });
 		expect(dialog()).not.toBeNull();
+		expect(rewind).toHaveBeenCalledTimes(1);
+	});
+
+	it('is a labelled modal dialog that takes focus, keeps Tab inside, closes on Escape and gives focus back', async () => {
+		const outside = document.createElement('button');
+		outside.textContent = 'Behind the dialog';
+		document.body.appendChild(outside);
+		try {
+			render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
+			const opener = rewindButton()!;
+			opener.focus();
+			await fireEvent.click(opener);
+			const modal = dialog()!;
+			expect(modal.getAttribute('aria-modal')).toBe('true');
+			const title = document.getElementById(modal.getAttribute('aria-labelledby')!);
+			expect(title?.textContent).toBe('Rewind conversation?');
+			expect(screen.getByRole('dialog', { name: 'Rewind conversation?' })).toBe(modal);
+
+			// Focus moves in, onto the confirm action.
+			const confirm = screen.getByRole('button', { name: 'Rewind' });
+			await waitFor(() => expect(document.activeElement).toBe(confirm));
+			// Tab from the last control wraps to the first, Shift+Tab back again.
+			await fireEvent.keyDown(confirm, { key: 'Tab' });
+			expect(document.activeElement).toBe(cancelButton());
+			await fireEvent.keyDown(cancelButton(), { key: 'Tab', shiftKey: true });
+			expect(document.activeElement).toBe(confirm);
+			expect(modal.contains(document.activeElement)).toBe(true);
+
+			await fireEvent.keyDown(window, { key: 'Escape' });
+			expect(dialog()).toBeNull();
+			expect(rewind).not.toHaveBeenCalled();
+			expect(document.activeElement).toBe(opener);
+		} finally {
+			outside.remove();
+		}
 	});
 
 	it('refuses to guess without a checkpoint id, shows server failures, and cancel closes the dialog', async () => {
@@ -416,7 +464,7 @@ describe('MessageActions rewind', () => {
 		rewind.mockRejectedValueOnce(new Error('network down'));
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		await waitFor(() => expect(dialog()!.textContent).toContain('network down'));
-		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(cancelButton());
 		expect(dialog()).toBeNull();
 	});
 });

@@ -19,6 +19,7 @@
 	import { composerBaseline, rewoundWordsKeptApart } from '$lib/stores/session/rewound-words';
 	import { TRANSCRIPT_ACTIONS, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import { Ellipsis, Flag } from 'lucide-svelte';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { executeRewind } from '$lib/api/client';
 	import { canReportAiContent, reportAiContent } from '$lib/stores/support-report.svelte';
 
@@ -562,59 +563,30 @@
 	</div>
 {/if}
 
-<!-- Rewind Confirmation Dialog - portaled to body to escape content-visibility containment -->
+<!-- Rewind confirmation: the shared dialog portals itself to <body> (escaping
+     the row's content-visibility containment), moves focus in, traps Tab and
+     returns focus to the rewind button on close. Mounted only while open, so
+     a long transcript does not add a window key listener per message. -->
 {#if showRewindDialog && $actionsAllowed}
-	<div use:portal class="fixed inset-0 z-50 flex items-center justify-center" role="dialog" aria-modal="true">
-		<button class="absolute inset-0 w-full h-full bg-black/50 border-none p-0 cursor-default" onclick={handleRewindCancel} tabindex="-1" aria-label="Close dialog"></button>
-		<div
-			class="relative bg-card border border-border rounded-lg shadow-lg max-w-md w-full mx-4 p-4"
-			aria-labelledby="rewind-dialog-title"
-		>
-			<h3 id="rewind-dialog-title" class="text-lg font-semibold text-foreground mb-2">Rewind Conversation?</h3>
-
-			<p class="text-sm text-muted-foreground mb-3">
-				{#if messageRole === 'user'}
-					This will remove this message and all messages after it. Cannot be undone.
-				{:else}
-					This will keep this response and remove all messages after it. Cannot be undone.
-				{/if}
-			</p>
-
-			<div class="bg-muted/50 rounded-sm p-2 mb-4 text-sm text-foreground">
-				<span class="{messageRole === 'user' ? 'text-blue-400' : 'text-orange-400'} font-medium">
-					{messageRole === 'user' ? 'You:' : 'Assistant:'}
-				</span>
-				<span class="ml-1">{getMessagePreview(messageContent)}</span>
-			</div>
-
-			{#if rewindError}
-				<div class="bg-destructive/10 border border-destructive/30 text-destructive text-sm px-3 py-2 rounded-sm mb-4" role="alert">
-					{rewindError}
-				</div>
-			{/if}
-
-			<div class="flex justify-end gap-2">
-				<button
-					class="px-3 py-1.5 text-sm rounded-sm border border-border msg-action-btn transition-colors"
-					onclick={handleRewindCancel}
-					disabled={isRewinding}
-				>
-					Cancel
-				</button>
-				<button
-					class="px-3 py-1.5 text-sm rounded-sm bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors disabled:opacity-50"
-					onclick={handleRewindConfirm}
-					disabled={isRewinding}
-				>
-					{#if isRewinding}
-						Rewinding...
-					{:else}
-						Rewind
-					{/if}
-				</button>
-			</div>
-		</div>
-	</div>
+	<ConfirmDialog
+		open
+		title="Rewind conversation?"
+		message={messageRole === 'user'
+			? 'This will remove this message and all messages after it. Cannot be undone.'
+			: 'This will keep this response and remove all messages after it. Cannot be undone.'}
+		confirmLabel="Rewind"
+		busyLabel="Rewinding…"
+		busy={isRewinding}
+		error={rewindError}
+		danger
+		onConfirm={handleRewindConfirm}
+		onCancel={handleRewindCancel}
+	>
+		<p class="rewind-preview">
+			<span class="rewind-preview-who">{messageRole === 'user' ? 'You:' : 'Assistant:'}</span>
+			{getMessagePreview(messageContent)}
+		</p>
+	</ConfirmDialog>
 {/if}
 
 <style>
@@ -740,13 +712,21 @@
 		background: color-mix(in oklch, var(--destructive) 12%, transparent);
 	}
 
-	.msg-action-btn:hover {
-		background: var(--hover-overlay);
+	/* The message being rewound, quoted in the confirm dialog. */
+	.rewind-preview {
+		margin: 12px 0 4px;
+		padding: 8px 10px;
+		border-radius: var(--radius);
+		background: var(--muted);
+		color: var(--foreground);
+		font-size: 0.875rem;
+		overflow-wrap: anywhere;
 	}
 
-	.msg-action-btn:focus-visible {
-		outline: 2px solid var(--ring);
-		outline-offset: 2px;
+	.rewind-preview-who {
+		margin-right: 0.25rem;
+		color: var(--muted-foreground);
+		font-weight: 500;
 	}
 
 	/* Touch: a 32px visual button with an invisible 44px hit area, so the
