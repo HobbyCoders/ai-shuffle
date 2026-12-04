@@ -1095,3 +1095,60 @@ def test_killed_stalled_process_leaves_a_boot_readable_heartbeat(
     finally:
         loop.close()
     assert "previous run stopped ticking at" in caplog.text
+
+
+def _boot_an_hour_after(loop: asyncio.AbstractEventLoop, end: float) -> None:
+    """The next run's boot inspection, with its stall notice drained."""
+    import unittest.mock
+
+    with unittest.mock.patch("app.core.loop_watchdog.time.time", return_value=end + 3600):
+        restarted = LoopStallWatchdog(loop)
+        restarted._boot_heartbeat()
+    restarted._send_ping(time.monotonic())
+    loop.run_until_complete(asyncio.sleep(0))
+
+
+def test_expected_exit_outlives_the_forced_kill_and_is_not_reported_as_unclean(tmp_path, caplog):
+    """A Windows desktop quit ends the worker with taskkill /F: no final write."""
+    from app.core import loop_watchdog
+
+    path = tmp_path / "loop-heartbeat.json"
+    loop = asyncio.new_event_loop()
+    try:
+        old = LoopStallWatchdog(loop)
+        old._boot_heartbeat()
+        old._pong()
+        assert old.note_exit_expected()
+        noted = json.loads(path.read_text())["stopped_at"]
+        assert noted is not None
+        # The loop keeps ticking until the kill lands; a periodic write keeps the end.
+        _pong_on_a_new_tick(old)
+        old._write_heartbeat(time.monotonic() + loop_watchdog.HEARTBEAT_INTERVAL_S + 1)
+        assert json.loads(path.read_text()) == {"last_tick": old._last_tick, "stopped_at": noted}
+        _boot_an_hour_after(loop, noted)  # killed: _run's final write never ran
+    finally:
+        loop.close()
+    assert "previous run stopped ticking" not in caplog.text
+
+
+def test_a_process_still_running_after_its_expected_exit_reports_a_later_crash(tmp_path, caplog, monkeypatch):
+    from app.core import loop_watchdog
+
+    path = tmp_path / "loop-heartbeat.json"
+    loop = asyncio.new_event_loop()
+    try:
+        old = LoopStallWatchdog(loop)
+        old._boot_heartbeat()
+        old._pong()
+        assert old.note_exit_expected()
+        monkeypatch.setattr(loop_watchdog, "EXIT_EXPECTED_TTL_S", 0)
+        while time.time() <= old._exit_expected_at:
+            time.sleep(0.001)
+        _pong_on_a_new_tick(old)
+        old._write_heartbeat(time.monotonic() + loop_watchdog.HEARTBEAT_INTERVAL_S + 1)
+        last = json.loads(path.read_text())
+        assert last["stopped_at"] is None
+        _boot_an_hour_after(loop, last["last_tick"])
+    finally:
+        loop.close()
+    assert "unclean exit" in caplog.text
