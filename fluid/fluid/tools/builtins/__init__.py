@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 
 from fluid.tools.builtins import (
     ask_user,
@@ -86,13 +86,18 @@ def effective_surface(
     allowed: Iterable[str] | None,
     disallowed: Iterable[str] | None = (),
 ) -> frozenset[str]:
-    """The names surviving the session's allow/deny fnmatch patterns (CE12)."""
+    """The names surviving the session's allow/deny fnmatch patterns (CE12).
+
+    Case-sensitive on every platform, like the engines' request matcher
+    (``matches_tool_pattern``): plain ``fnmatch`` folds case on Windows, so the
+    same profile would describe a different tool set there.
+    """
     out = set(names)
     if allowed is not None:
         patterns = list(allowed)
-        out = {n for n in out if any(fnmatch(n, p) for p in patterns)}
+        out = {n for n in out if any(fnmatchcase(n, p) for p in patterns)}
     deny = list(disallowed or ())
-    out -= {n for n in out if any(fnmatch(n, p) for p in deny)}
+    out -= {n for n in out if any(fnmatchcase(n, p) for p in deny)}
     return frozenset(out)
 
 
