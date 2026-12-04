@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	describeFailure,
 	failureStatus,
-	failureWait,
+	failureRetryAt,
+	formatClock,
 	formatWait,
 	isRefusalRetry,
 	refusalRetryText
@@ -28,20 +29,37 @@ describe('formatWait', () => {
 	});
 });
 
-describe('failureWait', () => {
-	it('counts down to retry_at, else uses retry_after_seconds', () => {
-		expect(failureWait({ retry_at: 1_000 + 90 }, 1_000_000)).toBe(90);
-		expect(failureWait({ retry_at: 900 }, 1_000_000)).toBeNull();
-		expect(failureWait({ retry_after_seconds: 30 })).toBe(30);
-		expect(failureWait({ retry_after_seconds: 0 })).toBeNull();
+describe('failureRetryAt', () => {
+	it('reads retry_at, else counts retry_after_seconds from the failure, and drops a passed time', () => {
+		expect(failureRetryAt({ retry_at: 1_000 + 90 }, 1_000_000)).toBe(1_090_000);
+		expect(failureRetryAt({ retry_at: 900 }, 1_000_000)).toBeNull();
+		expect(failureRetryAt({ retry_after_seconds: 30, failed_at_ms: 1_000_000 }, 1_010_000)).toBe(1_030_000);
+		// Ten minutes after a 5-minute wait began, there is nothing left to wait for.
+		expect(failureRetryAt({ retry_after_seconds: 300, failed_at_ms: 1_000_000 }, 1_600_000)).toBeNull();
+		expect(failureRetryAt({ retry_after_seconds: 30 }, 5_000)).toBe(35_000);
+		expect(failureRetryAt({ retry_after_seconds: 0 })).toBeNull();
+	});
+});
+
+describe('formatClock', () => {
+	it('rounds up to the minute and names the day only when it is not today', () => {
+		const now = new Date(2026, 11, 3, 15, 0, 0).getTime();
+		const same = new Date(2026, 11, 3, 15, 41, 10).getTime();
+		const time = (d: Date) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		expect(formatClock(same, now)).toBe(time(new Date(2026, 11, 3, 15, 42)));
+		const next = new Date(2026, 11, 4, 9, 0, 0);
+		expect(formatClock(next.getTime(), now)).toBe(
+			`${next.toLocaleDateString([], { weekday: 'short' })} ${time(next)}`
+		);
 	});
 });
 
 describe('describeFailure', () => {
 	it('names a rate limit and gives the wait the provider asked for', () => {
-		const w = describeFailure({ message: 'provider returned HTTP 429: x', retry_after_seconds: 120 });
+		const now = new Date(2026, 11, 3, 15, 0, 0).getTime();
+		const w = describeFailure({ message: 'provider returned HTTP 429: x', retry_after_seconds: 120, failed_at_ms: now }, now);
 		expect(w?.headline).toBe('Rate limited by the provider');
-		expect(w?.advice).toBe('Try again in 2m, or pick another model.');
+		expect(w?.advice).toBe(`Try again after ${formatClock(now + 120_000, now)}, or pick another model.`);
 	});
 
 	it('gives generic advice for a rate limit without a wait', () => {
@@ -53,17 +71,27 @@ describe('describeFailure', () => {
 	it('reads a spent usage allowance as a usage limit, not a rate limit', () => {
 		const w = describeFailure({ api_error_status: 429, usage_limit: true, retry_at: 1_000 + 3600 }, 1_000_000);
 		expect(w?.headline).toBe('Usage limit reached');
-		expect(w?.advice).toContain('resets in 1h');
+		expect(w?.advice).toContain(`resets at ${formatClock(4_600_000, 1_000_000)}`);
 	});
 
 	it.each([
 		[500, 'The provider had a server error (HTTP 500)'],
 		[529, 'The provider is overloaded'],
 		[401, 'The provider rejected the sign-in'],
-		[402, 'The provider account is out of credit'],
+		[402, 'The provider refused the request (HTTP 402)'],
 		[400, 'The provider refused the request (HTTP 400)']
 	])('HTTP %s reads "%s"', (status, headline) => {
 		expect(describeFailure({ api_error_status: status })?.headline).toBe(headline);
+	});
+
+	it("keeps the provider's own words for a refusal only it can explain", () => {
+		const w = describeFailure({
+			message: 'provider returned HTTP 402: This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000.'
+		});
+		expect(w?.headline).toBe('The provider refused the request (HTTP 402)');
+		expect(w?.advice).toContain('can only afford 12000');
+		expect(w?.advice).not.toMatch(/add credit/i);
+		expect(describeFailure({ api_error_status: 400 })?.advice).toBe('Try again, or pick another model.');
 	});
 
 	it('returns null when nothing is recognisable', () => {

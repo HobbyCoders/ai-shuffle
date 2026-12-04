@@ -8,6 +8,7 @@ import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
 import type { ChatMessage } from '$lib/stores/types';
+import { formatClock } from '$lib/utils/provider-failure';
 
 // The Retry button on a spent retry card posts to the resume route with the
 // session the chat is currently on.
@@ -580,11 +581,13 @@ describe('SystemMessage — provider refusals', () => {
 		expect(resumeSession).toHaveBeenCalledWith('sess-active');
 	});
 
-	it('gives the wait the provider asked for on a spent rate limit', () => {
+	it('gives the time the provider asked to wait until on a spent rate limit', () => {
+		const failedAt = Date.now();
 		render(SystemMessage, {
 			props: {
 				message: makeMessage({
 					systemSubtype: 'provider_retry',
+					timestamp: new Date(failedAt).toISOString(),
 					systemData: {
 						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
 						exhausted: true, error: 'provider returned HTTP 429: slow down', retry_after_seconds: 90
@@ -593,7 +596,41 @@ describe('SystemMessage — provider refusals', () => {
 			}
 		});
 		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
-		expect(screen.getByTestId('provider-failure-advice').textContent).toContain('Try again in 2m');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain(
+			`Try again after ${formatClock(failedAt + 90_000)}`
+		);
+	});
+
+	it('words a spent card by how the turn finally failed, not by the earlier refusals', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'Request timed out before the provider answered'
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe(
+			'Request timed out before the provider answered'
+		);
+		expect(screen.queryByText(/Rate limited/)).toBeNull();
+	});
+
+	it('drops a wait hint whose time has passed', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					timestamp: new Date(Date.now() - 600_000).toISOString(),
+					content: 'provider returned HTTP 503: busy',
+					systemData: { api_error_status: 503, retry_after_seconds: 300 }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-advice').textContent).not.toContain('Try again after');
 	});
 
 	it('words a plain error row and folds the raw text, without Retry', () => {

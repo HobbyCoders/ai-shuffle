@@ -7,7 +7,7 @@
 		isTransientProviderRetry,
 		supersededAttempt
 	} from '$lib/utils/provider-retry';
-	import { describeFailure, failureStatus, isRefusalRetry, refusalRetryText } from '$lib/utils/provider-failure';
+	import { describeFailure, isRefusalRetry, refusalRetryText } from '$lib/utils/provider-failure';
 	import { Marked } from 'marked';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { parseSwarm } from '$lib/utils/swarm';
@@ -52,6 +52,12 @@
 		const timer = setInterval(() => (nowMs = Date.now()), 500);
 		return () => clearInterval(timer);
 	});
+
+	/** When this row's failure was logged (epoch ms), or undefined. */
+	function failedAtMs(): number | undefined {
+		const at = Date.parse(message.timestamp ?? '');
+		return Number.isFinite(at) ? at : undefined;
+	}
 
 	/** Seconds left of a live retry's wait (clamped against clock skew). */
 	function retryWaitLeft(data: Record<string, unknown>): number {
@@ -869,15 +875,15 @@
 					};
 				}
 				if (data.exhausted && isRefusalRetry(data)) {
-					// Every retry of a rate limit or server error was refused too:
-					// say which, and when to try again if the provider said.
+					// The retries waited out a rate limit or server error. The
+					// wording comes from how the turn finally failed, never from the
+					// earlier refusals: a last attempt that timed out is not a rate
+					// limit. Say which, and when to try again if the provider said.
 					const error = typeof data.error === 'string' ? data.error : '';
-					const wording = describeFailure({
-						...data,
-						message: error,
-						api_error_status: data.api_error_status ?? failureStatus({ message: String(data.reason ?? '') })
-					}, nowMs);
-					const headline = wording?.headline ?? 'The provider kept failing';
+					const wording = describeFailure({ ...data, message: error, failed_at_ms: failedAtMs() }, nowMs);
+					const firstLine = error.split('\n')[0].trim();
+					const headline = wording?.headline
+						?? (firstLine ? `${firstLine.slice(0, 157)}${firstLine.length > 157 ? '…' : ''}` : 'Turn failed');
 					let advice = `Gave up after ${maxAttempts} retries. ${wording?.advice ?? 'Try again in a moment.'}`;
 					if (data.recovered) advice = `Recovered after a retry.`;
 					else if (data.superseded) advice = `Gave up after ${maxAttempts} retries.`;
@@ -976,7 +982,7 @@
 				// SDK errors and exceptions. A provider refusal reads as what
 				// happened and what to do; its raw text is folded underneath.
 				const errorMessage = (data.message as string) || (data.error as string) || message.content || 'An error occurred';
-				const wording = describeFailure({ ...data, message: errorMessage }, nowMs);
+				const wording = describeFailure({ ...data, message: errorMessage, failed_at_ms: failedAtMs() }, nowMs);
 				if (wording) {
 					return {
 						title: wording.headline,

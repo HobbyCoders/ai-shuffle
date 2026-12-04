@@ -20,6 +20,8 @@ export interface FailureFacts {
 	retry_at?: unknown;
 	/** A spent subscription or usage allowance rather than a per-minute limit. */
 	usage_limit?: unknown;
+	/** When the failure happened (epoch ms): ``retry_after_seconds`` counts from it. */
+	failed_at_ms?: unknown;
 }
 
 export interface FailureWording {
@@ -27,8 +29,9 @@ export interface FailureWording {
 	advice: string;
 	/** The HTTP status the wording is based on, when known. */
 	status: number | null;
-	/** Seconds still to wait before trying again, when the provider said. */
-	waitSeconds: number | null;
+	/** When the provider will take requests again (epoch ms), if it said and
+	 *  that time is still ahead. */
+	retryAtMs: number | null;
 }
 
 function positive(value: unknown): number | null {
@@ -54,14 +57,32 @@ export function formatWait(seconds: number): string {
 	return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
-/** Seconds still to wait, from ``retry_at`` or ``retry_after_seconds``. */
-export function failureWait(facts: FailureFacts, nowMs = Date.now()): number | null {
+/**
+ * When the provider will take requests again (epoch ms), from ``retry_at`` or
+ * from ``retry_after_seconds`` counted from the failure; null when it did not
+ * say or that time has passed. A clock time, not a countdown: the row is not
+ * redrawn as time passes, and "try again in 5m" read ten minutes later is wrong.
+ */
+export function failureRetryAt(facts: FailureFacts, nowMs = Date.now()): number | null {
 	const at = positive(facts.retry_at);
-	if (at !== null) {
-		const left = at - nowMs / 1000;
-		return left > 0 ? left : null;
-	}
-	return positive(facts.retry_after_seconds);
+	const after = positive(facts.retry_after_seconds);
+	const deadline = at !== null ? at * 1000 : after !== null ? (positive(facts.failed_at_ms) ?? nowMs) + after * 1000 : null;
+	return deadline !== null && deadline > nowMs ? deadline : null;
+}
+
+/** "3:42 PM", or "Fri 3:42 PM" on another day, rounded up to the minute. */
+export function formatClock(ms: number, nowMs = Date.now()): string {
+	const at = new Date(Math.ceil(ms / 60_000) * 60_000);
+	const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+	if (at.toDateString() === new Date(nowMs).toDateString()) return time;
+	return `${at.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+}
+
+/** The provider's own explanation: the text after "HTTP 402: ", first line. */
+function providerWords(message: string | undefined): string | null {
+	const words = (message ?? '').replace(/^[\s\S]*?\bHTTP \d{3}\b:?\s*/, '').split('\n')[0].trim();
+	if (!words) return null;
+	return words.length > 160 ? `${words.slice(0, 157)}…` : words;
 }
 
 /**
@@ -70,19 +91,20 @@ export function failureWait(facts: FailureFacts, nowMs = Date.now()): number | n
  */
 export function describeFailure(facts: FailureFacts, nowMs = Date.now()): FailureWording | null {
 	const status = failureStatus(facts);
-	const waitSeconds = failureWait(facts, nowMs);
-	const waitHint = waitSeconds !== null ? `Try again in ${formatWait(waitSeconds)}` : null;
+	const retryAtMs = failureRetryAt(facts, nowMs);
+	const clock = retryAtMs !== null ? formatClock(retryAtMs, nowMs) : null;
+	const waitHint = clock !== null ? `Try again after ${clock}` : null;
 	const word = (headline: string, advice: string): FailureWording => ({
 		headline,
 		advice,
 		status,
-		waitSeconds
+		retryAtMs
 	});
 	if (facts.usage_limit === true) {
 		return word(
 			'Usage limit reached',
-			waitSeconds !== null
-				? `It resets in ${formatWait(waitSeconds)}. Pick another model to keep going now.`
+			clock !== null
+				? `It resets at ${clock}. Pick another model to keep going now.`
 				: 'Wait for it to reset, or pick another model to keep going now.'
 		);
 	}
@@ -111,13 +133,13 @@ export function describeFailure(facts: FailureFacts, nowMs = Date.now()): Failur
 			"Check this provider's key or sign-in in Settings, then try again."
 		);
 	}
-	if (status === 402) {
-		return word('The provider account is out of credit', 'Add credit, or pick another model.');
-	}
 	if (status >= 400) {
+		// Any other refusal (a 402 can be an empty balance or a request larger
+		// than the balance covers; a 400 a context that is too long): only the
+		// provider knows which, so its own words are the advice.
 		return word(
 			`The provider refused the request (HTTP ${status})`,
-			'Try again, or pick another model.'
+			providerWords(facts.message) ?? 'Try again, or pick another model.'
 		);
 	}
 	return null;
