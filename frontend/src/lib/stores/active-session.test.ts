@@ -1239,31 +1239,44 @@ describe('a reload after a new chat is sent', () => {
 	});
 });
 
-describe('adoptOnlyAgent', () => {
-	const agent = (id: string) => ({ id, name: id }) as unknown as Parameters<typeof activeSession.adoptOnlyAgent>[0][number];
+describe('reconcileDraftAgent', () => {
+	const agent = (id: string) => ({ id, name: id }) as unknown as Parameters<typeof activeSession.reconcileDraftAgent>[0][number];
 	beforeEach(() => {
 		activeSession.current.sessionId = null;
 		activeSession.current.profile = '';
 	});
 
 	it('picks the only agent for a new chat that has none', () => {
-		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(true);
+		expect(activeSession.reconcileDraftAgent([agent('assistant')])).toBe(true);
 		expect(activeSession.current.profile).toBe('assistant');
 	});
 
 	it('leaves the choice to the user when there are several or none', () => {
-		expect(activeSession.adoptOnlyAgent([agent('a'), agent('b')])).toBe(false);
-		expect(activeSession.adoptOnlyAgent([])).toBe(false);
+		expect(activeSession.reconcileDraftAgent([agent('a'), agent('b')])).toBe(false);
+		expect(activeSession.reconcileDraftAgent([])).toBe(false);
 		expect(activeSession.current.profile).toBe('');
 	});
 
-	it('never replaces a chosen agent or an open chat\'s own', () => {
+	it('keeps a chosen agent the list still holds, and never touches an open chat', () => {
 		activeSession.current.profile = 'mine';
-		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(false);
+		expect(activeSession.reconcileDraftAgent([agent('mine'), agent('assistant')])).toBe(false);
 		expect(activeSession.current.profile).toBe('mine');
-		activeSession.current.profile = '';
+		activeSession.current.profile = 'gone';
 		activeSession.current.sessionId = 'open-chat';
-		expect(activeSession.adoptOnlyAgent([agent('assistant')])).toBe(false);
+		expect(activeSession.reconcileDraftAgent([agent('assistant')])).toBe(false);
+		expect(activeSession.current.profile).toBe('gone');
+	});
+
+	it('clears a deleted pick, replacing it only when one agent remains', () => {
+		activeSession.current.profile = 'gone';
+		expect(activeSession.reconcileDraftAgent([agent('a'), agent('b')])).toBe(true);
+		expect(activeSession.current.profile).toBe('');
+		activeSession.current.profile = 'gone';
+		expect(activeSession.reconcileDraftAgent([agent('only')])).toBe(true);
+		expect(activeSession.current.profile).toBe('only');
+		activeSession.current.profile = 'gone';
+		expect(activeSession.reconcileDraftAgent([])).toBe(true);
 		expect(activeSession.current.profile).toBe('');
 	});
 });
+

@@ -418,11 +418,9 @@
 	// A new chat with exactly one agent uses it; with several and none chosen,
 	// Send waits and the row says why (NewSessionSentence), not a toast after.
 	// A pick the refreshed list no longer holds (deleted in another tab) is
-	// reconciled first, so Send never carries a dead agent ID.
+	// cleared, so Send never carries a dead agent ID.
 	$effect(() => {
-		if (!$profilesLoaded || $activeSession.sessionId) return;
-		if ($activeSession.profile) activeSession.validateSelectedProfile($profiles);
-		else activeSession.adoptOnlyAgent($profiles);
+		if ($profilesLoaded && !$activeSession.sessionId) activeSession.reconcileDraftAgent($profiles);
 	});
 	const agentNeeded = $derived(agentRequirement({
 		hasProfile: !!$activeSession.profile,

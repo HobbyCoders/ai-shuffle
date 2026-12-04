@@ -475,6 +475,18 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		expect(word().getAttribute('aria-label')).toBe('Worktree branch: feat/auto-name-2');
 	});
 
+	it('holds the placeholder when the sender names the branch in the same turn it starts creating', async () => {
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		// An attachment-only send names its branch locally, before any await.
+		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
+	});
+
 	it('shows an explicitly picked branch while its worktree is created', async () => {
 		activeSession.setWorktreeBranch('feat-x');
 		const { container } = render(ExecutionModeBar);

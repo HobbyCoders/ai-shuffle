@@ -207,15 +207,17 @@
 	// fixed-width placeholder holds the place instead of a stand-in label that
 	// relabels twice (product review 2026-12-02).
 	// The sender writes a provisional name before the worker confirms it (and a
-	// suffixed one if that name is taken), so a create that STARTED in Auto
-	// keeps the placeholder until it settles; an explicitly picked branch shows.
-	let autoNaming = $state(false);
+	// suffixed one if that name is taken), sometimes in the same turn it starts
+	// creating. So the row remembers whether it was in Auto while idle: a create
+	// begun from Auto keeps the placeholder until it settles, while an
+	// explicitly picked branch shows.
+	let idleAuto = $state(untrack(() => isAutoMode));
 	$effect.pre(() => {
-		if (!$activeSession.isCreatingWorktree) autoNaming = false;
-		else if (isAutoMode) autoNaming = true;
+		const auto = isAutoMode;
+		if (!$activeSession.isCreatingWorktree) idleAuto = auto;
 	});
 	const branchPending = $derived(
-		autoNaming ||
+		($activeSession.isCreatingWorktree && idleAuto) ||
 			(isAutoMode &&
 				($activeSession.isCreatingWorktree ||
 					(!$activeSession.worktreeBaseBranch && !$git.status?.default_branch && !$git.hydrated && !$git.error)))

@@ -1286,17 +1286,23 @@ export const activeSession = {
 	},
 
 	/**
-	 * A new chat with no agent chosen and exactly one agent to choose: choose
-	 * it. A fresh install has one (setup's first run makes "Assistant"), and
-	 * refusing the first message with "Select an agent first" left nothing to
-	 * decide (product review 2026-12-02). Local like the fallback above: it
-	 * writes no preference, so a second agent made later is not outvoted.
+	 * A new chat's agent against the live agent list: with no agent chosen and
+	 * exactly one to choose, choose it. A fresh install has one (setup's first
+	 * run makes "Assistant"), and refusing the first message with "Select an
+	 * agent first" left nothing to decide (product review 2026-12-02). A pick
+	 * the list no longer holds (deleted in another tab) is cleared, and
+	 * replaced only when one agent remains: with several, the user chooses.
+	 * Local like the fallback above: it writes no preference, so a second agent
+	 * made later is not outvoted. Returns whether the pick changed.
 	 */
-	adoptOnlyAgent(profilesList: Profile[]): boolean {
-		if (_state.profile || _state.sessionId || profilesList.length !== 1) return false;
-		const only = profilesList[0].id;
-		_update(s => (s.profile || s.sessionId ? s : { ...s, profile: only }));
-		return _state.profile === only;
+	reconcileDraftAgent(profilesList: Profile[]): boolean {
+		if (_state.sessionId) return false;
+		const current = _state.profile;
+		if (current && profilesList.some(p => p.id === current)) return false;
+		const next = profilesList.length === 1 ? profilesList[0].id : '';
+		if (next === current) return false;
+		_update(s => (s.sessionId || s.profile !== current ? s : { ...s, profile: next }));
+		return _state.profile === next;
 	},
 
 	/**
