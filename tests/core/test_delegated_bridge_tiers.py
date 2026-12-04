@@ -36,9 +36,10 @@ CLI_PREFIX = "mcp__fluid_bundled__"
 # The loaded tier, priced with the app's estimator (chars/4) over the CLI's
 # view of each tool. The CLI's tokenizer counts the tier at ~1.33x that. The
 # 23-tool tier measured ~8.9k here (the CLI counted 12.1k); the core-only
-# tier (Task, Monitor) measures ~2.55k here (Oct 2026), budgeted with a
-# small margin for roster text that varies by install.
-LOADED_BUDGET = 2_800
+# tier (Task, Monitor) measures ~2.55k here (Oct 2026); HistoryExpand and
+# HistorySearch, which every compaction stub names, add ~0.38k (Dec 2026).
+# Budgeted with a small margin for roster text that varies by install.
+LOADED_BUDGET = 3_100
 
 
 @pytest.fixture(autouse=True)

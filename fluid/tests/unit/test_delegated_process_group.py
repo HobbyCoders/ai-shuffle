@@ -184,6 +184,7 @@ async def test_respawn_after_a_cli_crash_ends_the_old_group_first(monkeypatch) -
 
     loop = _bare_loop(_Exited())
     loop._proc_usable = lambda: False
+    loop._conversation_unknown = None  # no handle write left unsettled
 
     async def _guard() -> None:
         raise _Respawning  # the respawn itself is out of scope here

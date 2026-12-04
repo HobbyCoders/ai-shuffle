@@ -9,9 +9,9 @@ from starlette.responses import Response
 from app.main import AccessLogMiddleware
 
 
-async def _dispatch(method, path, status, seconds, caplog):
+async def _dispatch(method, path, status, seconds, caplog, state=None):
     request = Request({"type": "http", "method": method, "path": path,
-                       "headers": [], "client": ("127.0.0.1", 4321)})
+                       "headers": [], "client": ("127.0.0.1", 4321), "state": dict(state or {})})
     middleware = AccessLogMiddleware(AsyncMock())
     response = Response(status_code=status)
     clock = iter([0.0, seconds])
@@ -38,6 +38,21 @@ async def _dispatch(method, path, status, seconds, caplog):
 ])
 async def test_expected_long_poll_only(method, path, status, warning, caplog):
     records = await _dispatch(method, path, status, 20.0, caplog)
+    assert any(r.levelno == logging.WARNING for r in records) is warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds,status,warning", [
+    # The hand-off status long poll held its 10 s wait while the transfer ran.
+    (10.1, 200, False),
+    # Past the declared wait plus the usual threshold it is a real stall.
+    (12.0, 200, True),
+    # A failed status read never earns the allowance.
+    (10.1, 500, True),
+])
+async def test_declared_wait_is_not_slow(seconds, status, warning, caplog):
+    path = "/api/v1/network/peer/control/handoff"
+    records = await _dispatch("POST", path, status, seconds, caplog, state={"access_log_expected_ms": 10_000})
     assert any(r.levelno == logging.WARNING for r in records) is warning
 
 

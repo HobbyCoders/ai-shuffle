@@ -87,7 +87,10 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    received, so any member can forward any other's operations unchanged) and a
    watermark per (origin, incarnation). A pass with a peer is one `exchange`
    (send my watermarks, get what I lack, learn theirs) followed by pushes of
-   what the peer lacks. The same operation arriving over two peer routes (for
+   what the peer lacks. Neither sends an origin's earlier incarnation once the
+   peer advertises a later one: the peer refuses that stream for good (the
+   origin restarted from a backup), so it would come back on every pass.
+   The same operation arriving over two peer routes (for
    example LAN and tunnel, or forwarded by a third member) applies once. Idle
    cadence is 10 s; after a local write the pass runs at once, so two workers on
    a LAN converge within about two seconds.
@@ -132,7 +135,19 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
 7. **Blobs.** Artifacts and note attachments travel as records naming a hash;
    bytes are fetched in encrypted 2 MiB parts from any online holder at
    `/peer/blob/{hash}/parts/{index}` and stored locally after a content-hash
-   check. An artifact download on a mirror fetches on demand.
+   check. An artifact download on a mirror fetches on demand. A note
+   attachment's bytes live only in its row, so when a peer's winning deletion
+   removes an attachment this worker holds (the note's deletion cascading, or
+   the attachment's own tombstone) and the deleting peer never signed the
+   version held here, the attachment is listed in `sync_conflicts` and its
+   bytes are copied to `network-kept-blobs/` in the data directory first. This
+   holds while the worker is still syncing too (a worker that rejoins keeps
+   rows it held while away). The copy is filed under the network that kept
+   it and stays readable by `blob_hash` here, and servable to that network's
+   peers, until no conflict names that hash (dismissed, or expired after 30
+   days; a day's grace before the file goes; after leaving the network, at
+   the next sweep). An attachment, or an artifact download, that names the
+   hash again takes its bytes from that copy.
 8. **Plugins.** `network_plugins_desired` carries each plugin's id, version,
    enabled flag and config; binaries never travel. A worker's scan publishes a
    row only for a plugin the table does not have yet or when its enabled flag
@@ -276,7 +291,17 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
   SKILL.md and UTF-8 text files with safe names up to three levels deep, at
   most 64 KiB each, 32 files and 256 KiB per folder. Binary or oversized
   extras stay local and are never touched by a remote change. A folder whose
-  SKILL.md or totals break a limit is held: neither published nor deleted.
+  SKILL.md or totals break a limit is held: while it exists, its edits are
+  not published and it is not treated as deleted (removing the folder
+  publishes the deletion as usual).
+  Compiled Python (`__pycache__`, `.pyc`) never syncs and never counts. Each
+  refresh writes the held folders (which limit, the measured size or count,
+  since when) and the extras left out for size, encoding or depth (a folder
+  more than two levels below the skill folder) to
+  `<data_dir>/fluid/prose_skills_status.json`. That report is not synced to
+  peers; `/network/status` returns it as `prose_skills` only to authenticated
+  owner requests, Settings → Devices → This worker → Network shows it, and
+  the log line names the limit and the sizes.
   A local manifest (`<data_dir>/fluid/prose_skills_sync.json`) records each
   folder's state at its last publish or apply, so a peer's record that has
   reached the database but not the disk is never reverted or deleted, an
@@ -332,5 +357,6 @@ its own database, data directory and identity:
 | Certificate, revocation, key-wrap and device-token refusals (a challenge is spendable only by its device) | `test_verification_refusals.py` |
 | A session an API key places on another worker keeps its owner | `test_remote_session_api_owner.py` |
 | Facts, skills, plugins, blobs, owners | `test_collections.py` |
+| A peer's winning deletion keeps the attachment bytes it never saw | `test_attachment_cascade_bytes.py` |
 | Prose skill folders | `test_prose_skills_sync.py` |
 | Shared-database cluster migration | `test_migrate.py` |

@@ -38,10 +38,12 @@ import { aiContentPrefill, supportCaps, supportReportDialog } from '$lib/stores/
 import { loadCollection } from '../pages';
 import SettingsShell from './SettingsShell.svelte';
 import PanelHost from '../../layout/view/test-fixtures/PanelHost.svelte';
+import { resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 const admin = isAdmin as unknown as { set: (v: boolean) => void };
 
 beforeEach(() => {
+	resetAppHistoryForTests();
 	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 	// Shared phone chrome observes the actual viewport breakpoint. jsdom omits this API.
 	vi.stubGlobal('matchMedia', vi.fn((media: string) => ({
@@ -461,7 +463,7 @@ describe('SettingsShell stacked mode', () => {
 		page.state = {};
 		await tick();
 		await waitFor(() => expect(settingsNav.view).toBe('detail'));
-		expect(mocks.pushState.mock.calls.map(([, state]) => state.settingsView)).toEqual(['page', 'detail']);
+		await waitFor(() => expect(mocks.pushState.mock.calls.map(([, state]) => state.settingsView)).toEqual(['page', 'detail']));
 		expect(settingsNav.depth).toBe(2);
 		expect(settingsNav.selectedItem('providers')).toBe('provider:claude');
 		await view.rerender({ initialItemId: undefined });
@@ -483,7 +485,7 @@ describe('SettingsShell stacked mode', () => {
 		});
 		await waitFor(() => expect(settingsNav.stacked).toBe(true));
 		await waitFor(() => expect(settingsNav.view).toBe('detail'));
-		expect(mocks.pushState.mock.calls.map(([, state]) => state.settingsView)).toEqual(['page', 'detail']);
+		await waitFor(() => expect(mocks.pushState.mock.calls.map(([, state]) => state.settingsView)).toEqual(['page', 'detail']));
 	});
 
 	describe('every later narrowing goes through the same rule', () => {
@@ -550,7 +552,7 @@ describe('SettingsShell stacked mode', () => {
 			await waitFor(() => expect(settingsNav.stacked).toBe(true));
 			await tick();
 
-			expect(settings().map((state) => state.settingsView)).toEqual(['page', 'detail']);
+			await waitFor(() => expect(settings().map((state) => state.settingsView)).toEqual(['page', 'detail']));
 			expect(settingsNav.depth).toBe(2);
 			expect(settingsNav.view).toBe('detail');
 		});
@@ -583,9 +585,9 @@ describe('SettingsShell stacked mode', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Back to Settings' }));
 		expect(back).toHaveBeenCalledOnce();
+		// The step Settings took itself is applied when the browser lands on it.
 		page.state = {};
-		await tick();
-		expect(shell.getAttribute('data-view')).toBe('index');
+		await waitFor(() => expect(shell.getAttribute('data-view')).toBe('index'));
 	});
 
 	it('keeps a deep link on its page when a narrow window turns stacked after mounting', async () => {
@@ -611,14 +613,16 @@ describe('SettingsShell stacked mode', () => {
 		onTestFinished(() => reg.unregister());
 		platform.set('mobile');
 		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		const { container } = render(SettingsShell);
 		await tick();
 		await fireEvent.click(within(nav()).getByRole('button', { name: 'System' }));
 		await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-		expect(go).toHaveBeenCalledWith(-1);
+		// One step back, which the browser takes as history.back().
+		await waitFor(() => expect(back).toHaveBeenCalledOnce());
+		expect(go).not.toHaveBeenCalled();
 		page.state = {};
-		await tick();
-		expect(container.querySelector('.settings-shell')?.getAttribute('data-view')).toBe('index');
+		await waitFor(() => expect(container.querySelector('.settings-shell')?.getAttribute('data-view')).toBe('index'));
 		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Search settings' })));
 	});
 });

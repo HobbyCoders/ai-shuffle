@@ -20,6 +20,8 @@ from typing import Any, NotRequired, TypedDict
 
 from fluid.tools.child_env import scrub_child_env
 
+from app.core.session_title import plain_title_text
+
 
 class SessionKey(TypedDict):
     project_key: str
@@ -184,7 +186,10 @@ def fold_session_summary(previous: SessionSummaryEntry | None, key: SessionKey,
             if command:
                 data.setdefault("command_fallback", command.group(1))
                 continue
-            prompt = " ".join(content.split())
+            # The title fallback: Markdown dropped while the lines still
+            # stand, unless the markers were all there was.
+            plain = plain_title_text(content)
+            prompt = " ".join((plain if plain.strip() else content).split())
             data["first_prompt"] = prompt[:200] + ("…" if len(prompt) > 200 else "")
             data["first_prompt_locked"] = True
     return {"session_id": key["session_id"], "mtime": (previous or {}).get("mtime", 0), "data": data}

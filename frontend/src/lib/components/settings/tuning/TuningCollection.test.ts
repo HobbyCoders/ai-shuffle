@@ -165,7 +165,7 @@ describe('the model list', () => {
 			'GPT-6.1 Sol Effort High 2 routes',
 			// A gateway without a brand mark gets a plain icon, not a letter.
 			'Qwen3 Coder No adjustable settings',
-			'Mystery Effort not known yet',
+			'Mystery Effort unknown',
 			'Opus Effort Auto (High)'
 		]);
 		expect(collectTuningModels().map((m) => m.key)).toEqual(['gpt-6.1-sol', 'qwen3-coder', 'mystery/model', 'claude-opus-5']);
@@ -273,7 +273,8 @@ describe('effort', () => {
 	it('says why effort cannot be set instead of offering a dead control', async () => {
 		await open('mystery/model');
 		expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull();
-		expect(screen.getByText('Not known yet')).toBeTruthy();
+		// The composer chip and the phone's Chat controls call this state "Unknown" too.
+		expect(within(screen.getByText('Refresh models in Providers').closest('.st-row') as HTMLElement).getByText('Unknown')).toBeTruthy();
 		expect(screen.getByText('Refresh models in Providers')).toBeTruthy();
 		cleanup();
 		await open('qwen3-coder');

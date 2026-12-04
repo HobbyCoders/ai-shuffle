@@ -238,9 +238,11 @@ def test_shared_fragments_appear_verbatim() -> None:
     carriers = {
         # Write no longer repeats the Edit gate: it is Edit's rule and Read is
         # where the copyable text comes from (context-diet dedupe).
-        "READ_BEFORE_EDIT": (fr.READ_BEFORE_EDIT, ("Read", "Edit")),
+        # Read no longer repeats it either (prompt-dedupe): Edit states it
+        # next to the call it gates. Monitor points at Bash for FRESH_PROCESS.
+        "READ_BEFORE_EDIT": (fr.READ_BEFORE_EDIT, ("Edit",)),
         "NO_VERIFY_READBACK": (fr.NO_VERIFY_READBACK, ("Edit", "Write")),
-        "FRESH_PROCESS": (fr.FRESH_PROCESS, ("Bash", "Monitor")),
+        "FRESH_PROCESS": (fr.FRESH_PROCESS, ("Bash",)),
         "DONT_PREDICT_PENDING": (fr.DONT_PREDICT_PENDING, ("Task", "Monitor")),
         "END_TURN_ON_BACKGROUND": (
             fr.END_TURN_ON_BACKGROUND,
@@ -254,6 +256,9 @@ def test_shared_fragments_appear_verbatim() -> None:
     for label, (fragment, names) in carriers.items():
         for name in names:
             assert fragment in descs[name], f"{label} missing from {name}"
+    assert fr.READ_BEFORE_EDIT not in descs["Read"]
+    assert fr.FRESH_PROCESS not in descs["Monitor"]
+    assert "same fresh-process and `cwd` rules" in descs["Monitor"]
     # The base prompt's ending section splices the same park doctrine.
     from fluid.tools.fragments import END_TURN_ON_BACKGROUND
 

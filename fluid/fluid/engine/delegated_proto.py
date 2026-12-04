@@ -745,6 +745,12 @@ class StreamJsonMapper:
         return self._last_node_id != self.user_node_id
 
     @property
+    def answered(self) -> bool:
+        """True once the model began answering this turn's prompt (a streamed
+        message start or a mapped frame): the CLI took the prompt."""
+        return self._partial_seen or self.produced_nodes
+
+    @property
     def last_node_id(self) -> str:
         """The node the turn's terminal event points at: the last one mapped,
         else the user's."""

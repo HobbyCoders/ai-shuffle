@@ -158,6 +158,9 @@ interface SessionSwitcher {
 	 *  recovery (holdsDispatchedOpening, read before navigation). */
 	switchSession: (sessionId: string, projectId?: string | null, worktreeInfo?: SessionWorktreeInfo | null, title?: string | null, projectV2Id?: string | null, leavingOpening?: boolean) => Promise<void>;
 	refreshSessionMetadata: (sessionId: string) => Promise<void>;
+	/** Re-read the open chat's stored project from `/live` (#1725): the
+	 *  chat has no sidebar row, so a handoff that changed it is seen only so. */
+	revalidateStoredProject: (sessionId: string) => Promise<void>;
 	/** Re-read the task registry's running list and reconcile the running
 	 *  strip with it (#320). For a reconnect, which resumes the feed at its
 	 *  cursor without a fresh `/live` snapshot. */
@@ -469,6 +472,10 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 	let persistTimer: ReturnType<typeof setTimeout> | null = null;
 	let _switchGeneration = 0;
+	// `/live` reads that may set the stored project (#1725), in the order they
+	// were asked: one answering after a later one was applied is older.
+	let _storedProjectReads = 0;
+	let _storedProjectApplied = 0;
 
 	// ── Helpers ──────────────────────────────────────────────────────────
 
@@ -942,6 +949,36 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	 * switch generation + active sessionId so a stale response can't write into a
 	 * session the user already left.
 	 */
+	function storedProjectOf(sessionId: string, meta: { project_id?: string | null; project_v2_id?: string | null }) {
+		return { sessionId, projectV2Id: meta.project_v2_id ?? null, projectId: meta.project_id ?? null };
+	}
+
+	/** The open row-less chat's stored project, read again after its sessions
+	 *  changed (#1725): a move to another worker can keep the shared project
+	 *  under another stored id. Unconfirmed (no answer, or none naming it),
+	 *  the record stops counting (no agents beat another checkout's agents)
+	 *  but stays, so the next sessions change checks it again. */
+	async function revalidateStoredProject(sessionId: string) {
+		if (getState().sessionId !== sessionId || getState().liveStoredProject?.sessionId !== sessionId) return;
+		const generation = _switchGeneration;
+		const read = ++_storedProjectReads;
+		let meta: { project_id?: string | null; project_v2_id?: string | null } | undefined;
+		try {
+			const snap = await api.get<LiveSnapshot>(
+				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false&owner_fields=true`
+			);
+			meta = snap?.session_meta;
+		} catch (e) {
+			console.warn('[ActiveSession] stored project read failed:', e);
+		}
+		if (generation !== _switchGeneration || getState().sessionId !== sessionId) return;
+		if (read <= _storedProjectApplied) return;
+		_storedProjectApplied = read;
+		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta)
+			: { sessionId, projectV2Id: null, projectId: null, unconfirmed: true };
+		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject } : s);
+	}
+
 	async function applyMetadataSnapshot(sessionId: string, generation: number, revisionClaim: number | null = null) {
 		const initialProject = getState().project;
 		const initialProjectV2Id = getState().projectV2Id;
@@ -960,9 +997,11 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		let snap: LiveSnapshot | null = null;
 		// Who runs the chat, as of when the answer was asked for (#1659).
 		let ownerAsked = deps.ownerObservation?.() ?? 0;
+		let storedProjectRead = 0;
 		for (let attempt = 0; ; attempt++) {
 			try {
 				ownerAsked = deps.ownerObservation?.() ?? 0;
+				storedProjectRead = ++_storedProjectReads;
 				// `include_messages=false`: the SSE feed is the transcript authority, so
 				// the message list this endpoint would otherwise build (megabytes on a
 				// long session) is discarded on arrival. Asking for metadata only keeps
@@ -1081,6 +1120,14 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 					// deep link has no row: this answer is where the owner is known.
 					isRemote: metaOwner ?? getState().isRemote,
 				}));
+			}
+			// The stored id the composer's project-agent check reads when the
+			// chat has no sidebar row (#1725). Kept beside the shared id it came
+			// with: a later project change makes it stop counting, not linger.
+			// An answer older than one already applied describes it no longer.
+			if (meta.project_id !== undefined && storedProjectRead > _storedProjectApplied) {
+				_storedProjectApplied = storedProjectRead;
+				patch.liveStoredProject = storedProjectOf(sessionId, meta);
 			}
 			// No sidebar row (hidden child/deep link), or a reload whose saved
 			// binding predates hydration. Fill holes without replacing an unsent
@@ -1341,6 +1388,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	return {
 		switchSession,
 		refreshSessionMetadata: (sessionId: string) => applyMetadataSnapshot(sessionId, _switchGeneration),
+		revalidateStoredProject,
 		refreshRunningTasks,
 		newChat,
 		persistSession,

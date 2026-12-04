@@ -132,13 +132,15 @@ def list_requests(*, project_v2_id: Optional[str] = None,
         return [r for r in (_row(row) for row in cursor.fetchall()) if r is not None]
 
 
-def delete_requests_for(project_v2_id: str, target_id: str) -> int:
-    """Forget every request for one project on one worker (its record was removed)."""
+def delete_requests_for(project_v2_id: str, target_id: str, *, status: Optional[str] = None) -> int:
+    """Forget every request for one project on one worker (its record was
+    removed), or only those in *status*."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "DELETE FROM project_setup_requests WHERE project_v2_id = %s AND target_id = %s",
-            (project_v2_id, target_id),
+            "DELETE FROM project_setup_requests WHERE project_v2_id = %s AND target_id = %s"
+            + (" AND status = %s" if status is not None else ""),
+            (project_v2_id, target_id) + ((status,) if status is not None else ()),
         )
         return cursor.rowcount or 0
 

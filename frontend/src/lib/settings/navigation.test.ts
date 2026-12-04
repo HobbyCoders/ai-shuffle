@@ -14,8 +14,19 @@ import {
 	settingsNav
 } from './navigation.svelte';
 import { openSettingsTab } from '$lib/api/account';
+import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+
+/** Every history step asked for so far has been written. */
+const settled = () => appHistory.settled();
+/** Back steps the browser was asked for: one step is `history.back()`, more are `history.go(-n)`. */
+function traversals() {
+	const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+	const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+	return () => [...back.mock.calls.map(() => -1), ...go.mock.calls.map(([delta]) => delta)];
+}
 
 beforeEach(() => {
+	resetAppHistoryForTests();
 	nav.pushState.mockReset();
 	nav.replaceState.mockReset();
 	settingsNav.reset();
@@ -228,11 +239,12 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 	describe('a resize never brings back an old page', () => {
 		const security = { settingsView: 'page', settingsDepth: 1, settingsCategory: 'security' } as const;
 
-		it('keeps the page chosen while wide, above the old entry, with Back to the index', () => {
-			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		it('keeps the page chosen while wide, above the old entry, with Back to the index', async () => {
+			const steps = traversals();
 			settingsNav.selectCategory('cloud');
 			settingsNav.stacked = true;
 			settingsNav.startStack(security);
+			await settled();
 			expect(settingsNav.view).toBe('page');
 			expect(settingsNav.category).toBe('cloud');
 			expect(settingsNav.depth).toBe(2);
@@ -240,7 +252,7 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			expect(nav.replaceState).not.toHaveBeenCalled();
 			settingsNav.followHistory(security);
 			expect(settingsNav.view).toBe('index');
-			expect(go).toHaveBeenCalledWith(-1);
+			expect(steps()).toEqual([-1]);
 		});
 
 		it('keeps the entry when the reader is still on its page', () => {
@@ -262,10 +274,11 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			expect(reloaded.view).toBe('page');
 		});
 
-		it('builds a page step under a detail chosen while wide', () => {
+		it('builds a page step under a detail chosen while wide', async () => {
 			settingsNav.selectItem('anthropic', 'providers');
 			settingsNav.stacked = true;
 			settingsNav.startStack(security);
+			await settled();
 			expect(settingsNav.view).toBe('detail');
 			expect(nav.replaceState).not.toHaveBeenCalled();
 			expect(nav.pushState).toHaveBeenCalledWith('', expect.objectContaining({ settingsView: 'page', settingsCategory: 'providers', settingsDepth: 2 }));
@@ -275,46 +288,49 @@ describe('keeping the reader\'s place in one pane (#1043)', () => {
 			expect(settingsNav.category).toBe('providers');
 		});
 
-		it('skips the leftover entries under a deep stack on the way back to the index', () => {
-			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		it('skips the leftover entries under a deep stack on the way back to the index', async () => {
+			const steps = traversals();
 			settingsNav.selectCategory('cloud');
 			settingsNav.stacked = true;
 			const old = { settingsView: 'detail', settingsDepth: 2, settingsCategory: 'providers', settingsItem: 'old' } as const;
 			settingsNav.startStack(old);
+			await settled();
 			expect(settingsNav.depth).toBe(3);
 			settingsNav.followHistory(old);
 			expect(settingsNav.view).toBe('index');
 			expect(settingsNav.category).toBe('cloud');
-			expect(go).toHaveBeenCalledWith(-2);
+			expect(steps()).toEqual([-2]);
 			settingsNav.followHistory({});
 			expect(settingsNav.view).toBe('index');
 			expect(settingsNav.depth).toBe(0);
 		});
 
-		it('a deep link lands above a leftover entry, and Back skips that entry', () => {
-			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		it('a deep link lands above a leftover entry, and Back skips that entry', async () => {
+			const steps = traversals();
 			settingsNav.stacked = true;
 			settingsNav.resetStack('index', security);
 			settingsNav.go({ category: 'cloud' });
+			await settled();
 			expect(settingsNav.view).toBe('page');
 			expect(settingsNav.depth).toBe(2);
 			settingsNav.followHistory(security);
 			expect(settingsNav.view).toBe('index');
 			expect(settingsNav.category).toBe('cloud');
-			expect(go).toHaveBeenCalledWith(-1);
+			expect(steps()).toEqual([-1]);
 		});
 
-		it('a reload keeps skipping the entries left under its stack', () => {
-			const go = vi.spyOn(history, 'go').mockImplementation(() => {});
+		it('a reload keeps skipping the entries left under its stack', async () => {
+			const steps = traversals();
 			settingsNav.selectCategory('cloud');
 			const top = { settingsView: 'page', settingsDepth: 2, settingsCategory: 'cloud', settingsStaleBelow: 2 } as const;
 			const reloaded = new SettingsNavigation();
 			reloaded.stacked = true;
 			reloaded.startStack(top);
+			await settled();
 			expect(reloaded.depth).toBe(2);
 			reloaded.followHistory({ settingsView: 'page', settingsDepth: 1, settingsCategory: 'providers' });
 			expect(reloaded.view).toBe('index');
-			expect(go).toHaveBeenCalledWith(-1);
+			expect(steps()).toEqual([-1]);
 		});
 	});
 
@@ -344,34 +360,40 @@ describe('stacked (phone) history', () => {
 		settingsNav.resetStack('index');
 	});
 
-	it('pushes one history entry per step deeper', () => {
+	it('pushes one history entry per step deeper', async () => {
 		settingsNav.selectCategory('devices');
+		await settled();
 		expect(nav.pushState).toHaveBeenLastCalledWith('', {
 			settingsView: 'page',
 			settingsDepth: 1,
-			settingsCategory: 'devices'
+			settingsCategory: 'devices',
+			settingsOpen: true
 		});
 		settingsNav.selectItem('w-1');
+		await settled();
 		expect(nav.pushState).toHaveBeenLastCalledWith('', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'devices',
-			settingsItem: 'w-1'
+			settingsItem: 'w-1',
+			settingsOpen: true
 		});
 		expect(settingsNav.view).toBe('detail');
 		expect(settingsNav.depth).toBe(2);
 	});
 
-	it('pushes page then detail when a deep link lands on an item from the index', () => {
+	it('pushes page then detail when a deep link lands on an item from the index', async () => {
 		settingsNav.go({ category: 'integrations', item: 'github' });
+		await settled();
 		expect(nav.pushState).toHaveBeenCalledTimes(2);
 		expect(nav.pushState.mock.calls.map(([, s]) => s.settingsView)).toEqual(['page', 'detail']);
 	});
 
-	it('Back pops through history, and followHistory restores the step', () => {
+	it('Back pops through history, and followHistory restores the step', async () => {
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		settingsNav.selectCategory('devices');
 		settingsNav.selectItem('w-1');
+		await settled();
 		settingsNav.back();
 		expect(back).toHaveBeenCalledOnce();
 		settingsNav.followHistory({ settingsView: 'page', settingsDepth: 1, settingsCategory: 'devices' });
@@ -382,17 +404,20 @@ describe('stacked (phone) history', () => {
 		expect(settingsNav.depth).toBe(0);
 	});
 
-	it('shows a saved draft in the step the draft had, so Back returns to the list', () => {
+	it('shows a saved draft in the step the draft had, so Back returns to the list', async () => {
 		settingsNav.selectCategory('vault');
 		settingsNav.selectItem('__draft__');
+		await settled();
 		nav.pushState.mockClear();
 		settingsNav.replaceItem('saved-1');
+		await settled();
 		expect(nav.pushState).not.toHaveBeenCalled();
 		expect(nav.replaceState).toHaveBeenLastCalledWith('', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'vault',
-			settingsItem: 'saved-1'
+			settingsItem: 'saved-1',
+			settingsOpen: true
 		});
 		expect(settingsNav.selectedItem('vault')).toBe('saved-1');
 		expect(settingsNav.view).toBe('detail');
@@ -425,17 +450,20 @@ describe('stacked (phone) history', () => {
 	});
 
 	// #1895: an MCP server, hook or API user added from its draft form.
-	it('shows a saved draft in the step the draft had, so Back returns to the list (#1895)', () => {
+	it('shows a saved draft in the step the draft had, so Back returns to the list (#1895)', async () => {
 		settingsNav.selectCategory('mcp');
 		settingsNav.selectItem('__draft__');
+		await settled();
 		nav.pushState.mockClear();
 		settingsNav.replaceItem('github', 'mcp');
+		await settled();
 		expect(nav.pushState).not.toHaveBeenCalled();
 		expect(nav.replaceState).toHaveBeenLastCalledWith('', {
 			settingsView: 'detail',
 			settingsDepth: 2,
 			settingsCategory: 'mcp',
-			settingsItem: 'github'
+			settingsItem: 'github',
+			settingsOpen: true
 		});
 		expect(settingsNav.selectedItem('mcp')).toBe('github');
 		expect(settingsNav.view).toBe('detail');

@@ -370,7 +370,7 @@ describe('turn lifecycle', () => {
 		expect(s.isStreaming).toBe(false);
 	});
 
-	it('turn.aborted(interrupt) appends [Stopped] to the truncated assistant text', () => {
+	it('turn.aborted(interrupt) marks the truncated assistant text stopped, leaving its words alone', () => {
 		const s = fold([
 			ev('message.user', { content: 'go' }),
 			ev('turn.started'),
@@ -378,8 +378,36 @@ describe('turn lifecycle', () => {
 			ev('turn.aborted', { reason: 'interrupt' }),
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('partial answer\n\n[Stopped]');
+		expect(text.content).toBe('partial answer');
+		expect(text.metadata?.stopped).toBe(true);
 		expect(text.streaming).toBe(false);
+	});
+
+	it('the stopped mark keeps the reply\'s other metadata and survives a replayed abort', () => {
+		const abort = ev('turn.aborted', { reason: 'interrupt' });
+		const s1 = fold([
+			ev('message.user', { content: 'go' }),
+			ev('turn.started'),
+			ev('message.assistant', { content: 'closed reply', model: 'model-a' }),
+			abort,
+		]);
+		const s2 = reduce(s1, { ...abort, id: 'abort-dup', seq: abort.seq + 1 } as WireEvent);
+		const text = s2.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
+		expect(text.content).toBe('closed reply');
+		expect(text.metadata).toEqual({ model: 'model-a', stopped: true });
+	});
+
+	// Only the stop event marks a reply. A finished reply whose own words end in
+	// "[Stopped]" (a quoted device log) keeps them and gets no badge.
+	it('never reads "[Stopped]" in a closed reply\'s text as a stop', () => {
+		const s = fold([
+			ev('message.user', { content: 'go' }),
+			ev('message.assistant', { content: 'The device log ended with:\n\n[Stopped]', model: 'model-a' }),
+			ev('turn.completed'),
+		]);
+		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
+		expect(text.content).toBe('The device log ended with:\n\n[Stopped]');
+		expect(text.metadata).toEqual({ model: 'model-a' });
 	});
 
 	it('turn.aborted(interrupt) marks the text before a running tool, not the tool card', () => {
@@ -391,7 +419,9 @@ describe('turn lifecycle', () => {
 			ev('turn.aborted', { reason: 'interrupt' }),
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('working on it\n\n[Stopped]');
+		expect(text.content).toBe('working on it');
+		expect(text.metadata?.stopped).toBe(true);
+		expect(s.messages.find((m) => m.toolId === 't1')!.metadata?.stopped).toBeUndefined();
 		expect(s.messages.find((m) => m.toolId === 't1')!.toolStatus).toBe('error');
 	});
 
@@ -408,6 +438,7 @@ describe('turn lifecycle', () => {
 		const texts = s.messages.filter((m) => m.role === 'assistant' && m.type === 'text');
 		expect(texts).toHaveLength(1);
 		expect(texts[0].content).toBe('first answer');
+		expect(texts[0].metadata?.stopped).toBeUndefined();
 	});
 
 	// #1340: a stop before any reply text left only the user's message.
@@ -450,15 +481,15 @@ describe('turn lifecycle', () => {
 			expect(reduceAll(log)).toEqual(reduceAll(log));
 		});
 
-		it('keeps the [Stopped] marker and adds no record when text had started', () => {
+		it('marks the reply stopped and adds no record when text had started', () => {
 			const s = fold([
 				ev('message.user', { content: 'go' }),
 				ev('turn.started'),
 				ev('assistant.text_delta', { text: 'partial answer' }),
 				ev('turn.aborted', { reason: 'interrupt' }),
 			]);
-			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.content)
-				.toBe('partial answer\n\n[Stopped]');
+			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped)
+				.toBe(true);
 			expect(stoppedRecords(s)).toHaveLength(0);
 		});
 
@@ -472,7 +503,7 @@ describe('turn lifecycle', () => {
 				ev('turn.started'),
 				ev('turn.aborted', { reason: 'interrupt' }),
 			]);
-			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.content).toBe('first answer');
+			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped).toBeUndefined();
 			expect(stoppedRecords(s)).toHaveLength(1);
 			expect(s.messages.map((m) => m.content).slice(-2)).toEqual(['second', STOPPED_BEFORE_REPLY]);
 		});
@@ -490,9 +521,9 @@ describe('turn lifecycle', () => {
 		});
 
 		it('records a stop after a steer below the steer, when no text followed it', () => {
-			// The record follows the last delivered message, as the [Stopped]
+			// The record follows the last delivered message, as the stopped-mark
 			// scan always has: the reply above the steer was complete, and a
-			// marker there would read as a stop before the steer was sent.
+			// mark there would read as a stop before the steer was sent.
 			const s = fold([
 				ev('message.user', { content: 'go' }),
 				ev('turn.started'),
@@ -501,7 +532,7 @@ describe('turn lifecycle', () => {
 				ev('message.user', { content: 'also this', checkpoint_backed: false }),
 				ev('turn.aborted', { reason: 'interrupt' }),
 			]);
-			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.content).toBe('working on it');
+			expect(s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!.metadata?.stopped).toBeUndefined();
 			expect(stoppedRecords(s)).toHaveLength(1);
 			expect(s.messages.map((m) => m.content).slice(-2)).toEqual(['also this', STOPPED_BEFORE_REPLY]);
 		});
@@ -527,7 +558,7 @@ describe('turn lifecycle', () => {
 		});
 	});
 
-	it('[Stopped] still reaches the reply when Stop wrote not-sent rows after it', () => {
+	it('the stopped mark still reaches the reply when Stop wrote not-sent rows after it', () => {
 		const s = fold([
 			ev('message.user', { content: 'go' }),
 			ev('turn.started'),
@@ -537,11 +568,11 @@ describe('turn lifecycle', () => {
 			ev('turn.aborted', { reason: 'interrupt' }),
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('partial answer\n\n[Stopped]');
+		expect(text.metadata?.stopped).toBe(true);
 		expect(s.messages.filter((m) => m.metadata?.not_sent).map((m) => m.content)).toEqual(['first queued', 'second queued']);
 	});
 
-	it('a real message after a stopped turn is still the [Stopped] barrier', () => {
+	it('a real message after a stopped turn is still the stopped-mark barrier', () => {
 		const s = fold([
 			ev('message.user', { content: 'go' }),
 			ev('turn.started'),
@@ -551,10 +582,10 @@ describe('turn lifecycle', () => {
 			ev('turn.aborted', { reason: 'interrupt' }),
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('earlier reply');
+		expect(text.metadata?.stopped).toBeUndefined();
 	});
 
-	it('turn.aborted(error) does not append [Stopped]', () => {
+	it('turn.aborted(error) does not mark the reply stopped', () => {
 		const s = fold([
 			ev('message.user', { content: 'go' }),
 			ev('turn.started'),
@@ -563,6 +594,7 @@ describe('turn lifecycle', () => {
 		]);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
 		expect(text.content).toBe('partial');
+		expect(text.metadata?.stopped).toBeUndefined();
 	});
 
 	// #606 item 2: turn.aborted(reason='error') carries `message` (turn_recorder
@@ -619,7 +651,8 @@ describe('turn lifecycle', () => {
 		]);
 		expect(s.messages.filter((m) => m.systemSubtype === 'error')).toHaveLength(0);
 		const text = s.messages.find((m) => m.role === 'assistant' && m.type === 'text')!;
-		expect(text.content).toBe('partial\n\n[Stopped]');
+		expect(text.content).toBe('partial');
+		expect(text.metadata?.stopped).toBe(true);
 	});
 
 	it('turn.aborted(error) card participates in replay determinism (reduceAll twice)', () => {
@@ -3626,5 +3659,62 @@ describe('event-log position on rendered assistant text (#2249)', () => {
 		} as unknown as WireEvent);
 		expect(text(state)[0].seq).toBeUndefined();
 		expect(text(state)[0].epoch).toBeUndefined();
+	});
+});
+
+describe('streamed reply names the model that answered (#1643)', () => {
+	const note = (model: string) => ev('system.note', { subtype: 'model_info', data: { model, requested_model: 'fake-ai' } });
+	const replies = (events: WireEvent[]) =>
+		fold(events).messages.filter((m) => m.role === 'assistant' && m.type === 'text');
+
+	it('labels streamed text with its turn model, on a from-zero replay too', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'first ' }),
+			ev('assistant.text_delta', { text: 'reply' }),
+			ev('turn.completed', { turn_id: 't1' }),
+			ev('turn.started', { turn_id: 't2' }),
+			ev('message.user', { content: 'two' }),
+			note('model-b'),
+			ev('assistant.text_delta', { text: 'second reply' }),
+			ev('turn.completed', { turn_id: 't2' }),
+		];
+		expect(replies(events).map((m) => [m.content, m.metadata?.model])).toEqual([
+			['first reply', 'model-a'],
+			['second reply', 'model-b'],
+		]);
+	});
+
+	it('leaves a turn without a model note on the profile name', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'first' }),
+			ev('turn.completed', { turn_id: 't1' }),
+			ev('turn.started', { turn_id: 't2' }),
+			ev('message.user', { content: 'two' }),
+			ev('assistant.text_delta', { text: 'older log, no note' }),
+		];
+		expect(replies(events).map((m) => m.metadata?.model)).toEqual(['model-a', undefined]);
+	});
+
+	it('a mid-turn reroute labels the text after it with the served model', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'before' }),
+			ev('tool.use', { tool_use_id: 'tu1', name: 'Bash', input: {} }),
+			ev('tool.result', { tool_use_id: 'tu1', content_preview: 'ok' }),
+			note('model-safe'),
+			ev('assistant.text_delta', { text: 'after' }),
+		];
+		expect(replies(events).map((m) => [m.content, m.metadata?.model])).toEqual([
+			['before', 'model-a'],
+			['after', 'model-safe'],
+		]);
 	});
 });

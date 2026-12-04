@@ -11,6 +11,8 @@
 	import { formatMessageTime, formatMessageTimeFull, messageTimeISO } from '$lib/utils/message-time';
 	import { shouldCollapseUserMessage, userBubbleParts } from '$lib/utils/message-presentation';
 	import AttachmentChip from './AttachmentChip.svelte';
+	import QuestionAnswerPairs from './QuestionAnswerPairs.svelte';
+	import type { QuestionAnswerMessage } from './question-answer';
 
 	interface Props {
 		content: string;
@@ -26,9 +28,11 @@
 		uploadPaths?: string[];
 		uploadReferences?: import('$lib/api/rewind').UploadReference[];
 		midTurn?: boolean;  // Steered into a turn already under way: the time line says so
+		/** Set when this message answers the question tray: shown as question and answer pairs. */
+		questionAnswers?: QuestionAnswerMessage | null;
 	}
 
-	let { content, timestamp, sessionId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [] }: Props = $props();
+	let { content, timestamp, sessionId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
 
 	let isHovered = $state(false);
 	let expanded = $state(false);
@@ -38,6 +42,8 @@
 	const parts = $derived(userBubbleParts(content, uploadPaths));
 	// A not-sent row's restore is the point of the row, so it never hides behind hover.
 	const showActions = $derived((isHovered || notSent) && !streaming);
+	// A message with recorded uploads keeps its attachment chips: a tray answer has none.
+	const answers = $derived(uploadPaths.length ? null : questionAnswers);
 </script>
 
 <div
@@ -50,7 +56,11 @@
 	<div class="usercol">
 		<div class="bubble" title={formatMessageTimeFull(timestamp)}>
 			{#if notSent}<div class="not-sent-label">Not sent (stopped)</div>{/if}
+			{#if answers}
+				<div class="qa-body" class:is-collapsed={collapsed}><QuestionAnswerPairs value={answers} /></div>
+			{:else}
 			<div class="bubble-text" class:is-collapsed={collapsed}>{#each parts as part}{#if typeof part === 'string'}{part}{:else}<AttachmentChip path={part.path} />{/if}{/each}</div>
+			{/if}
 			{#if collapsible}
 				<button
 					type="button"
@@ -146,7 +156,8 @@
 		word-break: break-word;
 	}
 
-	.bubble-text.is-collapsed {
+	.bubble-text.is-collapsed,
+	.qa-body.is-collapsed {
 		max-height: calc(1.58em * 8);
 		overflow: hidden;
 		-webkit-mask-image: linear-gradient(to bottom, black 78%, transparent 100%);

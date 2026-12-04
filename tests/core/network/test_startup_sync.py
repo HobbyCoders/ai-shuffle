@@ -95,12 +95,23 @@ async def test_snapshot_catchup_restores_peer_materialized_data(workers, monkeyp
     with b.active():
         async with httpx.AsyncClient(transport=source.transport()) as client:
             await transport.PeerLink(a.device_id, [source.base_url]).receive_state(client, engine.context())
-    connect(monkeypatch, b, c)
+    served = connect(monkeypatch, b, c)
+    connect_limits = {}
+    serve = served.handler
+
+    def recording(request):
+        connect_limits.setdefault(request.url.path, set()).add(request.extensions["timeout"]["connect"])
+        return serve(request)
+    monkeypatch.setattr(served, "handler", recording)
     with c.active():
         store.touch_member(a.device_id, endpoints=[])
         result = await startup_sync.synchronize()
         assert result["peers"] == 1
         assert owner_pref(c, "saved") == "from snapshot"
+    # Snapshot pages are streamed GETs; they keep the launch's connect limit too.
+    pages = {path: limits for path, limits in connect_limits.items() if "/peer/state" in path}
+    assert len(pages) > 1, connect_limits
+    assert set().union(*connect_limits.values()) == {startup_sync.CONNECT_TIMEOUT}
 
 
 async def test_offline_peer_keeps_local_data_and_reports_fallback(workers, monkeypatch):
@@ -135,6 +146,23 @@ async def test_timeout_is_bounded_and_concurrent_requests_share_the_barrier(monk
     a, b = await asyncio.gather(startup_sync.synchronize(), startup_sync.synchronize())
     assert a == b and a["status"] == "partial"
     assert calls == 1
+
+
+async def test_a_wait_cut_off_by_the_launch_limit_still_logs_its_time(workers, monkeypatch, caplog):
+    """A pending enrollment that uses the whole launch deadline is named in the log."""
+    import logging
+    from app.network import enrollment
+    pending = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(enrollment, "resume_enrollment", lambda: None)
+    monkeypatch.setattr(enrollment, "_task", pending)
+    monkeypatch.setattr(startup_sync, "STARTUP_TIMEOUT", 0.2)
+    try:
+        with workers("waiting").active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
+            assert (await startup_sync.synchronize())["status"] == "partial"
+    finally:
+        pending.cancel()
+    assert "enrollment wait took" in caplog.text
+    assert "Desktop startup sync: partial in" in caplog.text
 
 
 async def test_account_outage_does_not_skip_paired_peer(workers, monkeypatch):
@@ -331,3 +359,32 @@ async def test_peer_that_answers_nothing_before_the_limit_is_still_unreachable(w
     with b.active():
         result = await startup_sync.synchronize()
         assert result["status"] == "offline" and "syncing" not in result
+
+
+async def test_launch_logs_every_phase_and_caps_each_peer_connect(workers, monkeypatch, caplog):
+    """The phase log names where a slow launch went, and every request the peer
+    phase sends carries the short connect limit: a peer that does not accept a
+    connection costs CONNECT_TIMEOUT, not the full PEER_TIMEOUT. (The account
+    and file phases keep their own timeouts; they are not covered here.)"""
+    import logging
+    a, b = workers("timed-source"), workers("timed-target")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    set_owner_pref(a, "timed", True)
+    served = connect(monkeypatch, a, b)
+    connect_limits = []
+    serve = served.handler
+
+    def recording(request):
+        connect_limits.append(request.extensions["timeout"]["connect"])
+        return serve(request)
+    monkeypatch.setattr(served, "handler", recording)
+    with b.active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
+        result = await startup_sync.synchronize()
+        assert result["status"] == "synced"
+        assert owner_pref(b, "timed") is True
+    assert connect_limits and set(connect_limits) == {startup_sync.CONNECT_TIMEOUT}
+    for line in ("account phase took", "local phase took", "database scan", "link refresh",
+                 "peer phase took", "file phase took", "Desktop startup sync: synced in"):
+        assert line in caplog.text
