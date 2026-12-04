@@ -259,17 +259,30 @@ async def test_real_begin_admission_refusal_logs_only_once(pair, monkeypatch, ca
 
 
 @pytest.mark.asyncio
-async def test_background_refusal_names_the_task_but_keeps_it_out_of_both_logs(pair, monkeypatch, caplog):
+@pytest.mark.parametrize("named", [True, False], ids=["updated-peer", "older-peer"])
+async def test_background_refusal_names_the_task_but_keeps_it_out_of_both_logs(pair, monkeypatch, caplog,
+                                                                              named):
     """A task subject can be a command line with a credential the redactor does
     not recognise. The refusal crosses workers as text: the chat sees the task,
-    no log on either worker sees its command."""
+    no log on either worker sees its command. A receiver on an older release
+    logs what it gets verbatim, so it gets the refusal without task names."""
     import asyncio
     import logging
     from fastapi import HTTPException
     from app.api.network import peer_control
     from app.core.task_registry import task_registry
+    from app.network import runners
 
     a, b, source, target = pair
+    find = runners.find
+
+    def advertised(device_id):
+        row = dict(find(device_id) or {})
+        caps = {k: v for k, v in (row.get("capabilities") or {}).items() if k != "handoff_named_refusal"}
+        row["capabilities"] = {**caps, **({"handoff_named_refusal": 1} if named else {})}
+        return row
+
+    monkeypatch.setattr(runners, "find", advertised)
     secret = "sample-private-value"
     monkeypatch.setattr(handoff, "_operations", {})
     monkeypatch.setattr(handoff, "_wake_queued", lambda: None)
@@ -292,14 +305,21 @@ async def test_background_refusal_names_the_task_but_keeps_it_out_of_both_logs(p
             with pytest.raises(HTTPException) as raised:
                 await peer_control("handoff", request, b.device_id)
         with b.active():
-            # The receiver gets only the text back and logs it where it surfaces.
+            # The receiver gets only the text back and logs it where it surfaces;
+            # an older receiver logs it verbatim, without log_reason.
             from app.core import session_handoff
-            session_handoff.logger.warning("Move of %s raised (%s) but it now runs on %s", "handoff-test",
-                                           handoff.log_reason(reply["error"]), "elsewhere")
-    assert '"./preview --auth-code sample-private-value" (task bg_1)' in reply["error"]
-    assert "(task bg_1)" in raised.value.detail
+            for sent in (reply["error"], raised.value.detail):
+                session_handoff.logger.warning("Move of %s raised (%s) but it now runs on %s", "handoff-test",
+                                               handoff.log_reason(sent) if named else sent, "elsewhere")
+    if named:
+        assert '"./preview --auth-code sample-private-value" (task bg_1)' in reply["error"]
+        assert "(task bg_1)" in raised.value.detail
+    else:
+        for sent in (reply["error"], raised.value.detail):
+            assert sent == handoff.UNNAMED_REFUSAL
     logged = "\n".join(r.getMessage() for r in caplog.records)
-    assert "background work is still running (task names left out of the log)" in logged
+    if named:
+        assert "background work is still running (task names left out of the log)" in logged
     assert secret not in logged and "--auth-code" not in logged
 
 

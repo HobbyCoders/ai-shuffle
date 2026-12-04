@@ -32,6 +32,7 @@ Shape::
         "handoff_target_resume": int,  # receiver arms the agent continuation at commit
         "handoff_receipt": int,  # source syncs the commit token with ownership
         "handoff_plain_folder": int,  # moves history only for a project folder without Git
+        "handoff_named_refusal": int,  # keeps background task names out of its logs
         "terminal": int,
     }
 
@@ -267,6 +268,7 @@ def detect_capabilities() -> Dict[str, Any]:
         "move_questions": 1,
         "handoff_poll": 1,
         "handoff_plain_folder": 1,
+        "handoff_named_refusal": 1,
         "session_plan": 1,  # transactional plan/receipts included in ownership handoff
         "terminal": _detect_terminal(),
         "generation": GENERATION_VERSION,

@@ -247,6 +247,28 @@ def log_reason(error):
     return text[:at] + "background work is still running (task names left out of the log)"
 
 
+UNNAMED_REFUSAL = ("This chat's background work is still running on its current worker. Wait for it "
+                   "to finish, or stop it from the chat's background tasks there. Nothing was moved.")
+
+
+def peer_reason(error, peer_device_id):
+    """``error`` as sent to ``peer_device_id``: task names only for a peer that keeps them out of its logs.
+
+    A worker without ``handoff_named_refusal`` logs a refusal it receives
+    verbatim, so it gets the refusal without the task subjects.
+    """
+    from app.network import runners
+
+    text = str(error)
+    at = text.find(BACKGROUND_REFUSAL)
+    if at < 0:
+        return text
+    capabilities = (runners.find(peer_device_id) or {}).get("capabilities") or {}
+    if int(capabilities.get("handoff_named_refusal") or 0) >= 1:
+        return text
+    return text[:at] + UNNAMED_REFUSAL
+
+
 def background_refusal(work):
     """The refusal for background work (``_live_work``): what blocks and the ways forward."""
     labels = [label for label, _shell in work]
@@ -1283,7 +1305,7 @@ async def handle(payload, peer_device_id):
         if task.cancelled():
             return {"error": "Hand-off was interrupted. Check ownership before retrying."}
         error = task.exception()
-        return {"error": str(error)} if error is not None else task.result()
+        return {"error": peer_reason(error, peer_device_id)} if error is not None else task.result()
     if payload.get("deferred") is True and payload.get("phase") in ("receive", "begin"):
         if len(_operations) >= _OPERATION_LIMIT:
             raise ValueError("Too many hand-offs are pending. Try again later.")
