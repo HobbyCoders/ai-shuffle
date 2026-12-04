@@ -1091,6 +1091,37 @@ async def test_after_a_crash_mid_send_an_older_worker_is_not_sent_the_message_ag
     assert record.await_args.args[2]["count"] == 0 and record.await_args.args[2]["unconfirmed"] == 1
 
 
+async def test_another_restart_while_the_rest_waits_for_a_retry_still_names_the_unconfirmed_one():
+    """The message not sent again stays held, marked, until the chat is told."""
+    import asyncio
+    from app.db import session_moves
+    from app.network import control
+    await _crash_while_sending_the_first_held_message()
+    tried = asyncio.Event()
+
+    async def unreachable(*args, **kwargs):
+        tried.set()
+        raise control.RunnerUnreachable("Couldn't reach DesktopWorker")
+    with patch("app.network.control.owner_of", return_value="dev-gaming"), \
+            patch("app.network.runners.find", return_value=GAMING_OLD), \
+            patch("app.network.control.submit_turn", unreachable), patch.object(sh, "FORWARD_RETRY_S", 30), \
+            patch.object(sh, "_record", AsyncMock()) as record:
+        await sh.resume_queued()
+        await asyncio.wait_for(tried.wait(), 5)
+        for task in list(sh._tasks):
+            task.cancel()  # the process dies again while "two" waits for its retry
+        assert await _settle(lambda: not sh._tasks)
+    record.assert_not_awaited()
+    sh._delivering.clear()
+    held = session_moves.get("s1")["held"]
+    assert [entry["prompt"] for entry in held] == ["one", "two"]
+    assert held[0].get(sh.ATTEMPTED_KEY) and not held[1].get(sh.ATTEMPTED_KEY)
+    submit, record = await _boot_and_deliver(GAMING_OLD)
+    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["two"]
+    assert record.await_args.args[1] == ("DesktopWorker did not confirm 1 of your messages: “one”. "
+                                         "Check there before sending them again.")
+
+
 async def test_held_messages_the_new_worker_never_takes_after_a_restart_are_named():
     """F2: a boot-time delivery that fails says so in the chat, never silently."""
     from app.network import control

@@ -54,7 +54,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -533,11 +533,14 @@ def _held_command_id(entry: Dict[str, Any]) -> str:
     return str(entry.get("command_id") or entry.get("id") or "")
 
 
-def _first_held(session_id: str) -> Optional[Dict[str, Any]]:
+def _first_held(session_id: str, skip: Iterable[str] = ()) -> Optional[Dict[str, Any]]:
+    """The oldest held message whose id is not in ``skip``."""
     from app.db import session_moves
 
+    skipped = set(skip)
     held = (session_moves.get(session_id) or {}).get("held") or []
-    return held[0] if held else None
+    return next((entry for entry in held
+                 if not (isinstance(entry, dict) and str(entry.get("id") or "") in skipped)), None)
 
 
 def _delivered(session_id: str, entry: Dict[str, Any]) -> None:
@@ -916,19 +919,21 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
     resend_safe = await asyncio.to_thread(_resend_safe, target_id)
     deadline = time.time() + FORWARD_WINDOW_S
     delay = FORWARD_RETRY_S
-    unconfirmed: List[Dict[str, Any]] = []
+    # Marked messages an older worker may have that are not sent again. They
+    # stay held, marked, until the end names them, so another restart here
+    # meanwhile still knows them.
+    skipped: Set[str] = set()
     reason = ""
     while True:
         await asyncio.to_thread(_check_source_membership)
-        entry = await asyncio.to_thread(_first_held, session_id)
+        entry = await asyncio.to_thread(_first_held, session_id, skipped)
         if entry is None:
             break
         prior = bool(entry.get(ATTEMPTED_KEY))
         if prior and not resend_safe:
             # A send before a restart here may have arrived, and an older
             # worker cannot drop a repeat.
-            unconfirmed.append(entry)
-            await asyncio.to_thread(_delivered, session_id, entry)
+            skipped.add(str(entry.get("id") or ""))
             continue
         # Marked before the send and cleared only when nothing can have
         # arrived, so a restart while its answer is outstanding still knows.
@@ -951,8 +956,7 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
             logger.warning("No answer to held message of %s from %s", session_id, target_id, exc_info=True)
             if not resend_safe:
                 # It may have arrived and an older worker cannot drop a repeat.
-                unconfirmed.append(entry)
-                await asyncio.to_thread(_delivered, session_id, entry)
+                skipped.add(str(entry.get("id") or ""))
                 continue
         except control.RunnerUnreachable:
             # Nothing reached the new worker: retried.
@@ -994,7 +998,7 @@ async def _deliver_active(session_id: str, target_id: str, label: str,
                                                                handoff_id)
     rest = await asyncio.to_thread(_take_rest, session_id)
     unsent = [entry for entry in rest if not entry.get(ATTEMPTED_KEY)]
-    unconfirmed += [entry for entry in rest if entry.get(ATTEMPTED_KEY)]
+    unconfirmed = [entry for entry in rest if entry.get(ATTEMPTED_KEY)]
     if resume_unconfirmed:
         await _tell(session_id, target_id,
                     f"{label} did not confirm that this chat continued there{resume_reason}. "
