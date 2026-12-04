@@ -76,7 +76,9 @@ export async function watchStopFrames(page, texts) {
 							bubbles: bubbles.length,
 							notSent: notSent.length,
 							labelledNotSent: bubbles.filter((el) => el.dataset.queueStatus === 'stopped').length,
-							top: topOf(bubbles[0] ?? notSent[0] ?? log)
+							top: topOf(bubbles[0] ?? notSent[0] ?? log),
+							// The bubble with its action row: Stop takes the row's buttons away.
+							height: bubbles[0] ? Math.round(bubbles[0].getBoundingClientRect().height * 10) / 10 : null
 						};
 					})
 				});
