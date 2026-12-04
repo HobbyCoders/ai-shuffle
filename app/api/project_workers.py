@@ -79,8 +79,11 @@ def _shared_db_status(runner_id: str, project_v2_id: Optional[str]) -> Dict[str,
 
 
 async def _collect(installs: List[Dict[str, Any]], me: str,
-                   project_v2_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """``{install_id: view}``: each worker's status payload, or why there is none."""
+                   project_v2_id: Optional[str] = None, *, cached: bool = False) -> Dict[str, Dict[str, Any]]:
+    """``{install_id: view}``: each worker's status payload, or why there is none.
+
+    *cached* (the overview only): a peer's answer up to a minute old is used.
+    """
     from app.db import project_setup as setup_db
     from app.network import control, engine, git as network_git
 
@@ -104,6 +107,7 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
         async def read() -> Optional[Dict[str, Any]]:
             """``{"status", "unsupported"}`` from the peer now; ``status`` None if unreadable."""
             answer: Dict[str, Any] = {"status": None, "unsupported": False}
+            generation = setup.peer_status_generation(install_id)
             async with semaphore:
                 try:
                     answer["status"] = await control.call(
@@ -123,7 +127,12 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
                     logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
             if answer["status"] is None:
                 return answer
-            has = set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
+            if generation != setup.peer_status_generation(install_id):
+                # A removal or announced change happened while this read was
+                # out (it may finish in the background): its answer predates
+                # that change and must not undo it in the offline catalog.
+                return answer
+            has =set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
             try:
                 await run_sync(setup_db.save_peer_catalog, install_id, sorted(has))
             except Exception:  # noqa: BLE001 - the cache is only for offline display
@@ -131,8 +140,9 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
             return answer
 
         # The overview serves a recent answer at once and refreshes it in the
-        # background; one project's detail (Workers tab) always asks now.
-        answer = await (setup.cached_peer_status(install_id, read) if project_v2_id is None else read())
+        # background; everything else (one project's Workers tab, the clone
+        # URL a setup needs, removal) asks now.
+        answer = await (setup.cached_peer_status(install_id, read) if cached else read())
         view["status"] = answer["status"]  # None: unknown, never missing
         view["unsupported"] = answer["unsupported"]
         return view
@@ -391,12 +401,12 @@ def _listed_here(origin: str) -> bool:
     return _shown(pv2, {**pv2s, pv2["id"]: pv2}, workers, offline_has)
 
 
-async def _gather(project_v2_id: Optional[str] = None) -> tuple:
+async def _gather(project_v2_id: Optional[str] = None, *, cached: bool = False) -> tuple:
     from app.network import engine
 
     installs = await run_sync(_approved_workers)
     me = _self_install_id()
-    snapshot, views = await asyncio.gather(run_sync(_local_snapshot), _collect(installs, me, project_v2_id))
+    snapshot, views = await asyncio.gather(run_sync(_local_snapshot), _collect(installs, me, project_v2_id, cached=cached))
     offline_has = await run_sync(_offline_has, installs, engine.context() is not None)
     latest = _latest_requests(snapshot["requests"])
     return installs, me, snapshot, views, offline_has, latest
@@ -414,7 +424,7 @@ async def projects_overview(request: Request, token: str = Depends(require_auth)
     scoped_origin = await run_sync(_catalog_scoped_origin, user)
     if scoped_origin == "":
         return {"projects": []}
-    _, _, snapshot, views, offline_has, latest = await _gather()
+    _, _, snapshot, views, offline_has, latest = await _gather(cached=True)
     ordered = _ordered_views(views)
     projects = []
     for pv2 in snapshot["pv2s"].values():
@@ -1097,6 +1107,9 @@ async def remove_from_worker(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except control.RunnerUnreachable as exc:
             raise HTTPException(status_code=409, detail={"error_code": setup.OFFLINE, "error": str(exc)}) from exc
+        # First, so a status read of that peer still out cannot write its
+        # pre-removal catalog back after this forgets the project.
+        setup.invalidate_peer_status(target_id)
         await run_sync(setup_db.forget_peer_project, target_id, pv2["id"])
         setup.emit_changed()
     await run_sync(setup_db.delete_requests_for, pv2["id"], target_id)

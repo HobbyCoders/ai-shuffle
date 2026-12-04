@@ -1571,21 +1571,30 @@ PEER_STATUS_MAX_AGE_SECONDS = 60.0
 PEER_STATUS_REVALIDATE_SECONDS = 5.0
 _peer_status: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _peer_status_flights: Dict[tuple, "asyncio.Task[Dict[str, Any]]"] = {}
-_peer_status_generation = 0
+_peer_status_generation = 0  # bumped by a change to every peer
+_peer_generations: Dict[str, int] = {}  # bumped by a change to one peer
+
+
+def peer_status_generation(install_id: str) -> Tuple[int, int]:
+    """Changes when *install_id*'s answers are invalidated; a read begun under
+    an older value must not store what it read (answer or offline catalog)."""
+    return _peer_status_generation, _peer_generations.get(install_id, 0)
 
 
 def invalidate_peer_status(install_id: Optional[str] = None) -> None:
     """Drop cached peer answers (one peer's, or all); in-flight reads are not stored."""
     global _peer_status_generation
-    _peer_status_generation += 1
     if install_id is None:
+        _peer_status_generation += 1
         _peer_status.clear()
     else:
+        # Only this peer: a slow read of another peer stays useful.
+        _peer_generations[install_id] = _peer_generations.get(install_id, 0) + 1
         _peer_status.pop(install_id, None)
 
 
 def _peer_status_flight(install_id: str, read) -> "asyncio.Task[Dict[str, Any]]":
-    generation = _peer_status_generation
+    generation = peer_status_generation(install_id)
     loop = asyncio.get_running_loop()
     key = (loop, install_id, generation)
     flight = _peer_status_flights.get(key)
@@ -1594,7 +1603,7 @@ def _peer_status_flight(install_id: str, read) -> "asyncio.Task[Dict[str, Any]]"
             answer = await read()
             # A failed read (no status) is never stored; neither is an answer
             # that a change made while it was in flight has superseded.
-            if answer.get("status") is not None and generation == _peer_status_generation:
+            if answer.get("status") is not None and generation == peer_status_generation(install_id):
                 _peer_status[install_id] = (time.monotonic(), answer)
             return answer
 
