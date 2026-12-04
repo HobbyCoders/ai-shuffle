@@ -110,6 +110,50 @@ def rule_key(applies_to: str, text: str) -> str:
     return f"{KEY_PREFIX}{applies_to}.{digest}"
 
 
+# The learner's refusal when a rule it writes repeats one the owner kept.
+OWNER_SAYS_THIS = "already says this (kept by the owner)"
+
+_RULE_WORD = re.compile(r"[a-z0-9]+")
+# Left out of a rule's situation: articles, and who is named (the learner
+# writes "the user" and "the owner" for the same person).
+_SITUATION_FILLER = frozenset({"a", "an", "the"})
+_SAME_PERSON = {"user": "owner", "users": "owner", "owners": "owner"}
+# Joining words that do not say what to do.
+_ACTION_FILLER = frozenset(
+    "with that this them they their than then when what which while from into onto over "
+    "about your have been were will would should could also just only very more most some "
+    "such each every other another before after".split())
+
+
+def rule_parts(text: Any) -> tuple[tuple[str, ...], frozenset[str]]:
+    """A "When X: do Y" rule as (the words of X, the content words of Y).
+    X keeps its word order; a rule without a colon has no situation."""
+    situation, colon, action = str(text or "").casefold().partition(":")
+    if not colon:
+        return (), frozenset()
+    words = tuple(_SAME_PERSON.get(w, w) for w in _RULE_WORD.findall(situation)
+                  if w not in _SITUATION_FILLER)
+    content = frozenset(w[:-1] if len(w) > 4 and w.endswith("s") else w
+                        for w in _RULE_WORD.findall(action)
+                        if len(w) >= 4 and w not in _ACTION_FILLER)
+    return words, content
+
+
+def same_rule(a: Any, b: Any) -> bool:
+    """Whether two rules say the same thing: word for word the same situation
+    (articles and user/owner aside) and mostly the same action, at least half
+    of the shorter action's content words and three of them (all of a shorter
+    one's). Many preference rules share a generic situation ("When working
+    with the owner"), so the situation alone is never enough."""
+    situation_a, action_a = rule_parts(a)
+    situation_b, action_b = rule_parts(b)
+    if not situation_a or situation_a != situation_b or not action_a or not action_b:
+        return False
+    shared = len(action_a & action_b)
+    shorter = min(len(action_a), len(action_b))
+    return shared >= min(3, shorter) and shared * 2 >= shorter
+
+
 def validate_rule(text: Any) -> str:
     """The rule text, trimmed; raises ValueError with a reason otherwise."""
     body = " ".join(str(text or "").split())

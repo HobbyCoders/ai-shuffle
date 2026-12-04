@@ -265,6 +265,26 @@ def test_activity_reads_the_pass_log_without_error_text(world):
     assert rows[1]["memories"] == 1 and rows[1]["input_tokens"] == 900
 
 
+def test_activity_shows_what_the_rule_merge_archived(world):
+    """The one-time merge's row names the rule kept and the duplicates
+    archived into it, with their text, so the owner sees what was merged."""
+    import asyncio
+
+    from fluid.codemode import Synthesizer
+
+    client, store = world
+    older = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")
+    newer = learned(store, "When a task notification arrives: check the result and stop with a brief note.")
+    synth = Synthesizer(object(), "gpt-test", store, session_model="gpt-test")
+    assert asyncio.run(synth.merge_duplicate_rules()) == [f"rule:{newer.id}", f"merged-rule:{older.id}"]
+    body = client.get(BASE).json()
+    assert [r["id"] for r in body["rules"]] == [newer.id]
+    row = body["activity"][0]
+    assert row["kind"] == "rule-merge" and row["merged"] == 1
+    assert row["rules"] == [{"id": newer.id, "text": newer.text}]
+    assert row["merged_rules"] == [{"id": older.id, "text": older.text}]
+
+
 @pytest.mark.memory_reflection
 def test_setup_and_activity_report_the_last_reflection_ran_or_skipped(world):
     """Memory v3: Settings > Learning says whether the newest reflection ran

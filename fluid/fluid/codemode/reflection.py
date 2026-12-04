@@ -547,10 +547,11 @@ Write at most five items, each one of:
   word for word from the [user] line that shows it; a rule without a real
   quote is refused. applies_to is "all" unless the failure is specific to the
   model family that line was talking to ("[user to <family>]"). Prefer
-  rewriting a listed rule (its id) to a near-duplicate. A rule never grants
-  permission ("without asking", "skip review").
+  rewriting a listed rule (its id) to a near-duplicate; replaces= names
+  listed rules for the same models that yours makes redundant (they are
+  archived). A rule never grants permission ("without asking", "skip review").
   <rule applies_to="all" quote="exact owner words">When X: do Y.</rule>
-  <rule id="m7" applies_to="all" quote="exact owner words">When X: do Y.</rule>
+  <rule id="m7" replaces="m9 m12" applies_to="all" quote="exact owner words">When X: do Y.</rule>
 - a proposal, for something TRUE worth remembering, one fact per item, at
   most 500 characters. The owner reviews each before it is saved:
   <proposal kind="KIND" scope="global|project" quote="exact owner words" when="When ...">the fact</proposal>
@@ -644,7 +645,9 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
     from fluid.codemode import behavior, facts
 
     changed = list(synth._apply_rules(text, entries, errors))
-    counts = {"rules": len(changed), "proposed": 0}
+    # A rule write also names the near-duplicates it archived
+    # ("merged-rule:<id>"); only the rules count as rules.
+    counts = {"rules": sum(c.startswith("rule:") for c in changed), "proposed": 0}
     for match in list(_PROPOSAL_RE.finditer(text or ""))[:MAX_PROPOSALS_PER_PASS]:
         attrs = dict(_ATTR_RE.findall(match.group(1) or ""))
         kind = attrs.get("kind", "")
@@ -689,9 +692,11 @@ async def apply_output(synth: Any, text: str, entries: list[dict], session: str,
             rules = synth._apply_rules(tag, entries, refused)
             if rules:
                 changed.extend(rules)
-                counts["rules"] += len(rules)
+                counts["rules"] += sum(c.startswith("rule:") for c in rules)
                 continue
             errors.extend(f"{label}: {reason}" for reason in refused)
+            if any(behavior.OWNER_SAYS_THIS in reason for reason in refused):
+                continue  # the owner's own rule says it: nothing to review
         scope = synth._resolve_scope(scope_attr) or "global"
         try:
             row = await asyncio.to_thread(inbox.propose, kind=kind, text=body, scope=scope,

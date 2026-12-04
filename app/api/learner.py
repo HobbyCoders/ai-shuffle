@@ -230,9 +230,13 @@ def _rule_rows(doc) -> list[dict]:
 
 
 # ── activity ─────────────────────────────────────────────────────────────
-def _activity(store, rule_text: dict[str, str]) -> list[dict]:
+def _activity(store, rule_text: dict[str, str],
+              archived_text: dict[str, str] | None = None) -> list[dict]:
     """The learner's recent passes, newest first, from the store's pass log.
-    Errors are shown by kind only: a validator message can quote fact text."""
+    Errors are shown by kind only: a validator message can quote fact text.
+    ``archived_text`` is the archived rules' text, for the near-duplicates a
+    pass merged."""
+    archived_text = archived_text or {}
     try:
         lines = (Path(store.root) / ".synthesis-log.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -249,6 +253,7 @@ def _activity(store, rule_text: dict[str, str]) -> list[dict]:
             continue
         changed = [str(c) for c in row.get("changed") or []]
         rules = [c.split(":", 1)[1] for c in changed if c.startswith("rule:")]
+        merged = [c.split(":", 1)[1] for c in changed if c.startswith("merged-rule:")]
         usage = row.get("usage") if isinstance(row.get("usage"), dict) else {}
         error = str(row.get("error") or "")
         reflected = row.get("kind") == "reflection"
@@ -259,6 +264,11 @@ def _activity(store, rule_text: dict[str, str]) -> list[dict]:
             "read": int(row.get("consumed") or 0),
             "rules": [{"id": rid, "text": rule_text.get(rid)} for rid in rules],
             "memories": sum(1 for c in changed if c.startswith("memory")),
+            # Near-duplicate rules archived into the pass's rules, each
+            # pointing at the rule it was merged into: the owner sees what went.
+            "merged": len(merged),
+            "merged_rules": [{"id": rid, "text": archived_text.get(rid) or rule_text.get(rid)}
+                             for rid in merged],
             "proposals": sum(1 for c in changed if c.startswith("proposal:")),
             "input_tokens": int(usage.get("input_tokens") or 0) or None,
             "output_tokens": int(usage.get("output_tokens") or 0) or None,
@@ -301,7 +311,9 @@ def _overview():
     return {
         "setup": _setup(store),
         "rules": rules,
-        "activity": _activity(store, {r["id"]: r["text"] for r in rules}),
+        "activity": _activity(store, {r["id"]: r["text"] for r in rules},
+                              {e["id"]: e["text"] for e in doc["archived"]
+                               if behavior.is_rule_key(e.get("key"))}),
         "guidance": _guidance(),
         "applies_to": [{"value": v, "label": behavior.FAMILY_LABELS.get(v, v)} for v in behavior.APPLIES_TO],
         "limits": {"rule_chars": behavior.MAX_RULE_CHARS, "learned_rules": behavior.MAX_LEARNED_RULES},

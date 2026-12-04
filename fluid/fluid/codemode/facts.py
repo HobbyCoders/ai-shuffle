@@ -1968,13 +1968,20 @@ class FactStore:
             return self._entry(old)
 
     def propose_supersession(self, old_id, new_id, *, old_revision, new_revision,
-                             protected_conflict=False):
+                             protected_conflict=False, merged_rule=False):
         """Apply a learner/curator proposal only against its exact fact snapshot.
 
         A user-kept (protected) old fact is refused unless
         ``protected_conflict`` is set and the new fact is user-kept too: the
         pair is then linked unconfirmed and both texts stay usable as they
-        are until the owner confirms the replacement."""
+        are until the owner confirms the replacement.
+
+        ``merged_rule`` archives a learned behaviour rule the learner folded
+        into another one (a near-duplicate: same family, scope and worker)
+        instead of asking the wording for replacement evidence. Neither rule
+        may be user-kept; the archived rule points at the one it was merged
+        into."""
+        from fluid.codemode.behavior import rule_family
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         with file_transaction(self.lock):
@@ -1987,8 +1994,17 @@ class FactStore:
                 raise ValueError("Memory changed since the supersession proposal was read")
             if old.get("protected") and not (protected_conflict and new.get("protected")):
                 return False
+            if merged_rule:
+                family = rule_family(old.get("key"))
+                evidence = (family is not None and family == rule_family(new.get("key"))
+                            and not old.get("protected") and not new.get("protected")
+                            and old_id != new_id
+                            and old.get("scope", "global") == new.get("scope", "global")
+                            and old.get("worker") == new.get("worker"))
+            else:
+                evidence = replacement_evidence(old, new, proposed=True)
             if (old.get("conflicted") or new.get("conflicted") or new.get("superseded_by")
-                    or screen_findings(new["text"]) or not replacement_evidence(old, new, proposed=True)):
+                    or screen_findings(new["text"]) or not evidence):
                 return False
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
