@@ -167,6 +167,19 @@ def _markdown_to_plain_text(markdown: str) -> str:
     return " ".join(" ".join(part.split()) for part in parts if part.strip())
 
 
+_TITLE_HEADING_RE = re.compile(r"\A\s*#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*(?:\n|\Z)")
+
+
+def _without_title_heading(content: str, title: str) -> str:
+    """``content`` without a leading ``# Title`` heading that repeats the page
+    title, so a snippet from the top of the page doesn't read "Hooks Hooks run…"
+    under a row already labelled Hooks. The title still scores as the title."""
+    match = _TITLE_HEADING_RE.match(content)
+    if match and _inline_text(match.group(1)).strip().lower() == title.strip().lower():
+        return content[match.end():]
+    return content
+
+
 def _words(text: str) -> str:
     """Text as a run of lower-case words, so punctuation and markup between them don't matter."""
     return " ".join(re.sub(r"[\W]+", " ", text.lower()).split())
@@ -192,14 +205,30 @@ def _phrase_span(text: str, phrase: str) -> tuple[int, int] | None:
 
 
 def _snippet(text: str, at: int, length: int) -> str:
+    """About 60 characters either side of ``text[at:at + length]``, cut only
+    between words so neither edge starts or ends mid-word; the match itself
+    always stays in (a single word longer than the window is kept whole)."""
     start = max(0, at - 60)
     end = min(len(text), at + length + 60)
+    if 0 < start < at and not (text[start - 1].isspace() or text[start].isspace()):
+        # Skip the partial word at the left edge, but never past the match.
+        space = text.find(" ", start, at)
+        start = space + 1 if space != -1 else at
+    if at + length < end < len(text) and not (text[end - 1].isspace() or text[end].isspace()):
+        # Drop the partial word at the right edge, but never into the match.
+        space = text.rfind(" ", at + length, end)
+        end = space if space != -1 else at + length
     snippet = text[start:end].strip()
     if start > 0:
         snippet = "..." + snippet
     if end < len(text):
         snippet = snippet + "..."
     return snippet
+
+
+# User guides answer "how do I"; the API reference is for integrators. For the
+# same match quality the guides come first.
+_REFERENCE_CATEGORIES = frozenset({"api-reference"})
 
 
 class DocsIndex:
@@ -252,7 +281,7 @@ class DocsIndex:
                 category=category,
                 order=order,
                 content=content,
-                text=_markdown_to_plain_text(content),
+                text=_markdown_to_plain_text(_without_title_heading(content, title)),
             )
             entry.words = _words(f"{title} {description} {entry.text}")
             self.docs[entry.full_slug] = entry
@@ -347,10 +376,11 @@ class DocsIndex:
         phrase = _words(query)
         if " " not in phrase:
             phrase = ""
-        results: list[tuple[bool, float, DocEntry, list[str]]] = []
+        results: list[tuple[tuple, float, DocEntry, list[str]]] = []
 
         for entry in self.docs.values():
             score = 0.0
+            in_title = False
             snippets: list[str] = []
             title_lower = entry.title.lower()
             text_lower = entry.text.lower()
@@ -365,6 +395,7 @@ class DocsIndex:
                 # Title matches score higher
                 if term in title_lower:
                     score += 10.0
+                    in_title = True
                 # Description matches
                 if term in entry.description.lower():
                     score += 5.0
@@ -379,11 +410,14 @@ class DocsIndex:
             # A phrase match counts even when the raw terms, carrying the
             # query's punctuation (`remote, access!`), score nothing.
             if score > 0 or has_phrase:
-                results.append((has_phrase, score, entry, snippets[:3]))
+                # Match quality, best first: the words together (#1581), then a
+                # word in the title. Within one quality a user guide ranks above
+                # an API reference page, however often the reference repeats
+                # the word; the score orders the rest.
+                quality = (not has_phrase, not in_title, entry.category in _REFERENCE_CATEGORIES)
+                results.append((quality, score, entry, snippets[:3]))
 
-        # A document holding the words together ranks above any that only has
-        # them apart (#1581); the scores order each group.
-        results.sort(key=lambda x: (not x[0], -x[1]))
+        results.sort(key=lambda x: (x[0], -x[1]))
         return [
             {
                 "slug": entry.slug,
@@ -393,7 +427,7 @@ class DocsIndex:
                 "score": score,
                 "snippets": snippets,
             }
-            for _, score, entry, snippets in results[:limit]
+            for _quality, score, entry, snippets in results[:limit]
         ]
 
 

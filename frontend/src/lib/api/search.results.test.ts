@@ -1,0 +1,157 @@
+/** Spotlight rows: readable snippets, one row per place, no repeated labels. */
+import { describe, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
+vi.mock('$lib/api/sessions', () => ({ searchSessionsPaginated: vi.fn() }));
+import { chatSnippet, createSearchSources, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
+import { buildIndex, query } from '$lib/settings/search';
+
+/** What the server's native chat match sends: 60 characters before the first match, 240 in all (`sessions.py`). */
+function serverWindow(content: string, q: string): string {
+	const p = content.toLowerCase().indexOf(q.toLowerCase());
+	const start = Math.max(0, p - 60);
+	return content.slice(start, start + 240);
+}
+
+/** Whether `piece` sits in `text` between words at both ends. */
+function wholeWords(text: string, piece: string): boolean {
+	const at = text.indexOf(piece);
+	const end = at + piece.length;
+	return at >= 0 && (at === 0 || /\s/.test(text[at - 1])) && (end === text.length || /[\s.,;:!?)]/.test(text[end]));
+}
+
+const LONG_ANSWER = [
+	'Here is a long answer for write a long explanation.',
+	'',
+	'### 1. About the request path',
+	'',
+	'This paragraph exists to make the transcript long enough to scroll. It talks about the **request path** in plain words, repeats a few ideas, and wraps across several lines with `inline code` and a [link](https://example.com/docs).',
+	'',
+	'| Column | Value |',
+	'| --- | --- |',
+	'| request path | /api/v1/sessions |',
+	'',
+	'```sh',
+	'curl https://example.com/api',
+	'```'
+].join('\n');
+
+describe('chatSnippet', () => {
+	it('turns a raw Markdown window into plain text cut between words', () => {
+		const raw = serverWindow(LONG_ANSWER, 'request path');
+		// The window starts mid-word and holds a heading mark: what the palette showed.
+		expect(raw).toMatch(/^[a-z]/);
+		expect(raw).toContain('### 1.');
+		const snippet = chatSnippet(raw, 'request path');
+		expect(snippet).not.toMatch(/[#*`|[\]]/);
+		expect(snippet).toContain('request path');
+		expect(snippet.startsWith('…') && snippet.endsWith('…')).toBe(true);
+		const body = snippet.slice(1, -1);
+		const plain = 'Here is a long answer for write a long explanation. 1. About the request path This paragraph exists to make the transcript long enough to scroll. It talks about the request path in plain words, repeats a few ideas, and wraps across several lines with inline code and a link.';
+		expect(wholeWords(plain, body)).toBe(true);
+	});
+
+	it('keeps a window that starts at the message start whole, without an ellipsis', () => {
+		const raw = serverWindow('Use **worktrees** for parallel chats.', 'worktrees');
+		expect(chatSnippet(raw, 'worktrees')).toBe('Use worktrees for parallel chats.');
+	});
+
+	it('reads a highlighted excerpt as plain words and adds nothing', () => {
+		expect(chatSnippet('Earlier <b>orchid</b> and **orchid** notes', 'orchid')).toBe('Earlier orchid and orchid notes');
+	});
+
+	it('flattens a table and keeps code text', () => {
+		const raw = '| Name | Path |\n| --- | --- |\n| hooks | `/api/v1/hooks` |';
+		expect(chatSnippet(raw, 'hooks')).toBe('Name Path hooks /api/v1/hooks');
+	});
+});
+
+describe('wordSnippet', () => {
+	const text = 'Endpoints for owner sign-in, local installation setup and development-tool authentication. Local setup and owner access On the desktop app and a native install, requests from the same machine get owner access.';
+	it('cuts between words and keeps the match', () => {
+		const snippet = wordSnippet(text, 'requests', { radius: 30 });
+		expect(snippet).toContain('requests');
+		expect(snippet.startsWith('…') && snippet.endsWith('…')).toBe(true);
+		expect(wholeWords(text, snippet.slice(1, -1))).toBe(true);
+	});
+	it('leaves short text whole and keeps a too-long word', () => {
+		expect(wordSnippet('Turn on remote access.', 'remote')).toBe('Turn on remote access.');
+		const long = 'a'.repeat(100);
+		expect(wordSnippet(`${long} needle ${long}`, 'needle', { radius: 20 })).toBe('…needle…');
+	});
+});
+
+describe('Settings rows', () => {
+	it('never read "Hooks — Hooks, Hooks"', () => {
+		expect(tidyWhere('Hooks', 'Hooks, Hooks')).toBeUndefined();
+		expect(tidyWhere('Time zone', 'General, Region')).toBe('General, Region');
+		expect(tidyWhere('pre-commit check', 'Hooks, App')).toBe('Hooks, App');
+		expect(tidyWhere('Voice', 'Voice, Voice calls')).toBe('Voice, Voice calls');
+	});
+
+	it('list Hooks once from the real Settings index', () => {
+		const rows = settingsResults('hooks', buildIndex({ desktopApp: false }), query, vi.fn());
+		expect(rows.filter((r) => r.label === 'Hooks')).toHaveLength(1);
+		expect(rows.map((r) => r.description)).not.toContain('Hooks, Hooks');
+		// The kept row opens the Hooks category.
+		expect(rows.find((r) => r.label === 'Hooks')?.setting?.category).toBe('hooks');
+	});
+});
+
+describe('mergeSameTargets', () => {
+	const settings = (hint: string) => settingsResults(hint, buildIndex({ desktopApp: false }), query, vi.fn());
+	const page = (view: string) => searchPages.find((p) => p.view === view)!;
+
+	it('drops the App pages twin of a Settings category, wherever it is listed', () => {
+		const groups: SearchGroup[] = [
+			{ id: 'settings', label: 'Settings', items: settings('hooks') },
+			{ id: 'pages', label: 'App pages', items: [page('hooks'), page('automations')] },
+			{ id: 'docs', label: 'Documentation', items: [{ id: 'features/hooks', itemId: 'features/hooks', label: 'Hooks', view: 'docs' }] }
+		];
+		const [s, pages, docs] = mergeSameTargets(groups);
+		expect(s.items).toBe(groups[0].items);
+		expect(pages.items.map((i) => i.id)).toEqual(['page:automations']);
+		// The guide opens Documentation, another place: kept.
+		expect(docs.items).toHaveLength(1);
+	});
+
+	it('merges MCP servers and Plugins pages with their Settings categories', () => {
+		const [, pages] = mergeSameTargets([
+			{ id: 'settings', label: 'Settings', items: [...settings('mcp servers'), ...settings('plugins')] },
+			{ id: 'pages', label: 'App pages', items: [page('mcp'), page('plugins')] }
+		]);
+		expect(pages.items).toEqual([]);
+	});
+
+	it('keeps different names on one page, actions, and different chats', () => {
+		const target = { category: 'providers' as const };
+		const items = [
+			{ id: 'a', label: 'Providers', setting: target },
+			{ id: 'b', label: 'Claude API key', setting: { ...target, anchor: 'providers.claude' } },
+			{ id: 'c', label: 'New conversation', action: () => {} },
+			{ id: 'd', label: 'New conversation', action: () => {} }
+		];
+		expect(mergeSameTargets([{ id: 'x', label: 'X', items }])[0].items).toHaveLength(4);
+		expect(placeOf({ id: 's1', label: 'Chat', session: { id: 's1' } as never })).not.toBe(placeOf({ id: 's2', label: 'Chat', session: { id: 's2' } as never }));
+	});
+
+	it('merges a configured hook row with the same hook found in Settings', () => {
+		const [, hooks] = mergeSameTargets([
+			{ id: 'settings', label: 'Settings', items: [{ id: 'setting:x', label: 'Lint on save', setting: { category: 'hooks', item: 'h1' } }] },
+			{ id: 'hooks', label: 'Hooks', items: [{ id: 'h1', itemId: 'h1', label: 'Lint on save', view: 'hooks' }] }
+		]);
+		expect(hooks.items).toEqual([]);
+	});
+});
+
+describe('note excerpts', () => {
+	it('are plain text cut between words', async () => {
+		const content = `# Plans\n\n${'Some earlier text about other things. '.repeat(4)}The **orchid** needs [water](https://example.com) weekly. ${'More later text follows here. '.repeat(5)}`;
+		mocks.get.mockResolvedValue([{ id: 'n', title: 'Plans', content }]);
+		const notes = createSearchSources().find((s) => s.id === 'notes')!;
+		const [row] = await notes.load('orchid');
+		expect(row.description).toContain('The orchid needs water weekly.');
+		expect(row.description).not.toMatch(/[#*[\]]/);
+		expect(row.description!.startsWith('…') && row.description!.endsWith('…')).toBe(true);
+	});
+});
