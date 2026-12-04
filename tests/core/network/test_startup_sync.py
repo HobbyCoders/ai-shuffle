@@ -331,3 +331,31 @@ async def test_peer_that_answers_nothing_before_the_limit_is_still_unreachable(w
     with b.active():
         result = await startup_sync.synchronize()
         assert result["status"] == "offline" and "syncing" not in result
+
+
+async def test_launch_logs_every_phase_and_caps_each_peer_connect(workers, monkeypatch, caplog):
+    """The phase log names where a slow launch went, and every request the
+    launch sends a peer carries the short connect limit: a peer that does not
+    accept a connection costs CONNECT_TIMEOUT, not the full PEER_TIMEOUT."""
+    import logging
+    a, b = workers("timed-source"), workers("timed-target")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    set_owner_pref(a, "timed", True)
+    served = connect(monkeypatch, a, b)
+    connect_limits = []
+    serve = served.handler
+
+    def recording(request):
+        connect_limits.append(request.extensions["timeout"]["connect"])
+        return serve(request)
+    monkeypatch.setattr(served, "handler", recording)
+    with b.active(), caplog.at_level(logging.INFO, logger="app.network.startup_sync"):
+        result = await startup_sync.synchronize()
+        assert result["status"] == "synced"
+        assert owner_pref(b, "timed") is True
+    assert connect_limits and set(connect_limits) == {startup_sync.CONNECT_TIMEOUT}
+    for line in ("account phase took", "local phase took", "database scan", "link refresh",
+                 "peer phase took", "file phase took", "Desktop startup sync: synced in"):
+        assert line in caplog.text
