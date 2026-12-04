@@ -120,8 +120,15 @@ def same_rule(a: Any, b: Any) -> bool:
     that archives or refuses a rule with no model asked. Any other
     difference (a word, its order, punctuation inside the rule) can change
     what a rule asks, so the model decides those."""
-    left = _normal(a).rstrip(". ")
-    return bool(left) and left == _normal(b).rstrip(". ")
+    left = _closed(a)
+    return bool(left) and left == _closed(b)
+
+
+def _closed(text: Any) -> str:
+    """``text`` normalised as :func:`rule_key` does, less one closing full
+    stop (only one: "default to ." and "default to .." differ)."""
+    text = _normal(text)
+    return text[:-1].rstrip() if text.endswith(".") else text
 
 
 def validate_rule(text: Any) -> str:

@@ -135,6 +135,7 @@ def synth(store, provider=None, **kw) -> Synthesizer:
 def test_the_same_rule_is_the_same_text():
     assert behavior.same_rule(NOTIFY[1], NOTIFY_COPY)
     assert behavior.same_rule("When X: do Y.", "when x:  do y")
+    assert behavior.same_rule("When X: do Y .", "When X: do Y")
 
 
 @pytest.mark.parametrize("a, b", [
@@ -142,6 +143,11 @@ def test_the_same_rule_is_the_same_text():
     ("When replying in Chinese: use 简体中文.", "When replying in Chinese: use 繁體中文."),
     ("When editing C:\\src: run unit tests.", "When editing C:\\docs: run unit tests."),
     ("When X: do Y.", "When X - do Y."),
+    # Only one closing full stop is ignored.
+    ("When resolving a path with no directory: default to .",
+     "When resolving a path with no directory: default to .."),
+    ("When X: do Y", "When X: do Y.."),
+    ("", "."),
     # One word changes what a rule asks.
     ("When posting a summary: include customer names.", "When posting a summary: never include customer names."),
     ("When publishing a report: show totals before caveats.",
