@@ -198,19 +198,24 @@ _LINE_EDGE_SPACES = re.compile(r"[ \t]*\n[ \t]*")
 # than ``_emphasis_``. The client port in ``message-presentation.ts``
 # (``plainTitleText``) uses the same patterns.
 _WORD = "A-Za-z0-9_"
+# A fenced block, parked without its closing line break so the next line
+# still starts a line (LF or CRLF).
 _FENCED_CODE = re.compile(
-    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^`\n]*(?:\n|\Z)(?P<code>.*?)(?:^[ \t]*(?P=fence)[ \t]*$\n?|\Z)",
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^`\r\n]*(?:\r?\n|\Z)(?P<code>.*?)"
+    r"(?:(?:\r?\n)?^[ \t]*(?P=fence)[ \t]*(?=\r?\n|\Z)|\Z)",
     re.M | re.S,
 )
 _INLINE_CODE = re.compile(r"(`+)([^`\n]+?)\1")
-# A link destination: no spaces, parentheses balanced one level deep
-# (``https://example.com/wiki/URI_(computing)``), then an optional title.
-_LINK_DEST = r"\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+\"[^\"\n]*\")?\)"
+_QUOTE = re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M)
+# A link destination: ``<...>``, or no spaces with parentheses balanced one
+# level deep (``https://example.com/wiki/URI_(computing)``); then an optional
+# title. An image's may also hold spaces, as it always could.
+_LINK_DEST = r"\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:[ \t]+\"[^\"\n]*\")?\)"
+_IMAGE_DEST = r"\((?:<[^<>\n]*>|(?:[^()\n]|\([^()\n]*\))*)\)"
 _MD_RULES = (
-    (re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M), ""),
     (re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.M), ""),
     (re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M), r"\1"),
-    (re.compile(rf"!\[([^\]\n]*)\]{_LINK_DEST}"), r"\1"),
+    (re.compile(rf"!\[([^\]\n]*)\]{_IMAGE_DEST}"), r"\1"),
     (re.compile(rf"\[([^\]\n]+)\]{_LINK_DEST}"), r"\1"),
     (re.compile(r"\*\*(?=\S)([^\n]*?\S)\*\*"), r"\1"),
     (re.compile(r"~~(?=\S)([^\n]*?\S)~~"), r"\1"),
@@ -228,9 +233,17 @@ def plain_title_text(text: str) -> str:
         parked.append(code)
         return f"{len(parked) - 1}"
 
+    def fenced(match: "re.Match[str]") -> str:
+        return park(match.group("code"))
+
     if "" not in text:
-        text = _FENCED_CODE.sub(lambda m: park(m.group("code")), text)
+        # Fences, then quote markers outside them, then the fences a quote
+        # held ("> ```"), so quoted code stays as typed too.
+        text = _QUOTE.sub("", _FENCED_CODE.sub(fenced, text))
+        text = _FENCED_CODE.sub(fenced, text)
         text = _INLINE_CODE.sub(lambda m: park(m.group(2)), text)
+    else:
+        text = _QUOTE.sub("", text)
     for pattern, repl in _MD_RULES:
         text = pattern.sub(repl, text)
     return _PARKED.sub(lambda m: parked[int(m.group(1))], text) if parked else text
