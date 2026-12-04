@@ -1108,6 +1108,9 @@ async def test_another_restart_while_the_rest_waits_for_a_retry_still_names_the_
             patch.object(sh, "_record", AsyncMock()) as record:
         await sh.resume_queued()
         await asyncio.wait_for(tried.wait(), 5)
+        # The failed send is settled (its mark cleared) and "two" waits for its retry.
+        assert await _settle(lambda: not any(entry.get(sh.ATTEMPTED_KEY) for entry in session_moves.get("s1")["held"]
+                                             if entry["prompt"] == "two"))
         for task in list(sh._tasks):
             task.cancel()  # the process dies again while "two" waits for its retry
         assert await _settle(lambda: not sh._tasks)
