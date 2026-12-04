@@ -47,6 +47,46 @@ def _task_text(text: Optional[str]) -> Optional[str]:
     return text.replace("\x00", "␀") if text is not None else None
 
 
+def _ended_by_shutdown(snapshot: Dict[str, Any]) -> bool:
+    """Whether this snapshot is a task the server's own shutdown stopped.
+
+    Such a row owes its parent one note on the parent's next turn
+    (``restart_note_owed``): a shutdown stop wakes nobody, so without the note
+    the parent goes on waiting for a task that no longer runs. A user's Stop
+    (reason ``user_stopped``) owes nothing.
+    """
+    from app.core.task_registry import SERVER_SHUTDOWN_REASON
+
+    return snapshot.get("status") == "killed" and snapshot.get("reason") == SERVER_SHUTDOWN_REASON
+
+
+def owed_restart_notes(session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+    """The session's tasks a server shutdown stopped that it was not told of yet."""
+    _ph = ph()
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT task_id, kind, title, agent, roster_name FROM background_tasks
+                 WHERE session_id = {_ph} AND restart_note_owed AND status = 'killed'
+                 ORDER BY updated_at, task_id LIMIT {_ph}""",
+            (session_id, int(limit)),
+        )
+        return rows_to_list(cursor.fetchall())
+
+
+def clear_restart_notes(session_id: str, task_ids: List[str]) -> None:
+    """Record that the session's next turn carried the note for ``task_ids``."""
+    if not task_ids:
+        return
+    _ph = ph()
+    with get_db() as conn:
+        conn.cursor().execute(
+            f"UPDATE background_tasks SET restart_note_owed = FALSE WHERE session_id = {_ph} "
+            f"AND task_id IN ({', '.join([_ph] * len(task_ids))})",
+            (session_id, *task_ids),
+        )
+
+
 def create_order_guard(cursor: Any) -> None:
     """Invalidate provenance written by pre-nonce installs, even at equal clocks.
 
@@ -117,6 +157,8 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
         return text[:keep // 2] + marker + text[-(keep - keep // 2):]
 
     _ph = ph()
+    # Safe literal join: TERMINAL_STATUSES is a module constant.
+    terminal_list = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.executemany(
@@ -125,8 +167,9 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     tool_use_id, title, status, terminal_notified,
                     started_at, updated_at, summary, reason, report_path, report_chars,
                     agent, roster_name, model, remote_device_id, assignment_owner, turn_order, turn_order_upper_bound,
-                    turn_order_incarnation, turn_order_write_nonce, remote_stop_scope
-                ) VALUES ({", ".join([_ph] * 25)})
+                    turn_order_incarnation, turn_order_write_nonce, remote_stop_scope,
+                    restart_note_owed
+                ) VALUES ({", ".join([_ph] * 26)})
                 ON CONFLICT (task_id, session_id) DO UPDATE SET
                     instance_id = EXCLUDED.instance_id,
                     kind = EXCLUDED.kind,
@@ -164,7 +207,12 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                     roster_name = EXCLUDED.roster_name,
                     model = EXCLUDED.model,
                     remote_device_id = EXCLUDED.remote_device_id,
-                    assignment_owner = background_tasks.assignment_owner AND EXCLUDED.assignment_owner
+                    assignment_owner = background_tasks.assignment_owner AND EXCLUDED.assignment_owner,
+                    restart_note_owed = CASE
+                        WHEN EXCLUDED.status NOT IN ({terminal_list}) THEN FALSE
+                        WHEN background_tasks.status NOT IN ({terminal_list})
+                            THEN EXCLUDED.restart_note_owed
+                        ELSE background_tasks.restart_note_owed END
                 WHERE background_tasks.remote_stop_scope IS NULL OR
                     (EXCLUDED.remote_stop_scope IS NOT NULL AND
                      CAST(EXCLUDED.remote_stop_scope ->> 'epoch' AS BIGINT) >=
@@ -196,6 +244,7 @@ def upsert_background_tasks(snapshots: List[Dict[str, Any]]) -> None:
                                                snapshot.get("turn_order_upper_bound") is not None) else None,
                 uuid.uuid4().hex,
                 json.dumps(snapshot["remote_stop_scope"]) if snapshot.get("remote_stop_scope") else None,
+                _ended_by_shutdown(snapshot),
             ) for snapshot in snapshots],
         )
 

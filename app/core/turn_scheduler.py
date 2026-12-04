@@ -3253,6 +3253,43 @@ async def on_tasks_interrupted_by_restart(
         return None
 
 
+def restart_stop_note(session_id: str) -> tuple[Optional[str], List[str]]:
+    """The note a session's next turn carries about tasks a shutdown stopped.
+
+    A graceful shutdown stops every background task without a wake (a wake
+    per parked chat would cost a model turn on every restart and update), so
+    the parent learns it here, once, on whatever turn it runs next. The rows
+    are the tasks' own ``background_tasks`` records; a user's Stop owes none.
+    Returns ``(note, task_ids)``; the caller clears the task ids with
+    ``background_tasks.clear_restart_notes`` once the engine accepted the
+    turn. Blocking; never raises.
+    """
+    from app.db import background_tasks
+
+    try:
+        rows = background_tasks.owed_restart_notes(session_id)
+    except Exception:  # noqa: BLE001 — a reminder never fails a turn
+        logger.warning("turn_scheduler: restart note unavailable for %s", session_id, exc_info=True)
+        return None, []
+    if not rows:
+        return None, []
+    lines = []
+    for row in rows:
+        worker = row.get("kind") == "agent"
+        label = " ".join(str(row.get("roster_name") or row.get("agent") or row.get("title")
+                             or "background task").split())[:80].replace("<", "‹")
+        lines.append(f"- {label} ({'worker' if worker else row.get('kind') or 'task'}, "
+                     f"id {row['task_id']})")
+    note = (
+        "<system-reminder>\nThe app restarted and stopped these background tasks before "
+        "they finished. They are not running and will not report back:\n"
+        + "\n".join(lines)
+        + "\nRun or dispatch the work again if it is still needed; SendMessage to a "
+        "worker's id continues its saved transcript.\n</system-reminder>"
+    )
+    return note, [row["task_id"] for row in rows]
+
+
 # ---------------------------------------------------------------------------
 # Wiring
 # ---------------------------------------------------------------------------

@@ -1,0 +1,99 @@
+"""A task the server's shutdown stopped is named once in its parent's next turn.
+
+A graceful shutdown stops every background task and wakes nobody (a wake
+per parked chat would cost a model turn on every restart and app update), so
+before this the parent never learned its task had ended and went on waiting
+for it. The task's own ``background_tasks`` row now owes one note; the
+parent's next turn carries it, whatever started that turn, and later turns do
+not. A task the user stopped owes nothing.
+"""
+from __future__ import annotations
+
+import pytest
+
+from app.core.task_registry import SERVER_SHUTDOWN_REASON, SERVER_SHUTDOWN_SUMMARY
+from app.db import background_tasks, database
+from tests.core import test_native_scripted_provider_app as native_fixture
+from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fixtures
+    Messages,
+    NativeRun,
+    _isolated_home,
+)
+
+provider = native_fixture.provider
+NOTE = "The app restarted and stopped these background tasks"
+
+
+@pytest.fixture
+def chat(mock_db):
+    database.create_profile("agent", "Agent", None, {"model": "sonnet"})
+    database.create_session("parked-chat", "agent")
+    return "parked-chat"
+
+
+def _task(session_id, task_id, status, *, reason=None, summary=None, title="npm run build"):
+    """The snapshot ``task_registry`` persists, as its persistence queue writes it."""
+    background_tasks.upsert_background_task({
+        "task_id": task_id, "session_id": session_id, "kind": "shell",
+        "title": title, "status": status, "reason": reason, "summary": summary,
+        "terminal_notified": status != "running",
+        "started_at": "2026-12-04T10:00:00+00:00", "updated_at": "2026-12-04T10:05:00+00:00",
+    })
+
+
+def _stopped_by_shutdown(session_id, task_id, **kw):
+    _task(session_id, task_id, "running", **kw)
+    _task(session_id, task_id, "killed", reason=SERVER_SHUTDOWN_REASON,
+          summary=SERVER_SHUTDOWN_SUMMARY, **kw)
+
+
+def _user_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    return "".join(block.get("text", "") for block in content or [] if isinstance(block, dict))
+
+
+@pytest.mark.asyncio
+async def test_the_next_turn_names_a_shutdown_stopped_task_once(monkeypatch, tmp_path, provider, chat):
+    _stopped_by_shutdown(chat, "build-1")
+    # A Stop the user pressed stays silent.
+    _task(chat, "user-1", "running", title="flaky-suite-run")
+    _task(chat, "user-1", "killed", reason="user_stopped", summary="Stopped by the user.",
+          title="flaky-suite-run")
+
+    provider.script(Messages.text("one"), Messages.text("two"))
+    async with NativeRun(monkeypatch, tmp_path, provider) as run:
+        run.options.extra["app_session_id"] = chat
+        await run.turn("is the build done?")
+        # The persistence queue may write the same terminal snapshot again.
+        _task(chat, "build-1", "killed", reason=SERVER_SHUTDOWN_REASON, summary=SERVER_SHUTDOWN_SUMMARY)
+        await run.turn("and now?")
+
+    first, second = (_user_text(r.body["messages"][-1]) for r in provider.requests)
+    assert first.startswith("is the build done?")
+    assert NOTE in first
+    assert "npm run build (shell, id build-1)" in first
+    assert "id user-1" not in first and "flaky-suite-run" not in first
+    assert NOTE not in second
+    assert background_tasks.owed_restart_notes(chat) == []
+
+
+def test_only_a_shutdown_stop_owes_the_note_and_a_resumed_task_drops_it(chat):
+    _stopped_by_shutdown(chat, "worker-1")
+    _task(chat, "done-1", "running")
+    _task(chat, "done-1", "completed", summary="ok")
+    _task(chat, "user-1", "running")
+    _task(chat, "user-1", "killed", reason="user_stopped")
+    assert [row["task_id"] for row in background_tasks.owed_restart_notes(chat)] == ["worker-1"]
+
+    # A worker resumed after the restart is running again: no note is owed.
+    _task(chat, "worker-1", "running")
+    _task(chat, "worker-1", "completed", summary="finished after all")
+    assert background_tasks.owed_restart_notes(chat) == []
+
+    # A task first written already stopped (its running snapshot coalesced away).
+    _task(chat, "late-1", "killed", reason=SERVER_SHUTDOWN_REASON)
+    assert [row["task_id"] for row in background_tasks.owed_restart_notes(chat)] == ["late-1"]
+    background_tasks.clear_restart_notes(chat, ["late-1"])
+    assert background_tasks.owed_restart_notes(chat) == []

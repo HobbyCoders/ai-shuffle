@@ -453,6 +453,9 @@ class HarnessAdapter(ProviderAdapter):
         self._working_record_held: Optional[str] = None
         self._working_record_turn: Optional[str] = None
         self._working_record_pending: Optional[str] = None
+        # Tasks a server shutdown stopped that this turn's note names; cleared
+        # in the database once the engine accepts the turn (restart_stop_note).
+        self._restart_note_turn: list[str] = []
         # Stable delegated guidance: once per CLI segment, acknowledged only
         # by model output or a whole compaction-hook receipt. Process-local:
         # reconnect/resume starts conservatively, never assumes CLI history.
@@ -2041,6 +2044,7 @@ class HarnessAdapter(ProviderAdapter):
         self._memory_plan = None
         self._memory_turn_section = None
         self._working_record_turn = None
+        self._restart_note_turn = []
         self._scratch_turn = None
         self._native_scratch_turn = None
         task_before = self._memory_initial_task
@@ -2096,6 +2100,9 @@ class HarnessAdapter(ProviderAdapter):
         self._pending_away_turn = None
         # Held only once the model is seen reading this turn (see receive_events).
         self._working_record_pending, self._working_record_turn = self._working_record_turn, None
+        restart_told, self._restart_note_turn = self._restart_note_turn, []
+        if restart_told:
+            await self._clear_restart_note(restart_told)
         self._scratch_pending, self._scratch_turn = self._scratch_turn, None
         self._native_scratch_commit()
         plan, self._memory_plan = self._memory_plan, None
@@ -2543,19 +2550,46 @@ class HarnessAdapter(ProviderAdapter):
         ).get("one_shot"):
             return None
         if self._is_delegated:
-            blocks = [self._env_note(), self._memory_turn_note(query), self._memory_jit_note(query),
-                      self._working_record_note(), self._away_note(), self._scratch_turn_note(),
-                      self._plan_note()]
+            blocks = [self._env_note(), self._restart_note(), self._memory_turn_note(query),
+                      self._memory_jit_note(query), self._working_record_note(), self._away_note(),
+                      self._scratch_turn_note(), self._plan_note()]
         else:
             # Memory then scratch close the note: one message has one pinned
             # range, and the engine extends it over its environment details
             # block, which it adds right after this note.
             # Just-in-time facts are per turn, so they stay outside that range.
-            blocks = [self._env_note(), self._working_record_note(), self._away_note(),
-                      self._memory_jit_note(query), self._memory_turn_note(query),
+            blocks = [self._env_note(), self._restart_note(), self._working_record_note(),
+                      self._away_note(), self._memory_jit_note(query), self._memory_turn_note(query),
                       self._native_scratch_note()]
         present = [block for block in blocks if block]
         return "\n\n".join(present) if present else None
+
+    def _restart_note(self) -> Optional[str]:
+        """Which background tasks a server shutdown stopped, once (restart_stop_note).
+
+        Blocking (a database read); never raises. The task ids wait in
+        ``_restart_note_turn`` until the engine accepts the turn.
+        """
+        self._restart_note_turn = []
+        try:
+            from app.core.turn_scheduler import restart_stop_note
+
+            note, task_ids = restart_stop_note(self._resolve_app_session_id())
+        except Exception:  # noqa: BLE001 — a reminder never fails a turn
+            logger.warning("[HarnessAdapter] restart note failed", exc_info=True)
+            return None
+        self._restart_note_turn = task_ids if note else []
+        return note
+
+    async def _clear_restart_note(self, task_ids: list[str]) -> None:
+        """Record the restart note as delivered. Never raises: an unrecorded
+        delivery only repeats the note on the next turn."""
+        try:
+            from app.db.background_tasks import clear_restart_notes
+
+            await run_sync(clear_restart_notes, self._resolve_app_session_id(), task_ids)
+        except Exception:  # noqa: BLE001
+            logger.warning("[HarnessAdapter] could not record the restart note", exc_info=True)
 
     def _plan_note(self) -> Optional[str]:
         if self._options is None or not _delegated_offered(self._options, self._registry)("Plan"):
