@@ -53,6 +53,7 @@ from fluid.engine.acp.client import (
 from fluid.engine.acp.mapping import KIND_TOOL_NAMES, TurnMapper, safe_server_name
 from fluid.context.usage import CATEGORY_COLORS, FREE_SPACE, MESSAGES
 from fluid.engine.base import EngineCaps
+from fluid.engine.recorder import Outcome, SessionRecorder
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     DelegatedDiagnostic,
@@ -90,7 +91,6 @@ from fluid.store.base import (
     flush_events,
     iter_events_of_class,
     new_id,
-    persist_event,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,6 +435,7 @@ class AcpLoop:
         self.hooks = hooks
         self.tool_policy = tool_policy
         self.bus = bus or EventBus()
+        self._recorder = SessionRecorder(self)
         self.system_append = system_append
         self.request_extra: dict[str, Any] = {}
         self.system: str | None = None
@@ -546,9 +547,10 @@ class AcpLoop:
         return self.bus.subscribe(self.session_id, since_seq=since_seq)
 
     async def _emit(self, event: Event) -> Event:
-        sequenced = await self.bus.publish(event)
-        await persist_event(self.store, sequenced)
-        return sequenced
+        """Save, then announce, through the session recorder: an event the
+        store did not take raises :class:`EventNotSaved`, unannounced (see
+        :mod:`fluid.engine.recorder`)."""
+        return await self._recorder.record(event)
 
     async def cancel_steer(self, steer_id: str) -> bool:
         return False  # a steer is written to the agent at once
@@ -1115,14 +1117,22 @@ class AcpLoop:
             # say so in the chat, never silently.
             notice = ("The agent could not reopen its earlier conversation, so it starts fresh "
                       f"without the context of earlier messages ({lost[:200]}).")
+        streak = (self._resume_failures, self._resume_error,
+                  self._resume_versions, self._resume_extra)
         self._clear_resume_streak()
-        self._context_reset = notice
+        if (self._session is not None
+                and await self._recorder.save_handle(self._session.session_id, new_sid)
+                is not Outcome.COMMITTED):
+            # Adopted unsaved, the live chat would continue a conversation a
+            # restart cannot resume: nothing is adopted and the turn fails, to
+            # be sent again on the saved session and its streak.
+            (self._resume_failures, self._resume_error,
+             self._resume_versions, self._resume_extra) = streak
+            raise _SetupFailed(AcpError(-32603, "this chat could not save the agent's new conversation"))
         if previous:
             await self._save_resume_state(new_sid, notice=notice)
+        self._context_reset = notice
         self.cli_session_id = new_sid
-        if self._session is not None:
-            with contextlib.suppress(Exception):
-                await self.store.set_cli_session_id(self._session.session_id, new_sid)
 
     async def _load_resume_state(self) -> None:
         """Carry on from the saved session's recorded resume state, once per

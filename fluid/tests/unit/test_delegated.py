@@ -601,12 +601,14 @@ async def test_late_peer_is_refused_before_terminal_store_barrier(scenario, term
     try:
         await loop.submit(UserTurn(content="first admitted host turn"))
         await asyncio.wait_for(published.wait(), 10)
-        terminal = next(e for e in loop.bus.log(sid) if isinstance(e, terminal_type))
+        # Saved before it is announced: nobody has seen the ending yet.
+        assert not any(isinstance(e, terminal_type) for e in loop.bus.log(sid))
         assert not loop._turn_task.done()  # Persistence is still pending, not mocked running state.
         with pytest.raises(RuntimeError, match="peer.*queue"):
             await loop.submit(AgentMessage(sender="reviewer", text="late peer", id="late-peer", wake=False))
         release.set()
         await loop.wait_turn()
+        terminal = next(e for e in loop.bus.log(sid) if isinstance(e, terminal_type))
         await loop._discard_stale_stdout()
         assert len(_user_frames(frames)) == 1
         assert len(results) == 1  # Actual stdout results, including error results.
@@ -1138,9 +1140,11 @@ async def test_cli_session_id_survives_jsonl_reload(tmp_path) -> None:
     assert (await JsonlStore(tmp_path).get_session(sid)).cli_session_id == "cli-sess-999"
 
 
-async def test_store_without_setter_does_not_break_a_turn() -> None:
-    """Persistence is best-effort: a store predating set_cli_session_id (or one
-    whose write fails) must not fail the turn."""
+async def test_a_handle_the_store_does_not_save_degrades_resume() -> None:
+    """A store that cannot save the CLI's conversation (no setter, or a write
+    that fails) costs the turn nothing, and the loop never continues a
+    conversation a restart could not resume: the handle stays the saved one,
+    and the next turn runs on a fresh CLI that resumes it, as a restart would."""
 
     class LegacyStore(MemoryStore):
         set_cli_session_id = None  # type: ignore[assignment]
@@ -1154,10 +1158,20 @@ async def test_store_without_setter_does_not_break_a_turn() -> None:
         try:
             await loop.submit(UserTurn(content="hi"))
             await loop.wait_turn()
-            events = loop.bus.log(loop.session_id)
-            assert any(isinstance(e, TurnComplete) for e in events)
+            sid = loop.session_id
+            assert loop.cli_session_id is None
+            assert (await store.get_session(sid)).cli_session_id is None
+            first = loop._proc
+            assert first is not None and not loop._proc_usable()
+
+            await loop.submit(UserTurn(content="again"))
+            await loop.wait_turn()
+            events = loop.bus.log(sid)
+            assert sum(isinstance(e, TurnComplete) for e in events) == 2
             assert not any(isinstance(e, ErrorEvent) for e in events)
-            assert loop.cli_session_id == "cli-sess-123"
+            assert loop._proc is not None and loop._proc is not first
+            assert first.returncode is not None
+            assert loop.cli_session_id is None
         finally:
             await loop.aclose()
 

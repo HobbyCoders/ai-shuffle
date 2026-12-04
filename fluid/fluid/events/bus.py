@@ -43,6 +43,7 @@ another subscriber (with an unbounded queue — it must never drop).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import time
 from collections import deque
@@ -120,6 +121,16 @@ class _Subscriber:
         self.generation: int = generation
 
 
+class _Gate:
+    """One session's numbering lock, re-entrant for the task holding it."""
+
+    __slots__ = ("lock", "owner")
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.owner: asyncio.Task | None = None
+
+
 class EventBus:
     def __init__(
         self,
@@ -140,6 +151,10 @@ class EventBus:
         self._replay_source = replay_source
         # Bumped by close(); subscriptions from an older generation end.
         self._close_generation = 0
+        self._gates: dict[str, _Gate] = {}
+        # Seqs retired by ``skip``: never published, so subscribers step over
+        # them instead of waiting for an event that will not come.
+        self._retired: dict[str, set[int]] = {}
 
     # ─── introspection (never creates state) ─────────────────────────────
     def log(self, session_id: str) -> list[Event]:
@@ -193,18 +208,85 @@ class EventBus:
         """Where ``subscribe`` fetches events older than the ring (``store.events_since``)."""
         self._replay_source = source
 
+    # ─── numbering held across a save ────────────────────────────────────
+    def _gate(self, session_id: str) -> _Gate:
+        gate = self._gates.get(session_id)
+        if gate is None:
+            gate = self._gates[session_id] = _Gate()
+        return gate
+
+    @contextlib.asynccontextmanager
+    async def holding(self, session_id: str) -> AsyncIterator[None]:
+        """Hold the session's numbering: no other task publishes until released.
+
+        A recorder holds it across stamp → save → publish, so the seq it saved
+        an event under is the seq the event is published with. The holding task
+        may publish freely (the gate is re-entrant for it); every other
+        publisher for the session waits.
+        """
+        gate = self._gate(session_id)
+        task = asyncio.current_task()
+        if task is not None and gate.owner is task:
+            yield
+            return
+        async with gate.lock:
+            gate.owner = task
+            try:
+                yield
+            finally:
+                gate.owner = None
+
+    def stamp(self, event: Event) -> Event:
+        """``event`` with the seq and ts ``publish`` would give it now, without
+        publishing it. Meaningful while :meth:`holding` the session."""
+        # Stamp both facts about the event's place in the stream together: its
+        # order (seq) and when it happened (ts, epoch seconds). An emitter that
+        # already set ts — a replayed or reconstructed event carrying its
+        # original time — keeps it; only an unstamped 0.0 is filled in.
+        return replace(
+            event, seq=self._last_seq.get(event.session_id, 0) + 1,
+            ts=event.ts or time.time(),
+        )
+
+    def skip(self, session_id: str, seq: int) -> None:
+        """Retire ``seq`` unpublished: an event whose save may have landed must
+        never have its number reused. Live subscribers step over it; a reopened
+        session reads it from the store if the store has it."""
+        if seq != self._last_seq.get(session_id, 0) + 1:
+            return
+        self._last_seq[session_id] = seq
+        retired = self._retired.setdefault(session_id, set())
+        ring = self._logs.get(session_id)
+        if ring:
+            # Below the ring a subscriber reads the store or starts at the
+            # floor; it never asks about these again.
+            retired.difference_update([s for s in retired if s < ring[0].seq])
+        retired.add(seq)
+
+    def _past_retired(self, session_id: str, cursor: int) -> int:
+        """``cursor`` moved past any retired seqs that directly follow it."""
+        retired = self._retired.get(session_id)
+        if retired:
+            while cursor + 1 in retired:
+                cursor += 1
+        return cursor
+
     # ─── publish / subscribe ─────────────────────────────────────────────
     async def publish(self, event: Event) -> Event:
         """Assign seq and ts, append to the log, fan out. Returns the sequenced event."""
         if isinstance(event, LIVE_ONLY_EVENTS):
             return self._hand_to_listeners(event)
+        gate = self._gates.get(event.session_id)
+        if gate is not None and gate.lock.locked() and gate.owner is not asyncio.current_task():
+            # A recorder is saving an event it has numbered: publish after it.
+            async with self.holding(event.session_id):
+                return self._deliver(event)
+        return self._deliver(event)
+
+    def _deliver(self, event: Event) -> Event:
         sid = event.session_id
-        seq = self._last_seq.get(sid, 0) + 1
-        # Stamp both facts about the event's place in the stream together: its
-        # order (seq) and when it happened (ts, epoch seconds). An emitter that
-        # already set ts — a replayed or reconstructed event carrying its
-        # original time — keeps it; only an unstamped 0.0 is filled in.
-        sequenced = replace(event, seq=seq, ts=event.ts or time.time())
+        sequenced = self.stamp(event)
+        seq = sequenced.seq
         self._last_seq[sid] = seq
         ring = self._logs.get(sid)
         if ring is None:
@@ -268,7 +350,8 @@ class EventBus:
             if not ring:
                 return []
             # Seqs in the ring are contiguous, so the offset is exact; the
-            # check guards a seed that jumped numbering mid-ring.
+            # check guards a seed that jumped numbering mid-ring and a seq
+            # retired by ``skip``.
             idx = cursor - floor + 1
             if idx < len(ring) and ring[idx].seq == cursor + 1:
                 return [ring[i] for i in range(idx, len(ring))]
@@ -319,6 +402,7 @@ class EventBus:
             while True:
                 if self._replay_source is None:
                     sub.cursor = max(sub.cursor, self.floor_seq(session_id) - 1)
+                sub.cursor = self._past_retired(session_id, sub.cursor)
                 # Catch up from the log first (covers replay and lag recovery).
                 while sub.cursor < self.last_seq(session_id):
                     batch = await self._after(
@@ -329,6 +413,7 @@ class EventBus:
                     for event in batch:
                         if event.seq <= sub.cursor:
                             continue
+                        sub.cursor = self._past_retired(session_id, sub.cursor)
                         if event.seq != sub.cursor + 1:
                             break
                         sub.cursor = event.seq
@@ -385,6 +470,7 @@ class EventBus:
                         for event in batch:
                             if event.seq <= sub.cursor:
                                 continue
+                            sub.cursor = self._past_retired(session_id, sub.cursor)
                             if event.seq != sub.cursor + 1:
                                 break
                             sub.cursor = event.seq
@@ -400,6 +486,7 @@ class EventBus:
                 event = item
                 if event.seq <= sub.cursor:
                     continue  # already delivered via log catch-up
+                sub.cursor = self._past_retired(session_id, sub.cursor)
                 if event.seq > sub.cursor + 1:
                     pending = event  # retain it while replay catches up
                     continue

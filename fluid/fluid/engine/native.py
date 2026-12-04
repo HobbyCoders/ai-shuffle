@@ -135,6 +135,7 @@ from fluid.engine.guardrail import (
     prompt_input,
     same_model,
 )
+from fluid.engine.recorder import SessionRecorder
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -240,14 +241,12 @@ from fluid.providers.pricing import estimate_cost as estimate_cost_from_table
 LOCAL_PROVIDER_NAME = "local"
 from fluid.providers.windows import context_window_for
 from fluid.store.base import (
-    RECONSTRUCTIBLE_EVENTS,
     SessionMeta,
     SessionNode,
     SessionStore,
     claim_session,
     iter_events_of_class,
     new_id,
-    persist_event,
     replay_source,
 )
 from fluid.tools.builtins._util import resolve as resolve_tool_path
@@ -1295,6 +1294,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         self.provider = provider
         self.store = store
         self.bus = bus or EventBus()
+        self._recorder = SessionRecorder(self, on_dropped=self._note_dropped_event)
         # A subscriber asking for events older than the bus's in-memory ring
         # gets them from the store. A bus shared between engines keeps the
         # source the first engine attached.
@@ -2185,26 +2185,21 @@ class NativeLoop(BackgroundLifecycleMixin):
         return content
 
     async def _emit(self, event: Event) -> Event:
-        """Publish to the bus (assigns seq) and persist for durable replay.
+        """Save, then announce, one event through the session recorder.
 
-        The bus is never optional — live clients render from it. Persistence
-        is, for one class of event: the streaming deltas. They exist to make a
-        reply visible while it is written, and every one of them is
-        reconstructible from the assistant node the turn goes on to store, so
-        a store that refuses a single ``ToolArgsDelta`` INSERT costs a gap in
-        the replay log and nothing else, never the turn. Load-bearing events (ToolUse, ToolResult, Usage, and
-        every lifecycle event) still surface their failures — losing one of
-        those really does corrupt the record.
+        The bus is never optional — live clients render from it — but they
+        are told only what the store holds: a load-bearing event (ToolUse,
+        ToolResult, Usage, every lifecycle event) is saved first, and one the
+        store does not take raises :class:`EventNotSaved` into the turn
+        unannounced. Streaming deltas are the exception: they are announced
+        first and saved best-effort, because each is reconstructible from the
+        assistant node the turn goes on to store, so a store that refuses a
+        single ``ToolArgsDelta`` costs a gap in the replay log and nothing
+        else, never the turn (``_note_dropped_event``). The policies are in
+        :mod:`fluid.engine.recorder`.
         """
         self._turn_progress_at = time.monotonic()
-        sequenced = await self.bus.publish(event)
-        try:
-            await persist_event(self.store, sequenced)
-        except Exception as exc:
-            if not isinstance(event, RECONSTRUCTIBLE_EVENTS):
-                raise
-            self._note_dropped_event(event, exc)
-        return sequenced
+        return await self._recorder.record(event)
 
     def _note_dropped_event(self, event: Event, exc: BaseException) -> None:
         """Count a delta the store refused, logging once per turn.
@@ -2818,6 +2813,14 @@ class NativeLoop(BackgroundLifecycleMixin):
                         self._active_turn_id = None
                         return
             raise
+        except Exception as exc:
+            # A failure before the agent loop owned the turn's end — a
+            # TurnStarted or user message the store did not take, a TurnStart
+            # hook that raised — still ends the turn, once, where the user
+            # sees it: the host waits on a terminal event, not on this task.
+            if self._active_turn_id and not self._background_turn_terminal:
+                await self._end_failed_turn(self._active_turn_id, exc)
+            raise
         finally:
             self._stop_turn_watchdog()
             self._resume_environment = None
@@ -2832,6 +2835,21 @@ class NativeLoop(BackgroundLifecycleMixin):
             if restore is not None and self.model == restore[1]:
                 # An approved guardrail retry lasts for its own turn only.
                 self.model = restore[0]
+
+    async def _end_failed_turn(self, turn_id: str, exc: BaseException) -> None:
+        """End ``turn_id`` on an ErrorEvent for ``exc``; never masks ``exc``."""
+        transient = _is_transient_error(exc)
+        partial, cost = self._partial_usage(self._turn_usage)
+        try:
+            await self._emit_terminal_with_park(ErrorEvent(
+                session_id=self.session_id, turn_id=turn_id,
+                message=_describe_engine_failure(exc, transient=transient),
+                retriable=transient, usage=partial, cost_usd=cost,
+                num_model_calls=self._turn_model_calls,
+            ))
+        except Exception:  # noqa: BLE001 — the turn's own failure is what propagates
+            log.warning("could not end turn %s after %s", turn_id, type(exc).__name__,
+                        exc_info=True)
 
     def _start_turn_watchdog(self) -> None:
         limit = self.turn_watchdog_seconds

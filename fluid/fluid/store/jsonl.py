@@ -577,10 +577,10 @@ class JsonlStore:
         if not self._ensure_loaded(session_id):
             raise KeyError(session_id)
         self._writable(session_id)
-        self._nodes[session_id][node.node_id] = node
-        self._sessions[session_id].head_node_id = node.node_id
         # Node and head move in one record: a lost tail cannot leave the node
-        # on disk with the head still pointing at its parent.
+        # on disk with the head still pointing at its parent. The file is
+        # written first throughout: a failed write leaves nothing a reader of
+        # this store would see and a reopened one would not.
         self._append_line(self._log_path(session_id), {
             "t": "node",
             "node": {
@@ -589,6 +589,8 @@ class JsonlStore:
             },
             "head": True,
         })
+        self._nodes[session_id][node.node_id] = node
+        self._sessions[session_id].head_node_id = node.node_id
 
     async def get_node(self, session_id: str, node_id: str) -> SessionNode | None:
         self._ensure_loaded(session_id)
@@ -613,27 +615,27 @@ class JsonlStore:
             raise KeyError(session_id)
         if node_id is not None and node_id not in nodes:
             raise ValueError(f"session {session_id} has no node {node_id}")
-        self._sessions[session_id].head_node_id = node_id
         self._append_line(
             self._log_path(session_id),
             {"t": "head", "head_node_id": node_id, "ts": time.time()},
         )
+        self._sessions[session_id].head_node_id = node_id
 
     async def set_cli_session_id(self, session_id: str, cli_session_id: str | None) -> None:
         if not self._ensure_loaded(session_id):
             return
         self._writable(session_id)
-        self._sessions[session_id].cli_session_id = cli_session_id
         self._append_line(
             self._log_path(session_id),
             {"t": "cli_session", "cli_session_id": cli_session_id},
         )
+        self._sessions[session_id].cli_session_id = cli_session_id
 
     async def append_event(self, session_id: str, event: Event) -> None:
         self._ensure_events_loaded(session_id)
         self._writable(session_id)
-        self._events[session_id].append(event)
         self._append_line(self._events_path(session_id), event_to_dict(event))
+        self._events[session_id].append(event)
 
     async def events_since(self, session_id: str, seq: int) -> list[Event]:
         self._ensure_events_loaded(session_id)

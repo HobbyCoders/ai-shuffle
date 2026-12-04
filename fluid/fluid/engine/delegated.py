@@ -109,6 +109,7 @@ from fluid.engine.delegated_proto import (
     parse_control_response,
     parse_hook_callback,
 )
+from fluid.engine.recorder import Outcome, SessionRecorder
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AttemptDiscarded,
@@ -171,7 +172,6 @@ from fluid.store.base import (
     discard_events,
     flush_events,
     new_id,
-    persist_event,
     replay_source,
 )
 from fluid.tools.mcp.bundled_server import STREAM_LINE_LIMIT
@@ -1137,6 +1137,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self.one_shot = one_shot
         self.model = model
         self.bus = bus or EventBus()
+        self._recorder = SessionRecorder(self)
         if self.store is not None and self.bus.replay_source is None:
             self.bus.set_replay_source(replay_source(self.store))
         self.claude_cmd = claude_cmd or [claude_path]
@@ -1360,9 +1361,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._steer_scan_armed = False
         self._steer_scans: set[asyncio.Task] = set()
         # The CLI's own session id from the latest DelegatedSurface, which
-        # names its transcript before the turn's end records it on the loop.
+        # names its transcript as the CLI reports it.
         self._surface_cli_session_id: str | None = None
         self._surface_cli_version: str | None = None
+        # The conversation the running CLI carries on when the store would not
+        # save it as the resume handle: that CLI takes no further turn, so the
+        # next one resumes what a restart would (see _keep_cli_conversation).
+        self._conversation_unsaved: str | None = None
         # AI Shuffle's Claude Code mod (see ``CLAUDE_MOD_SINCE``): None reads
         # the ``FLUID_CLAUDE_MOD`` switch. Per spawn: the staged copy handed
         # to --plugin-dir (None when the spawn went without it), what the
@@ -1466,8 +1471,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # Only one reader may consume the CLI's stdout at a time: a turn's
         # frame reader, or a between-turns control pump.
         self._stdout_lock = asyncio.Lock()
-        # Fire-and-forget writes of cli_session_id back to the store.
-        self._cli_id_writes: set[asyncio.Task] = set()
         # SessionEnd hooks run once, on the first aclose.
         self._session_ended = False
 
@@ -1514,27 +1517,24 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         return proc.pid
 
     async def _emit(self, event: Event) -> Event:
-        """Publish to the bus (assigns seq), then persist through the store.
+        """Save, then announce, one event through the session recorder.
 
-        Same durability contract as NativeLoop: a store that batches
-        (``append_stream_event``) may hold streamed Text/Thinking deltas
-        uncommitted until 32 events, ~64 KiB, the next delta after 50 ms, or
-        the next durable event. Every other event (block boundaries, tool
-        calls and results, usage, permission prompts, lifecycle, terminals)
-        is a barrier: it commits the held deltas and itself in one
-        transaction, in seq order, before this returns. Batching adds no holes
-        or reordering of its own: a delta commits with or ahead of the next
-        durable event, never after it.
+        Same durability contract as NativeLoop (:mod:`fluid.engine.recorder`):
+        live clients are told only what the store holds, and a load-bearing
+        event the store does not take raises :class:`EventNotSaved` into the
+        turn, unannounced, which ends it on an ErrorEvent. Streamed deltas are
+        announced first and saved best-effort: a store that batches
+        (``append_stream_event``) may hold them uncommitted until 32 events,
+        ~64 KiB, the next delta after 50 ms, or the next durable event, which
+        commits the held deltas and itself in one transaction, in seq order.
+        A rejected delta stays batched for that write and never costs the
+        turn: the assistant node the CLI's ``assistant`` frame stores carries
+        its text.
 
         Crash-loss window: an abrupt process exit loses at most the batched
         tail of deltas since the last commit, never a durable event, and a
         restarted producer continues numbering after the committed head, so
-        the lost deltas' seqs are issued again. Their text is not lost: the
-        assistant node the CLI's ``assistant`` frame stores carries it.
-
-        Unlike NativeLoop, a failed write is not downgraded for deltas: it
-        raises into the turn, which ends on an ErrorEvent. The rejected
-        deltas stay batched, so that terminal write retries them first.
+        the lost deltas' seqs are issued again.
 
         An abandoned loop writes nothing: a tool call still in flight when it was
         given up on must not number events against its replacement.
@@ -1545,12 +1545,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._peer_admission_open = False
             self._stdin_lane_closed = True
             self._drop_pending_peers()
-        sequenced = await self.bus.publish(event)
-        await persist_event(self.store, sequenced)
-        if isinstance(event, DelegatedSurface):
+        elif isinstance(event, DelegatedSurface):
+            # What the running CLI is, whether or not the store keeps the event.
             self._surface_cli_session_id = event.cli_session_id or self._surface_cli_session_id
             self._surface_cli_version = event.cli_version or self._surface_cli_version
-        elif isinstance(event, (TurnComplete, ErrorEvent, Interrupted)):
+        sequenced = await self._recorder.record(event)
+        if isinstance(event, (TurnComplete, ErrorEvent, Interrupted)):
             self._start_steer_scan(event.session_id)
         return sequenced
 
@@ -1822,13 +1822,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     logger.debug("waiting for the steer check failed", exc_info=True)
                 for task in list(self._steer_scans):
                     task.cancel()
-            # Let any in-flight resume-handle write land — losing it here is exactly
-            # the restart case this persistence exists for.
-            if self._cli_id_writes:
-                try:
-                    await asyncio.wait(set(self._cli_id_writes), timeout=5)
-                except Exception:
-                    logger.debug("draining cli_session_id writes failed", exc_info=True)
             if drain is not None:
                 await wait_drain(drain)
         finally:
@@ -2797,10 +2790,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         watcher reaps the process, and a CLI that crashed a moment ago (or
         closed stdout and is still shutting down) reads as alive until then.
         A stdout already at EOF can never deliver another frame, so such a
-        process is finished whatever its returncode says.
+        process is finished whatever its returncode says. Nor does a CLI
+        whose conversation the store would not save take another turn
+        (``_conversation_unsaved``).
         """
         proc = self._proc
-        if proc is None or proc.returncode is not None or self._stdout_desynced:
+        if (proc is None or proc.returncode is not None or self._stdout_desynced
+                or self._conversation_unsaved is not None):
             return False
         return proc.stdout is None or not proc.stdout.at_eof()
 
@@ -2902,6 +2898,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._steer_scan_armed = True
         self._surface_cli_session_id = None
         self._surface_cli_version = None
+        self._conversation_unsaved = None
         # Once per CLI process: the installed CLI is unpinned, and its version
         # is what ties a production report to the CLI behaviour behind it. The
         # forced env says whether the bash-first steer override was in force.
@@ -3050,7 +3047,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._background_turn_terminal = False
         self._active_turn_id = turn_id
         self._stop_continuations = 0
-        mapper: StreamJsonMapper | None = None
         # Everything from here to the result sits under one guard: a failure
         # anywhere in it must still end the turn with a terminal event, or
         # ``events()`` waits forever for one.
@@ -3141,7 +3137,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._turn_compactions = 0
             self._turn_compact_error = None
             self._compact_noop = False
-            mapper = await self._drive_turn(sid, turn_id, user_node, content)
+            await self._drive_turn(sid, turn_id, user_node, content)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -3157,16 +3153,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._active_turn_id = None
             self._pending_usage_snapshots.clear()
             self._snapshot_call_index.clear()
-            if (
-                mapper is not None
-                and mapper.cli_session_id
-                and mapper.cli_session_id != self.cli_session_id
-            ):
-                self.cli_session_id = mapper.cli_session_id
-                self._persist_cli_session_id(sid, mapper.cli_session_id)
-            # Last: a second cancel landing on this await must not cost the
-            # resume handle above. An abandoned turn's held deltas are discarded,
-            # as a crash loses them: their numbers may be its replacement's.
+            # The resume handle was kept as the CLI reported it
+            # (_keep_cli_conversation). An abandoned turn's held deltas are
+            # discarded, as a crash loses them: their numbers may be its
+            # replacement's.
             if not self._abandoned:
                 await self._flush_events(sid)
 
@@ -3598,7 +3588,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._spawn_resume = None
         # The retry runs on a fresh process, whose cost total starts at zero.
         self._cli_cost_total = 0.0
-        self._persist_cli_session_id(sid, None)
+        # A failed write is logged by the recorder; this loop drops the handle
+        # either way, and a restart that resumes it is refused again.
+        await self._recorder.save_handle(sid, None)
         await self._stop_process(grace=1.0)
 
     # ─── continual journal ───────────────────────────────────────────────
@@ -4135,36 +4127,33 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             ],
         ))
 
-    def _persist_cli_session_id(
-        self, session_id: str, cli_session_id: str | None,
-    ) -> None:
-        """Write the refreshed ``--resume`` handle (or its removal) to the store.
+    async def _keep_cli_conversation(self, session_id: str, reported: str | None) -> None:
+        """Save the conversation the CLI reports as the resume handle, then use it.
 
-        Fire-and-forget: this runs from the turn's ``finally`` (possibly while
-        the task is being cancelled), so it must not await. Stores predating
-        ``set_cli_session_id`` simply have no handle to persist; a failing write
-        costs a fresh CLI conversation on the next restart, not a broken turn,
-        so it is logged at debug rather than raised.
+        Runs as each frame arrives, so the handle is saved before anything the
+        turn records after the CLI names its conversation, its end included: a
+        restart never finds a finished turn whose conversation it cannot
+        resume. ``cli_session_id`` only ever names a saved handle. When the
+        store does not take the new one, the running CLI finishes this turn
+        on its own conversation but takes no further turn (``_proc_usable``),
+        so the next turn resumes ``cli_session_id``, as a restart would, and
+        live and reopened sessions continue the same conversation. The
+        recorder logs the refusal as a warning.
         """
-        setter = getattr(self.store, "set_cli_session_id", None)
-        if setter is None:
-            logger.debug("store %s cannot persist cli_session_id", type(self.store).__name__)
+        if (not reported or reported == self.cli_session_id
+                or reported == self._conversation_unsaved):
             return
         try:
-            task = asyncio.ensure_future(setter(session_id, cli_session_id))
-        except RuntimeError:  # no running loop (shutdown) — nothing to persist onto
-            logger.debug("no running loop; dropped cli_session_id persist", exc_info=True)
-            return
-        self._cli_id_writes.add(task)
-        task.add_done_callback(self._on_cli_session_id_written)
-
-    def _on_cli_session_id_written(self, task: asyncio.Task) -> None:
-        self._cli_id_writes.discard(task)
-        if task.cancelled():
-            return
-        exc = task.exception()
-        if exc is not None:
-            logger.debug("failed to persist cli_session_id: %r", exc)
+            outcome = await self._recorder.save_handle(session_id, reported)
+        except asyncio.CancelledError:
+            # Whether it landed is unknown: this CLI takes no further turn.
+            self._conversation_unsaved = reported
+            raise
+        if outcome is Outcome.COMMITTED:
+            self.cli_session_id = reported
+            self._conversation_unsaved = None
+        else:
+            self._conversation_unsaved = reported
 
     async def _discard_stale_stdout(self) -> None:
         """Drop frames the CLI emitted while no turn was active.
@@ -4510,6 +4499,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                         block["is_error"] = False
             self._track_bridge_agents(frame)
             mapped = mapper.feed(frame)
+            # Before anything this frame or the rest of the turn records: a
+            # turn never ends in the store ahead of the conversation it ran on.
+            await self._keep_cli_conversation(sid, mapper.cli_session_id)
             await self._stdin_lane_frame(frame, mapped)
             if mapped.hook_request is not None:
                 # The CLI waits on this answer before it goes on, so it is
