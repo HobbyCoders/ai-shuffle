@@ -6181,7 +6181,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 provider_message = payload.get("provider_message")
                 retry_after = payload.get("retry_after_seconds")
                 return _CallResult(
-                    message=self._assemble_message(blocks, request.model),
+                    message=self._assemble_message(blocks, request.model, served_model),
                     tool_uses=tool_uses,
                     usage=usage_totals,
                     stop_reason="error",
@@ -6292,7 +6292,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                     "signature": "", "tool_name": None, "tool_use_id": None,
                 }
 
-        message = self._assemble_message(blocks, request.model)
+        message = self._assemble_message(blocks, request.model, served_model)
         cleaned = sanitize_assistant_history([message])[0]
         if cleaned is not message and not self._turn_sanitized_noticed:
             # Quoting still applies to every call; the notice is shown once
@@ -7037,6 +7037,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 message=Message(
                     role="assistant", content=content,
                     provider_meta={
+                        **result.message.provider_meta,
                         INTERRUPTED_META_KEY: (
                             "transport_failure" if transport else "provider_error"
                         ),
@@ -7472,7 +7473,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             totals[key] = totals.get(key, 0) + value
 
     def _assemble_message(
-        self, blocks: dict[int, dict[str, Any]], model: str
+        self, blocks: dict[int, dict[str, Any]], model: str,
+        served: str | None = None,
     ) -> Message:
         content: list[Any] = []
         for index in sorted(blocks):
@@ -7494,7 +7496,9 @@ class NativeLoop(BackgroundLifecycleMixin):
                     content.append(Reasoning(
                         origin=self.provider.name, raw=opaque, model=model,
                     ))
-        return Message(role="assistant", content=content)
+        # The model that answered, read back as the message's model (#1643).
+        return Message(role="assistant", content=content,
+                       provider_meta={"model": served or model})
 
     @staticmethod
     def _opaque_block(block: dict[str, Any]) -> dict[str, Any] | None:
