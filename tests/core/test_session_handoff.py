@@ -571,11 +571,33 @@ def test_background_refusal_names_the_process_and_the_stop_path():
     with patch.object(task_registry, "get_active_background_work", return_value=[server]), \
             get_db() as conn, pytest.raises(ValueError) as raised:
         handoff._idle(conn.cursor(), "server-chat")
-    message = str(raised.value)
-    assert message.startswith('This chat\'s background work is still running: "npm run dev" (task bg_7) and '
-                              '"Build the docs" (task remote-child, running on another worker).')
-    assert "Stop them and move now" in message
-    assert message.endswith("Nothing was moved.")
+    assert str(raised.value) == (
+        'This chat\'s background work is still running: "npm run dev" (task bg_7) and "Build the docs" '
+        "(task remote-child, running on another worker). Moving now would orphan it. Wait for it to finish, "
+        "stop it from the chat's background tasks, or choose Stop them and move now in the move menu. "
+        "A background command stops only when it ends: wait for it, or ask the agent to stop it. "
+        "Nothing was moved.")
+
+
+def test_a_background_command_alone_is_not_offered_a_stop_that_only_clears_its_record():
+    """The task Stop settles an agent-started shell's row without ending the process."""
+    from app.network import handoff
+
+    message = handoff.background_refusal([('"npm run dev" (task bg_7)', True)])
+    assert "Stop them and move now" not in message and "background tasks," not in message
+    assert "wait for it, or ask the agent to stop it" in message
+
+
+def test_background_labels_redact_credentials_and_stay_short():
+    """A label can be a command line, and it reaches logs and the chat."""
+    from app.network import handoff
+
+    label = handoff._task_label("curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://example.com", "bg_1")
+    assert "abcdefghijklmnop1234" not in label
+    long = handoff._task_label("x" * 500, "bg_2")
+    assert long == '"' + "x" * 77 + '..." (task bg_2)'
+    many = handoff.background_refusal([(f'"t{i}" (task {i})', False) for i in range(7)])
+    assert '"t0" (task 0), "t1" (task 1), "t2" (task 2), "t3" (task 3), "t4" (task 4) and 2 more.' in many
 
 
 async def test_expired_move_names_background_work_and_the_stop_path():
@@ -591,8 +613,7 @@ async def test_expired_move_names_background_work_and_the_stop_path():
     move.assert_not_awaited()
     assert record.await_args.args[1] == (
         "Move to DesktopWorker cancelled: this chat was still busy after 10 minutes. Still running: npm run dev. "
-        "To move it anyway, stop that work from the chat's background tasks, or choose Stop them and move now "
-        "in the move menu.")
+        "Let that work finish or stop it, then move again.")
 
 
 def test_an_unreadable_turn_queue_does_not_hold_the_hand_off_forever():

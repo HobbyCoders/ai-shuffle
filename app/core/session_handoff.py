@@ -1402,8 +1402,9 @@ async def _expire(session_id: str, pending: PendingHandoff) -> str:
     still = _busy_words(state)
     still_text = f" Still running: {still}." if still else ""
     if state.get("tasks") and not state.get("running"):
-        still_text += (" To move it anyway, stop that work from the chat's background tasks, "
-                       "or choose Stop them and move now in the move menu.")
+        # Not every task has a working Stop (a background command does not):
+        # name what to do without promising a stop that may not happen.
+        still_text += " Let that work finish or stop it, then move again."
     minutes = max(1, round(IDLE_TIMEOUT_S / 60))
     reason = (f"{_noun(pending)} to {pending.label} cancelled: this chat was still busy after "
               f"{minutes} minutes.{still_text}")

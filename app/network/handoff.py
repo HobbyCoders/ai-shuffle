@@ -140,16 +140,30 @@ def _has_live_tasks(cursor, sid):
     return bool(_live_tasks(cursor, sid))
 
 
+LABEL_MAX = 80
+
+
 def _task_label(subject, task_id, remote=False):
-    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses."""
+    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses.
+
+    A subject can be a command line: credentials in it are redacted and it is
+    shortened, because the label reaches logs and the chat.
+    """
+    from app.core.export_redaction import redact_export_text
+
+    if subject:
+        subject = " ".join(redact_export_text(str(subject)).split())
+        subject = subject if len(subject) <= LABEL_MAX else subject[:LABEL_MAX - 3] + "..."
     label = f'"{subject}"' if subject else "Background task"
     where = ", running on another worker" if remote else ""
     return f"{label} (task {task_id}{where})" if task_id else label
 
 
-def _live_tasks(cursor, sid):
-    """Labels of ``sid``'s background work still running on this worker.
+def _live_work(cursor, sid):
+    """``sid``'s background work still running on this worker, as ``(label, shell)``.
 
+    ``shell`` marks a command the agent started in the background: the chat's
+    task Stop only settles its record, so it is not offered as a way out.
     A durable running row is live while something still runs it: a Task child
     on another worker reports back to it, and local work is in this process's
     task registry. A local row the registry does not know was stranded by a
@@ -157,10 +171,11 @@ def _live_tasks(cursor, sid):
     """
     from app.core.task_registry import task_registry
 
-    labels, seen = [], set()
+    work, seen = [], set()
     for task in task_registry.get_active_background_work(sid):
         seen.add(task.get("id"))
-        labels.append(_task_label(task.get("subject") or task.get("agent"), task.get("id")))
+        work.append((_task_label(task.get("subject") or task.get("agent"), task.get("id")),
+                     task.get("kind") == "shell"))
     cursor.execute("SELECT task_id, title, agent, remote_device_id FROM background_tasks "
                    "WHERE session_id=%s AND status IN ('running','pending')", (sid,))
     for row in cursor.fetchall():
@@ -168,27 +183,38 @@ def _live_tasks(cursor, sid):
             continue
         subject = row.get("title") or row.get("agent")
         if row["remote_device_id"]:
-            labels.append(_task_label(subject, row["task_id"], remote=True))
+            work.append((_task_label(subject, row["task_id"], remote=True), False))
             continue
         record = task_registry.get_task(sid, row["task_id"])
         if record is not None and record.get("status") in ("running", "pending"):
-            labels.append(_task_label(record.get("subject") or subject, row["task_id"]))
-    return labels
+            work.append((_task_label(record.get("subject") or subject, row["task_id"]),
+                         record.get("kind") == "shell"))
+    return work
+
+
+def _live_tasks(cursor, sid):
+    """Labels of ``sid``'s background work still running on this worker (``_live_work``)."""
+    return [label for label, _shell in _live_work(cursor, sid)]
 
 
 def _join(parts):
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
-def background_refusal(labels):
-    """The refusal for background work: what blocks and the ways forward."""
-    return (f"This chat's background work is still running: {_join(labels[:5])}"
-            + (f" and {len(labels) - 5} more" if len(labels) > 5 else "")
-            + f". {STOP_PATH} Nothing was moved.")
+STOP_TASK = ("Wait for it to finish, stop it from the chat's background tasks, or choose Stop them "
+             "and move now in the move menu.")
+STOP_SHELL = "A background command stops only when it ends: wait for it, or ask the agent to stop it."
 
 
-STOP_PATH = ("Moving now would orphan it. Wait for it to finish, stop it from the chat's background "
-             "tasks, or choose Stop them and move now in the move menu.")
+def background_refusal(work):
+    """The refusal for background work (``_live_work``): what blocks and the ways forward."""
+    labels = [label for label, _shell in work]
+    named = (_join(labels) if len(labels) <= 5
+             else ", ".join(labels[:5]) + f" and {len(labels) - 5} more")
+    ways = [STOP_TASK] if not all(shell for _label, shell in work) else []
+    ways += [STOP_SHELL] if any(shell for _label, shell in work) else []
+    return (f"This chat's background work is still running: {named}. Moving now would orphan it. "
+            + " ".join(ways) + " Nothing was moved.")
 
 
 OPEN_PROMPT = "Answer or dismiss the open prompt first."
@@ -245,9 +271,9 @@ def _check_open_turns(cursor, sid):
 
 def _idle(cursor, sid):
     _check_unfinished_wakes(cursor, sid)
-    labels = _live_tasks(cursor, sid)
-    if labels:
-        raise ValueError(background_refusal(labels))
+    work = _live_work(cursor, sid)
+    if work:
+        raise ValueError(background_refusal(work))
     _check_open_turns(cursor, sid)
     if open_prompt(cursor, sid):
         raise ValueError(OPEN_PROMPT)
