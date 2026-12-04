@@ -142,6 +142,11 @@ describe('chatSnippet', () => {
 		const note = `${'Ο τελικός τύπος. '.repeat(15)}σ = 5.`;
 		expect(findMatch(note, 'σ')).toEqual({ index: note.indexOf('σ = 5'), length: 1 });
 		expect(findMatch('ΣΤΟ', 'σ')).toEqual({ index: 0, length: 1 });
+		// A query ending in capital sigma finds the same word written in capitals.
+		const heading = `${'Μια εισαγωγή που δεν λέει τίποτα. '.repeat(9)}ΤΥΠΟΣ`;
+		expect(findMatch(heading, 'ΤΥΠΟΣ')).toEqual({ index: heading.indexOf('ΤΥΠΟΣ'), length: 5 });
+		expect(findMatch(heading, 'τύπος')).toBeNull();
+		expect(findMatch('ΤΥΠΟΣ', 'τυπος')).toEqual({ index: 0, length: 5 });
 	});
 
 	it('keeps a code match joined to the word it was joined to', () => {

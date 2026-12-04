@@ -209,17 +209,21 @@ export function chatSnippet(raw: string, query: string): string {
 export function findMatch(text: string, query: string): { index: number; length: number } | null {
 	const q = query.trim().toLowerCase();
 	if (!q) return null;
-	// Lower-case one character at a time, remembering where each lower-case
-	// unit came from, so a hit maps back to the characters it covers.
-	let lowered = '';
+	// Remember where each lower-case unit came from, so a hit maps back to the
+	// characters it covers. The text is lower-cased whole, as the query is
+	// (a word-final Σ becomes ς in both); that context rule never changes a
+	// length, so the per-character map still lines up.
+	let perChar = '';
 	const origin: number[] = [];
 	let source = 0;
 	for (const ch of text) {
 		const low = ch.toLowerCase();
 		for (let k = 0; k < low.length; k++) origin.push(source);
-		lowered += low;
+		perChar += low;
 		source += ch.length;
 	}
+	const whole = text.toLowerCase();
+	const lowered = whole.length === perChar.length ? whole : perChar;
 	const at = lowered.indexOf(q);
 	if (at < 0) return null;
 	const start = origin[at];
