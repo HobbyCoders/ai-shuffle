@@ -3,32 +3,36 @@ the app imports them on a worker thread shortly after startup."""
 
 import asyncio
 import importlib
+import importlib.util
 import inspect
-import sys
 
 import pytest
 
 from app.core import query_options
 
 
+# The modules whose first import was measured in the first turn's options build.
+MEASURED = {
+    "app.mcp.ai_tools_sdk",
+    "app.mcp.builtin_tools",
+    "app.mcp.app_config_sdk",
+    "app.mcp.vault_sdk",
+}
+
+
 def test_every_warm_module_exists_and_is_what_the_build_imports():
-    """A renamed module would make the warm-up a silent no-op, so each name
-    must import and must also appear in the options build that uses it."""
+    """A renamed module would make the warm-up a silent no-op, and a dropped
+    one would put its cold import back on the first turn."""
+    assert set(query_options.TURN_WARM_MODULES) == MEASURED
     source = inspect.getsource(query_options)
     for name in query_options.TURN_WARM_MODULES:
-        importlib.import_module(name)
+        assert importlib.util.find_spec(name) is not None, name
         assert f"from {name} import" in source, name
 
 
-def test_warm_turn_imports_loads_the_modules(monkeypatch):
-    for name in query_options.TURN_WARM_MODULES:
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    query_options.warm_turn_imports()
-    for name in query_options.TURN_WARM_MODULES:
-        assert name in sys.modules, name
-
-
-def test_warm_turn_imports_survives_a_failing_import(monkeypatch):
+def test_warm_turn_imports_imports_every_module_past_a_failure(monkeypatch):
+    # import_module is faked: re-importing the real modules here would leave
+    # second copies behind for later tests that patch them.
     imported = []
 
     def fake_import(name):
