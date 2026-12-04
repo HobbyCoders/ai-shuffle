@@ -3253,6 +3253,13 @@ async def on_tasks_interrupted_by_restart(
         return None
 
 
+# First line of the restart note; harness_reminders strips it from client reads.
+RESTART_STOP_HEADER = (
+    "The app restarted and stopped these background tasks before they finished. "
+    "They are not running and will not report back:\n"
+)
+
+
 def restart_stop_note(session_id: str) -> tuple[Optional[str], List[str]]:
     """The note a session's next turn carries about tasks a shutdown stopped.
 
@@ -3281,8 +3288,7 @@ def restart_stop_note(session_id: str) -> tuple[Optional[str], List[str]]:
         lines.append(f"- {label} ({'worker' if worker else row.get('kind') or 'task'}, "
                      f"id {row['task_id']})")
     note = (
-        "<system-reminder>\nThe app restarted and stopped these background tasks before "
-        "they finished. They are not running and will not report back:\n"
+        "<system-reminder>\n" + RESTART_STOP_HEADER
         + "\n".join(lines)
         + "\nRun or dispatch the work again if it is still needed; SendMessage to a "
         "worker's id continues its saved transcript.\n</system-reminder>"
