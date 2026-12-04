@@ -409,7 +409,7 @@ async def _ask_for_peers(worker, session_id=None):
         if "Unknown control action" in str(exc):
             return None, f"{name} (runs an older release)"
         return None, f"{name} (refused: {exc})"
-    except control.RunnerUnreachable:
+    except control.RunnerUnreachable:  # maybe-applied: a read
         return None, f"{name} (could not be reached)"
     entries = answer.get("sessions") if isinstance(answer, dict) else None
     if not isinstance(entries, list):
@@ -2109,7 +2109,7 @@ async def _start_remote(plan, sender_id, sender_generation):
             reason = "it runs an older release; update it first"
         raise ValueError(f"{name} refused the new chat: {reason}") from exc
     except control.RunnerUnreachable as exc:
-        # It may have been made: keep the receipt so a retry with the same
+        # maybe-applied: it may exist; keep the receipt so a retry with the same
         # request_id reads it back instead of making a second chat.
         raise ValueError(f"{name} could not be reached: {exc} Retry with the same request_id; "
                          "it never makes a second chat.") from exc
@@ -2966,6 +2966,6 @@ def make_handler(supplier):
                         log.exception("Session queued, but sidebar broadcast failed")
             return ToolOutcome(text=json.dumps(result), ui=result)
         except (ValueError, PermissionError, LookupError, control.RunnerUnreachable,
-                control.ControlRefused, session_active.MembershipUpdateFailed) as exc:
+                control.ControlRefused, session_active.MembershipUpdateFailed) as exc:  # maybe-applied: remote sends word it
             return ToolOutcome(text=str(exc), is_error=True)
     return handle

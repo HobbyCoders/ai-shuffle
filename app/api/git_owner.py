@@ -210,7 +210,7 @@ def session_git_action(endpoint):
             result = await control.call(owner, "session-git", {
                 "action": endpoint.__name__, "session_id": session_id, "params": params,
             }, timeout=20.0 if request.method == "GET" else 300.0)
-        except control.RunnerUnreachable as exc:
+        except control.RunnerUnreachable as exc:  # maybe-applied: _unconfirmed_detail words it
             detail = _unconfirmed_detail("owning worker", request.method, exc) or (
                 "Owning worker is unreachable. Reconnect it to use Git actions.")
             _warn_forward_failure(owner, endpoint.__name__, values, 503, detail)
@@ -330,7 +330,7 @@ async def _route_project_git(endpoint, values, worker_id, branch):
         result = (await handle_project_git(payload, local) if target == local else
                   await control.call(target, "project-git", payload,
                                      timeout=20.0 if values["request"].method == "GET" else 300.0))
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: _unconfirmed_detail words it
         unconfirmed = _unconfirmed_detail("selected worker", values["request"].method, exc)
         detail = (f"{unconfirmed} No local Git action was run." if unconfirmed
                   else "Selected worker is unreachable. No local Git action was run.")

@@ -123,7 +123,7 @@ async def rows() -> list[dict[str, Any]]:
             continue
         try:
             answer = await call(peer["id"], "list")
-        except control.RunnerUnreachable:
+        except control.RunnerUnreachable:  # maybe-applied: a read
             continue
         result = [row for row in result if row.get("placement_device_id") != peer["id"]]
         result.extend(dict(row, placement_device_id=peer["id"]) for row in answer["watches"])
