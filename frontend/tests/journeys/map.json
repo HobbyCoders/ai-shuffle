@@ -43,6 +43,7 @@
 				"frontend/src/lib/components/chat/BoundedTranscriptRows.svelte",
 				"frontend/src/lib/services/session-navigation.ts",
 				"frontend/src/lib/services/live-sync.ts",
+				"frontend/src/lib/services/preference-sync.ts",
 				"frontend/src/lib/api/client.ts",
 				"frontend/src/lib/api/sessions.ts",
 				"frontend/src/routes/+page.svelte",
