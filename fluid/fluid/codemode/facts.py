@@ -2013,17 +2013,14 @@ class FactStore:
                             and old.get("scope", "global") == new.get("scope", "global")
                             and old.get("worker") == new.get("worker"))
                 # A live dispute (different wordings contending, a rule's
-                # contested revisions) always stops the fold. A stored
-                # ``conflicted`` flag stops it too, unless the two are word for
-                # word the same rule (behavior.same_rule, checked here on the
-                # texts being written): that flag is the false conflict an
-                # older sync left on case-only copies. A settled dispute
-                # between different wordings keeps its flag until the owner
-                # answers, and no merge may retire either side before then.
-                from fluid.codemode.behavior import same_rule
-                disputed = self._disputed(doc, old) or self._disputed(doc, new)
-                if not same_rule(old.get("text", ""), new.get("text", "")):
-                    disputed = disputed or bool(old.get("conflicted") or new.get("conflicted"))
+                # contested revisions) stops the fold, and so does a stored
+                # ``conflicted`` flag: a dispute keeps its flag until the owner
+                # answers, even after it settles into copies of one wording,
+                # and no merge may retire either side before then. (Case-only
+                # copies an older release flagged stay until the owner
+                # resolves them; a sync no longer flags them.)
+                disputed = (self._disputed(doc, old) or self._disputed(doc, new)
+                            or bool(old.get("conflicted") or new.get("conflicted")))
             else:
                 evidence = replacement_evidence(old, new, proposed=True)
                 disputed = bool(old.get("conflicted") or new.get("conflicted"))

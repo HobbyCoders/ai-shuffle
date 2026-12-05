@@ -578,9 +578,38 @@ def test_a_rule_still_flagged_disputed_is_not_merged_into_a_paraphrase(tmp_path)
     assert {m.id for m in live_rules(store)} == {flagged.id, other.id}
 
 
-async def test_case_only_copies_with_an_old_false_conflict_flag_still_fold(tmp_path):
-    """The flag an older sync left on two case-only copies of one rule does
-    not stop the copy fold: the texts are the same rule word for word."""
+def test_a_sync_dispute_whose_contender_expired_still_blocks_merges(tmp_path):
+    """Two workers hold different wordings of one rule; the sync flags both.
+    The other wording then expires, so nothing contends any more, but the
+    owner never answered: the survivor is merged into neither a paraphrase
+    nor a copy of its own wording."""
+    c, d = SkillStore(tmp_path / "c"), SkillStore(tmp_path / "d")
+    survivor = learned(c, REVIEW[0])
+    d.save_memory("When reviewing: read the tests first.", provenance="user", durable=True,
+                  key=survivor.key, when=OWNER_WHEN)
+    sync(c, d)
+    with facts.file_transaction(c._facts.lock):
+        doc = c._facts._prepare()
+        for e in doc["entries"]:
+            if e["id"] != survivor.id and e.get("key") == survivor.key:
+                e["expires_at"] = 1.0
+        c._facts._write(doc)
+    survivor = next(m for m in c.memories() if m.id == survivor.id)
+    # Contention is gone (no open conflict) but the stored flag stays.
+    stored = next(e for e in c._facts._prepare()["entries"] if e["id"] == survivor.id)
+    assert stored.get("conflicted") and not facts.open_conflict(survivor)
+    target = learned(c, REVIEW[1])
+    survivor = next(m for m in c.memories() if m.id == survivor.id)
+    assert not c.propose_memory_supersession(
+        survivor.id, target.id, old_revision=survivor.revision,
+        new_revision=target.revision, merged_rule=True)
+    assert any(m.id == survivor.id for m in live_rules(c))
+
+
+async def test_flagged_copies_of_one_wording_wait_for_the_owner(tmp_path):
+    """Matching text is no proof a stored dispute was a false alarm (a real
+    one can settle into copies of one wording): flagged copies are never
+    folded; only the owner's answer clears the flag."""
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     upper, lower = "When reviewing: read the diff first.", "when reviewing: read the diff first."
     learned(a, upper)
@@ -588,8 +617,7 @@ async def test_case_only_copies_with_an_old_false_conflict_flag_still_fold(tmp_p
     sync(a, b)
     flag_conflicted(a, *(m.id for m in live_rules(a)))
     await synth(a, Reply()).merge_duplicate_rules()
-    (left,) = live_rules(a)
-    assert behavior.same_rule(left.text, upper)
+    assert len(live_rules(a)) == 2
 
 
 def sync(a, b):
