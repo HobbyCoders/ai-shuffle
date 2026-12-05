@@ -158,6 +158,13 @@ BUILTIN_DEFAULTS: dict[str, Any] = {
             "model": "gpt-5-codex",  # placeholder — Codex model ids are account/plan-specific; override in config
             "api_key_env": "OPENAI_API_KEY",
         },
+        # ChatGPT subscription (no API key): the login `fluid login chatgpt`
+        # saves, sent to the ChatGPT Codex backend.
+        "chatgpt": {
+            "kind": "openai_responses",
+            "model": "gpt-5-codex",  # placeholder, as for "openai"
+            "auth_mode": "chatgpt",
+        },
         "openrouter": {
             "kind": "openrouter",
             "model": "openai/gpt-5-mini",
@@ -769,6 +776,15 @@ def _build_provider_client(config: HarnessConfig, provider_name: str):
         if pc.pre_content_heartbeat_budget is not None:
             # 0 disables; absent keeps the client's 90 s default.
             kwargs["pre_content_heartbeat_budget"] = pc.pre_content_heartbeat_budget or None
+        if pc.auth_mode == "chatgpt":
+            # ChatGPT subscription: the OAuth hook replaces the key, and the
+            # Codex backend is the default endpoint (as in the app).
+            from fluid.providers.openai_responses.client import CODEX_RESPONSES_URL
+            from fluid.providers.openai_responses.codex_oauth import CodexAuth
+
+            token_path = Path(pc.token_file).expanduser() if pc.token_file else None
+            kwargs.update(api_key=None, auth=CodexAuth(token_path=token_path),
+                          base_url=CODEX_RESPONSES_URL)
         if pc.base_url:
             kwargs["base_url"] = pc.base_url
         client = OpenAIResponsesClient(**kwargs)

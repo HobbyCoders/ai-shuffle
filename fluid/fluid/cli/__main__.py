@@ -4,6 +4,7 @@
   fluid run "<prompt>"      one-shot: stream the reply, then exit
   fluid sessions [--limit]  list persisted sessions from the JSONL store
   fluid config              print the resolved layered config
+  fluid login chatgpt       sign in to a ChatGPT subscription (--provider chatgpt)
   fluid import-settings     preview an explicit provider-to-Fluid migration
 
 ``chat`` and ``run`` accept ``--resume <session-id>`` to pick up an existing
@@ -465,6 +466,16 @@ def build_parser() -> argparse.ArgumentParser:
     trust_action.add_argument("--list", action="store_true", dest="list_trusted",
                               help="print every trusted project")
 
+    p_login = sub.add_parser(
+        "login", help="sign in to a subscription by device code (see the chatgpt provider)",
+    )
+    p_login.add_argument("service", choices=["chatgpt"], help="what to sign in to")
+    p_login.add_argument(
+        "--token-file", type=Path, default=None, metavar="PATH",
+        help="where to save the login (default ~/.config/fluid/codex_auth.json; "
+             "set the provider's token_file to the same path)",
+    )
+
     p_import = sub.add_parser(
         "import-settings",
         aliases=["import-claude", "import-codex"],
@@ -575,6 +586,48 @@ def _cmd_trust(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _device_login(token_file: Path | None, out: TextIO = sys.stdout) -> int:
+    """ChatGPT device-code sign-in; saves the bundle (0600) and prints only
+    the code to enter and the file it wrote, never a token."""
+    import time
+
+    from fluid.providers.openai_responses.codex_oauth import (
+        CodexAuthError,
+        CodexAuthPending,
+        StoredBundle,
+        poll_device_code,
+        save_bundle,
+        start_device_code,
+    )
+
+    try:
+        start = await start_device_code()
+    except CodexAuthError as exc:
+        print(f"fluid: sign-in failed: {exc.code}", file=sys.stderr)
+        return 1
+    print(f"Open {start.verification_uri} and enter the code {start.user_code} "
+          f"(expires in {max(start.expires_in // 60, 1)} min).", file=out, flush=True)
+    deadline = time.monotonic() + start.expires_in
+    interval = max(start.interval, 3)
+    while time.monotonic() < deadline:
+        await asyncio.sleep(interval)
+        try:
+            bundle = await poll_device_code(
+                start.device_code, start.code_verifier, start.user_code)
+        except CodexAuthPending as pending:
+            if pending.slow_down:
+                interval += 5
+            continue
+        except CodexAuthError as exc:
+            print(f"fluid: sign-in failed: {exc.code}", file=sys.stderr)
+            return 1
+        saved = save_bundle(StoredBundle.from_bundle(bundle), token_file)
+        print(f"Signed in. Saved to {saved}", file=out)
+        return 0
+    print("fluid: the code expired before it was approved", file=sys.stderr)
+    return 1
+
+
 def _cmd_import_settings(args: argparse.Namespace) -> int:
     from fluid.context.settings_import import (
         apply_settings_import,
@@ -616,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_config(args)
     if args.command == "trust":
         return _cmd_trust(args)
+    if args.command == "login":
+        return asyncio.run(_device_login(args.token_file))
     if args.command in {"import-settings", "import-claude", "import-codex"}:
         return _cmd_import_settings(args)
 

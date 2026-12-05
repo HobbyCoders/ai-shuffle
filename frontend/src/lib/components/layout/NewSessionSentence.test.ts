@@ -130,9 +130,15 @@ afterEach(() => {
 describe('NewSessionSentence', () => {
 	it('names every control for a git project in a worktree, each one a button', async () => {
 		render(NewSessionSentence);
-		// The repository's default isn't known yet: the worker picks it, so the
-		// sentence never guesses "main".
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle New branch from the default branch Worktree'));
+		// Git has not answered yet: one placeholder, not a stand-in label that
+		// relabels once the real one lands.
+		const pending = await screen.findByRole('button', { name: 'Worktree branch: loading' });
+		expect(pending.dataset.pending).toBe('true');
+		expect(text()).toBe('office-pc ai-shuffle Worktree');
+		// Git answered without a default: the worker picks it, so the sentence
+		// never guesses "main".
+		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true } });
+		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree New branch from the default branch'));
 		for (const name of [/^Runs on office-pc$/, /^Workspace folders: ai-shuffle$/, /^Worktree branch: a new branch from the default branch$/, /Runs in a worktree/]) {
 			expect(screen.getByRole('button', { name })).toBeTruthy();
 		}
@@ -145,14 +151,14 @@ describe('NewSessionSentence', () => {
 	it("names the repository's own default branch once Git reports it", async () => {
 		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true, default_branch: 'trunk' } });
 		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle New branch from trunk Worktree'));
+		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree New branch from trunk'));
 		expect(screen.getByRole('button', { name: /^Worktree branch: a new branch from trunk$/ })).toBeTruthy();
 	});
 
 	it('names a picked branch instead of "a new branch"', async () => {
 		session({ selectedWorktreeBranch: 'feat/redesign' });
 		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toContain('feat/redesign Worktree'));
+		await waitFor(() => expect(text()).toContain('Worktree feat/redesign'));
 	});
 
 	it('toggles the worktree control to the main checkout and shows the checkout branch', async () => {
@@ -160,7 +166,7 @@ describe('NewSessionSentence', () => {
 		const wt = await screen.findByRole('button', { name: /Runs in a worktree/ });
 		await fireEvent.click(wt);
 		expect(m.setWorktreeIntent).toHaveBeenCalledWith('local');
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle main Worktree'));
+		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree main'));
 	});
 
 	it('shows extra workspace folders as +N on the project control', async () => {
@@ -188,6 +194,7 @@ describe('NewSessionSentence', () => {
 	});
 
 	it('closes the branch menu on Escape and puts focus back on the branch word', async () => {
+		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true } });
 		render(NewSessionSentence);
 		const word = await screen.findByRole('button', { name: /^Worktree branch: a new branch from the default branch$/ });
 		expect(word.getAttribute('aria-haspopup')).toBe('dialog');

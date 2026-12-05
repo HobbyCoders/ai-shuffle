@@ -22,7 +22,7 @@ vi.mock('./active-session', () => ({
 	activeSession: {
 		get current() { return mocks.activeState; },
 		newChat: mocks.newChat,
-		validateSelectedProfile: vi.fn(),
+		reconcileDraftAgent: vi.fn(),
 	},
 }));
 

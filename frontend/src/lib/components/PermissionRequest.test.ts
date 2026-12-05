@@ -36,11 +36,32 @@ function renderArmedForClicks(props: { request: PermissionRequestData; onRespond
 const radio = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement;
 
 describe('PermissionRequest — approve/deny + how long the answer lasts', () => {
-	it('shows the tool name and the requested details', () => {
-		render(PermissionRequest, { props: { request: makeRequest() } });
+	it('says in one plain line what will run, names the tool, and folds the exact command', () => {
+		const { container } = render(PermissionRequest, { props: { request: makeRequest() } });
 
+		expect(screen.getByRole('heading', { name: /Run a shell command: git status/ })).toBeTruthy();
 		expect(screen.getByText('Bash')).toBeTruthy();
-		expect(screen.getByText(/git status/)).toBeTruthy();
+		const fold = container.querySelector('details.permission-fold') as HTMLDetailsElement;
+		expect(fold.open).toBe(false);
+		expect(fold.querySelector('pre')?.textContent).toBe('git status');
+	});
+
+	it('says so and shows a chained command open', () => {
+		const command = 'git pull && npm ci';
+		const { container } = render(PermissionRequest, { props: { request: makeRequest({ tool_input: { command } }) } });
+
+		expect(screen.getByRole('heading', { name: /Run a shell command: read it in full below/ })).toBeTruthy();
+		expect(container.querySelector('.permission-caution')?.textContent).toMatch(/more than one command/);
+		expect(screen.getByLabelText('Command').textContent).toBe(command);
+		expect(container.querySelector('details.permission-fold')).toBeNull();
+	});
+
+	it('shows every input field whole under Show details, never cut', async () => {
+		const long = 'y'.repeat(900);
+		render(PermissionRequest, { props: { request: makeRequest({ tool_input: { command: 'cat', note: long } }) } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+		expect(screen.getByText(long)).toBeTruthy();
+		expect(screen.queryByText(/truncated/)).toBeNull();
 	});
 
 	it('renders exactly two action buttons — Approve and Deny — and no Defer', () => {
@@ -475,6 +496,18 @@ describe('PermissionRequest — page-wide keyboard shortcuts', () => {
 		expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ decision: 'deny' }));
 	});
 
+	it('Enter on the focused fold toggle opens it and does not approve', async () => {
+		const onRespond = vi.fn();
+		const { container } = render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		await arm();
+
+		const toggle = container.querySelector('details.permission-fold > summary') as HTMLElement;
+		toggle.focus();
+		const notPrevented = await fireEvent.keyDown(toggle, { key: 'Enter' });
+		expect(notPrevented).toBe(true);
+		expect(onRespond).not.toHaveBeenCalled();
+	});
+
 	it("holds back a held Enter's native activation of the prompt's own buttons", async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
@@ -502,34 +535,45 @@ describe('PermissionRequest — page-wide keyboard shortcuts', () => {
 	});
 });
 
-describe('PermissionRequest — multi-line (code) descriptions', () => {
+describe('PermissionRequest — Python cells and multi-line descriptions', () => {
+	const REASON = "Python cells run with the app's own file and network access; in-process guards are not an OS security boundary.";
 	const code = ['import os', 'for name in os.listdir("."):', '    print(name)', ...Array.from({ length: 17 }, (_, i) => `x${i} = ${i}`)].join('\n');
+	const full = code + '\nmore = "not in the preview"';
 	const pythonCell = (over: Partial<PermissionRequestData> = {}) => makeRequest({
-		tool_name: 'mcp__fluid__run_python',
-		tool_input: { code: code + '\nmore = "not in the preview"' },
+		tool_name: 'run_python',
+		tool_input: { code: full },
 		title: 'Run Python code',
-		description: code + '\n… 1 more line',
+		description: `${REASON}\n\n${code}\n… (1 more line not shown)`,
 		...over
 	});
 
-	it('shows the whole description as a code block in place of the JSON summary', () => {
+	it('shows the whole code open, the safety note outside it, and no raw tool id', () => {
 		const { container } = render(PermissionRequest, { props: { request: pythonCell() } });
 
 		const block = screen.getByLabelText('Code to run');
 		expect(block.tagName).toBe('PRE');
-		// Line breaks and indentation survive, nothing is cut at 120 characters.
-		expect(block.textContent).toBe(code + '\n… 1 more line');
+		// The full code from the input, line breaks and indentation intact,
+		// not the cut preview in the description.
+		expect(block.textContent).toBe(full);
 		expect(block.textContent).toContain('\n    print(name)\n');
-		expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
+		expect(block.textContent).not.toContain('security boundary');
+		expect(container.querySelector('.permission-note')?.textContent).toBe(REASON);
+		expect(block.closest('details')).toBeNull();
 		// No JSON-escaped summary of the input, and no one-line subhead.
 		expect(container.textContent).not.toContain('{"code"');
 		expect(container.querySelector('.enrichment-description')).toBeNull();
 		expect(screen.getByRole('heading', { name: /Run Python code/ })).toBeTruthy();
+		expect(container.textContent).not.toMatch(/run_python/);
 	});
 
 	it('shows a Python cell as code by its tool name, bare or MCP-prefixed, whatever the title', () => {
-		render(PermissionRequest, { props: { request: pythonCell({ tool_name: 'run_python', title: undefined, description: 'line one\nline two' }) } });
+		render(PermissionRequest, { props: { request: pythonCell({ tool_name: 'run_python', title: undefined, tool_input: {}, description: 'line one\nline two' }) } });
 		expect(screen.getByLabelText('Code to run').textContent).toBe('line one\nline two');
+	});
+
+	it("keeps a worker's tag from the title as a line of context", () => {
+		const { container } = render(PermissionRequest, { props: { request: pythonCell({ title: 'Task worker (main) — Run Python code' }) } });
+		expect(container.querySelector('.permission-context')?.textContent).toBe('Task worker (main) — Run Python code');
 	});
 
 	it('keeps the command line visible under a multi-line worker description (R14-1)', () => {
@@ -543,8 +587,8 @@ describe('PermissionRequest — multi-line (code) descriptions', () => {
 			}
 		});
 		expect(screen.queryByLabelText('Code to run')).toBeNull();
-		// The summary box still shows "$ <command>" without expanding details.
-		expect(container.textContent).toContain(command);
+		// The headline repeats the command without expanding anything.
+		expect(screen.getByRole('heading').textContent).toContain(command);
 		const subhead = container.querySelector('.enrichment-description');
 		expect(subhead?.textContent).toContain('Requested by ProviderAgent worker');
 		expect(subhead?.textContent).toContain('Upload a file');
@@ -562,22 +606,18 @@ describe('PermissionRequest — multi-line (code) descriptions', () => {
 			}
 		});
 		expect(screen.queryByLabelText('Code to run')).toBeNull();
-		expect(container.textContent).toContain('Finder');
+		expect(screen.getByRole('heading', { name: /Use request_access \(from the computer-use tool server\)/ })).toBeTruthy();
+		expect(screen.getByLabelText('Arguments').textContent).toContain('Finder');
 	});
 
-	it('shows a one-line Python cell description as code too', () => {
-		render(PermissionRequest, { props: { request: pythonCell({ description: 'print(1)' }) } });
-		expect(screen.getByLabelText('Code to run').textContent).toBe('print(1)');
-	});
-
-	it('keeps the one-line subhead and summary for other tools', () => {
+	it('keeps the one-line subhead for other tools', () => {
 		const { container } = render(PermissionRequest, {
 			props: { request: makeRequest({ description: 'x'.repeat(150), title: 'Run a command' }) }
 		});
 		expect(screen.queryByLabelText('Code to run')).toBeNull();
 		expect(container.querySelector('.enrichment-description')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Show more' })).toBeTruthy();
-		expect(screen.getByText(/git status/)).toBeTruthy();
+		expect(screen.getByRole('heading').textContent).toContain('git status');
 	});
 });
 

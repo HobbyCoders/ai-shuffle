@@ -428,7 +428,7 @@ def test_actual_agent_queries_choose_all_three_trigram_indexes(recall, monkeypat
             self.cursor = cursor
 
         def execute(self, sql, params=None):
-            if sql.startswith(("WITH m AS", "SELECT session_id, MAX(h)")):
+            if _arm_query(sql) or sql.startswith("SELECT session_id, MAX(h)"):
                 queries.append((sql, params))
             return self.cursor.execute(sql, params)
 
@@ -479,7 +479,7 @@ def test_toasted_cache_selective_plan_and_transaction_local_cost(recall, monkeyp
             result = self.cursor.execute(sql, params)
             if sql.startswith("SELECT set_config('cpu_tuple_cost'"):
                 costs.append(float(self.cursor.fetchone()["set_config"]))
-            if sql.startswith("WITH m AS"):
+            if _arm_query(sql):
                 queries.append((sql, params))
             return result
 
@@ -609,15 +609,22 @@ def test_cache_cost_does_not_leak_after_rollback_on_same_backend(recall, monkeyp
         assert cur.fetchone() == before
 
 
-def _case_top_rows(cur, table, column, ts, where, where_params, select, patterns):
-    """Pre-#2084 CASE scoring control, with the shared deterministic tie policy."""
+def _arm_query(sql):
+    """A native or delegated arm's row query, with or without the moved-chat CTE."""
+    return sql.startswith(("WITH m AS", "WITH mirrored_sessions AS MATERIALIZED")) and " m AS (" in sql
+
+
+def _case_top_rows(cur, table, column, ts, where, where_params, select, patterns, me=None):
+    """Pre-#2084 CASE scoring control, with the shared deterministic tie policy
+    and the same moved-chat exclusion the product's ``_top_rows`` applies."""
     from app.core.provider import fluid_pg_store as recall
 
+    ctes, cte_params, where = recall._local_search_filter(where, me)
     any_term = " OR ".join([f"{column} ILIKE %s"] * len(patterns))
     key = "node_id" if table == "fluid_session_nodes" else "id"
     selected = ", ".join(f"d.{name.strip()}" for name in select.split(","))
     cur.execute(
-        f"WITH m AS (SELECT session_id, {key}, {ts} AS t, {recall._hits_sql(column, len(patterns))} AS h "
+        f"WITH {ctes}m AS (SELECT session_id, {key}, {ts} AS t, {recall._hits_sql(column, len(patterns))} AS h "
         f"FROM {table} WHERE {where} AND ({any_term})), "
         "s AS (SELECT session_id, MAX(h) AS best, MAX(t) AS last FROM m "
         f"GROUP BY session_id ORDER BY best DESC, last DESC, session_id LIMIT {recall._SEARCH_PREFILTER_SESSIONS}), "
@@ -626,20 +633,23 @@ def _case_top_rows(cur, table, column, ts, where, where_params, select, patterns
         f"SELECT {selected} FROM r JOIN {table} d ON d.session_id = r.session_id "
         f"AND d.{key} = r.{key} WHERE rn <= {recall._SEARCH_ROWS_PER_SESSION} "
         f"ORDER BY r.session_id, r.h DESC, r.t DESC, r.{key}",
-        list(patterns) + list(where_params) + list(patterns),
+        list(cte_params) + list(patterns) + list(where_params) + list(patterns),
     )
     return [dict(r) for r in cur.fetchall()]
 
 
-def _legacy_top_rows(cur, table, column, ts, where, where_params, select, patterns):
-    """Pre-#2000 raw-JSON control, with the shared deterministic tie policy."""
+def _legacy_top_rows(cur, table, column, ts, where, where_params, select, patterns, me=None):
+    """Pre-#2000 raw-JSON control, with the shared deterministic tie policy
+    and the same moved-chat exclusion the product's ``_top_rows`` applies."""
     from app.core.provider import fluid_pg_store as recall
 
+    ctes, cte_params, where = recall._local_search_filter(where, me)
     column = "message::text" if table == "fluid_session_nodes" else "entry::text"
     key = "node_id" if table == "fluid_session_nodes" else "id"
     any_term = " OR ".join([f"{column} ILIKE %s"] * len(patterns))
     cur.execute(
-        f"WITH m AS (SELECT {select}, {key} AS tie_key, {ts} AS t, {recall._hits_sql(column, len(patterns))} AS h "
+        f"WITH {ctes}m AS (SELECT {select}, {key} AS tie_key, {ts} AS t, "
+        f"{recall._hits_sql(column, len(patterns))} AS h "
         f"FROM {table} WHERE {where} AND ({any_term})), "
         "s AS (SELECT session_id, MAX(h) AS best, MAX(t) AS last FROM m "
         f"GROUP BY session_id ORDER BY best DESC, last DESC, session_id LIMIT {recall._SEARCH_PREFILTER_SESSIONS}), "
@@ -647,7 +657,7 @@ def _legacy_top_rows(cur, table, column, ts, where, where_params, select, patter
         "ORDER BY m.h DESC, m.t DESC, m.tie_key) AS rn FROM m JOIN s ON s.session_id = m.session_id) "
         f"SELECT {select} FROM r WHERE rn <= {recall._SEARCH_ROWS_PER_SESSION} "
         "ORDER BY r.session_id, r.h DESC, r.t DESC, r.tie_key",
-        list(patterns) + list(where_params) + list(patterns),
+        list(cte_params) + list(patterns) + list(where_params) + list(patterns),
     )
     return [dict(r) for r in cur.fetchall()]
 
@@ -895,8 +905,8 @@ def test_events_heavy_toasted_recall_benchmark(recall, monkeypatch):
 
             class Capture:
                 def execute(self, sql, params=None):
-                    if sql.startswith(("WITH m AS", "SELECT session_id, MAX(h)",
-                                       "SELECT session_id, event_type, payload")):
+                    if _arm_query(sql) or sql.startswith(("SELECT session_id, MAX(h)",
+                                                          "SELECT session_id, event_type, payload")):
                         queries.append((sql, params))
                     return cur.execute(sql, params)
 
@@ -947,9 +957,15 @@ def test_events_heavy_toasted_recall_benchmark(recall, monkeypatch):
         plans = {}
         for name, query in (("before", _case_top_rows), ("after", optimized)):
             class Explain:
-                def execute(self, sql, params):
+                def execute(self, sql, params=None):
+                    # Explain the row query only; schema probes run as they are.
+                    if not _arm_query(sql):
+                        return cur.execute(sql, params)
                     cur.execute("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, params)
                     plans[name] = cur.fetchone()["QUERY PLAN"][0]["Plan"]
+
+                def fetchone(self):
+                    return cur.fetchone()
 
                 def fetchall(self):
                     return []
