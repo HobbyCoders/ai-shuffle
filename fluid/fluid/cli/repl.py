@@ -55,6 +55,10 @@ from fluid.events.ops import (
 )
 from fluid.permissions.engine import PROMPT_DENIAL, non_interactive_denial
 
+# What a parked question receives when no human is attached (one-shot ``run``
+# without a tty): the same answer AskUser gets there.
+from fluid.tools.builtins.ask_user import NO_USER_ANSWER
+
 # A permission responder: given the request event, return a decision string.
 # A responder returns either a bare decision ("allow" | "deny" | "allow_always")
 # or a full RespondPermission when it wants to attach a reason.
@@ -63,14 +67,6 @@ PermissionResponder = Callable[[PermissionRequest], Awaitable["str | RespondPerm
 # A question responder: given a QuestionRequest (AskUser, or an MCP server's
 # input_required round-trip), return the user's answer text.
 QuestionResponder = Callable[[QuestionRequest], Awaitable[str]]
-
-# What a parked question receives when no human is attached (one-shot ``run``
-# without a tty). Worded for the model: proceed rather than wedge.
-NO_USER_ANSWER = (
-    "(no interactive user is attached to this session — proceed with your "
-    "best judgment and state the assumption you made)"
-)
-
 
 async def auto_answer(event: QuestionRequest) -> str:
     """Non-interactive question responder: unblock the turn, never guess."""

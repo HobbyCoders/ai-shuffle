@@ -66,6 +66,13 @@ Permission prompts in `run` depend on where it is running:
   `--approval-policy never_ask` or a permission rule in `.fluid/config.toml`
   (a project's own config file counts only once the project is trusted).
 
+Questions the model asks with `AskUser` follow the same split. When stdin or
+stdout is piped or redirected, nobody can answer, so nothing is posted. The
+call returns at once telling the model that no user is attached and that it
+should go on with its own best judgment (its recommended option where it gave
+one) and state what it assumed. Its prompt and the tool's description say the
+same and do not promise an answer. Subagents of the run behave the same way.
+
 ### `fluid sessions`
 
 Lists persisted sessions from the JSONL store, newest activity first, as a

@@ -993,6 +993,11 @@ class CliHost:
         )
         if definition is not None and definition.model:
             child.model = definition.model
+        from fluid.cli.config import is_unattended, mark_unattended
+
+        if is_unattended(self.engine):
+            # Nobody can answer the parent's questions; nor the worker's.
+            mark_unattended(child)
         # Effort is a live session option, not part of HarnessConfig. A saved
         # agent profile must not replace the caller's effective setting. None
         # leaves the selected model's default intact; an explicit child-session
