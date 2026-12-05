@@ -193,6 +193,8 @@ RESOLVED = {
 SELECTED = {
     ("javascript", "journeys"): (
         "${{ fromJSON(needs.journey-plan.outputs.shards) }}", "journey-plan", "Selected UI journey shards: "),
+    ("javascript", "phone-journeys"): (
+        "${{ fromJSON(needs.journey-plan.outputs.phone_shards) }}", "journey-plan", "Selected phone journey shards: "),
     ("backend", "backend-shard"): (
         "${{ fromJSON(needs.backend-select.outputs.shards) }}", "backend-select", "Selected backend shards: "),
 }
@@ -401,14 +403,18 @@ def inner_needs(plan, jobs, area):
     return found, needs
 
 
+JOURNEY_JOBS = ("journeys", "phone-journeys")
+
+
 def check_javascript(needs, expected, checks_proven):
-    """ci-frontend.yml's verdict: journeys skip only when none were selected,
-    the other checks only on a pull request's record for these files."""
+    """ci-frontend.yml's verdict: journeys (desktop and phone app) skip only
+    when none were selected, the other checks only on a pull request's record
+    for these files."""
     if set(needs) != set(expected):
         raise ValueError("JavaScript checks: missing branch")
     plan = needs["journey-plan"]["result"]
     for name in expected:
-        if name == "journeys":
+        if name in JOURNEY_JOBS:
             # The journeys job runs whenever the selection succeeded and chose
             # any; skipped after a successful selection means it chose none.
             allowed = {"success", "skipped"} if plan == "success" else {"success"}
@@ -505,7 +511,7 @@ def passed(plan, jobs, area):
             needs, _ = inner_needs(plan, jobs, caller)
             return all(needs.get(name, {}).get("result") == "success"
                        for name in plan.called[caller][CALLER_GATED[caller]]["needs"]
-                       if name not in ("journey-plan", "journeys"))
+                       if name != "journey-plan" and name not in JOURNEY_JOBS)
         if caller in CALLER_GATED:
             check_inner(plan, jobs, caller, False)
         if caller == "backend" and not backend_ran_everything(plan, jobs):

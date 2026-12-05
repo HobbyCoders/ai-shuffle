@@ -507,9 +507,33 @@ def test_artifacts_use_reusable_workflow_names_latest_id_and_only_root_receipt(m
         assert route == "actions/artifacts/2/zip" and kwargs == {"binary": True}
         return archive(receipt())
     monkeypatch.setattr(api, "request", request)
-    assert list(api.receipts(RUN.id)) == [receipt()]
+    assert list(api.receipts(RUN.id)) == [{**receipt(), "shell": ""}]
     assert len(calls) == 2
     assert calls[0][1] == {"pages": True}
+
+
+def test_phone_app_artifacts_are_read_as_their_own_cases(monkeypatch, tmp_path):
+    api = reporter.GitHub(RUN.repository)
+    # A desktop receipt cannot claim the phone app; the artifact's name decides.
+    claims = {**receipt(), "shell": reporter.PHONE_APP}
+    monkeypatch.setattr(api, "request", lambda route, **kwargs:
+        [{"artifacts": [{"name": "ui-journeys-1", "id": 1, "expired": False},
+                        {"name": "phone-journeys-3", "id": 2, "expired": False}]}]
+        if "artifacts?" in route else archive(claims if route.endswith("/1/zip") else receipt()))
+    desktop, phone = list(api.receipts(RUN.id))
+    assert (desktop["shell"], phone["shell"]) == ("", reporter.PHONE_APP)
+    (web,), (app,) = reporter.recovered(desktop), reporter.recovered(phone)
+    # The same case id in the web UI and in the phone app: two cases, counted apart.
+    assert (web.journey, web.case) == (app.journey, app.case) and web.marker != app.marker
+    assert web == CASE and "phone app" in app.title and "phone app" not in web.title
+    api = FakeGitHub()
+    reporter.report(api, RUN, [desktop, phone])
+    bodies = [data["body"] for route, method, data in api.calls if route == "issues"]
+    assert len(bodies) == 2 and sum("Shell: the phone app" in body for body in bodies) == 1
+    for name in ("ui-journeys-1", "phone-journeys-2"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "summary.json").write_text(json.dumps(receipt()))
+    assert sorted(item["shell"] for item in reporter.local_receipts(tmp_path)) == ["", reporter.PHONE_APP]
 
 
 def test_artifact_without_receipt_is_a_quiet_noop(monkeypatch, capsys):

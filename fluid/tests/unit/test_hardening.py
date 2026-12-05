@@ -642,6 +642,13 @@ async def test_anthropic_client_retries_retriable_status() -> None:
     assert seen == [529, 429, 200]
     assert not any(c.kind == "error" for c in chunks)
     assert chunks[-1].kind == "message_stop"
+    # Each refused attempt is reported before the wait, so the chat can show it.
+    retries = [c.payload for c in chunks if c.kind == "provider_retry"]
+    assert [(r["attempt"], r["max_attempts"], r["cause"], r["reason"]) for r in retries] == [
+        (1, 3, "provider_error", "HTTP 529"),
+        (2, 3, "rate_limited", "HTTP 429"),
+    ]
+    assert all(r["delay_seconds"] >= 0 for r in retries)
 
 
 async def test_anthropic_client_gives_up_after_max_retries() -> None:

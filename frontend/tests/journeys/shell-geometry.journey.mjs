@@ -1,6 +1,6 @@
 // Settings title geometry and the persistent medium-width desktop frame.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp } from './lib/app.mjs';
+import { expect, gotoApp, openRailPlace } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const mobileShell = process.argv.includes('--mobile-shell');
 const widths = mobileShell ? [390] : [1440, 1000, 800, 768, 390];
@@ -18,7 +18,8 @@ await runJourney({name:'shell-geometry', allow:[...DEV_INSTANCE_NOISE, {
    if(mobileShell) await gotoApp(page,status,'/mobile/');
    const nav=page.getByRole('navigation',{name:'Workspace',exact:true});
    if(!await nav.isVisible()) await page.getByRole('button',{name:/^(Chats|Open menu)( \(|$)/}).first().click();
-   await nav.getByRole('button',{name:'Settings',exact:true}).click();
+   // The phone app's tab row seats Settings under More.
+   await openRailPlace(page,'Settings');
    await page.getByRole('navigation',{name:'Settings',exact:true}).waitFor();
   },
   async act({page,mark,log}) {

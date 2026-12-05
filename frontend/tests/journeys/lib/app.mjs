@@ -606,28 +606,26 @@ export function countUserRows(page, needle) {
 export const errorBanner = (page) => page.getByRole('log', { name: 'Conversation messages' }).getByRole('alert');
 
 /**
- * The transcript's Error row a failed turn leaves in its work log: the
- * expandable line titled "Error" that says `text` (a string or RegExp). A
- * failed turn's error shows here; the banner steps aside while this row says
- * the same words (#1341), so this row, not the banner, is the signal that the
- * turn failed.
+ * The transcript's failure row a failed turn leaves in its work log: the line
+ * that says what went wrong in plain words, with the provider's own text
+ * folded underneath, and that contains `text` (a string or RegExp; the folded
+ * text counts). A failed turn's error shows here; the banner steps aside while
+ * this row says the same words (#1341), so this row, not the banner, is the
+ * signal that the turn failed.
  */
 export function errorRow(page, text) {
 	return page.getByRole('log', { name: 'Conversation messages' })
 		.getByRole('region', { name: 'Work log' })
-		.getByRole('group')
-		.filter({ has: page.getByText('Error', { exact: true }) })
+		.getByTestId('provider-failure')
 		.filter({ hasText: text });
 }
 
 /**
- * The same Error rows for a per-frame probe inside the page, where locators do
- * not reach: `ERROR_ROW_PROBE.rows` selects the work log's expandable lines,
- * and an Error row is one whose summary has a part reading exactly
- * `ERROR_ROW_PROBE.title`. Pass it into `page.evaluate` and filter there with:
- *   [...document.querySelectorAll(p.rows)].filter(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === p.title))
+ * The same failure rows for a per-frame probe inside the page, where locators
+ * do not reach: every element `ERROR_ROW_PROBE.rows` selects is one. Pass it
+ * into `page.evaluate` and use `document.querySelectorAll(p.rows)`.
  */
-export const ERROR_ROW_PROBE = { rows: '[role="log"][aria-label="Conversation messages"] section[aria-label="Work log"] details', title: 'Error' };
+export const ERROR_ROW_PROBE = { rows: '[role="log"][aria-label="Conversation messages"] section[aria-label="Work log"] [data-testid="provider-failure"]' };
 
 /**
  * Watch, on every painted frame, how many visible elements of the transcript

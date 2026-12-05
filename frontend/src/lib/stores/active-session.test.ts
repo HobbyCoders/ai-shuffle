@@ -1036,6 +1036,8 @@ describe('live effort and Fast mode selection', () => {
 		expect(activeSession.current.effortLevelOverride).toBe('high');
 		acknowledge({ effort: 'low', fast: false });
 		await pending;
+		// The acknowledged level is the base the next send states (#1609).
+		expect(activeSession.current.effortPin).toBe('low');
 		put.mockResolvedValueOnce({ effort: 'low', fast: true });
 		await activeSession.setFastMode(true);
 		expect(activeSession.current.effortLevelOverride).toBe('low');

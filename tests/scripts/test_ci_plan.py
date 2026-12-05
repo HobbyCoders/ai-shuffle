@@ -158,7 +158,7 @@ def test_the_local_keys_read_the_commit_not_the_working_folder(tmp_path):
 NOT_IN_CI = {
     "windows-suite.yml": {"suite", "selected"},
     "desktop.yml": {"package", "runtime", "windows-preview", "stable-installer-channel"},
-    "ci-frontend.yml": {"journey-plan", "journeys", "record-journeys"},
+    "ci-frontend.yml": {"journey-plan", "journeys", "phone-journeys", "record-journeys"},
     "android.yml": {"publish"},
 }
 TOKEN = re.compile(r"[A-Za-z0-9_.\-/]+")

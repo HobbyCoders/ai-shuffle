@@ -488,6 +488,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			projectV2Id: state.projectV2Id,
 			modelOverride: state.modelOverride,
 			effortLevelOverride: state.effortLevelOverride,
+			effortPin: state.effortPin,
 			// Agent, access and Fast, with which of them are real values (#418).
 			...cacheComposerBinding(state),
 			permissionModeOverride: state.permissionModeOverride,
@@ -545,6 +546,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			projectV2Id: state.projectV2Id,
 			modelOverride: state.modelOverride,
 			effortLevelOverride: state.effortLevelOverride,
+			effortPin: state.effortPin,
 			...cacheComposerBinding(state),
 			profile: state.profile,
 			permissionModeOverride: state.permissionModeOverride,
@@ -864,6 +866,10 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			modelOverride: ephemeral?.modelOverride ?? sessionModelBinding(row),
 			permissionModeOverride: normalizePermissionMode(binding.permissionModeOverride),
 			effortLevelOverride: ephemeral?.effortLevelOverride ?? row?.effort ?? null,
+			// What that level was shown against: the cached copy's own, or the
+			// row it came from (#1609). Unknown sends no base.
+			effortPin: ephemeral?.effortLevelOverride != null ? ephemeral.effortPin
+				: row ? (row.effort ?? null) : ephemeral?.effortPin,
 			// Cross-device hydration: the row carries the session's own fast-tier
 			// pick, so a chat opened elsewhere shows the tier it actually runs on.
 			fastMode: binding.fastMode,
@@ -985,6 +991,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		const initialFolders = getState().workspaceProjectIds;
 		const initialModel = getState().modelOverride;
 		const initialEffort = getState().effortLevelOverride;
+		const initialEffortPin = getState().effortPin;
 		const initialContextChoice = getState().contextWindowChoice;
 		const initialContextPin = getState().contextWindowPin;
 		const initialSpeed = composerSpeed(getState());
@@ -1135,8 +1142,17 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			if (initialModel == null && getState().modelOverride === initialModel && meta.model !== undefined) {
 				patch.modelOverride = sessionModelBinding(meta);
 			}
-			if (initialEffort == null && getState().effortLevelOverride === initialEffort && meta.effort !== undefined) {
+			// Effort: fill a hole, or replace an acknowledged level another
+			// device or worker has changed since (#1609). An unsent pick (shown
+			// against an older saved level) stays; its base makes the worker
+			// drop it if outdated. Never an edit made during this fetch. No pin
+			// yet (a snapshot saved before pins existed, a deep link) is not an
+			// edit: nothing says the shown level was picked, so the saved one wins.
+			if (meta.effort !== undefined && getState().effortLevelOverride === initialEffort
+				&& getState().effortPin === initialEffortPin
+				&& (initialEffort == null || initialEffortPin === undefined || initialEffort === initialEffortPin)) {
 				patch.effortLevelOverride = meta.effort;
+				patch.effortPin = meta.effort ?? null;
 			}
 			// Reloads restore a browser snapshot before /live arrives. Replace
 			// its old acknowledged window, but not a pick made during this fetch.
@@ -1318,6 +1334,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			workspaceProjectIds: keptPlace?.workspaceProjectIds ?? [],
 			contextWindowChoice: getPersistedContextWindowChoice(),
 			contextWindowPin: undefined,
+			effortPin: undefined,
 			pendingPermissions: [],
 			deferredPermissions: [],
 			pendingQuestions: [],

@@ -102,7 +102,7 @@ AREAS = {
     "javascript-checks": {
         "jobs": ("javascript",),
         "except": ("javascript / Select UI journeys", "javascript / UI journeys",
-                   "javascript / record-journeys"),
+                   "javascript / Phone app journeys", "javascript / record-journeys"),
         "include": (
             "frontend/", "mobile/", "tools/", "browser-mcp/", "docs/content/", "docs/ci/pr-checks.md",
             "scripts/perf/", "scripts/ci/bounded_apt.py", ".github/workflows/ci-frontend.yml",

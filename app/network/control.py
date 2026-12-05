@@ -410,6 +410,39 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
         raise
 
 
+# Speed is not relayed: the owner saves a sent speed pick and announces it to
+# its own sockets in save order, but this reply can arrive after a newer pick
+# made here, and pushing the older pair would undo it (and the next send would
+# save it back over the newer one).
+_OWNER_SETTING_KEYS = ("effort", "context_window")
+
+
+async def announce_owner_settings(session_id: str, submitted: Any) -> None:
+    """Push the run settings the owner announced for a forwarded send to THIS
+    worker's open clients.
+
+    The owner tells only its own sockets when it drops an outdated effort or
+    context window (``turn_manager.submit_async``'s ``announced``). Without
+    this, a composer open here kept showing the older level after the owner
+    ran the turn on the saved one (#1609). The same ``session_updated`` push a
+    picker change sends, so the composer adopts it as its pin. An owner too
+    old to report them sends none, which changes nothing.
+    """
+    updates = submitted.get("session_updates") if isinstance(submitted, dict) else None
+    if not isinstance(updates, dict):
+        return
+    updates = {k: updates[k] for k in _OWNER_SETTING_KEYS if k in updates}
+    if not updates:
+        return
+    try:
+        from app.core.sync_engine import sync_engine
+
+        await sync_engine.broadcast_session_updated(
+            session_id=session_id, updates=updates, source_device_id=None)
+    except Exception:  # noqa: BLE001 — the turn is admitted either way.
+        logger.warning("Could not announce the owner's run settings for %s", session_id, exc_info=True)
+
+
 async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return await call(device_id, "sessions", {"session": session, "turn": turn})
 
@@ -831,6 +864,12 @@ def _turn_overrides(raw: Any) -> Optional[Dict[str, Any]]:
     effort = raw.get("effort")
     if isinstance(effort, str) and effort in VALID_EFFORTS:
         overrides["effort"] = effort
+        # The effort the sending client last saw saved (null: Auto), so the
+        # owner can tell an outdated level from a pick (turn_manager.EFFORT_BASE).
+        if "effort_base" in raw:
+            base = raw["effort_base"]
+            if base is None or (isinstance(base, str) and base in VALID_EFFORTS):
+                overrides["effort_base"] = base
     if isinstance(raw.get("fast"), bool):
         overrides["fast"] = raw["fast"]
     from app.core.model_speed import normalize_speed
@@ -979,6 +1018,10 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
     # make a turn live synchronously.
     from app.db import turns as turns_db
     had_live = await run_sync(turns_db.get_live_turn, session_id) is not None
+    # Run settings this send pushed to this worker's clients (an outdated
+    # effort or window it dropped). The sender's clients are not ours, so they
+    # go back in the reply for the sending worker to push (#1609).
+    announced: Dict[str, Any] = {}
     turn_id = await turn_manager.submit_async(
         session_id, source, prompt=prompt,
         profile_id=body.get("profile_id"), project_id=row.get("project_id") or None,
@@ -993,7 +1036,8 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         # Who sent it, as the sending worker authenticated them or a held
         # message recorded it (#641). A turn without one, or from a sender too
         # old to say, is stamped unknown and keeps the no-project ceiling.
-        caller=_forwarded_caller(body))
+        caller=_forwarded_caller(body),
+        announced=announced)
     if str(turn_id or "").startswith(session_handoff.HELD_PREFIX):
         return {"turn_id": turn_id, "session_id": session_id,
                 "compact_turn_id": None, "held": True}
@@ -1005,6 +1049,8 @@ async def _submit_forwarded_turn(body: Dict[str, Any], from_device: str,
         from app.core.session_runtime import try_steer_pending
         await try_steer_pending(session_id)
     result = {"turn_id": turn_id, "session_id": session_id}
+    if announced:
+        result["session_updates"] = announced
     if payload.get("compact_first"):
         queued = await run_sync(turns_db.get_turn, turn_id)
         result["compact_turn_id"] = queued["payload"]["compact_before_turn_id"]

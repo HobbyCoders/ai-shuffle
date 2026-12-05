@@ -300,6 +300,8 @@ jobs:
       shards: ${{ steps.select.outputs.shards }}
       key: ${{ steps.select.outputs.key }}
       parts: ${{ steps.select.outputs.parts }}
+      phone_shards: ${{ steps.select.outputs.phone_shards }}
+      phone: ${{ steps.select.outputs.phone }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -314,6 +316,8 @@ jobs:
       # The selection in a step name, where CI's gate reads it from the
       # run's job list (scripts/ci/main_gate.py) to wait for every chosen shard.
       - name: 'Selected UI journey shards: ${{ steps.select.outputs.shards }}'
+        run: 'true'
+      - name: 'Selected phone journey shards: ${{ steps.select.outputs.phone_shards }}'
         run: 'true'
 
   journeys:
@@ -435,6 +439,120 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  phone-journeys:
+    name: Phone app journeys (${{ matrix.shard }})
+    # The same journeys in the phone app (mobile/, built into /mobile/): each
+    # shard runs the exact phone- and fold-width cases the plan job gave it,
+    # with --mobile-shell (scripts/devloop/ci.py, PHONE_*). Beside the desktop
+    # shards, never after them.
+    needs: journey-plan
+    if: needs.journey-plan.outputs.phone_shards != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.journey-plan.outputs.phone_shards) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PHONE_PLAN: ${{ needs.journey-plan.outputs.phone }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plan this shard
+        id: plan
+        run: |
+          files=$(python3 -c 'import json, sys; print(" ".join(json.loads(sys.argv[1])[int(sys.argv[2]) - 1]))' "$PHONE_PLAN" "${{ matrix.shard }}")
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+          echo "Phone app journeys shard ${{ matrix.shard }}/${{ strategy.job-total }}: ${files:-no journey files}" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.plan.outputs.files != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            fluid/pyproject.toml
+      - if: steps.plan.outputs.files != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            browser-mcp/package-lock.json
+      - name: Install Python dependencies
+        if: steps.plan.outputs.files != ''
+        run: |
+          python -m pip install --upgrade pip==26.2.1
+          pip install -r requirements.txt
+          pip install -e ./fluid
+          # As in CI Backend: the hosted tool cache can hold group/world-writable
+          # stdlib files, which the app's import provenance checks refuse.
+          chmod -R go-w "$(python -c 'import sys; print(sys.base_prefix)')"
+      - name: Install JavaScript dependencies
+        if: steps.plan.outputs.files != ''
+        run: |
+          npm ci --prefix frontend
+          npm ci --ignore-scripts --prefix browser-mcp
+      - name: Cache managed Chromium
+        if: steps.plan.outputs.files != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('browser-mcp/package-lock.json') }}
+      - name: Name the Chromium system-package cache
+        id: chromium-debs
+        if: steps.plan.outputs.files != ''
+        # The hosted image (ImageOS, ImageVersion) decides what is preinstalled,
+        # and playwright-core decides what Chromium needs.
+        run: echo "key=chromium-debs-$ImageOS-$ImageVersion-${{ runner.arch }}-$(node -p 'require("./browser-mcp/node_modules/playwright-core/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Cache Chromium's system packages
+        if: steps.plan.outputs.files != ''
+        # Fonts and libraries apt fetched on a miss (an index refresh plus about
+        # 21 MB from the Ubuntu archive, which is sometimes slow); a hit installs
+        # the same signed .deb files with no download.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/chromium-debs
+          key: ${{ steps.chromium-debs.outputs.key }}-${{ hashFiles('scripts/ci/bounded_apt.py') }}
+      - name: Install isolated Chromium
+        if: steps.plan.outputs.files != ''
+        timeout-minutes: 13
+        working-directory: browser-mcp
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Use the primary signed Ubuntu archive, not the hosted mirror's
+          # slow Azure fallback. Keep suites, components and Signed-By intact.
+          sudo sed -i -E 's|^URIs:.*|URIs: https://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources
+          python3 ../scripts/ci/bounded_apt.py --debs ~/.cache/chromium-debs npx --no-install playwright-core install-deps chromium
+          timeout --kill-after=10s 90s npx --no-install playwright-core install chromium
+          node -e 'require("node:fs").appendFileSync(process.env.GITHUB_ENV, "CHROMIUM_PATH=" + require("playwright-core").chromium.executablePath() + "\n")'
+      - name: Build and stamp the desktop UI and the phone app
+        if: steps.plan.outputs.files != ''
+        # The dev instance serves this build (no Vite in CI); the frontend
+        # build also builds mobile/ into build/mobile.
+        run: |
+          (cd frontend && npm run build)
+          test -f frontend/build/mobile/index.html
+          python -m app.preview stamp
+      - name: Run the journeys on a fresh dev instance
+        id: journeys
+        if: steps.plan.outputs.files != ''
+        timeout-minutes: 25
+        run: |
+          # The runner's preinstalled, stopped PostgreSQL 16 binaries; the dev
+          # instance initializes its own throwaway cluster on a free port.
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python -m scripts.devloop.ci journeys --shard "${{ matrix.shard }}/${{ strategy.job-total }}" --phone "$PHONE_PLAN" --out "$RUNNER_TEMP/ui-journeys" --retry-failures
+      - name: Upload journey timelines
+        # A green retry is still a bug signal: retain both attempts.
+        if: failure() || steps.journeys.outputs.retried == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-journeys-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ui-journeys/
+          if-no-files-found: ignore
+          retention-days: 3
+
   visual:
     name: Visual regression (4 viewports)
     if: inputs.checks_proven != true
@@ -489,7 +607,7 @@ jobs:
   javascript:
     name: JavaScript package checks
     if: always() && inputs.gated_by_caller != true
-    needs: [frontend, contracts, build, typechecks, mobile, tools, browser-mcp, journey-plan, journeys, visual]
+    needs: [frontend, contracts, build, typechecks, mobile, tools, browser-mcp, journey-plan, journeys, phone-journeys, visual]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -501,15 +619,17 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           const results = JSON.parse(process.env.RESULTS);
-          const expected = ["frontend", "contracts", "build", "typechecks", "mobile", "tools", "browser-mcp", "journey-plan", "journeys", "visual"];
+          const expected = ["frontend", "contracts", "build", "typechecks", "mobile", "tools", "browser-mcp", "journey-plan", "journeys", "phone-journeys", "visual"];
           assert.deepEqual(Object.keys(results).sort(), [...expected].sort(), 'missing branch');
           // The journeys are skipped only when the selection succeeded and chose none.
           const plan = results['journey-plan'];
           const noJourneys = plan.result === 'success' && plan.outputs?.shards === '[]';
+          const noPhoneJourneys = plan.result === 'success' && plan.outputs?.phone_shards === '[]';
           // CI skips the other checks only on a pull request's record for these files.
           const proven = process.env.CHECKS_PROVEN === 'true';
           for (const name of expected) {
-            const skipped = name === 'journeys' ? noJourneys : name !== 'journey-plan' && proven;
+            const skipped = name === 'journeys' ? noJourneys
+              : name === 'phone-journeys' ? noPhoneJourneys : name !== 'journey-plan' && proven;
             assert.equal(results[name].result, skipped ? 'skipped' : 'success', name);
           }
           JS
@@ -517,8 +637,10 @@ jobs:
   # Leave a record that these checks passed on exactly these files, so
   # CI need not repeat them after the merge (scripts/ci/proven.py).
   record-journeys:
-    needs: [journey-plan, journeys]
-    if: needs.journey-plan.result == 'success' && needs.journeys.result == 'success' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [journey-plan, journeys, phone-journeys]
+    # The record's key names the phone app journeys too: both must have passed,
+    # or chosen none (a skip after a successful plan).
+    if: always() && needs.journey-plan.result == 'success' && (needs.journeys.result == 'success' || (needs.journeys.result == 'skipped' && needs.journey-plan.outputs.shards == '[]')) && (needs.phone-journeys.result == 'success' || (needs.phone-journeys.result == 'skipped' && needs.journey-plan.outputs.phone_shards == '[]')) && (needs.journeys.result == 'success' || needs.phone-journeys.result == 'success') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/record-pass.yml
     with:
       area: journeys

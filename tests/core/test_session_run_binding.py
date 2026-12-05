@@ -528,6 +528,62 @@ class TestSubmitPersistsTheBinding:
         )
         assert db.get_session("s-none")["context_window"] == 200_000
 
+    @pytest.mark.parametrize("saved, base", [
+        # Another worker set Auto after this client last saw Medium.
+        (None, "medium"),
+        # Another worker picked High; this client still holds Auto.
+        ("high", None),
+        # Another worker picked High; this client still holds Low.
+        ("high", "low"),
+    ])
+    async def test_outdated_effort_does_not_replace_a_newer_one(self, mock_db, saved, base):
+        """#1609: a viewer that still shows an older effort sends it; the newer
+        saved effort stays, the turn runs on it, and open clients learn it."""
+        from unittest.mock import AsyncMock, call
+        from app.core.sync_engine import sync_engine
+        from app.db import turns
+
+        make_profile("agent", {})
+        db.create_session("s-eff", profile_id="agent", model="opus", effort=saved)
+        with patch.object(sync_engine, "broadcast_session_updated", new=AsyncMock()) as broadcast:
+            turn_id = await turn_manager.submit_async(
+                "s-eff", "user", prompt="hi", profile_id="agent",
+                # The level it shows (its base), or an unsent pick made on Auto.
+                overrides={"model": "opus", "effort": base or "low", "effort_base": base},
+                no_kick=True,
+            )
+        assert (db.get_session("s-eff")["effort"] or None) == saved
+        stored = turns.get_turn(turn_id)["overrides"] or {}
+        assert "effort" not in stored
+        assert "effort_base" not in stored
+        assert call(session_id="s-eff", updates={"effort": saved}, source_device_id=None) \
+            in broadcast.await_args_list
+
+    @pytest.mark.parametrize("saved", [None, "low"])
+    def test_effort_from_a_client_with_the_current_effort_is_saved(self, mock_db, saved):
+        make_profile("agent", {})
+        db.create_session("s-eff-ok", profile_id="agent", model="opus", effort=saved)
+        turn_id = turn_manager.submit(
+            "s-eff-ok", "user", prompt="hi", profile_id="agent",
+            overrides={"model": "opus", "effort": "max", "effort_base": saved},
+            no_kick=True,
+        )
+        assert db.get_session("s-eff-ok")["effort"] == "max"
+        from app.db import turns
+        stored = turns.get_turn(turn_id)["overrides"]
+        assert stored["effort"] == "max"
+        assert "effort_base" not in stored
+
+    def test_effort_without_a_base_keeps_the_earlier_behaviour(self, mock_db):
+        """An older client or the API sends no base: its effort is saved."""
+        make_profile("agent", {})
+        db.create_session("s-eff-old", profile_id="agent", model="opus", effort="high")
+        turn_manager.submit(
+            "s-eff-old", "user", prompt="hi", profile_id="agent",
+            overrides={"model": "opus", "effort": "low"}, no_kick=True,
+        )
+        assert db.get_session("s-eff-old")["effort"] == "low"
+
     def test_wakeup_replay_does_not_rebind(self, mock_db):
         """A wakeup replays the model the SCHEDULING turn used, which may be
         older than what the user has since chosen."""

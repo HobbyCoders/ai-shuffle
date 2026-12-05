@@ -23,6 +23,7 @@ vi.mock('./v2/sse-feed', () => ({
 }));
 import { getPersistedDeviceIntent, setPersistedDeviceIntent } from '../worker-selection';
 import { composerPreferences } from '../composer-preferences';
+import { takeSentEffortPin } from './sent-effort-pin';
 const voice = vi.hoisted(() => ({
 	isCallActiveFor: vi.fn((_sessionId: string) => false),
 	sendVoiceText: vi.fn((_owner: string, _text: string, _uploads?: unknown): boolean | Promise<boolean> => true),
@@ -751,7 +752,8 @@ describe('message-sender fast-mode override', () => {
 
 describe('message-sender effort', () => {
 	async function sentOverrides(sessionId: string) {
-		const { deps, wsConn } = makeDeps(baseState({ sessionId, modelOverride: 'opus', effortLevelOverride: 'low' }));
+		// effortPin: the chat's saved effort is known (#1609), else none is sent.
+		const { deps, wsConn } = makeDeps(baseState({ sessionId, modelOverride: 'opus', effortLevelOverride: 'low', effortPin: null }));
 		await createMessageSender(deps).sendMessage('hello');
 		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
 		return frame.overrides;
@@ -838,6 +840,75 @@ describe('message-sender context-window override', () => {
 		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
 		expect(frame.overrides.context_window).toBe(200_000);
 		expect(frame.overrides).not.toHaveProperty('context_window_base');
+	});
+
+	// #1609: the worker keeps a newer effort when this tab's view of it is outdated.
+	it.each([
+		{ label: 'the acknowledged effort', pin: 'medium' },
+		{ label: 'null when Auto was acknowledged', pin: null },
+	])('sends $label as effort_base on an existing chat', async ({ pin }) => {
+		const { deps, wsConn } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'medium', effortPin: pin,
+		}));
+		await createMessageSender(deps).sendMessage('follow-up');
+		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+		expect(frame.overrides.effort).toBe('medium');
+		expect(frame.overrides.effort_base).toBe(pin);
+	});
+
+	it('sends no effort on an open chat whose saved effort is not known yet', async () => {
+		// A composer restored from before pins existed: its Medium may be stale.
+		const { deps, wsConn } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'medium', effortPin: undefined,
+		}));
+		await createMessageSender(deps).sendMessage('follow-up');
+		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+		expect(frame.overrides).not.toHaveProperty('effort');
+		expect(frame.overrides).not.toHaveProperty('effort_base');
+	});
+
+	it('pins the effort a send carried, unless a newer pin arrived', async () => {
+		// A model switch brought back Low; the worker saves it, so it is the base now.
+		const { deps, getState, wsConn } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'low', effortPin: 'medium',
+		}));
+		await createMessageSender(deps).sendMessage('follow-up');
+		expect(getState().effortPin).toBe('low');
+		// Kept by command id, so a refusal of this send can put Medium back.
+		const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+		expect(takeSentEffortPin(frame.client_message_id)).toEqual({ sessionId: 'ses-1', before: 'medium', after: 'low' });
+
+		// A new chat is created with what it sent (none: Auto).
+		for (const [effort, pin] of [['high', 'high'], [null, null]] as const) {
+			const created = makeDeps(baseState({ worktreeIntent: 'local', effortLevelOverride: effort }));
+			await createMessageSender(created.deps).sendMessage('hi');
+			expect(created.getState().effortPin).toBe(pin);
+		}
+	});
+
+	it('saves the moved pin to the restore snapshot', async () => {
+		// Else a reload restores Low against Medium, reads Low as an unsent pick
+		// and keeps it over a newer effort `/live` reports.
+		const { deps, getState } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'low', effortPin: 'medium',
+		}));
+		const savedPins: Array<string | null | undefined> = [];
+		(deps.persistSession as ReturnType<typeof vi.fn>).mockImplementation(() => { savedPins.push(getState().effortPin); });
+		await createMessageSender(deps).sendMessage('follow-up');
+		expect(getState().effortPin).toBe('low');
+		expect(savedPins).toContain('low');
+	});
+
+	it('sends no effort_base on Auto or when the send creates the chat', async () => {
+		for (const state of [
+			{ sessionId: 'ses-1', effortLevelOverride: null, effortPin: 'high' },
+			{ effortLevelOverride: 'high', effortPin: 'high' },
+		]) {
+			const { deps, wsConn } = makeDeps(baseState({ worktreeIntent: 'local', ...state }));
+			await createMessageSender(deps).sendMessage('hi');
+			const frame = wsConn.send.mock.calls.find(([message]) => (message as any).type === 'query')?.[0] as any;
+			expect(frame.overrides ?? {}).not.toHaveProperty('effort_base');
+		}
 	});
 });
 

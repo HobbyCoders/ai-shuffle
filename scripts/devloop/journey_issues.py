@@ -34,20 +34,36 @@ LEDGER_BODY = "\n".join([
 LEDGER_CHUNK = 50
 
 
+PHONE_APP = "phone app"
+SHELL_KEY = "shell"
+
+
+def shell_of(*, name: str, receipt):
+    """The receipt marked with the shell its artifact's name says it ran in."""
+    if isinstance(receipt, dict):
+        return {**receipt, SHELL_KEY: PHONE_APP if name.startswith("phone-journeys-") else ""}
+    return receipt
+
+
 @dataclass(frozen=True)
 class FlakyCase:
     journey: str
     case: str
     first: str
     retry: str
+    # PHONE_APP for a case run in the phone app (mobile/): the same case id in
+    # the web UI is another case, counted on its own.
+    shell: str = ""
 
     @property
     def title(self) -> str:
-        return f"Flaky UI journey: {self.journey} / {self.case} passed only on retry"
+        where = " in the phone app" if self.shell else ""
+        return f"Flaky UI journey: {self.journey} / {self.case}{where} passed only on retry"
 
     @property
     def identity_hash(self) -> str:
-        identity = json.dumps([self.journey, self.case], separators=(",", ":"))
+        identity = json.dumps([self.journey, self.case, *([self.shell] if self.shell else [])],
+                              separators=(",", ":"))
         return hashlib.sha256(identity.encode()).hexdigest()
 
     @property
@@ -80,7 +96,7 @@ class Decision:
     body: str = ""
 
 
-def _recovered_row(row: dict) -> FlakyCase | None:
+def _recovered_row(row: dict, shell: str = "") -> FlakyCase | None:
     if not isinstance(row, dict):
         raise ValueError("malformed row")
     if row.get("status") != "passed-on-retry":
@@ -101,17 +117,19 @@ def _recovered_row(row: dict) -> FlakyCase | None:
     # known-bug is an accepted runner verdict, not a new definition of pass.
     if first not in {"fail", "crashed"} or retry not in {"pass", "known-bug"}:
         raise ValueError("inconsistent retry outcomes")
-    return FlakyCase(journey, case, first, retry)
+    return FlakyCase(journey, case, first, retry, shell)
 
 
 def recovered(receipt: dict) -> list[FlakyCase]:
     """Keep every valid recovered row even if a sibling row is malformed."""
     if not isinstance(receipt, dict) or not isinstance(receipt.get("rows"), list):
         raise ValueError("missing rows")
+    # Set by whoever read the artifact (its name), never by the receipt's own text.
+    shell = PHONE_APP if receipt.get(SHELL_KEY) == PHONE_APP else ""
     cases = []
     for row in receipt["rows"]:
         try:
-            case = _recovered_row(row)
+            case = _recovered_row(row, shell)
         except (ValueError, TypeError):
             warning("A malformed journey retry row was skipped.")
             continue
@@ -180,7 +198,8 @@ def ledger_runs(case: FlakyCase, entries: list[dict], after: datetime) -> set[in
 def ledger_comment(run: Run, cases: list[FlakyCase]) -> str:
     return "\n".join([
         f"Main run [{run.id}]({run.url}) at `{run.commit}` accepted these UI journey cases only on retry:", "",
-        *[f"- `{case.journey}` / `{case.case}`: `{case.first}` then `{case.retry}`" for case in cases], "",
+        *[f"- `{case.journey}` / `{case.case}`{' (phone app)' if case.shell else ''}: `{case.first}` then `{case.retry}`"
+          for case in cases], "",
         *[run_marker(case, run) for case in cases],
     ])
 
@@ -204,6 +223,7 @@ def decide(case: FlakyCase, run: Run, issue: dict | None, comments: list[dict],
             if action == "reopen" else "This UI journey failed initially and was accepted only on its automatic retry.")
     body = "\n".join([
         lead, "", f"- Journey: `{case.journey}`", f"- Case (including viewport/variant): `{case.case}`",
+        *([f"- Shell: the {case.shell}"] if case.shell else []),
         f"- Attempt 1: `{case.first}`", f"- Attempt 2: `{case.retry}`",
         f"- Run: [{run.id}]({run.url})", f"- Commit: `{run.commit}`", "",
         "Only structured outcomes are reported here; logs and error text are not copied into public issues.",
@@ -252,7 +272,7 @@ class GitHub:
         for page in self.request(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True):
             for artifact in page["artifacts"]:
                 name = artifact["name"]
-                if re.fullmatch(r"ui-journeys-[1-9][0-9]*", name):
+                if re.fullmatch(r"(ui|phone)-journeys-[1-9][0-9]*", name):
                     if name not in artifacts or artifact["id"] > artifacts[name]["id"]:
                         artifacts[name] = artifact
         for artifact in artifacts.values():
@@ -268,7 +288,7 @@ class GitHub:
                         continue
                     if archive.getinfo("summary.json").file_size > 2_000_000:
                         raise ValueError("oversized receipt")
-                    yield json.loads(archive.read("summary.json"))
+                    yield shell_of(name=artifact["name"], receipt=json.loads(archive.read("summary.json")))
             except Exception:
                 warning("A journey artifact could not supply a usable retry receipt; skipped it.")
 
@@ -364,12 +384,12 @@ def report(api: GitHub, run: Run, receipts, *, dry_run: bool = False, now: datet
 
 
 def local_receipts(directory: Path):
-    paths = list(directory.glob("ui-journeys-*/summary.json"))
+    paths = [*directory.glob("ui-journeys-*/summary.json"), *directory.glob("phone-journeys-*/summary.json")]
     if not paths:
         warning("No local journey retry receipts were found.")
     for path in paths:
         try:
-            yield json.loads(path.read_text(encoding="utf-8"))
+            yield shell_of(name=path.parent.name, receipt=json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             warning("A local journey retry receipt was missing or malformed; skipped it.")
 

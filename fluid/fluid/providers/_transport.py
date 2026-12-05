@@ -338,6 +338,26 @@ def refusal_payload(
     return payload
 
 
+def refusal_retry_payload(
+    attempt: int, max_retries: int, status: int, wait: float,
+) -> dict[str, Any]:
+    """The ``provider_retry`` chunk payload for a refused request about to be
+    re-sent (``attempt`` is the 0-based attempt that was refused).
+
+    A client yields it before its backoff sleep, so the host can say "rate
+    limited, retrying in 2s (attempt 1 of 3)" instead of showing a silent
+    wait (the engine turns it into ``ProviderRetry``). It carries no content:
+    a later transport failure stays retriable.
+    """
+    return {
+        "attempt": attempt + 1,
+        "max_attempts": max_retries,
+        "reason": f"HTTP {status}",
+        "delay_seconds": wait,
+        "cause": "rate_limited" if status == 429 else "provider_error",
+    }
+
+
 class StreamDeadlineExceeded(Exception):
     """The whole-stream wall-clock budget for one model call ran out."""
 

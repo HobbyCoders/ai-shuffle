@@ -37,6 +37,7 @@ import { markBindingHydrated } from './composer-binding';
 import { unmarkQuestionSent } from './sent-questions';
 import { keepStopRecovery } from '$lib/utils/not-sent-hold';
 import { retireSends } from './send-run';
+import { takeSentEffortPin } from './sent-effort-pin';
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
@@ -644,9 +645,9 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					&& (updates.effort === null || typeof updates.effort === 'string')) {
 					const effort = updates.effort as string | null;
 					const cached = sessionEphemeralCache.restore(updatedSessionId);
-					if (cached) sessionEphemeralCache.save(updatedSessionId, { ...cached, effortLevelOverride: effort });
+					if (cached) sessionEphemeralCache.save(updatedSessionId, { ...cached, effortLevelOverride: effort, effortPin: effort });
 					if (updatedSessionId === getState().sessionId) {
-						update(s => ({ ...s, effortLevelOverride: effort }));
+						update(s => ({ ...s, effortLevelOverride: effort, effortPin: effort }));
 						onPersistSession();
 					}
 				}
@@ -1197,6 +1198,19 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					// A refused send will never run, so a Stop cannot be pressed on it.
 					const refusedId = data.client_message_id;
 					update(s => retireSends(s, refusedId));
+					// It saved no effort either: undo the pin its dispatch moved (#1609),
+					// unless a newer one replaced it since.
+					const unpin = takeSentEffortPin(refusedId);
+					if (unpin) {
+						const cached = sessionEphemeralCache.restore(unpin.sessionId);
+						if (cached && cached.effortPin === unpin.after) {
+							sessionEphemeralCache.save(unpin.sessionId, { ...cached, effortPin: unpin.before });
+						}
+						if (getState().sessionId === unpin.sessionId && getState().effortPin === unpin.after) {
+							update(s => ({ ...s, effortPin: unpin.before }));
+							onPersistSession();
+						}
+					}
 					// The feed owns the flip of the chat it feeds: it withdraws it once
 					// nothing is left behind it, but never over a turn the socket
 					// announced ahead of the feed (#1258, #1499).
