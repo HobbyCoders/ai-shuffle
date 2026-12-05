@@ -304,6 +304,9 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     # A missing prerequisite is not authorization to change a shared machine.
     assert "install it inside the checkout or a temporary directory first" in system
     assert "is part of the task" not in system
+    # ...and a shared change the task did authorize is not reported as a blocker.
+    assert "When no local alternative works" not in system
+    assert "neither a local install nor a shared change permitted this way" in system
     # An attended session (chat, a run on a terminal) keeps posting, and its
     # prompt keeps the stop-and-ask wording.
     attended = default_base_prompt(config)

@@ -834,7 +834,8 @@ directory first. Change a shared environment (system packages, a global or \
 shared install prefix, services, system settings) only when the task or the \
 run's instructions say to, or when the environment is plainly disposable and \
 yours alone, such as a throwaway container started for this run; a persistent \
-or shared machine is not that. When no local alternative works, finish \
+or shared machine is not that. Only when neither a local install nor a \
+shared change permitted this way can do what the task needs, finish \
 everything else and name the blocker in your final message. A destructive or \
 irreversible action the task did not ask for is skipped and reported."""
     return """\
