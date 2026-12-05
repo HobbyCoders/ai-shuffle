@@ -83,7 +83,7 @@ def infer_prefix(msg: str) -> str:
 _PRIVATE_WORD_RE = re.compile(
     r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}'
     r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-    r'|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}',
+    r'|(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}',
     re.ASCII | re.IGNORECASE,
 )
 _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
@@ -111,23 +111,29 @@ def _is_private_word(word: str) -> bool:
     # IPv6: within a run of hex digits and colons, groups that form an
     # address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
     # touch no other ASCII letter or digit unless a colon divides them
-    # ("ip:"), and hold a digit or three groups, so "std::path",
+    # ("ip:"), and hold a digit or three groups ("[::1]:8080", "fd12::"), so "std::path",
     # "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
     for m in _HEX_COLON_RUN_RE.finditer(word):
         groups = m.group().split(':')
         open_left = not _is_ascii_char(word, m.start() - 1)
         open_right = not _is_ascii_char(word, m.end())
         for i, first in enumerate(groups):
-            if len(first) > 4 or (i == 0 and not open_left):
+            # An address starts with a group or with "::".
+            if (len(first) > 4 or (i == 0 and not open_left)
+                    or (first == '' and (i + 1 >= len(groups) or groups[i + 1] != ''))):
                 continue
+            span = first
             for j in range(i + 1, min(len(groups), i + 10)):
                 if len(groups[j]) > 4:
                     break
-                span = ':'.join(groups[i:j + 1])
+                span += ':' + groups[j]
                 if ':::' in span or span.count('::') > 1:
                     break
+                # ...and ends with a group or with "::".
+                if groups[j] == '' and groups[j - 1] != '':
+                    continue
                 n = _ipv6_groups(span)
-                if (n >= 2 and (n >= 3 or any(c.isdigit() for c in span))
+                if (n >= 1 and (n >= 3 or any(c.isdigit() for c in span))
                         and (j < len(groups) - 1 or open_right)):
                     return True
     return False

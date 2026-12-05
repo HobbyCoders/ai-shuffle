@@ -629,7 +629,7 @@ function inferPrefix(message: string): string {
  * with a digit among them, or a UUID). Same rule as `slugify_branch` in
  * app/api/git_ai.py. Linear on any input: this runs on Send, whatever was pasted.
  */
-const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}/i;
+const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}/i;
 const ASCII_ALNUM = /[A-Za-z0-9]/;
 const ASCII_LETTER = /[A-Za-z]/;
 
@@ -639,7 +639,7 @@ function isPrivateWord(word: string): boolean {
     // IPv6: within a run of hex digits and colons, groups that form an
     // address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
     // touch no other ASCII letter or digit unless a colon divides them
-    // ("ip:"), and hold a digit or three groups, so "std::path",
+    // ("ip:"), and hold a digit or three groups ("[::1]:8080", "fd12::"), so "std::path",
     // "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
     for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
         const start = m.index ?? 0;
@@ -647,12 +647,16 @@ function isPrivateWord(word: string): boolean {
         const openLeft = !ASCII_ALNUM.test(word[start - 1] ?? '');
         const openRight = !ASCII_ALNUM.test(word[start + m[0].length] ?? '');
         for (let i = 0; i < groups.length; i++) {
-            if (groups[i].length > 4 || (i === 0 && !openLeft)) continue;
+            // An address starts with a group or with "::".
+            if (groups[i].length > 4 || (i === 0 && !openLeft) || (groups[i] === '' && groups[i + 1] !== '')) continue;
+            let span = groups[i];
             for (let j = i + 1; j < groups.length && j <= i + 9 && groups[j].length <= 4; j++) {
-                const span = groups.slice(i, j + 1).join(':');
-                if (span.includes(':::') || span.split('::').length > 2) break;
+                span += ':' + groups[j];
+                if (span.includes(':::') || span.indexOf('::') !== span.lastIndexOf('::')) break;
+                // ...and ends with a group or with "::".
+                if (groups[j] === '' && groups[j - 1] !== '') continue;
                 const n = ipv6Groups(span);
-                if (n >= 2 && (n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
+                if (n >= 1 && (n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
             }
         }
     }
