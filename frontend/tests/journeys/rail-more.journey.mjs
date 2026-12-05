@@ -179,9 +179,13 @@ await runJourney({
 			for (const key of ['ArrowDown', 'ArrowUp']) {
 				await page.keyboard.press(key);
 				await page.waitForFunction(el => el === document.activeElement, await moved.elementHandle(), { timeout: 2000 });
+				if (key === 'ArrowDown') expect(await order() !== before, 'ArrowDown moves the row');
 			}
 			expect(await order() === before, 'ArrowDown then ArrowUp restores the order');
 			await done.click();
+			await dialog.waitFor({ state: 'detached' });
+			// Where focus lands in the native shell (--mobile-shell) is not asserted here.
+			if (!native) expect(await workspace(page).getByRole('button', { name: 'More', exact: true }).evaluate(el => el === document.activeElement), 'closing Customize returns focus to More');
 			await workspace(page).getByRole('button', { name: 'More', exact: true }).click();
 			await menu(page).waitFor();
 			await mark('Escape closes the active navigation overlay and returns focus to its launcher');

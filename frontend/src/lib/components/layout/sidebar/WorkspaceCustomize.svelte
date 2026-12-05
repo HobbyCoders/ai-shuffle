@@ -106,10 +106,13 @@
 		ids.splice(to, 0, ...ids.splice(from, 1));
 		sidebarWorkspace.arrange(ids);
 		// Moving a row down re-inserts the focused handle's own node, and the
-		// browser drops focus when it does; put it back on the moved handle.
+		// browser drops focus when it does; put it back on the moved handle and
+		// keep it in view when the list scrolls.
 		const handle = e.currentTarget as HTMLElement;
 		void tick().then(() => {
-			if (handle.isConnected && document.activeElement !== handle) handle.focus({ preventScroll: true });
+			if (!handle.isConnected) return;
+			if (document.activeElement !== handle) handle.focus({ preventScroll: true });
+			handle.scrollIntoView({ block: 'nearest' });
 		});
 	}
 </script>
