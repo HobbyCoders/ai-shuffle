@@ -20,6 +20,7 @@
 	import { TRANSCRIPT_ACTIONS, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import { Ellipsis, Flag } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { executeRewind } from '$lib/api/client';
 	import { canReportAiContent, reportAiContent } from '$lib/stores/support-report.svelte';
 
@@ -364,6 +365,8 @@
 		showRewindDialog = false;
 		rewindError = null;
 	}
+	// Browser Back cancels the dialog and stays in the chat, like the other overlays.
+	closeOnBack('rewindDialog', () => showRewindDialog && $actionsAllowed, handleRewindCancel);
 
 	// Truncate message for preview
 	function getMessagePreview(content: string, maxLength: number = 100): string {
