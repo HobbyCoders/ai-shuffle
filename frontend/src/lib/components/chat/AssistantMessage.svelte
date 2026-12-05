@@ -77,6 +77,7 @@
 		timestamp?: Date | string;
 		messageUuid?: string | null;  // UUID from JSONL for direct rewind
 		sessionId?: string | null;
+		rowId?: string | null;  // The transcript row's own id (its dialogs' Back and Forward steps name it)
 		streaming?: boolean;
 		hasPartialMessages?: boolean;
 		metadata?: Record<string, unknown>;
@@ -96,6 +97,7 @@
 		timestamp,
 		messageUuid = null,  // UUID from JSONL for direct rewind
 		sessionId,
+		rowId = null,
 		streaming = false,
 		hasPartialMessages = true,
 		metadata,
@@ -831,6 +833,7 @@
 							messageContent={content}
 							messageRole="assistant"
 							copyAs="markdown"
+							{rowId}
 							{messageUuid}
 							{canRead}
 							isStreaming={streaming}

@@ -18,6 +18,7 @@
 		content: string;
 		timestamp?: Date | string;
 		sessionId?: string | null;
+		rowId?: string | null;  // The transcript row's own id (its dialogs' Back and Forward steps name it)
 		messageUuid?: string | null;  // UUID from JSONL for direct rewind
 		userPromptOccurrence?: number | null;  // 0-based occurrence among identical-content user prompts — rewind fallback when uuid is absent
 		rewindEligible?: boolean;
@@ -32,7 +33,7 @@
 		questionAnswers?: QuestionAnswerMessage | null;
 	}
 
-	let { content, timestamp, sessionId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
+	let { content, timestamp, sessionId = null, rowId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, streaming = false, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
 
 	let isHovered = $state(false);
 	let expanded = $state(false);
@@ -82,6 +83,7 @@
 				{sessionId}
 				messageContent={content}
 				messageRole="user"
+				{rowId}
 				{messageUuid}
 				{notSentMessageId}
 				{uploadPaths}

@@ -3232,6 +3232,7 @@
 			content={message.content}
 			timestamp={message.timestamp}
 			sessionId={activeSessionId}
+			rowId={message.serverId ?? message.id}
 			messageUuid={message.jsonlUuid}
 			userPromptOccurrence={userPromptOccurrence(messageIndex)}
 			rewindEligible={rewindEligible[messageIndex]}
@@ -3267,6 +3268,7 @@
 				timestamp={message.timestamp}
 				messageUuid={message.jsonlUuid}
 				sessionId={activeSessionId}
+				rowId={message.serverId ?? message.id}
 				streaming={isStreamAnchor}
 				{hasPartialMessages}
 				metadata={message.metadata}

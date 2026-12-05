@@ -1,9 +1,9 @@
 // Browser Back across the app's own layers: every overlay (the phone-width
-// sidebar drawer, Chat controls, Settings) is one Back step of its own and
+// sidebar drawer, Chat controls, Settings, the Rewind confirmation) is one Back step of its own and
 // returns to the chat it was opened over, never to the chat before that one.
 // `--mobile-shell` runs the phone cases in the built /mobile/ bundle.
-import { runJourney } from './runner.mjs';
-import { SEEDED, chatState, expect, gotoApp, isPhone, openRailPlace, sidebarRow, waitChat } from './lib/app.mjs';
+import { fakeAiTag, runJourney } from './runner.mjs';
+import { SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, sidebarRow, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -240,6 +240,52 @@ const webCases = mobileShell ? [] : [{
 		await page.waitForTimeout(800);
 		expect(!(await drawer(page).isVisible()), 'the scrim closes the drawer');
 		expect(await detail.isVisible(), 'closing the drawer keeps the agent’s detail on screen');
+	}
+}, {
+	// The Rewind confirmation is one Back step of its own, like the other
+	// overlays: Back cancels it and stays in the chat, Forward shows it again,
+	// and Cancel removes its entry.
+	name: 'rewind-dialog-back-keeps-the-chat',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		await openNewChat(ctx);
+		const words = `back-${uniq()}`;
+		await typeAndSend(ctx.page, `${words} ${fakeAiTag(ctx.variant)}`);
+		await waitTurnSettled(ctx.page, { messagesAtLeast: 2, text: `You said: “${words}` });
+		ctx.state = { words };
+	},
+	async act({ page, mark, log, state }) {
+		const origin = new URL(page.url()).origin;
+		const chat = (await chatState(page)).session;
+		const dialog = page.getByRole('dialog', { name: 'Rewind conversation?', exact: true });
+		const openRewind = async () => {
+			await page.getByTitle('Rewind to before this message', { exact: true }).last().focus();
+			await page.keyboard.press('Enter');
+			await dialog.waitFor({ timeout: 10_000 });
+			await page.waitForTimeout(400);
+		};
+		await mark('open the Rewind confirmation');
+		await openRewind();
+		await mark('Back closes it');
+		await back(page, origin, log, 'Rewind dialog');
+		await dialog.waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+		expect(!(await dialog.isVisible()), 'Back closes the Rewind dialog');
+		const now = (await chatState(page)).session;
+		expect(now === chat, `and keeps the chat open (expected ${chat}, got ${now})`);
+		expect((await countUserRows(page, state.words)) === 1, 'Back rewound nothing');
+		await mark('Forward shows it again');
+		await page.goForward();
+		await dialog.waitFor({ timeout: 5000 }).catch(() => {});
+		expect(await dialog.isVisible(), 'Forward onto its entry shows the Rewind dialog again');
+		expect((await chatState(page)).session === chat, 'Forward keeps the chat open');
+		await page.waitForTimeout(400);
+		await mark('Cancel closes it and takes its entry with it');
+		await dialog.getByRole('button', { name: 'Cancel', exact: true }).last().click(); // the backdrop is a Cancel too
+		await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+		await page.waitForFunction(() => !JSON.stringify(history.state ?? {}).includes('rewindDialog'), null, { timeout: 5000 })
+			.catch(() => { throw new Error('Cancel left the Rewind dialog’s history entry behind'); });
+		expect((await chatState(page)).session === chat, 'Cancel keeps the chat open');
 	}
 }];
 

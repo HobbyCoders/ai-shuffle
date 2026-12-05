@@ -20,11 +20,14 @@
 	import { TRANSCRIPT_ACTIONS, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
 	import { Ellipsis, Flag } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { executeRewind } from '$lib/api/client';
 	import { canReportAiContent, reportAiContent } from '$lib/stores/support-report.svelte';
 
 	interface Props {
 		sessionId?: string | null;
+		/** The transcript row's own id: Forward reopens the Rewind dialog only on the row it was open on. */
+		rowId?: string | null;
 		messageContent: string;
 		messageRole: 'user' | 'assistant';
 		/** 'plain' strips Markdown syntax (user prompts); 'markdown' copies the
@@ -48,6 +51,7 @@
 
 	let {
 		sessionId,
+		rowId = null,
 		messageContent,
 		messageRole,
 		copyAs = 'plain',
@@ -185,9 +189,15 @@
 		// whatever had it when the dialog opened, so make that the rewind button.
 		const opener = e.currentTarget;
 		if (opener instanceof HTMLElement && document.activeElement !== opener) opener.focus({ preventScroll: true });
+		openRewindDialog();
+	}
+
+	function openRewindDialog(): boolean {
+		if (!sessionId || !rewindEligible || !canAct()) return false;
 		rewindCancelled = false;
 		showRewindDialog = true;
 		rewindError = null;
+		return true;
 	}
 
 	// A row whose chat has left the screen never calls its callback: the parent
@@ -364,6 +374,14 @@
 		showRewindDialog = false;
 		rewindError = null;
 	}
+	// Browser Back cancels the dialog and stays in the chat, like the other
+	// overlays; Forward shows it again while this row can still rewind.
+	closeOnBack('rewindDialog', {
+		key: () => (rowId ? `${sessionId}|${rowId}` : null),
+		isOpen: () => showRewindDialog && $actionsAllowed,
+		close: handleRewindCancel,
+		reopen: openRewindDialog
+	});
 
 	// Truncate message for preview
 	function getMessagePreview(content: string, maxLength: number = 100): string {
