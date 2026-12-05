@@ -4,7 +4,7 @@
 // Settings onto the app. `--mobile-shell` runs the phone cases in the built
 // /mobile/ bundle.
 import { runJourney } from './runner.mjs';
-import { CHAT, expect, gotoApp, openRailPlace, settleServiceWorker } from './lib/app.mjs';
+import { CHAT, SEEDED, chatState, expect, gotoApp, openRailPlace, settleServiceWorker, sidebarRow, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -279,6 +279,37 @@ function backDuringBootCase(name, width) {
 
 const desktopCases = mobileShell ? [] : [reloadCase('reload-keeps-providers'), reloadCase('reload-keeps-providers-medium-width', 768),
 	backDuringBootCase('back-while-the-reload-starts'), backDuringBootCase('back-while-the-reload-starts-medium-width', 768), {
+	// Settings opened in another tab is the app's last saved view. A reload of
+	// this tab, on its chat's entry, keeps that chat: Settings does not open
+	// and no new chat starts in its place.
+	name: 'reload-keeps-the-chat-under-another-tabs-settings',
+	viewports: ['desktop'],
+	throttles: ['fast', 'slow'],
+	async setup({ page, status }) {
+		await load(page, status);
+		const row = sidebarRow(page.getByRole('complementary', { name: 'Chats', exact: true }), SEEDED.no_project);
+		await row.waitFor({ timeout: 10_000 });
+		await row.click();
+		await waitChat(page, { surface: 'active', loading: 'false', session: /^s:/ }, { timeout: 30_000 });
+		const other = await page.context().newPage();
+		await load(other, status);
+		await openSettings(other);
+		await other.waitForFunction(() => JSON.parse(localStorage.getItem('ai-shuffle-layout') ?? '{}').activeView?.type === 'settings', null, { timeout: 10_000 });
+		await other.close();
+	},
+	async act({ page, mark, log }) {
+		const chat = (await chatState(page)).session;
+		await mark('reload');
+		await reload(page, mark, 'the same chat comes back');
+		await waitChat(page, { session: chat, surface: 'active', loading: 'false' }, { timeout: 30_000 })
+			.catch(async () => { throw new Error(`the reload showed ${JSON.stringify(await chatState(page))} instead of chat ${chat}`); });
+		await page.waitForTimeout(1500);
+		log(`after the reload: ${JSON.stringify(await chatState(page))}`);
+		expect((await chatState(page)).session === chat, 'the chat stays open after the boot settles');
+		expect(!(await shell(page).isVisible().catch(() => false)), 'Settings stays closed');
+		await expectAddress(page, null, 'after the reload');
+	}
+}, {
 	name: 'address-follows-the-page',
 	viewports: ['desktop'],
 	throttles: ['fast'],
