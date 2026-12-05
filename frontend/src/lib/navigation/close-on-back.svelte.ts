@@ -13,6 +13,9 @@
  * Forward shows the dialog of the one that opened last, named by `key` (what
  * the dialog is for, such as its message), so the same row mounted again
  * (paged out of the transcript and back) still has it, and no other row does.
+ * Call the returned `forget` once what the dialog was for is gone (a finished
+ * rewind removed its message): a later row with the same key is another
+ * thing, and Forward must not show the dialog on it.
  */
 import { untrack } from 'svelte';
 import { overlayEntry } from './app-history.svelte';
@@ -22,7 +25,7 @@ const lastOpened = new Map<string, string>();
 export function closeOnBack(
 	marker: string,
 	{ key, isOpen, close, reopen }: { key: () => string; isOpen: () => boolean; close: () => void; reopen: () => boolean }
-): void {
+): { forget: () => void } {
 	const entry = overlayEntry(
 		marker,
 		() => {
@@ -49,4 +52,9 @@ export function closeOnBack(
 			entry.release();
 		});
 	});
+	return {
+		forget() {
+			if (lastOpened.get(marker) === key()) lastOpened.delete(marker);
+		}
+	};
 }

@@ -3,7 +3,7 @@
  * and stays on the page under it; closing it in the app pops its entry;
  * Forward onto its entry shows it again.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { flushSync } from 'svelte';
 import { page } from '$app/state';
 
@@ -50,15 +50,17 @@ async function settled() {
 
 const open = $state({ value: false });
 const other = $state({ value: false });
-let close: ReturnType<typeof vi.fn>;
-let reopen: ReturnType<typeof vi.fn>;
+let close: Mock<() => void>;
+let reopen: Mock<() => boolean>;
 let teardown: (() => void) | null = null;
 
 function mountDialog(key = 'row-1') {
+	let handle!: ReturnType<typeof closeOnBack>;
 	teardown = $effect.root(() => {
-		closeOnBack('testDialog', { key: () => key, isOpen: () => open.value, close, reopen });
+		handle = closeOnBack('testDialog', { key: () => key, isOpen: () => open.value, close, reopen });
 	});
 	flushSync();
+	return handle;
 }
 
 beforeEach(() => {
@@ -240,6 +242,36 @@ describe('closeOnBack', () => {
 		expect(open.value).toBe(true);
 		expect(h.stack).toHaveLength(2);
 		expect(h.index).toBe(1);
+	});
+
+	it('closed in the app, Forward shows it again; once forgotten (its message gone), not even on a row with the same key', async () => {
+		const handle = mountDialog('row-1');
+		open.value = true;
+		flushSync();
+		await settled();
+		open.value = false; // Cancel
+		flushSync();
+		await settled();
+		browserForward();
+		flushSync();
+		await settled();
+		expect(reopen).toHaveBeenCalledOnce();
+		expect(open.value).toBe(true);
+		// A rewind that went through: the message is gone, its dialog closes.
+		handle.forget();
+		open.value = false;
+		flushSync();
+		await settled();
+		expect(h.index).toBe(0);
+		// The same words sent again make a row with the same key.
+		teardown?.();
+		await settled();
+		mountDialog('row-1');
+		browserForward();
+		flushSync();
+		await settled();
+		expect(reopen).toHaveBeenCalledOnce();
+		expect(open.value).toBe(false);
 	});
 
 	it('Forward onto its entry shows no other row’s dialog', async () => {
