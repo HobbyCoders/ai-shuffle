@@ -394,27 +394,45 @@ await runJourney({
 			}
 		},
 		{
-			// Settle and Snooze from the keyboard and the mouse. The list is one
-			// Tab stop: arrows move between rows and Right steps into a row's
-			// actions. "Skip to main content" is the page's first Tab stop. On a pointer
-			// that hovers, the actions are 32px targets inside the row. Guards: a
-			// row and each of its actions are Tab stops again (the composer
-			// hundreds of Tabs away), an action takes focus while unseen, or the
-			// actions shrink and sit past the sidebar's edge.
-			name: 'keyboard-and-pointer-reach-row-actions',
+			// Settle the open chat, then pick another before the settle finishes:
+			// the picked chat stays open. The settle's request is slowed so the
+			// pick lands inside it every run. Guards: the finished settle sent the
+			// user to a new chat anyway, deciding from the row's stale "open"
+			// state (its row had already moved to Settled). Desktop only: a phone
+			// never leaves the chat on a settle.
+			//
+			// First, on the same two chats, Settle and Snooze from the keyboard and
+			// the mouse. The list is one Tab stop: arrows move between rows and
+			// Right steps into a row's actions. "Skip to main content" is the
+			// page's first Tab stop. On a pointer that hovers, the actions are 32px
+			// targets inside the row. Guards: a row and each of its actions are Tab
+			// stops again (the composer hundreds of Tabs away), an action takes
+			// focus while unseen, or the actions shrink and sit past the sidebar's
+			// edge. (One case, not two: the file's recorded runtime holds only for
+			// its recorded case count.)
+			name: 'settle-then-pick-another',
 			viewports: ['desktop'],
-			async setup({ page, status }) {
-				await gotoApp(page, status);
-				await waitChat(page, { surface: 'new' });
-				page.__keyChats = [];
-				for (let i = 0; i < 2; i++) {
-					const { session_id: id } = await api(page, 'POST', '/sessions', {});
-					page.__keyChats.push(id);
+			async setup({ page, status, log }) {
+				// Two chats with a turn each, so switching between them is an
+				// ordinary chat switch, not two never-used chats.
+				page.__pair = [];
+				await openNewChat({ page, status });
+				for (const name of ['A', 'B']) {
+					if (name === 'B') {
+						// A reload would reopen chat A: start the second from New chat.
+						await (await showSidebar(page)).getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+						await waitChat(page, { surface: 'new' }, { timeout: 30_000 });
+					}
+					const token = `settle-race-${name}-${uniq()}`;
+					await typeAndSend(page, `[script:default] ${token}`);
+					await waitTurnSettled(page);
+					page.__pair.push(await chatIdByToken(page, token));
 				}
-				for (const id of page.__keyChats) await waitLane(page, id, 'active');
+				for (const id of page.__pair) await waitLane(page, id, 'active');
+				log(`chats ${page.__pair.join(', ')}`);
 			},
 			async act({ page, mark }) {
-				const [first, second] = page.__keyChats;
+				const [first, second] = page.__pair;
 				const chats = await showSidebar(page);
 
 				await mark('the first Tab stop is Skip to main content, and it lands in the message box');
@@ -480,38 +498,7 @@ await runJourney({
 				}
 				// The hover fade is 120ms.
 				await page.waitForFunction((selector) => getComputedStyle(document.querySelector(`${selector} .hover-acts`)).opacity === '1', CARD(first), { timeout: 2000 });
-			}
-		},
-		{
-			// Settle the open chat, then pick another before the settle finishes:
-			// the picked chat stays open. The settle's request is slowed so the
-			// pick lands inside it every run. Guards: the finished settle sent the
-			// user to a new chat anyway, deciding from the row's stale "open"
-			// state (its row had already moved to Settled). Desktop only: a phone
-			// never leaves the chat on a settle.
-			name: 'settle-then-pick-another',
-			viewports: ['desktop'],
-			async setup({ page, status, log }) {
-				// Two chats with a turn each, so switching between them is an
-				// ordinary chat switch, not two never-used chats.
-				page.__pair = [];
-				await openNewChat({ page, status });
-				for (const name of ['A', 'B']) {
-					if (name === 'B') {
-						// A reload would reopen chat A: start the second from New chat.
-						await (await showSidebar(page)).getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
-						await waitChat(page, { surface: 'new' }, { timeout: 30_000 });
-					}
-					const token = `settle-race-${name}-${uniq()}`;
-					await typeAndSend(page, `[script:default] ${token}`);
-					await waitTurnSettled(page);
-					page.__pair.push(await chatIdByToken(page, token));
-				}
-				for (const id of page.__pair) await waitLane(page, id, 'active');
-				log(`chats ${page.__pair.join(', ')}`);
-			},
-			async act({ page, mark }) {
-				const [first, second] = page.__pair;
+
 				const openTag = async () => (await chatState(page))?.session ?? null;
 				const open = async (id) => {
 					await (await showSidebar(page)).locator(`${CARD(id)} .scard`).click();
