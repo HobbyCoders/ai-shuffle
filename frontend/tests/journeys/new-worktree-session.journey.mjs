@@ -33,7 +33,7 @@
 //                   each width before and after a long name is generated
 //   chip-wide-ordinary  ordinary names at the widest and a ~640px composer,
 //                   held after Send: one line, the same geometry before and
-//                   after the name; the bound chat then shows a ~25-character
+//                   after the name; the bound chat then shows a ~22-character
 //                   generated name whole
 import { fakeAiTag, runJourney } from './runner.mjs';
 import { api, pick, projectPickerItem, withChatSetup } from './lib/app.mjs';
@@ -287,8 +287,8 @@ const ORDINARY = { agent: AGENT, worker: 'Unraid', repo: PROJECT };
  * in `labels`, since the staged row must not relabel while the worktree is
  * created (product review 2026-12-02). Generation waits until `beforeFrames`
  * frames were checked, and the worktree POST until `afterFrames` more were,
- * so the row is seen on both sides of the provisional name; the POST then
- * stops the sampling. With `manual: true` both wait for `release.generate` /
+ * so the row is seen on both sides of the provisional name, and is checked
+ * on through the create until the chat binds. With `manual: true` both wait for `release.generate` /
  * `release.create` instead; `named` turns true once the name is generated.
  */
 async function chipProbe(page, branch, { names = LONG, beforeFrames = 5, afterFrames = 5, manual = false } = {}) {
@@ -371,9 +371,9 @@ async function chipProbe(page, branch, { names = LONG, beforeFrames = 5, afterFr
 				return json({ branch_name: branch });
 			}
 			if (method === 'POST' && url.pathname === '/api/v1/sessions/with-worktree') {
+				// Sampling goes on while the create runs: the staged row stays until
+				// the chat binds, and its own row then no longer matches the probe.
 				await until(() => probe.release.create || (!opts.manual && probe.counts.after >= opts.afterFrames));
-				// From here the chat binds and its own row replaces the staged one.
-				probe.sampling = false;
 			}
 			const response = await original(input, init);
 			if (method !== 'GET' || !response.ok || !(response.headers.get('content-type') || '').includes('application/json')) return response;
@@ -583,7 +583,7 @@ function chipSweep(name, branch) {
  * width before the generated `branch` arrives, then after: the branch chip's
  * placeholder both times, one line, identical geometry, the chip rules met.
  * Once the chat binds, its own row shows the generated name: a typical one
- * (~25 characters) is shown whole, not cut off by the chip's cap.
+ * (~22 characters) is shown whole, not cut off by the chip's cap.
  */
 function chipWideOrdinary(branch) {
 	const label = 'chip-wide-ordinary';
@@ -642,7 +642,7 @@ function chipWideOrdinary(branch) {
 			await name.waitFor({ timeout: 30_000 });
 			const lbl = await name.evaluate((el) => ({ text: el.textContent.trim(), scroll: el.scrollWidth, client: el.clientWidth }));
 			if (!lbl.text.includes(branch)) throw new Error(`the chat's branch chip reads ${JSON.stringify(lbl.text)}, wanted ${branch}`);
-			if (lbl.scroll > lbl.client) throw new Error(`the chat's branch chip shows ${lbl.client}px of its ${lbl.scroll}px name at a 1440px window`);
+			if (lbl.scroll > lbl.client) throw new Error(`the chat's branch chip shows ${lbl.client}px of its ${lbl.scroll}px name ${JSON.stringify(lbl.text)} at a 1440px window`);
 		}
 	};
 }
@@ -1039,8 +1039,9 @@ await runJourney({
 		// placeholder, so one long name covers what a short one would.
 		chipSweep('long', 'fix/long-staged-branch-generated-from-message-abcdef'),
 		// Ordinary names with room to spare: one line, and the bound chat shows
-		// a typical generated name whole.
-		chipWideOrdinary('fix/composer-layout-shift')
+		// a typical generated name whole. Unique per run: a name the instance
+		// already has comes back suffixed, longer than a typical one.
+		chipWideOrdinary(`fix/composer-${uniq()}`)
 	],
 	allow: [
 		{
