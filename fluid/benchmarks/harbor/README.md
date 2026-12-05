@@ -23,9 +23,10 @@ Fairness notes:
 - Docker running (Docker Desktop with WSL2 on Windows).
 - [uv](https://docs.astral.sh/uv/) installed.
 - Harbor 0.25 or newer: `uv tool install harbor` (the adapter was last checked
-  against 0.27.0; older releases keep the model connection class elsewhere and
+  against 0.28.0; older releases keep the model connection class elsewhere and
   fail on import).
-- `ANTHROPIC_API_KEY` set in the environment.
+- `ANTHROPIC_API_KEY` set in the environment (or a subscription login, see
+  [Running on subscriptions](#running-on-subscriptions)).
 
 Two Harbor flags are easy to mix up: `-l N` limits the run to N tasks, while
 `-k N` runs every selected task N times. A smoke run wants `-l`.
@@ -96,7 +97,74 @@ the direct Anthropic API (chat/completions has no tool-defs cache slot), so
 for the tightest efficiency comparison the direct Anthropic API remains the
 reference run.
 
-### Claude Code on a Pro/Max subscription
+### Running on subscriptions
+
+Each agent can bill to a subscription instead of an API key. The pairings
+that compare harnesses fairly are:
+
+- **fluid vs codex on a ChatGPT subscription** (same OpenAI model, both
+  billed to one ChatGPT plan).
+- **claude-code on a Claude Pro/Max subscription** vs fluid on the same
+  Claude model **with an API key or OpenRouter**. Fluid has no native Claude
+  subscription route: its only one is the `delegated_claude` backend, which
+  runs Claude Code itself, so it would compare Claude Code with Claude Code.
+
+#### fluid on a ChatGPT subscription
+
+Create a sign-in **made only for the benchmark**, by device code (open the
+printed link, enter the code):
+
+```bash
+fluid login chatgpt --token-file ~/bench/fluid-chatgpt.json
+```
+
+Never point the benchmark at AI Shuffle's own ChatGPT login, at Codex CLI's
+`~/.codex/auth.json`, or at a file another machine also uses. The refresh
+token rotates on every refresh, and two copies that both refresh kill the
+login with `refresh_token_reused`.
+
+Then run with `FLUID_CODEX_AUTH_JSON_PATH` (or `FLUID_CODEX_FORCE_AUTH_JSON=1`
+to use the default `~/.config/fluid/codex_auth.json`) and an `openai/` model:
+
+```bash
+FLUID_CODEX_AUTH_JSON_PATH=~/bench/fluid-chatgpt.json PYTHONPATH=. harbor run -d terminal-bench/terminal-bench-2 -a benchmarks.harbor.fluid_agent:FluidAgent -m openai/gpt-6-luna -l 5
+```
+
+No `OPENAI_API_KEY` is needed or forwarded, even when the job's agent env
+(`--agent-env`) sets one; fluid runs its `chatgpt` provider
+against the ChatGPT Codex endpoint. How the login is kept safe across
+parallel trials:
+
+- Only the Harbor process on your machine refreshes the login, under fluid's
+  file lock, so parallel trials share one rotation.
+- Each task container gets an **access-only copy** (no refresh token),
+  readable only by the agent user. It never refreshes, so it cannot rotate or
+  kill the login; once it expires the run fails with `access_token_expired`.
+- A trial starts only when the access token has at least 45 minutes left
+  (`FLUID_CODEX_MIN_TOKEN_MINUTES` changes this); otherwise the host refreshes
+  first. ChatGPT access tokens currently last about an hour, so a trial that
+  outlasts its token fails partway with `access_token_expired`. That is the
+  price of never giving a container a refresh token.
+
+`cost_usd` on this leg is fluid's API-price estimate (flagged
+`cost_from_table` in the usage JSONL), not money spent; it is absent, never
+zero, when fluid has no price for the model. Token counts are reported as
+usual.
+
+#### codex on a ChatGPT subscription
+
+Harbor's codex agent uploads a Codex CLI login (`codex login`) into each
+container:
+
+```bash
+CODEX_AUTH_JSON_PATH=~/.codex/auth.json harbor run -d terminal-bench/terminal-bench-2 -a codex -m openai/gpt-6-luna -l 5
+```
+
+(`CODEX_FORCE_AUTH_JSON=1` uses `~/.codex/auth.json`.) Harbor copies the
+whole login, refresh token included, into every container, so use a Codex
+login of its own for the benchmark too, separate from fluid's.
+
+#### claude-code on a Pro/Max subscription
 
 Harbor's claude-code agent can bill the Claude Code leg to a subscription
 instead of the API. Generate a long-lived OAuth token once with

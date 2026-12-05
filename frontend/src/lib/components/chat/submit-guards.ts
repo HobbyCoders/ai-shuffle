@@ -126,6 +126,8 @@ export interface SendButtonInput {
 	isTranscribing: boolean;
 	/** The send will create a branch/worktree from the message. */
 	autoBranch?: boolean;
+	/** A new chat with no agent chosen: why Send waits (see `agentRequirement`). */
+	agentNeeded?: string | null;
 }
 
 /**
@@ -138,8 +140,34 @@ export function sendButtonState(s: SendButtonInput): { disabled: boolean; title:
 	if (s.isUploading) return { disabled: true, title: 'Uploading files...' };
 	if (s.isRecording) return { disabled: true, title: 'Recording...' };
 	if (s.isTranscribing) return { disabled: true, title: 'Transcribing...' };
+	if (s.agentNeeded) return { disabled: true, title: s.agentNeeded };
 	if (!s.hasContent) return { disabled: true, title: 'Type a message to send' };
 	return { disabled: false, title: s.autoBranch ? 'Branch will be auto-created from your message' : 'Send message' };
+}
+
+/** What `agentRequirement` reads. */
+export interface AgentRequirementInput {
+	/** An agent is chosen (or an open chat keeps its own while it loads). */
+	hasProfile: boolean;
+	/** The agents this device knows, once loaded. */
+	profileCount: number;
+	profilesLoaded: boolean;
+	/** The composer is bound to an existing chat, which keeps its own agent. */
+	isBoundSession: boolean;
+}
+
+/**
+ * Why a new chat cannot send yet for want of an agent, said beside the agent
+ * control before Send rather than as a toast after it (product review
+ * 2026-12-02). With exactly one agent the composer picks it, so this names
+ * the cases a person has to act on: several agents and none chosen, or none
+ * at all.
+ */
+export function agentRequirement(s: AgentRequirementInput): string | null {
+	if (s.hasProfile || s.isBoundSession || !s.profilesLoaded) return null;
+	if (s.profileCount === 0) return 'Create an agent to start';
+	if (s.profileCount > 1) return 'Choose an agent to send';
+	return null;
 }
 
 /**

@@ -19,6 +19,10 @@ class BranchInfo(BaseModel):
     name: str
     is_current: bool = False
     is_remote: bool = False
+    # The remote a remote-tracking ref belongs to ("origin", "upstream", ...).
+    remote: Optional[str] = None
+    # The branch's name on that remote ("feat/x" for team/fork's feat/x).
+    remote_branch: Optional[str] = None
     commit: Optional[str] = None
     commit_message: Optional[str] = None
     upstream: Optional[str] = None

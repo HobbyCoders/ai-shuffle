@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => {
 		git: store({ projectId: 'repo', worktreeId: null as string | null, sessionId: null as string | null,
 			hydrated: true, status: { is_git_repo: true } }),
 		currentBranch: store({ name: 'main' }),
+		setupNeed: store(null as Record<string, unknown> | null),
 		loadWorktrees: vi.fn().mockResolvedValue(undefined),
 		loadBranches: vi.fn().mockResolvedValue(undefined),
 		createBranch: vi.fn().mockResolvedValue(undefined),
@@ -48,6 +49,11 @@ vi.hoisted(() => {
 vi.mock('$lib/api/git', async (importOriginal) => {
 	const actual = await importOriginal<Record<string, unknown>>();
 	return { ...actual, syncWorktrees: mocks.syncWorktrees };
+});
+
+vi.mock('$lib/stores/project-setup', async (importOriginal) => {
+	const actual = await importOriginal<Record<string, unknown>>();
+	return { ...actual, newChatSetupNeed: mocks.setupNeed };
 });
 
 vi.mock('$lib/api/installs', () => ({
@@ -92,6 +98,7 @@ beforeEach(() => {
 	activeSession.setWorktreeIntent('worktree');
 	activeSession.clearWorktreeSelection();
 	activeSession.setWorktreeBaseBranch('main');
+	mocks.setupNeed.set(null);
 	mocks.worktrees.set([]);
 	mocks.branches.set([
 		{ name: 'main', current: true, remote: false },
@@ -450,6 +457,82 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		expect(screen.getByText('Auto')).toBeTruthy();
 		expect(screen.getByText('New branch...')).toBeTruthy();
 		expect(screen.queryByText('Base branch')).toBeNull();
+	});
+
+	it('holds one placeholder through a first send whose generated name collides', async () => {
+		const { container } = render(ExecutionModeBar);
+		const word = () => container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		// The first send starts in Auto (a direct write, then a notifying setter).
+		Object.assign(activeSession.current, { isCreatingWorktree: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		// The sender stages its candidate, the worker refuses it as taken, the
+		// sender stages a suffixed retry: no label until the worker confirms.
+		activeSession.setWorktreeBranch('feat/auto-name');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		activeSession.setWorktreeBranch('feat/auto-name-2');
+		await tick();
+		expect(word().getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, selectedWorktreeBranch: 'feat/auto-name-2' });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		expect(word().hasAttribute('data-pending')).toBe(false);
+		expect(word().getAttribute('aria-label')).toBe('Worktree branch: feat/auto-name-2');
+	});
+
+	it('holds the placeholder when the sender names the branch in the same turn it starts creating', async () => {
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		// An attachment-only send names its branch locally, before any await.
+		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
+	});
+
+	it('keeps the placeholder on the chat bar that replaces the new-chat row mid-create', async () => {
+		const row = render(ExecutionModeBar, { props: { variant: 'sentence' } });
+		await tick();
+		// The first send swaps the rows in the same update that stages the name.
+		row.unmount();
+		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
+		activeSession.setWorktreeBaseBranch('main');
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.getAttribute('data-pending')).toBe('true');
+		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
+	});
+
+	it('waits for the default branch only while a Git load can still answer', async () => {
+		activeSession.setWorktreeBaseBranch('');
+		mocks.git.set({ projectId: 'repo', worktreeId: null, sessionId: null, hydrated: false, status: null as never });
+		const { container } = render(ExecutionModeBar);
+		await tick();
+		const word = () => container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word().getAttribute('data-pending')).toBe('true');
+		// A worker still waiting for this project loads no Git until "Set up &
+		// send": the generic Auto label stands instead of a placeholder forever.
+		mocks.setupNeed.set({ kind: 'setup' });
+		await tick();
+		expect(word().hasAttribute('data-pending')).toBe(false);
+		expect(word().getAttribute('aria-label')).toBe('Worktree branch: Auto from the default branch');
+	});
+
+	it('shows an explicitly picked branch while its worktree is created', async () => {
+		activeSession.setWorktreeBranch('feat-x');
+		const { container } = render(ExecutionModeBar);
+		Object.assign(activeSession.current, { isCreatingWorktree: true });
+		activeSession.setWorktreeBaseBranch('main');
+		await tick();
+		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
+		expect(word.hasAttribute('data-pending')).toBe(false);
+		expect(word.getAttribute('aria-label')).toBe('Worktree branch: feat-x');
+		Object.assign(activeSession.current, { isCreatingWorktree: false });
 	});
 
 	it('keeps the merge in sheetMode instead of stacking Auto and from-main rows', () => {
