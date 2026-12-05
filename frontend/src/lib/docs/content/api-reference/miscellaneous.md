@@ -418,7 +418,7 @@ Suggest a branch name for a task.
 { "message": "The login page times out after 5 seconds", "prefix": "fix" }
 ```
 
-`message` (required) is 1 to 2000 characters. `prefix` is optional (for example `feat`, `fix`, `chore`): a letter or digit followed by up to 31 letters, digits, `_` or `-`. Without it, or when it is not in that form, one is chosen from the message. Returns `{"branch_name": "fix/login-page-timeout", "display_name": "Login Page Timeout"}`. If AI is unavailable, the name is made from the message's words, stopping before the first email, path, URL, IP address or long key. The web and phone composers name a new chat's branch this way on the device and do not call this endpoint.
+`message` (required) is 1 to 2000 characters. `prefix` is optional (for example `feat`, `fix`, `chore`): a letter or digit followed by up to 31 letters, digits, `_` or `-`. Without it, or when it is not in that form, one is chosen from the message. Returns `{"branch_name": "fix/login-page-timeout", "display_name": "Login Page Timeout"}`. If AI is unavailable, the name is made from the plain words the message starts with, stopping at the first word that holds a digit, dot, colon, slash, `@`, quote mark or other symbol, so paths, addresses, keys and quoted names stay out of it. The web and phone composers name a new chat's branch this way on the device and do not call this endpoint.
 
 ### POST /api/v1/projects/{project_id}/git/ship
 

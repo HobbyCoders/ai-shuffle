@@ -9,6 +9,7 @@ Provides AI-powered generation for:
 
 import re
 import time
+import unicodedata
 import logging
 from typing import Optional
 
@@ -63,8 +64,9 @@ _PREFIX_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')
 
 
 def infer_prefix(msg: str) -> str:
-    """Infer a conventional branch prefix from message keywords."""
-    words = set(msg.lower().split())
+    """Infer a conventional branch prefix from the keywords among the plain
+    words the message starts with (the words a branch name may use)."""
+    words = set(_plain_lead(msg).lower().split())
     if words & FIX_KEYWORDS:
         return 'fix'
     if words & REFACTOR_KEYWORDS:
@@ -78,106 +80,43 @@ def infer_prefix(msg: str) -> str:
     return 'feat'
 
 
-# Linear on any input: the composer runs the same rule on Send, whatever was
-# pasted.
-_PRIVATE_WORD_RE = re.compile(
-    r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}'
-    r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-    r'|(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}',
-    re.ASCII | re.IGNORECASE,
-)
-_ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
-_HEX_COLON_RUN_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
 _WORD_RE = re.compile(r'\S+')
-_QUOTES = set("'\"`“”‘’")
-# A file name ("Severance.xlsx", "Résumé.pdf"): private when quoted, where it can hold spaces.
-_FILE_NAME_RE = re.compile(r'[^.]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])')
 
 
-def _is_ascii_char(text: str, i: int, letters_only: bool = False) -> bool:
-    """An ASCII letter (or digit, unless ``letters_only``) at ``i``; outside the text is not."""
-    if not 0 <= i < len(text) or not text[i].isascii():
-        return False
-    return text[i].isalpha() if letters_only else text[i].isalnum()
+def _is_plain_word(token: str) -> bool:
+    """A word of the task itself: letters (any script) and underscores, joined
+    by single hyphens or apostrophes ("auto-attachment", "Don't", "snake_case"),
+    optionally in parentheses and with one trailing mark ("Fix:", "saving!").
+    Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
+    can be a path, address, file name, key or quoted text."""
+    if token.startswith('('):
+        token = token[1:]
+    if token[-1:] in ('.', ',', '!', '?', ';', ':'):
+        token = token[:-1]
+    if token.endswith(')'):
+        token = token[:-1]
+    last = ''
+    for ch in token:
+        if ch == '_' or ch.isalpha():
+            last = 'letter'
+        elif ch in "-'’" and last == 'letter':
+            last = 'joiner'
+        else:
+            return False
+    return last == 'letter'
 
 
-def _is_private_word(word: str) -> bool:
-    """An email, path or URL, IPv4, IPv6 or MAC address, or key/ID (16+ letters
-    and digits unbroken with a digit among them, or a UUID): not the task."""
-    if _PRIVATE_WORD_RE.search(word) or any(
-        len(run) >= 16 and any(c.isdigit() for c in run) for run in _ALNUM_RUN_RE.findall(word)
-    ):
-        return True
-    # IPv6: within a run of hex digits and colons, groups that form an
-    # address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
-    # touch no other ASCII letter or digit unless a colon divides them
-    # ("ip:"), and hold a digit or three groups ("[::1]:8080", "fd12::"), so "std::path",
-    # "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
-    for m in _HEX_COLON_RUN_RE.finditer(word):
-        groups = m.group().split(':')
-        open_left = not _is_ascii_char(word, m.start() - 1)
-        open_right = not _is_ascii_char(word, m.end())
-        # "[fdab::]:8080": a bracketed address needs no digit.
-        bracketed = word[m.start() - 1:m.start()] == '[' and word[m.end():m.end() + 1] == ']'
-        for i, first in enumerate(groups):
-            # An address starts with a group or with "::".
-            if (len(first) > 4 or (i == 0 and not open_left)
-                    or (first == '' and (i + 1 >= len(groups) or groups[i + 1] != ''))):
-                continue
-            span = first
-            for j in range(i + 1, min(len(groups), i + 10)):
-                if len(groups[j]) > 4:
-                    break
-                span += ':' + groups[j]
-                if ':::' in span or span.count('::') > 1:
-                    break
-                # ...and ends with a group or with "::".
-                if groups[j] == '' and groups[j - 1] != '':
-                    continue
-                n = _ipv6_groups(span)
-                whole = bracketed and i == 0 and j == len(groups) - 1
-                if (n >= 1 and (whole or n >= 3 or any(c.isdigit() for c in span))
-                        and (j < len(groups) - 1 or open_right)):
-                    return True
-    return False
-
-
-def _ipv6_groups(span: str) -> int:
-    """How many groups ``span`` (hex digits and colons) has as an IPv6 address; 0 if it is not one."""
-    if ':::' in span or span.count('::') > 1:
-        return 0
-    if '::' in span:
-        left, right = span.split('::')
-        parts = (left.split(':') if left else []) + (right.split(':') if right else [])
-        if len(parts) > 7:
-            return 0
-    else:
-        parts = span.split(':')
-        if len(parts) != 8:
-            return 0
-    return len(parts) if all(1 <= len(p) <= 4 for p in parts) else 0
-
-
-def _is_quote(msg: str, i: int) -> bool:
-    """A quote mark; an apostrophe between two letters ("Don't") is not one."""
-    apostrophe = (msg[i] in "'’" and _is_ascii_char(msg, i - 1, letters_only=True)
-                  and _is_ascii_char(msg, i + 1, letters_only=True))
-    return msg[i] in _QUOTES and not apostrophe
-
-
-def _before_private_text(msg: str) -> str:
-    """The message before anything private. Branch names are public, so when
-    the message holds a private word, the name comes only from the words before
-    it, and before any quote mark earlier still: a quoted path can hold spaces
-    ('C:\\Users\\me\\Secret Plans.txt'), and where such a quote closes cannot be
-    told reliably. After a quote mark, a file name is private too
-    ("Project Aurora Severance.xlsx")."""
-    quote = next((i for i in range(len(msg)) if _is_quote(msg, i)), -1)
-    first = next((m.start() for m in _WORD_RE.finditer(msg) if _is_private_word(m.group())
-                  or (quote >= 0 and m.end() > quote and _FILE_NAME_RE.search(m.group()))), None)
-    if first is None:
-        return msg
-    return msg[:quote if 0 <= quote < first else first]
+def _plain_lead(msg: str) -> str:
+    """The plain words the message starts with. Branch names are public, so the
+    name and its prefix come only from these: an allow-list, because private
+    text (paths, addresses, keys, quoted file names) takes too many shapes to
+    list. Linear on any input: the composer runs the same rule on Send."""
+    words = []
+    for m in _WORD_RE.finditer(unicodedata.normalize('NFC', msg)):
+        if not _is_plain_word(m.group()):
+            break
+        words.append(m.group())
+    return ' '.join(words)
 
 
 def slugify_branch(msg: str, prefix: str) -> str:
@@ -186,12 +125,11 @@ def slugify_branch(msg: str, prefix: str) -> str:
     The web UI names a new chat's branch with a port of this
     (``generateBranchNameLocal`` in frontend/src/lib/api/git.ts); both pass
     ``frontend/src/lib/api/branch-slug-cases.json``. Branch names are public,
-    so only the words before anything private are used.
+    so only the plain words the message starts with are used.
     """
-    import unicodedata
-    # Rejoined with ASCII spaces: the ASCII step below would erase a Unicode
+    # Joined with ASCII spaces: the ASCII step below would erase a Unicode
     # separator (U+2028) and glue its words together.
-    msg = ' '.join(_before_private_text(msg).split())
+    msg = _plain_lead(msg)
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()

@@ -614,105 +614,62 @@ const PREFIX_WORDS: ReadonlyArray<[string, Set<string>]> = [
     ['fix', FIX_WORDS], ['refactor', REFACTOR_WORDS], ['chore', CHORE_WORDS], ['docs', DOCS_WORDS], ['test', TEST_WORDS],
 ];
 
-/** The first kind any word names, in this order (as `infer_prefix` in app/api/git_ai.py). */
-function inferPrefix(message: string): string {
-    const words = message.toLowerCase().split(/\s+/);
+/**
+ * The first kind any of the message's plain lead words names, in this order
+ * (as `infer_prefix` in app/api/git_ai.py).
+ */
+function inferPrefix(lead: string): string {
+    const words = lead.toLowerCase().split(/\s+/);
     for (const [prefix, kind] of PREFIX_WORDS) {
         if (words.some(w => kind.has(w))) return prefix;
     }
     return 'feat';
 }
 
+const LETTER = /^\p{L}$/u;
+const TRAILING_MARKS = new Set(['.', ',', '!', '?', ';', ':']);
+
 /**
- * A word that names something private rather than the task: an email, a path or
- * URL, an IPv4, IPv6 or MAC address, or a key/ID (16+ letters and digits unbroken
- * with a digit among them, or a UUID). Same rule as `slugify_branch` in
- * app/api/git_ai.py. Linear on any input: this runs on Send, whatever was pasted.
+ * A word of the task itself: letters (any script) and underscores, joined by
+ * single hyphens or apostrophes ("auto-attachment", "Don't", "snake_case"),
+ * optionally in parentheses and with one trailing mark ("Fix:", "saving!").
+ * Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
+ * can be a path, address, file name, key or quoted text. Same rule as
+ * `_is_plain_word` in app/api/git_ai.py.
  */
-const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}/i;
-const ASCII_ALNUM = /[A-Za-z0-9]/;
-const ASCII_LETTER = /[A-Za-z]/;
-
-function isPrivateWord(word: string): boolean {
-    if (PRIVATE_WORD.test(word)) return true;
-    if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
-    // IPv6: within a run of hex digits and colons, groups that form an
-    // address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
-    // touch no other ASCII letter or digit unless a colon divides them
-    // ("ip:"), and hold a digit or three groups ("[::1]:8080", "fd12::"), so "std::path",
-    // "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
-    for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
-        const start = m.index ?? 0;
-        const groups = m[0].split(':');
-        const openLeft = !ASCII_ALNUM.test(word[start - 1] ?? '');
-        const openRight = !ASCII_ALNUM.test(word[start + m[0].length] ?? '');
-        // "[fdab::]:8080": a bracketed address needs no digit.
-        const bracketed = word[start - 1] === '[' && word[start + m[0].length] === ']';
-        for (let i = 0; i < groups.length; i++) {
-            // An address starts with a group or with "::".
-            if (groups[i].length > 4 || (i === 0 && !openLeft) || (groups[i] === '' && groups[i + 1] !== '')) continue;
-            let span = groups[i];
-            for (let j = i + 1; j < groups.length && j <= i + 9 && groups[j].length <= 4; j++) {
-                span += ':' + groups[j];
-                if (span.includes(':::') || span.indexOf('::') !== span.lastIndexOf('::')) break;
-                // ...and ends with a group or with "::".
-                if (groups[j] === '' && groups[j - 1] !== '') continue;
-                const n = ipv6Groups(span);
-                const whole = bracketed && i === 0 && j === groups.length - 1;
-                if (n >= 1 && (whole || n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
-            }
-        }
+function isPlainWord(token: string): boolean {
+    let word = token;
+    if (word.startsWith('(')) word = word.slice(1);
+    if (TRAILING_MARKS.has(word.slice(-1))) word = word.slice(0, -1);
+    if (word.endsWith(')')) word = word.slice(0, -1);
+    let last = '';
+    for (const ch of word) {
+        if (ch === '_' || LETTER.test(ch)) last = 'letter';
+        else if ((ch === '-' || ch === "'" || ch === '’') && last === 'letter') last = 'joiner';
+        else return false;
     }
-    return false;
-}
-
-/** How many groups `span` (hex digits and colons) has as an IPv6 address; 0 if it is not one. */
-function ipv6Groups(span: string): number {
-    if (span.includes(':::') || span.split('::').length > 2) return 0;
-    let parts: string[];
-    if (span.includes('::')) {
-        const [left, right] = span.split('::');
-        parts = [...(left ? left.split(':') : []), ...(right ? right.split(':') : [])];
-        if (parts.length > 7) return 0;
-    } else {
-        parts = span.split(':');
-        if (parts.length !== 8) return 0;
-    }
-    return parts.every(p => p.length >= 1 && p.length <= 4) ? parts.length : 0;
-}
-
-/** A file name ("Severance.xlsx", "Résumé.pdf"): private when quoted, where it can hold spaces. */
-const FILE_NAME = /[^.]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])/;
-
-const QUOTES = new Set(["'", '"', '`', '“', '”', '‘', '’']);
-
-function isQuote(message: string, i: number): boolean {
-    const ch = message[i];
-    const apostrophe = (ch === "'" || ch === '’')
-        && ASCII_LETTER.test(message[i - 1] ?? '') && ASCII_LETTER.test(message[i + 1] ?? '');
-    return QUOTES.has(ch) && !apostrophe;
+    return last === 'letter';
 }
 
 /**
- * The message before anything private. Branch names are public, so when the
- * message holds a private word, the name comes only from the words before it,
- * and before any quote mark earlier still: a quoted path can hold spaces
- * ('C:\Users\me\Secret Plans.txt'), and where such a quote closes cannot be
- * told reliably. An apostrophe between two letters ("Don't") is not a quote.
- * After a quote mark, a file name is private too ("Project Aurora Severance.xlsx").
+ * The plain words the message starts with. Branch names are public, so the
+ * name and its prefix come only from these: an allow-list, because private
+ * text (paths, addresses, keys, quoted file names) takes too many shapes to
+ * list. Linear on any input: this runs on Send, whatever was pasted.
  */
-function beforePrivateText(message: string): string {
-    let quote = -1;
-    for (let i = 0; i < message.length && quote < 0; i++) if (isQuote(message, i)) quote = i;
-    const first = [...message.matchAll(/\S+/g)].find(m => isPrivateWord(m[0])
-        || (quote >= 0 && (m.index ?? 0) + m[0].length > quote && FILE_NAME.test(m[0])))?.index;
-    if (first === undefined) return message;
-    return message.slice(0, quote >= 0 && quote < first ? quote : first);
+function plainLead(message: string): string {
+    const words: string[] = [];
+    for (const m of message.normalize('NFC').matchAll(/\S+/g)) {
+        if (!isPlainWord(m[0])) break;
+        words.push(m[0]);
+    }
+    return words.join(' ');
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {
-    const resolvedPrefix = prefix || inferPrefix(message);
-    const slug = beforePrivateText(message)
+    const lead = plainLead(message);
+    const resolvedPrefix = prefix || inferPrefix(lead);
+    const slug = lead
         .normalize('NFKD')
         .toLowerCase()
         .trim()

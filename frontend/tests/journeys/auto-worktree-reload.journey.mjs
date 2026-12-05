@@ -28,7 +28,8 @@ function reloadCase(outcome) {
           .click();
         await hero.getByRole("button", { name: /^Worktree branch:/ }).waitFor();
       });
-      const stamp = Date.now();
+      // Letters only: the name stops at the first word holding a digit.
+      const stamp = Date.now().toString(36).replace(/\d/g, (d) => "ghijklmnop"[d]);
       ctx.words = "Keep this worktree message " + stamp;
       // The branch the composer names these words after, locally at Send.
       ctx.branch = `feat/keep-worktree-message-${stamp}`;
