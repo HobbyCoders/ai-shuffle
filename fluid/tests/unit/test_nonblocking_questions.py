@@ -293,8 +293,19 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     for text in (system, description):
         assert ask_user.UNATTENDED_RULE in text
         assert "answers arrive" not in text.lower()
-    # An attended session (chat, a run on a terminal) keeps posting.
-    assert "Answers arrive automatically" in default_base_prompt(config)
+    # Nor does any other section tell it to stop for a human: asked in prose,
+    # the question would end the run unanswered.
+    stop_for_user = (
+        "stop and ask", "Ask before acting", "need the user's go-ahead",
+        "blocked on something only the user can provide",
+    )
+    assert not [s for s in stop_for_user if s in system]
+    assert "never end a turn to wait for a decision" in system
+    # An attended session (chat, a run on a terminal) keeps posting, and its
+    # prompt keeps the stop-and-ask wording.
+    attended = default_base_prompt(config)
+    assert all(s in attended for s in stop_for_user)
+    assert "Answers arrive automatically" in attended
     assert "Answers arrive automatically" in ask_user.SPEC.description
 
 
