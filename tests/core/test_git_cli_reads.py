@@ -528,6 +528,15 @@ def test_list_branches_upstreams_and_ordering(svc, tmp_path, repo):
     assert by_name["main"]["remote"] is None
 
 
+def add_nested_remote(repo, name, url):
+    """Configure remote ``name`` as ``git remote add`` would, writing the config
+    directly. Newer Git's ``git remote add`` refuses a name nested under an
+    existing remote ("team/fork" beside "team": "is a subset of existing
+    remote"), but repositories set up by older Git still carry such remotes."""
+    git(repo, "config", f"remote.{name}.url", str(url))
+    git(repo, "config", f"remote.{name}.fetch", f"+refs/heads/*:refs/remotes/{name}/*")
+
+
 def test_list_branches_names_each_refs_remote(svc, tmp_path, repo):
     """#1920: a ref from a second remote names that remote, not "origin",
     including a remote whose name holds a slash; no remote's HEAD is listed."""
@@ -559,7 +568,7 @@ def test_list_branches_remote_ref_edge_shapes(svc, tmp_path, repo):
     for name in ("team", "team/fork"):
         bare = tmp_path / f"{name.replace('/', '-')}.git"
         git(tmp_path, "init", "-q", "--bare", str(bare))
-        git(repo, "remote", "add", name, str(bare))
+        add_nested_remote(repo, name, bare)
     git(repo, "push", "-q", "team", "main:fork/feature")
     git(repo, "fetch", "-q", "origin")
     git(repo, "fetch", "-q", "team")
@@ -593,7 +602,7 @@ def test_list_branches_remote_refspec_shapes(svc, tmp_path, repo):
     # "wide" would also write refs/remotes/wide/fork/*, but excludes those sources.
     git(repo, "remote", "add", "wide", str(src))
     git(repo, "config", "--add", "remote.wide.fetch", "^refs/heads/fork/*")
-    git(repo, "remote", "add", "wide/fork", str(src))
+    add_nested_remote(repo, "wide/fork", src)
     for remote in ("solo/fork", "up", "wide", "wide/fork"):
         git(repo, "fetch", "-q", remote)
 
