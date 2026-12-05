@@ -300,6 +300,19 @@ describe('openSettingsAddress', () => {
 		await appHistory.settled();
 	});
 
+	it('a link to the index opens the index, not the phone page this tab last had open', async () => {
+		loadedBy('navigate');
+		settingsNav.go({ category: 'providers', item: 'anthropic' });
+		settingsNav.view = 'detail';
+		window.history.replaceState(null, '', '/?settings=');
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
+		await appHistory.settled();
+		// The phone shell mounting starts its stack from the place it remembers.
+		settingsNav.startStack(null);
+		expect(settingsNav.view).toBe('index');
+	});
+
 	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
 		loadedBy('reload');
 		loadOnSettings();

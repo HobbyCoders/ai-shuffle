@@ -135,7 +135,9 @@ async function linkOverAProvider(page, status, search, title) {
 	await openProvider(page);
 	await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'a provider open');
 	await page.goto(new URL(appPath() + search, page.url()).href);
-	await heading(page, title).waitFor({ timeout: 30_000 });
+	// No title: the link is the index, whose list of pages shows Providers.
+	await (title ? heading(page, title) : visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })))
+		.waitFor({ timeout: 30_000 });
 }
 
 /**
@@ -493,6 +495,26 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 		await mark('Back steps to the index, then closes Settings');
 		await back(page, origin, log, 'General');
 		await expectAddress(page, { settings: '' }, 'Back to the index');
+		await backClosesSettings(page, origin, log, 'the Settings index');
+	}
+}, {
+	// The index's own link (a bookmark of the phone index) in a tab that left
+	// Settings on a provider: the index opens, not the remembered provider.
+	name: 'phone-index-link-over-a-saved-stack',
+	viewports: ['phone'],
+	throttles: ['fast', 'slow'],
+	async setup({ page, status }) {
+		await linkOverAProvider(page, status, '?settings=', null);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('the link opened the index');
+		await page.waitForTimeout(1000);
+		expect(await providerPage(page).count() === 0, 'the index link does not reopen the provider');
+		expect(await shell(page, 'detail').count() === 0, 'the index link opens no detail page');
+		await expectAddress(page, { settings: '' }, 'the index link');
+		await expectOnlyAddress(page, { settings: '' }, 'the index link');
+		await mark('Back closes Settings in one step');
 		await backClosesSettings(page, origin, log, 'the Settings index');
 	}
 }] });

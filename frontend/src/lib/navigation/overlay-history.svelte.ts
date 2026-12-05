@@ -130,6 +130,9 @@ export function openSettingsAddress(search: string, claimed = false): void {
 	void appHistory.replace(() => ({}));
 	// The entry Settings opens with names the linked page from its first write.
 	if (target && target !== 'index') settingsNav.preset(target, { link: true });
+	// The index's own address opens the index, not the page this tab last had
+	// open (a phone stack would otherwise be rebuilt up to it).
+	else if (target === 'index') settingsNav.forgetPlace();
 	if (restored) {
 		// Already showing, so no layout change will push its entry.
 		settingsEntry.opened();
