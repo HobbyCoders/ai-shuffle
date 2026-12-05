@@ -79,7 +79,8 @@ _FULL_TOOLSET = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
 # but their schemas stay out of every request until the run asks for one.
 # Delegation, messaging, memory, session and usage tools serve a person or a
 # long-lived session; a piped run starts with the core coding tools only. The
-# prompt leaves out prose about them the same way (profile_for).
+# prompt leaves out prose about them the same way. Which of them a given run
+# defers is unattended_deferrals' decision.
 UNATTENDED_DEFERRED_TOOLS = frozenset({
     "Task", "Swarm", "ListAgents", "SendMessage",
     "Remember", "Recall", "Forget", "Ledger", "GetUsage",
@@ -541,6 +542,7 @@ def profile_for(
     guidance_home: Path | None = None,
     wired: frozenset[str] | None = None,
     attended: bool = True,
+    agent_types: bool = False,
 ) -> PromptProfile:
     """Derive the prompt profile from a resolved config (once per session).
 
@@ -556,19 +558,16 @@ def profile_for(
     carry (see :data:`TOOL_CAPABILITIES`); a capability-backed tool whose
     capability is not in it leaves the surface, as it leaves the schema.
     None assumes standalone capabilities, never embedding-app session authority.
+
+    ``agent_types`` says the compiled prompt lists agent types for Task (see
+    :func:`unattended_deferrals`).
     """
-    tools = effective_builtin_tools(config.tools.allowed, config.tools.disallowed)
+    tools = session_builtin_tools(config, provider_name=provider_name, wired=wired)
     delegated = is_delegated_provider(config, provider_name)
-    if delegated:
-        tools = delegated_builtin_tools(tools)
-    if wired is not None:
-        tools = wired_builtin_tools(tools, wired)
-    else:
-        tools -= HOST_ONLY_TOOL_NAMES
-    if not attended and not delegated:
-        # Deferred at session build (make_engine): the prompt names only the
-        # tools whose schemas the request carries.
-        tools -= UNATTENDED_DEFERRED_TOOLS
+    # Deferred at session build (make_engine), from the same decision: the
+    # prompt's prose names only the tools whose schemas the request carries.
+    deferred = unattended_deferrals(tools, attended=attended, agent_types=agent_types)
+    tools -= deferred
     inst = config.instruction_files
     identity = (config.identity or "").strip() or None
     if identity is None and config.identity_file:
@@ -595,6 +594,43 @@ def profile_for(
         extra_guidance=extra_guidance,
         attended=attended,
     )
+
+
+def session_builtin_tools(
+    config: HarnessConfig,
+    *,
+    provider_name: str | None = None,
+    wired: frozenset[str] | None = None,
+) -> frozenset[str]:
+    """The builtins a session mounts: allow/deny patterns, engine leg, and the
+    host capabilities in ``wired`` (None: standalone, no host-only tools)."""
+    tools = effective_builtin_tools(config.tools.allowed, config.tools.disallowed)
+    if is_delegated_provider(config, provider_name):
+        tools = delegated_builtin_tools(tools)
+    if wired is not None:
+        return wired_builtin_tools(tools, wired)
+    return tools - HOST_ONLY_TOOL_NAMES
+
+
+def unattended_deferrals(
+    tools: frozenset[str], *, attended: bool, agent_types: bool = False,
+) -> frozenset[str]:
+    """The builtins in ``tools`` an unattended run starts deferred.
+
+    One decision for the prompt (:func:`profile_for`) and the request's tool
+    list (``make_engine``), so the two agree. Nothing is deferred when a
+    person is attached, or when ToolSearch is not on the surface: a deferred
+    tool would then be unreachable (the delegated leg never has ToolSearch).
+    ``agent_types`` says the prompt lists agent types to delegate to: the user
+    configured delegation, and that list is the only roster Task has, so Task
+    stays loaded.
+    """
+    if attended or "ToolSearch" not in tools:
+        return frozenset()
+    deferred = UNATTENDED_DEFERRED_TOOLS & tools
+    if agent_types:
+        deferred -= {"Task"}
+    return deferred
 
 
 def effective_builtin_tools(
@@ -1290,6 +1326,7 @@ def default_base_prompt(
     guidance_home: Path | None = None,
     wired: frozenset[str] | None = None,
     attended: bool = True,
+    agent_types: bool = False,
 ) -> str:
     """The composed base prompt for a CLI run.
 
@@ -1298,14 +1335,15 @@ def default_base_prompt(
     identity layer resolves, and model guidance keys off the resolved model.
     Everything here is fixed at session start, so the result is byte-stable.
     ``guidance_home`` redirects the user-guidance lookup. ``attended=False``
-    says no human can answer AskUser (a one-shot run off a terminal).
+    says no human can answer AskUser (a one-shot run off a terminal);
+    ``agent_types`` that the compiled prompt lists agent types for Task.
     """
     if config is None:
         return DEFAULT_BASE_PROMPT
     return compose_base_prompt(
         profile_for(
             config, provider_name=provider_name, guidance_home=guidance_home,
-            wired=wired, attended=attended,
+            wired=wired, attended=attended, agent_types=agent_types,
         )
     )
 

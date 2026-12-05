@@ -27,13 +27,15 @@ def _system(request) -> str:
     return "\n".join(str(b.get("text", "")) for b in request.system)
 
 
-def _config(tmp_path) -> HarnessConfig:
-    return HarnessConfig.from_dict(dict(BUILTIN_DEFAULTS, cwd=str(tmp_path)))
+def _config(tmp_path, allowed=None) -> HarnessConfig:
+    return HarnessConfig.from_dict(dict(
+        BUILTIN_DEFAULTS, cwd=str(tmp_path), tools={"allowed": allowed, "disallowed": []},
+    ))
 
 
-async def _run(tmp_path, script):
+async def _run(tmp_path, script, allowed=None):
     provider = ScriptedProvider(script)
-    rc = await run_once(_config(tmp_path), MemoryStore(), "fix the build",
+    rc = await run_once(_config(tmp_path, allowed), MemoryStore(), "fix the build",
                         provider=provider, out=io.StringIO())
     assert rc == 0
     return provider
@@ -60,6 +62,45 @@ async def test_unattended_run_starts_with_core_tools_and_defers_the_rest(tmp_pat
     for prose in ("Use Swarm", "Use Remember", "message you with SendMessage",
                   "lists what the Task tool can delegate to"):
         assert prose not in system
+
+
+async def test_an_allowed_tool_stays_loaded_when_toolsearch_is_not_allowed(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    provider = await _run(tmp_path, [_text("done")], allowed=["Bash", "Task"])
+    assert {t["name"] for t in provider.requests[0].tools} == {"Bash", "Task"}
+    assert "Use Task to delegate" in _system(provider.requests[0])
+
+
+async def test_a_restricted_surface_with_toolsearch_still_defers(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    provider = await _run(tmp_path, [_text("done")], allowed=["Bash", "Task", "ToolSearch"])
+    assert {t["name"] for t in provider.requests[0].tools} == {"Bash", "ToolSearch"}
+    assert "Task" in provider.requests[0].messages[-1].text()  # the deferred catalog
+    assert "Use Task to delegate" not in _system(provider.requests[0])
+
+
+def _write_agent(tmp_path) -> None:
+    agents = tmp_path / ".agents" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "reviewer.md").write_text(
+        "---\nname: reviewer\ndescription: Reviews a diff for bugs.\n---\nYou review diffs.\n",
+        encoding="utf-8",
+    )
+
+
+async def test_configured_agent_types_keep_task_loaded(tmp_path, monkeypatch):
+    """The prompt's agent-types list is Task's only roster, so a run that
+    lists agent types carries Task's schema from the first request."""
+    _write_agent(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    provider = await _run(tmp_path, [_text("done")])
+    first = provider.requests[0]
+    system = _system(first)
+    assert "# Available agent types" in system
+    assert "- reviewer: Reviews a diff for bugs." in system
+    tools = {t["name"] for t in first.tools}
+    assert "Task" in tools
+    assert tools == ATTENDED_TOOLS - (UNATTENDED_DEFERRED_TOOLS - {"Task"})
 
 
 async def test_attended_run_keeps_the_full_tool_list(tmp_path, monkeypatch):

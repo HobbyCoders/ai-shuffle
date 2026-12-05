@@ -80,45 +80,57 @@ def resolved_prompt(
     Returns the :class:`~fluid.context.compiler.CompiledPrompt` (text + labeled
     sections); :func:`resolved_system` is its ``.text``.
     """
+    import dataclasses
+
     from fluid.cli.prompt import code_mode_addendum, default_base_prompt
     from fluid.codemode.skills import DEFAULT_SKILLS_ROOT
     from fluid.context.compiler import PromptInputs, compile_prompt
 
+    enabled = config.instruction_files.enabled
+    inputs = PromptInputs(
+        base=None,
+        extra_blocks=[extra_system] if extra_system else [],
+        cwd=config.cwd,
+        include_env=True,
+        include_global_instructions=enabled and config.instruction_files.discover_global,
+        include_project_instructions=enabled and config.instruction_files.discover_project,
+        include_skills=enabled and config.instruction_files.discover_skills,
+        include_agents=enabled,
+        include_plugins=enabled and config.instruction_files.discover_plugins,
+        memories_dir=(
+            (config.skills_dir or str(DEFAULT_SKILLS_ROOT))
+            if config.continual
+            else None
+        ),
+        setting_sources=config.setting_sources,
+        # ``model`` (a /model switch) else the run's: picks the
+        # behaviour rules for that model's family.
+        model=model or _session_model(config, provider_name),
+    )
     if config.system:
         base: str | None = config.system
     elif config.base_prompt:
+        # An unattended run's base prompt depends on whether the compiled
+        # prompt lists agent types (unattended_deferrals); ask the compiler
+        # itself rather than repeating its discovery rules.
+        agent_types = not attended and lists_agent_types(
+            compile_prompt(dataclasses.replace(inputs, include_env=False))
+        )
         base = default_base_prompt(
             config, provider_name=provider_name, guidance_home=guidance_home,
-            wired=wired, attended=attended,
+            wired=wired, attended=attended, agent_types=agent_types,
         )
     else:
         base = None
     addendum = code_mode_addendum(config, provider_name=provider_name, wired=wired)
     if addendum:
         base = "\n\n".join(b for b in (base, addendum) if b)
-    enabled = config.instruction_files.enabled
-    return compile_prompt(
-        PromptInputs(
-            base=base,
-            extra_blocks=[extra_system] if extra_system else [],
-            cwd=config.cwd,
-            include_env=True,
-            include_global_instructions=enabled and config.instruction_files.discover_global,
-            include_project_instructions=enabled and config.instruction_files.discover_project,
-            include_skills=enabled and config.instruction_files.discover_skills,
-            include_agents=enabled,
-            include_plugins=enabled and config.instruction_files.discover_plugins,
-            memories_dir=(
-                (config.skills_dir or str(DEFAULT_SKILLS_ROOT))
-                if config.continual
-                else None
-            ),
-            setting_sources=config.setting_sources,
-            # ``model`` (a /model switch) else the run's: picks the
-            # behaviour rules for that model's family.
-            model=model or _session_model(config, provider_name),
-        )
-    )
+    return compile_prompt(dataclasses.replace(inputs, base=base))
+
+
+def lists_agent_types(compiled: Any) -> bool:
+    """Whether a compiled prompt carries the agent-types index Task delegates from."""
+    return any(section.kind == "agents" for section in compiled.sections)
 
 
 def refresh_rules_for_model(engine: Any, previous: str | None, model: str) -> bool:
@@ -238,25 +250,29 @@ def make_engine(
             config, store, provider=provider, provider_name=provider_name,
             permission_responder=permission_responder,
         ).attach(engine)
-    if not attended and not is_delegated_provider(config, provider_name):
-        defer_unattended_tools(engine)
+    from fluid.cli.prompt import session_builtin_tools, unattended_deferrals
+
+    defer_unattended_tools(engine, unattended_deferrals(
+        session_builtin_tools(config, provider_name=provider_name, wired=wired),
+        attended=attended,
+        agent_types=lists_agent_types(compiled),
+    ))
     return engine
 
 
-def defer_unattended_tools(engine: Any) -> None:
+def defer_unattended_tools(engine: Any, names: frozenset[str]) -> None:
     """Start an unattended run's person- and session-facing tools deferred.
 
-    :data:`~fluid.cli.prompt.UNATTENDED_DEFERRED_TOOLS` stay registered and
-    callable: the deferred-tool catalog names them and ToolSearch loads one on
-    demand. Done once at session build, after the host registered its tools
-    and before the first request, so the tool list is stable from the start.
+    ``names`` (:func:`~fluid.cli.prompt.unattended_deferrals`, the decision
+    the prompt was composed from) stay registered and callable: the
+    deferred-tool catalog names them and ToolSearch loads one on demand. Done
+    once at session build, after the host registered its tools and before the
+    first request, so the tool list is stable from the start.
     """
-    from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS
-
     registry = getattr(engine, "registry", None)
     if registry is None:
         return
-    for name in sorted(UNATTENDED_DEFERRED_TOOLS):
+    for name in sorted(names):
         registry.defer_schema(name)
 
 
