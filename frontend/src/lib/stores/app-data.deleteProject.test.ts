@@ -25,7 +25,7 @@ vi.mock('./active-session', () => ({
 		get current() { return mocks.activeState; },
 		newChat: mocks.newChat,
 		dropMissingProject: mocks.dropMissingProject,
-		validateSelectedProfile: vi.fn(),
+		reconcileDraftAgent: vi.fn(),
 		linkDiscoveredProjects: vi.fn(),
 	},
 }));

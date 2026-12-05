@@ -551,6 +551,8 @@ async def list_branches(
             name=b["name"],
             is_current=b["is_current"],
             is_remote=b["is_remote"],
+            remote=b.get("remote"),
+            remote_branch=b.get("remote_branch"),
             commit=b.get("commit"),
             commit_message=b.get("commit_message"),
             upstream=b.get("upstream"),

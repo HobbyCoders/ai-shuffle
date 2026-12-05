@@ -166,6 +166,90 @@ class GitBranchMixin:
         """
         return self._list_branches_cli(working_dir, include_remote)
 
+    def _remote_fetch_maps(self, working_dir: str) -> Dict[str, Dict[str, List[tuple]]]:
+        """Each remote's fetch refspecs: ``{"maps": [(src, dst)], "excludes":
+        [src]}`` per remote, from ``remote.<name>.fetch`` (``git remote add -t``
+        writes exact ones, a ``^`` one excludes sources)."""
+        result = self._run_git(working_dir, ["config", "--get-regexp", r"^remote\..*\.fetch$"], timeout=5)
+        if result.returncode != 0:
+            return {}
+        remotes: Dict[str, Dict[str, List[tuple]]] = {}
+        for line in result.stdout.splitlines():
+            key, _, spec = line.strip().partition(" ")
+            if not key.startswith("remote.") or not key.endswith(".fetch"):
+                continue
+            remote = key[len("remote."):-len(".fetch")]
+            spec = spec.strip()
+            if not remote or not spec:
+                continue
+            entry = remotes.setdefault(remote, {"maps": [], "excludes": []})
+            if spec.startswith("^"):
+                entry["excludes"].append(spec[1:])
+                continue
+            src, sep, dst = spec.lstrip("+").partition(":")
+            if sep and src.count("*") == dst.count("*") <= 1:
+                entry["maps"].append((src, dst))
+        return remotes
+
+    @staticmethod
+    def _refspec_match(pattern: str, ref: str) -> Optional[str]:
+        """The part of ``ref`` a one-wildcard refspec side's ``*`` stands for
+        ("" for an exact side that equals it), or None when it does not match."""
+        if "*" not in pattern:
+            return "" if pattern == ref else None
+        prefix, suffix = pattern.split("*", 1)
+        # Git lets ``*`` match nothing: refs/heads/release* fetches "release".
+        if len(ref) >= len(prefix) + len(suffix) and ref.startswith(prefix) and ref.endswith(suffix):
+            return ref[len(prefix):len(ref) - len(suffix)]
+        return None
+
+    @staticmethod
+    def _plausible_ref(name: str) -> bool:
+        """Every rule of ``git check-ref-format --allow-onelevel``: a wildcard
+        substitution can spell a name Git would never fetch (an empty capture
+        in refs/pull/*/head or release.*.candidate)."""
+        if not name or name == "@" or name.endswith(".") or ".." in name or "@{" in name:
+            return False
+        if any(ord(c) < 0x20 or ord(c) == 0x7F or c in " ~^:?*[\\" for c in name):
+            return False
+        return all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/"))
+
+    @classmethod
+    def _remote_ref_owner(cls, refname: str, remotes: Dict[str, Dict[str, List[tuple]]]) -> tuple:
+        """(remote, branch on that remote) for a remote-tracking ref, or
+        (None, None) when no remote's refspecs write it or more than one can.
+        The branch comes from the refspec's source side, so a mapping such as
+        ``refs/heads/releases/*:refs/remotes/up/releases/*`` keeps "releases/";
+        a source that is not a branch yields (remote, None)."""
+        owners = set()
+        for remote, entry in remotes.items():
+            for src, dst in entry["maps"]:
+                capture = cls._refspec_match(dst, refname)
+                if capture is None:
+                    continue
+                source = src.replace("*", capture)
+                # An empty capture can spell a name Git would never fetch
+                # (refs/pull//head): that source did not write the ref.
+                if not cls._plausible_ref(source):
+                    continue
+                if any(cls._refspec_match(ex, source) is not None for ex in entry["excludes"]):
+                    continue
+                if source.startswith("refs/heads/"):
+                    branch = source[len("refs/heads/"):]
+                elif source.startswith("refs/"):
+                    branch = None
+                else:
+                    branch = source  # "main" in a refspec means refs/heads/main
+                owners.add((remote, branch or None))
+        if len({remote for remote, _ in owners}) != 1:
+            return None, None
+        # One remote, but two of its refspecs could have sourced the ref (its
+        # heads mapping and a pull-request ref, say): the remote is known, the
+        # branch is not.
+        if len(owners) != 1:
+            return next(iter(owners))[0], None
+        return next(iter(owners))
+
     def _list_branches_cli(
         self,
         working_dir: str,
@@ -177,7 +261,7 @@ class GitBranchMixin:
             # IMPORTANT: %(subject) is placed LAST because commit messages
             # can contain the | delimiter. Using maxsplit ensures the subject
             # (which may contain pipes) is captured as a single trailing field.
-            format_str = "%(refname)|%(refname:short)|%(objectname:short)|%(HEAD)|%(upstream:short)|%(upstream:track)|%(subject)"
+            format_str = "%(refname)|%(refname:short)|%(objectname:short)|%(HEAD)|%(upstream:short)|%(upstream:track)|%(symref)|%(subject)"
             args = [
                 "for-each-ref",
                 f"--format={format_str}",
@@ -191,16 +275,21 @@ class GitBranchMixin:
                 logger.warning(f"Failed to list branches: {result.stderr}")
                 return []
 
+            # Which remote wrote each remote-tracking ref, from the remotes'
+            # fetch refspecs (a remote's name may hold "/", and a refspec may
+            # map anywhere), so the picker never guesses from the ref's path.
+            remote_maps = self._remote_fetch_maps(working_dir) if include_remote else {}
+
             branches = []
             for line in result.stdout.strip().split("\n"):
                 if not line:
                     continue
 
-                # Split into exactly 7 parts (6 splits). The 7th part
-                # (subject) captures everything after the 6th pipe,
+                # Split into exactly 8 parts (7 splits). The 8th part
+                # (subject) captures everything after the 7th pipe,
                 # including any pipes within the commit message itself.
-                parts = line.split("|", 6)
-                if len(parts) < 6:
+                parts = line.split("|", 7)
+                if len(parts) < 7:
                     continue
 
                 refname = parts[0]
@@ -209,14 +298,21 @@ class GitBranchMixin:
                 is_current = parts[3] == "*"
                 upstream = parts[4]
                 track_info = parts[5]
-                message = parts[6] if len(parts) > 6 else ""
-
-                # Skip HEAD reference and bare remote names
-                if name == "origin/HEAD" or name == "origin":
-                    continue
+                symref = parts[6]
+                message = parts[7] if len(parts) > 7 else ""
 
                 # Determine local vs remote from the full ref path
                 is_remote = refname.startswith("refs/remotes/")
+
+                # Skip each remote's HEAD pointer: a symbolic ref, whatever its
+                # name ("origin/HEAD", or the bare "origin" on newer git). A real
+                # branch named HEAD is not symbolic and stays.
+                if is_remote and symref:
+                    continue
+
+                remote, remote_branch = (
+                    self._remote_ref_owner(refname, remote_maps) if is_remote else (None, None)
+                )
 
                 # Parse ahead/behind from track info like "[ahead 1, behind 2]"
                 ahead = 0
@@ -280,6 +376,8 @@ class GitBranchMixin:
                     "name": name,
                     "is_current": is_current,
                     "is_remote": is_remote,
+                    "remote": remote,
+                    "remote_branch": remote_branch,
                     "commit": commit,
                     "commit_message": message[:100],
                     "upstream": effective_upstream,

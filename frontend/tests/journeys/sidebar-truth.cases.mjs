@@ -598,16 +598,22 @@ async function chooseProject(page, hero, name) {
  * `rememberCatalogRow` stages the state #1078 needs instead of waiting for it to come
  * up by chance: a catalog load between the first chat and the link, which remembers
  * the project by the catalog row its remote then retires.
+ *
+ * "Remembered" is read from the composer's own stored choice. Journeys run on the
+ * agent-preview listener, where the server refuses every preference write and the
+ * app no longer sends one (#2130), so there is no request to watch.
  */
 async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 	const { page, status } = ctx;
-	let remembered = false;
-	const rememberWrite = (request) => {
-		if (request.method() === 'PUT' && /\/preferences\/composer\.project(\?|$)/.test(request.url()) && /pv2-/.test(request.postData() || '')) remembered = true;
-	};
-	if (rememberCatalogRow) page.on('request', rememberWrite);
 	const hero = await openNewChat(ctx);
 	const id = `linked-late-${uniq()}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+	const storedChoice = () => page.evaluate(() => localStorage.getItem('ai-shuffle-composer:project'));
+	const byCatalogRow = (raw) => {
+		try {
+			const pick = JSON.parse(raw);
+			return pick?.projectId === id && /^pv2-/.test(pick.projectV2Id || '');
+		} catch { return false; }
+	};
 	ctx.project = { id, name: `Linked late ${id.slice(-6)}` };
 	await api(page, 'POST', '/projects', { id, name: ctx.project.name });
 	await pickProject(page, hero, ctx.project.name);
@@ -620,11 +626,14 @@ async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 	if (rememberCatalogRow) {
 		// Adding any project makes the app load the catalog again.
 		ctx.nudge = `${id}-nudge`;
-		if (!remembered) await api(page, 'POST', '/projects', { id: ctx.nudge, name: `Nudge ${id.slice(-6)}` });
+		let stored = await storedChoice();
+		if (!byCatalogRow(stored)) await api(page, 'POST', '/projects', { id: ctx.nudge, name: `Nudge ${id.slice(-6)}` });
 		const deadline = Date.now() + 15_000;
-		while (!remembered && Date.now() < deadline) await page.waitForTimeout(100);
-		if (!remembered) throw new Error('the app never remembered the project by its catalog row');
-		page.off('request', rememberWrite);
+		while (!byCatalogRow(stored) && Date.now() < deadline) {
+			await page.waitForTimeout(100);
+			stored = await storedChoice();
+		}
+		if (!byCatalogRow(stored)) throw new Error(`the app never remembered the project by its catalog row (stored choice: ${stored})`);
 	}
 
 	await backToNew(page);

@@ -10,11 +10,12 @@ import type { InternalMutableState } from '$lib/stores/session/ws-message-handle
 const mocks = vi.hoisted(() => ({
 	init: vi.fn(), newChat: vi.fn(), destroy: vi.fn(), openChat: vi.fn(), ready: vi.fn(),
 	load: vi.fn(async () => {}), get: vi.fn(),
-	resolveComposerDefaultsAfterCatalog: vi.fn(), validateSelectedProfile: vi.fn(), reconcileSessionMode: vi.fn()
+	resolveComposerDefaultsAfterCatalog: vi.fn(), reconcileDraftAgent: vi.fn(), reconcileSessionMode: vi.fn()
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { isAuthenticated: writable(true), isAdmin: writable(true) };
+	// session-switcher reads auth.current.status to skip a preview's device-key write.
+	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');

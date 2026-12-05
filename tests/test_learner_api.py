@@ -265,6 +265,45 @@ def test_activity_reads_the_pass_log_without_error_text(world):
     assert rows[1]["memories"] == 1 and rows[1]["input_tokens"] == 900
 
 
+def test_activity_shows_what_the_rule_merge_archived(world):
+    """The one-time merge's row names the rule kept and the duplicates
+    archived into it, with their text, so the owner sees what was merged."""
+    import asyncio
+
+    from fluid.codemode import Synthesizer
+
+    client, store = world
+    older = learned(store, "When a task notification arrives: check the result, then stop with a brief note.")
+    copy = learned(store, "when a task notification arrives: check the result, then stop with a brief note")
+    synth = Synthesizer(object(), "gpt-test", store, session_model="gpt-test")
+    # The copy folds with no model call; the merge is then marked done
+    # without one, since no group of two rules is left.
+    assert asyncio.run(synth.merge_duplicate_rules()) == [f"rule:{older.id}", f"merged-rule:{copy.id}"]
+    body = client.get(BASE).json()
+    assert [r["id"] for r in body["rules"]] == [older.id]
+    row = body["activity"][0]
+    # It merged with no model call: done, not "skipped".
+    assert row["kind"] == "rule-merge" and row["merged"] == 1 and row["outcome"] == "ok"
+    assert row["ran"] is False
+    assert row["rules"] == [{"id": older.id, "text": older.text}]
+    assert row["merged_rules"] == [{"id": copy.id, "text": copy.text}]
+
+
+def test_activity_counts_a_rule_two_merges_kept_once(world):
+    """A pass that folds one rule into a keeper with no model call and
+    another into it by the model lists the keeper once."""
+    client, store = world
+    keeper = learned(store, "When a task notification arrives: check the result, then stop.")
+    log = store.root / ".synthesis-log.jsonl"
+    log.write_text(json.dumps({
+        "ts": time.time(), "kind": "rule-merge", "ran": True,
+        "changed": [f"rule:{keeper.id}", "merged-rule:m1", f"rule:{keeper.id}", "merged-rule:m2"],
+    }) + "\n", encoding="utf-8")
+    row = client.get(BASE).json()["activity"][0]
+    assert row["rules"] == [{"id": keeper.id, "text": keeper.text}]
+    assert row["merged"] == 2 and row["outcome"] == "ok"
+
+
 @pytest.mark.memory_reflection
 def test_setup_and_activity_report_the_last_reflection_ran_or_skipped(world):
     """Memory v3: Settings > Learning says whether the newest reflection ran

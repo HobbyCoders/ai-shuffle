@@ -4,7 +4,7 @@
 	 * composer: one quiet control each for the agent, the worker, the project
 	 * and, for a git project, its branch and worktree.
 	 *
-	 *   Overseer ⌄  Workstation ⌄  my-app ⌄  New branch from main ⌄  Worktree
+	 *   Overseer ⌄  Workstation ⌄  my-app ⌄  Worktree  New branch from main ⌄
 	 *   Overseer ⌄  Workstation ⌄  No project ⌄
 	 *
 	 * Each is a real button that opens the menu its chat chip opens
@@ -13,6 +13,7 @@
 	 * variants, whose menus float to <body>; the worktree one toggles the
 	 * worktree. Which parts show follows ContextPillBar's rules for a new
 	 * session: branch and worktree only for a project that is a git repository,
+	 * the worktree switch before the branch word so pressing it never moves it,
 	 * the checkout branch only in local mode with GitHub signed in. The worker's
 	 * online dot lives in its menu.
 	 *
@@ -25,7 +26,8 @@
 	import { activeSession } from '$lib/stores/active-session';
 	import { composerReturn } from '$lib/components/chat/composer-editors';
 	import { provideProjectPicker } from '$lib/services/project-picker';
-	import { clusterProjects, projects } from '$lib/stores/app-data.svelte';
+	import { clusterProjects, profiles, profilesLoaded, projects } from '$lib/stores/app-data.svelte';
+	import { agentRequirement } from '$lib/components/chat/submit-guards';
 	// GitHub or GitLab: either one makes branch controls usable.
 	import { sourceControlAuthenticated as githubAuthenticated } from '$lib/stores/auth.svelte';
 	import { git } from '$lib/stores/git.svelte';
@@ -57,6 +59,14 @@
 		})
 	);
 	let showCreateBranchModal = $state(false);
+	// Send waits for an agent here (ChatInput reads the same rule): say so
+	// beside the agent word rather than refuse the send with a toast.
+	const agentNeeded = $derived(agentRequirement({
+		hasProfile: !!$activeSession.profile,
+		profileCount: $profiles.length,
+		profilesLoaded: $profilesLoaded,
+		isBoundSession: !!$activeSession.sessionId
+	}));
 
 	function selectProject(projectId: string, projectV2Id?: string | null) {
 		activeSession.setProject(projectId, projectV2Id ?? null, { user: true });
@@ -90,12 +100,15 @@
 
 <section class="ns-context" aria-label="New chat" bind:this={row}>
 	<ProfileSelector variant="card" />
+	{#if agentNeeded}<span class="ns-requirement" role="status" data-agent-requirement>{agentNeeded}</span>{/if}
 	<div class="ns-sentence" role="group" aria-label="Where this session runs">
 		<RunsOnPicker />
 		{#if hasProject}
 			<ExecutionModeBar variant="sentence">
 				{#snippet between()}
 					{#if projectName}<WorkspaceFolderSelector variant="sentence" {projectName} onClear={clearProject} onSwitch={switchFrom} />{:else}<span class="sentence-tok ns-pending" data-project-control>Project</span>{/if}
+				{/snippet}
+				{#snippet checkoutBranch()}
 					{#if showCheckoutBranch}
 						<BranchSelector variant="sentence" onClickNewBranch={() => (showCreateBranchModal = true)} />
 					{/if}
@@ -146,6 +159,12 @@
 	/* The group names its controls; they flow in the row itself. */
 	.ns-sentence { display: contents; }
 	.ns-pending { color: var(--subtle-foreground); cursor: default; }
+	.ns-requirement {
+		margin: 0 6px 0 2px;
+		font-size: 0.75rem;
+		color: var(--warning);
+		white-space: nowrap;
+	}
 	@media (max-width: 480px) {
 		.ns-context {
 			margin: 2px 0 0;

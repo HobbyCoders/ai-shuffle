@@ -1871,9 +1871,9 @@ class SkillStore:
                                   automatic=automatic)
 
     def propose_memory_supersession(self, old_id: str, new_id: str, *, old_revision: int, new_revision: int,
-                                    protected_conflict: bool = False) -> bool:
+                                    protected_conflict: bool = False, merged_rule: bool = False) -> bool:
         return self._facts.propose_supersession(old_id, new_id, old_revision=old_revision, new_revision=new_revision,
-                                                protected_conflict=protected_conflict)
+                                                protected_conflict=protected_conflict, merged_rule=merged_rule)
 
     def purge_forgotten_evidence(self) -> None:
         cutoff = self._facts.snapshot().get("forgotten_before", 0)
@@ -2482,6 +2482,23 @@ class SkillStore:
     def set_consolidation_retry_at(self, ts: float) -> None:
         meta = self._load_meta()
         meta["consolidation_retry_at"] = float(ts)
+        self._save_meta(meta)
+
+    # ─── one-time rule merge (see Synthesizer.merge_duplicate_rules) ─────
+    #
+    # ``meta.json["rule_merge"]``: ``version`` (done through), ``at``,
+    # ``merged`` (kept rule id -> the ids archived into it), ``checked``
+    # (scope -> the version its groups were checked through) and
+    # ``retry_at`` after a failed call. Local to this store: every worker
+    # runs the merge once on its own copy of the synced rules.
+
+    def rule_merge(self) -> dict:
+        record = self._load_meta().get("rule_merge")
+        return dict(record) if isinstance(record, dict) else {}
+
+    def set_rule_merge(self, record: dict) -> None:
+        meta = self._load_meta()
+        meta["rule_merge"] = dict(record)
         self._save_meta(meta)
 
     # ─── learner yield (see Synthesizer._track_yield) ─────────────────────

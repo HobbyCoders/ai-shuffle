@@ -921,13 +921,14 @@ export const appData = {
 	async deleteProfile(profileId: string) {
 		await api.delete(`/agents/${profileId}`);
 		await appData.loadProfiles();
-		// If the deleted profile was currently selected, pick a replacement so
-		// new sessions don't load a null profile. The cycle between app-data
+		// If the deleted profile was the new chat's pick, clear it, and choose
+		// the remaining agent only when exactly one is left: with several, the
+		// user chooses (never a silent swap to another agent). The cycle between app-data
 		// and active-session is handled by ESM live bindings — both modules
 		// only reference each other inside deferred callbacks, never at
 		// module-init time.
 		try {
-			activeSession.validateSelectedProfile(_state.profiles);
+			activeSession.reconcileDraftAgent(_state.profiles);
 		} catch (e) {
 			console.error('[appData] Failed to validate profile after delete:', e);
 		}

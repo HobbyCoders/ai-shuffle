@@ -15,7 +15,9 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module", autouse=True)
 def pg_schema():
     assert os.environ.get("TEST_POSTGRES_DSN")
-    base.init_pool(min_conn=1, max_conn=2)
+    # The pool keeps two slots for turn leases; four leaves two ordinary
+    # connections, which the two-connection lock-order test needs.
+    base.init_pool(min_conn=1, max_conn=4)
     try:
         with base.get_db() as conn:
             create_postgres_schema(conn.cursor())
@@ -138,7 +140,7 @@ async def test_authoritative_recorder_delivery_dedup_and_provenance():
     assert reset["last_assistant_question_epoch"] == reset["last_user_message_epoch"]
     # Reopen the pool as on process restart; no Python cache supplies the mark.
     base.close_pool()
-    base.init_pool(min_conn=1, max_conn=2)
+    base.init_pool(min_conn=1, max_conn=4)
     assert database.get_session("pg-events")["last_assistant_question_seq"] == 2
     session_events.append_events("pg-events", [{"type": "message.assistant", "payload": {"content": "Done."}}])
     assert database.get_session("pg-events")["last_assistant_question_seq"] is None

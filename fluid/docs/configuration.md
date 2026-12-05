@@ -821,6 +821,22 @@ api_key_env = "OPENROUTER_API_KEY"
 
 Then `fluid run --provider fast "..."`.
 
+A ChatGPT subscription works through the built-in `chatgpt` provider (an
+`openai_responses` block with `auth_mode = "chatgpt"`). It needs no API key:
+sign in once by device code, then select it.
+
+```sh
+fluid login chatgpt            # saves ~/.config/fluid/codex_auth.json (0600)
+fluid run --provider chatgpt --model gpt-6-luna "..."
+```
+
+`token_file = "<path>"` on the block (or `fluid login chatgpt --token-file
+<path>`) uses another login file. Fluid refreshes the login itself under a
+file lock. Never give two machines or programs copies of one file: the
+refresh token rotates, and a second copy that refreshes ends the login with
+`refresh_token_reused`. A file whose `refresh_token` is empty is used as is
+and never refreshed.
+
 ### `[mcp.<name>]`
 
 MCP servers connected at session start. Their tools appear as
@@ -942,7 +958,10 @@ Three things keep a cell's output honest:
   cell's stdout budget is 8,000 chars; heaviest drops: print 11 (-48200),
   print 12 (-31005). This cell's full tool output is held in the kernel:
   _refs[4] (55,123 bytes) — slice it instead of re-running the tools or
-  re-printing.]`). A cut cell's whole stdout is also written to a spill file
+  re-printing.]`). When the shares get too thin to show a readable piece of
+  every print (a loop printing hundreds of lines), the cell instead shows its
+  first and last lines whole with one `…[N lines cut, M chars]…` marker between
+  them. A cut cell's whole stdout is also written to a spill file
   (see "Spill files" below) and the result names it. The cap is stated in
   `run_python`'s own description.
 - **Committed-call manifest.** A tool error aborts the whole cell, so a cell

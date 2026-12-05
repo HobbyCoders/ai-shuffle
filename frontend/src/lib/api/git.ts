@@ -227,6 +227,8 @@ interface RawBranch {
     name: string;
     is_current: boolean;
     is_remote: boolean;
+    remote?: string | null;
+    remote_branch?: string | null;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -241,6 +243,12 @@ export interface Branch {
     name: string;
     current: boolean;
     remote: boolean;
+    /** The remote a remote-tracking ref belongs to ("origin", "upstream", ...);
+     *  null when the worker reports that no single remote writes it, absent
+     *  from an older worker that does not say. */
+    remoteName?: string | null;
+    /** That ref's branch name on its remote ("feat/x"). */
+    remoteBranch?: string | null;
     upstream?: string;
     ahead?: number;
     behind?: number;
@@ -263,12 +271,42 @@ function deduplicateBranches(branches: Branch[]): Branch[] {
     });
 }
 
+/**
+ * A remote-tracking ref split into its remote and its branch: "upstream/feat"
+ * is remote "upstream", branch "feat". The worker names both from the
+ * remotes' fetch refspecs (#1920; a remote's name may hold a slash). An older
+ * worker does not, so the ref's first segment stands in, as git's default
+ * layout has it; a worker that reports no single owner gets a neutral badge.
+ * Without a branch name the first-segment split is what gets checked out.
+ */
+export function remoteRefParts(branch: Pick<Branch, 'name' | 'remoteName' | 'remoteBranch'>): { remote: string; shortName: string } {
+    if (branch.remoteName && branch.remoteBranch) return { remote: branch.remoteName, shortName: branch.remoteBranch };
+    const guess = firstSegmentParts(branch.name);
+    if (branch.remoteName === null) return { remote: 'remote', shortName: guess.shortName };
+    if (!branch.remoteName) return guess;
+    const bare = branch.name.startsWith('remotes/') ? branch.name.slice('remotes/'.length) : branch.name;
+    const own = `${branch.remoteName}/`;
+    return { remote: branch.remoteName, shortName: bare.startsWith(own) ? bare.slice(own.length) : guess.shortName };
+}
+
+function firstSegmentParts(fullName: string): { remote: string; shortName: string } {
+    // Git writes "remotes/<ref>" when a local branch has the same short name.
+    const name = fullName.startsWith('remotes/') ? fullName.slice('remotes/'.length) : fullName;
+    const slash = name.indexOf('/');
+    return slash > 0
+        ? { remote: name.slice(0, slash), shortName: name.slice(slash + 1) }
+        : { remote: 'remote', shortName: name };
+}
+
 // Transform raw branch to frontend format
 function transformBranch(raw: RawBranch): Branch {
     return {
         name: raw.name,
         current: raw.is_current,
         remote: raw.is_remote,
+        // null (the worker found no single owner) differs from absent (older worker).
+        remoteName: raw.remote,
+        remoteBranch: raw.remote_branch ?? undefined,
         upstream: raw.upstream,
         ahead: raw.ahead,
         behind: raw.behind,

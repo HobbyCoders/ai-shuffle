@@ -37,7 +37,7 @@ vi.mock('./active-session', () => ({
 	activeSession: {
 		get current() { return { sessionId: null as string | null }; },
 		newChat: vi.fn(),
-		validateSelectedProfile: vi.fn(),
+		reconcileDraftAgent: vi.fn(),
 		snapshotPrompts: vi.fn(() => null),
 	},
 }));

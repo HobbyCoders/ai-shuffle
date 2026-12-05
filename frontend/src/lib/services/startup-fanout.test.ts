@@ -41,7 +41,7 @@ vi.mock('$lib/stores/active-session', async () => {
 			adoptAttachedProject: vi.fn(),
 			resetForAccountChange: vi.fn(),
 			newChat: vi.fn(),
-			validateSelectedProfile: vi.fn(),
+			reconcileDraftAgent: vi.fn(),
 			linkDiscoveredProjects: vi.fn()
 		}
 	};
