@@ -1702,6 +1702,15 @@ class ChatWebSocketHandler:
                             "provenance_owner": (self.trusted_principal or {}).get("owner"),
                         }, None)
                     except control.RunnerUnreachable as exc:
+                        if control.may_have_applied(exc):
+                            # Only the chat may exist there: no turn was sent, so this is a
+                            # plain refusal of the send and its draft comes back.
+                            await self.send_json({
+                                "type": "error", "session_id": session_id,
+                                "message": "The worker that runs this chat did not confirm creating it, so the "
+                                           "chat may exist there. Your message was not sent.",
+                            })
+                            return
                         await self._forward_unreachable(session_id, exc)
                         return
                     except control.ControlRefused as exc:
@@ -1963,7 +1972,7 @@ class ChatWebSocketHandler:
                     owner_send=True, command_id=client_message_id, caller=self._caller,
                     person_entered=self._person_entry,  # a composer send
                 )
-            except control.RunnerUnreachable as exc:
+            except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
                 await self._forward_unreachable(session_id, exc)
                 return
             except control.ControlRefused as exc:
@@ -2089,7 +2098,7 @@ class ChatWebSocketHandler:
                                               "message": result.get("message") or "Stop was incomplete. Some background tasks may still be running."})
                     elif result.get("finished") is True:
                         await self._send_stop_missed(session_id, target_turn_id)
-                except control.RunnerUnreachable as exc:
+                except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
                     await self._forward_unreachable(session_id, exc)
                 except control.ControlRefused as exc:
                     await self.send_json({"type": "error", "session_id": session_id, "message": str(exc)})
@@ -2204,7 +2213,7 @@ class ChatWebSocketHandler:
                         owner_device, session_id, "send_now",
                         turn_id=data.get("turn_id") or None,
                     )
-                except (control.RunnerUnreachable, control.ControlRefused) as exc:
+                except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: only logged
                     logger.info("send_now forward to %s failed: %s", owner_device, exc)
             flipped = await turn_manager.interrupt_async(
                 session_id, "send_now", turn_id=data.get("turn_id") or None,
@@ -2607,7 +2616,7 @@ class ChatWebSocketHandler:
                     forwarded = await control.answer_permission(
                         owner_device, request_id=request_id, session_id=response_session_id, decision=decision,
                         remember=eff_remember, pattern=eff_pattern, answered_by_device=self.device_id)
-                except (control.RunnerUnreachable, control.ControlRefused) as exc:
+                except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: answered once
                     await self.send_json({"type": "error", "session_id": response_session_id, "message": str(exc)})
                     return
                 await self.send_json({
@@ -2737,7 +2746,7 @@ class ChatWebSocketHandler:
                         answered_by_device=self.device_id, dismissed=dismissed, skipped=skipped,
                         person_entered=self._person_entry)
                     result = bool(forwarded.get("success"))
-                except (control.RunnerUnreachable, control.ControlRefused) as exc:
+                except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: answered once
                     # Still unanswered: this ack brings back the card the UI
                     # closed on the tap, so the owner can try again.
                     logger.warning("Could not deliver question answer %s: %s", request_id, exc)
@@ -2969,7 +2978,7 @@ class ChatWebSocketHandler:
                     command_id=client_message_id, caller=self._caller,
                     person_entered=self._person_entry,  # a composer queue
                 )
-            except control.RunnerUnreachable as exc:
+            except control.RunnerUnreachable as exc:  # maybe-applied: _forward_unreachable flags it
                 await self._forward_unreachable(session_id, exc)
                 return
             except control.ControlRefused as exc:
@@ -3021,7 +3030,7 @@ class ChatWebSocketHandler:
                     "session_id": session_id, "message_id": message_id,
                     "client_message_id": client_message_id,
                 })
-            except (control.RunnerUnreachable, control.ControlRefused) as exc:
+            except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: removal by id repeats safely
                 await self.send_json({"type": "queued_message_removal", "session_id": session_id,
                                       "message_id": message_id, "client_message_id": client_message_id,
                                       "outcome": "unavailable", "verdict": "unavailable",
