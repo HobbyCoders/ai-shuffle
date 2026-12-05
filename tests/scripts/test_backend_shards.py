@@ -227,11 +227,11 @@ def test_workflow_stable_fail_closed_gate_and_free_runner():
     # Only a run that publishes the map records it; a pull request never does.
     assert jobs["backend-shard"]["env"]["RECORD_MAP"] == (
         "${{ github.event_name != 'pull_request' && needs.backend-select.outputs.selection == 'all' }}")
-    parts = {"backend-security": ["checks", "policy"], "backend-postgres": ["safety", "indexing"]}
+    parts = {"backend-security": ["checks", "policy"], "backend-postgres": ["safety", "indexing", "sessions"]}
     for name in ("backend-security", "backend-postgres"):
         assert jobs[name]["if"] == "always()"
         assert "needs" not in jobs[name]
-        # Two runners split the job; neither may stop the other.
+        # Several runners split the job; none may stop another.
         assert jobs[name]["strategy"] == {"fail-fast": "false", "matrix": {"part": parts[name]}}
         assert jobs[name]["name"] == f"{name} (${{{{ matrix.part }}}})"
         # A step may only be left to the first part, so every check runs on one of them.
@@ -359,16 +359,43 @@ def test_the_security_parts_run_the_whole_policy_suite_once():
 
 def test_the_postgres_parts_run_every_file_once():
     step = next(s for s in workflow()["jobs"]["backend-postgres"]["steps"] if "PG_SAFETY_TEST" in s.get("env", {}))
+    parts = ("safety", "indexing", "sessions")
     files = {part: [arg for call in pytest_calls("backend-postgres", step["name"], part) for arg in call
-                    if arg.startswith("tests/")] for part in ("safety", "indexing")}
-    every = files["safety"] + files["indexing"]
+                    if arg.startswith("tests/")] for part in parts}
+    every = [path for part in parts for path in files[part]]
     # Each test file the step names runs in exactly one part.
     named = set(re.findall(r"tests/[\w/]+\.py", step["run"]))
-    assert sorted(every) == sorted(named) and len(named) == 35
+    assert sorted(every) == sorted(named) and len(named) == 47
     assert all((ROOT / path).is_file() for path in every)
     assert files["indexing"] == ["tests/db/test_history_indexing_postgres.py",
                                  "tests/db/test_event_write_lock_timeout_postgres.py",
                                  "tests/db/test_handoff_bulk_postgres.py"]
+    assert "tests/db/test_agent_session_search_postgres.py" in files["sessions"]
+    assert "tests/integration/test_session_lifecycle_index_postgres.py" in files["sessions"]
+
+
+# Real-PostgreSQL files a CI step deliberately leaves out, and why.
+REAL_PG_OPT_IN = {
+    "tests/db/test_history_index_migration_lab.py": "opt-in million-event lab (HISTORY_MILLION_LAB=1)",
+}
+_REAL_PG_GATE = re.compile(
+    r"from tests\.db\.postgres_harness import"
+    r"|environ\.get\(['\"]ALLOW_REAL_PG['\"]\)\s*(?:!=|==)\s*['\"]1['\"]")
+
+
+def test_every_real_postgres_test_file_runs_in_ci():
+    """A test that skips without ALLOW_REAL_PG=1 must be named by a CI step.
+
+    The hermetic shards skip these files, so one no step names never runs
+    anywhere: 13 such files once did, and 25 of their tests had gone stale.
+    """
+    text = (ROOT / ".github/workflows/ci-backend.yml").read_text(encoding="utf-8")
+    gated = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py")
+                   if _REAL_PG_GATE.search(path.read_text(encoding="utf-8")))
+    assert len(gated) > 40  # the scan still finds the known files
+    missing = [path for path in gated if path not in text and path not in REAL_PG_OPT_IN]
+    assert not missing, f"name these in a backend-postgres part of ci-backend.yml: {missing}"
+    assert all(path in gated for path in REAL_PG_OPT_IN)
 
 
 def test_all_security_commands_flags_and_timing_artifacts_remain_unconditional():

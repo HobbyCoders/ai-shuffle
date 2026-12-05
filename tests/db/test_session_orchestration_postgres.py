@@ -23,6 +23,10 @@ def pg_schema():
     try:
         with base.get_db() as conn:
             create_postgres_schema(conn.cursor())
+        # Started chats bind their caller's identity; startup creates this
+        # table outside the base schema.
+        from app.db import mobile_tool_identity
+        mobile_tool_identity.init_schema()
         yield
     finally:
         base.close_pool()
@@ -39,6 +43,13 @@ def test_concurrent_top_level_starts_and_replays(monkeypatch, tmp_path):
     monkeypatch.setattr(identity, "_cached", None)
     identity.load()
     # More callers than pooled connections catches nested checkout deadlocks.
+    # max_conn=2 keeps one reserved slot, so ordinary callers share a single
+    # connection; give the queued callers time to take their turn (a nested
+    # checkout still fails, at this deadline instead of 2 s).
+    monkeypatch.setattr(base, "_POOL_ACQUIRE_MAX_WAIT_SECONDS", 60.0)
+    # Eight callers race for a four-start budget (the product allows more).
+    from app.core import session_orchestration
+    monkeypatch.setattr(session_orchestration, "MAX_STARTS", 4)
     sid = "pg-orchestration-" + uuid4().hex
     pid = sid + "-agent"
     try:

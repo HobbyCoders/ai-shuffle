@@ -33,6 +33,8 @@ def replay_db(private_pg, monkeypatch):
     def get_db():
         yield conn
     monkeypatch.setattr(module, "get_db", get_db)
+    # Event commits take their own admission-controlled connection.
+    monkeypatch.setattr(module, "get_event_db", get_db)
     monkeypatch.setattr(module, "EVENT_PAGE_BYTES", 2048)
     with conn.cursor() as cur:
         cur.execute("TRUNCATE fluid_session_events")
