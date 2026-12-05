@@ -8,6 +8,7 @@ import { preferenceSync } from '$lib/services/preferences';
 import { browser } from '$app/env';
 import { untrack } from 'svelte';
 import { createSubscribers } from './store-utils';
+import { addressedHere, returnVisit } from '$lib/navigation/app-history.svelte';
 
 // ============================================
 // Types
@@ -126,20 +127,28 @@ function persistState(state: LayoutState) {
 // ============================================
 
 /**
- * Every Settings entry carries its address (`?settings=`), so a reload or
- * Back/Forward onto an entry without one is not Settings, whatever view the
- * app last saved (another tab's, or Back pressed while a reload was starting):
- * Settings stays closed instead of showing for the length of the boot.
+ * Settings comes back from the saved layout only where the address agrees:
+ * - A reload or Back/Forward onto an entry without `?settings=` is not
+ *   Settings, whatever view the app last saved (another tab's, or Back pressed
+ *   while a reload was starting).
+ * - A link to a Settings page, or a reload of one this tab never addressed,
+ *   opens from its address once boot has read it. A Settings restored from the
+ *   layout first would build its saved phone stack onto the new document's
+ *   history before the link is applied.
+ * Without this, Settings shows (or writes history) for the length of the boot.
+ * A plain load of the app, with no address, still reopens Settings.
  */
 function settingsOffAddress(view: ActiveView | null | undefined): boolean {
 	if (!browser || view?.type !== 'settings') return false;
-	const entry = performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
-	if (entry?.type !== 'reload' && entry?.type !== 'back_forward') return false;
-	return !new URLSearchParams(location.search).has('settings');
+	const linked = new URLSearchParams(location.search).has('settings');
+	if (!returnVisit()) return linked;
+	return !linked || !addressedHere();
 }
 
 const persisted = loadPersistedState();
-if (persisted && settingsOffAddress(persisted.activeView)) persisted.activeView = { type: 'session', sessionId: null };
+// No view at all, not an empty chat: boot then restores this tab's chat as on
+// any first load, where an empty chat would read as New Chat clicked.
+if (persisted && settingsOffAddress(persisted.activeView)) persisted.activeView = null;
 
 let _state = $state<LayoutState>({
 	sidebarCollapsed: persisted?.sidebarCollapsed ?? false,

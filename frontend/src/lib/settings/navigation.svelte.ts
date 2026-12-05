@@ -422,8 +422,12 @@ export class SettingsNavigation {
 	 * address from this state when it is written, which is before the shell has
 	 * loaded and applied the target (`go`); without this the address named the
 	 * page Settings was last on until then.
+	 *
+	 * `link`: the target is an address (a link, bookmark or reload). It names
+	 * exactly what shows, so a page without an item opens on its list, not on
+	 * the item last open there, which some pages show in place of the list.
 	 */
-	preset(requested: SettingsTarget): void {
+	preset(requested: SettingsTarget, { link = false }: { link?: boolean } = {}): void {
 		const target = redirectTarget(requested);
 		this.opening = target;
 		this.category = target.category;
@@ -431,6 +435,9 @@ export class SettingsNavigation {
 		if (target.item) {
 			this.selected[target.category] = target.item;
 			if (target.tab) this.tabs[tabKey(target.category, target.item)] = target.tab;
+		} else if (link && PAGE_TYPES[target.category] === 'collection') {
+			delete this.selected[target.category];
+			this.persist();
 		}
 	}
 

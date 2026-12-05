@@ -113,13 +113,40 @@ async function recordAddresses(page) {
 	});
 }
 
+/** Start the record over from the address shown now (before an action in the same document). */
+async function restartRecording(page) {
+	await page.evaluate(() => {
+		const { writes, frames, settingsOffAddress } = window.__journeyAddresses;
+		writes.splice(0, writes.length, location.search);
+		frames.splice(0, frames.length, location.search);
+		settingsOffAddress.length = 0;
+	});
+}
+
+/**
+ * Leave Settings on a provider in this tab, then open `search` as a new
+ * document in the same tab (a link or bookmark), and wait for its page.
+ */
+async function linkOverAProvider(page, status, search, title) {
+	await recordAddresses(page);
+	await load(page, status);
+	await openSettings(page);
+	await openCategory(page, 'Providers');
+	await openProvider(page);
+	await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'a provider open');
+	await page.goto(new URL(appPath() + search, page.url()).href);
+	await heading(page, title).waitFor({ timeout: 30_000 });
+}
+
 /**
  * Since the document loaded, no address written named another Settings page
  * than `want` (`{ settings, item }`), and no frame showed any other address.
  * An address with no Settings page may be written in passing (the entry under
  * a linked Settings page), never shown. `anyItem`: only the page is checked.
+ * `from`: the address shown before the action, allowed in the frames until the
+ * first frame that leaves it.
  */
-async function expectOnlyAddress(page, want, what, { anyItem = false, backSteps = false } = {}) {
+async function expectOnlyAddress(page, want, what, { anyItem = false, backSteps = false, from = null } = {}) {
 	const { writes, frames } = await page.evaluate(() => window.__journeyAddresses ?? { writes: [], frames: [] });
 	const other = (search) => {
 		const p = new URLSearchParams(search);
@@ -133,7 +160,8 @@ async function expectOnlyAddress(page, want, what, { anyItem = false, backSteps 
 	};
 	const wrongPage = writes.filter((search) => new URLSearchParams(search).has('settings') && other(search) && !step(search));
 	expect(wrongPage.length === 0, `${what}: no address written names another Settings page (written ${JSON.stringify(writes)})`);
-	const shown = frames.filter(other);
+	const left = from === null ? 0 : frames.findIndex((search) => search !== from);
+	const shown = (left < 0 ? [] : frames.slice(left)).filter(other);
 	expect(shown.length === 0, `${what}: the address bar shows no other address at any frame (shown ${JSON.stringify(frames)})`);
 }
 
@@ -304,6 +332,54 @@ const desktopCases = mobileShell ? [] : [reloadCase('reload-keeps-providers'), r
 		await mark('Back closes Settings onto the app');
 		await backClosesSettings(page, origin, log, 'linked Settings');
 	}
+}, {
+	// A link names exactly what shows: a page without an item opens its list,
+	// though an item of that page was open in this tab before.
+	name: 'list-link-opens-the-list',
+	viewports: ['desktop'],
+	throttles: ['fast', 'slow'],
+	async setup({ page, status }) {
+		await linkOverAProvider(page, status, '?settings=providers', 'Providers');
+	},
+	async act({ page, mark }) {
+		await mark('the list link opened the Providers list');
+		await page.waitForTimeout(1000);
+		expect(!(await providerPage(page).isVisible().catch(() => false)), 'the list link does not reopen the provider last open');
+		await expectAddress(page, { settings: 'providers' }, 'the list link');
+		await expectOnlyAddress(page, { settings: 'providers' }, 'the list link');
+	}
+}, {
+	// A Spotlight Settings hit opens Settings at that page; its entry names it
+	// from the first write, before the Settings page has loaded.
+	name: 'search-hit-opens-its-page',
+	viewports: ['desktop'],
+	throttles: ['fast', 'slow'],
+	async setup({ page, status }) {
+		await recordAddresses(page);
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('search for a Voice setting');
+		const chats = page.getByRole('complementary', { name: 'Chats', exact: true });
+		if (!await chats.isVisible()) await page.getByRole('button', { name: /^Chats(?: \(|$)|Show sidebar/ }).first().click();
+		await chats.getByRole('button', { name: /^Search\b/ }).click();
+		const search = page.getByRole('textbox', { name: 'Search everything', exact: true });
+		await search.waitFor({ timeout: 10_000 });
+		await search.fill('Voice');
+		const hits = page.getByRole('dialog', { name: 'Search everything' }).getByRole('region', { name: 'Settings', exact: true }).getByRole('button');
+		await hits.first().waitFor({ timeout: 8000 });
+		log(`first Settings hit: ${(await hits.first().innerText()).replace(/\s+/g, ' ').trim()}`);
+		await mark('pick the first Settings hit');
+		await restartRecording(page);
+		await hits.first().click();
+		await shell(page).waitFor({ timeout: 10_000 });
+		await page.waitForTimeout(1000);
+		await expectAddress(page, { settings: 'voice' }, 'the search hit', { anyItem: true });
+		await expectOnlyAddress(page, { settings: 'voice' }, 'the search hit', { anyItem: true, from: '' });
+		await mark('Back closes Settings onto the app');
+		await backClosesSettings(page, origin, log, 'Settings opened from search');
+	}
 }];
 
 await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [...desktopCases, {
@@ -364,6 +440,27 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 			.catch(() => { throw new Error('Back from the linked provider did not show the Providers list'); });
 		await expectAddress(page, { settings: 'providers' }, 'Back to Providers');
 		await back(page, origin, log, 'Providers');
+		await expectAddress(page, { settings: '' }, 'Back to the index');
+		await backClosesSettings(page, origin, log, 'the Settings index');
+	}
+}, {
+	// A link opened in a tab that left Settings on a provider: the link's page
+	// opens with its own Back steps, and none of the saved stack is written
+	// onto the new document's history.
+	name: 'phone-link-over-a-saved-stack',
+	viewports: ['phone'],
+	throttles: ['fast', 'slow'],
+	async setup({ page, status }) {
+		await linkOverAProvider(page, status, '?settings=general', 'General');
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		await mark('the link opened General');
+		await page.waitForTimeout(1000);
+		await expectAddress(page, { settings: 'general' }, 'the link');
+		await expectOnlyAddress(page, { settings: 'general' }, 'the link', { backSteps: true });
+		await mark('Back steps to the index, then closes Settings');
+		await back(page, origin, log, 'General');
 		await expectAddress(page, { settings: '' }, 'Back to the index');
 		await backClosesSettings(page, origin, log, 'the Settings index');
 	}

@@ -141,6 +141,12 @@ function noteAddressed(state: HistoryState): void {
 	}
 }
 
+/** The document was reloaded or brought back by Back/Forward: the history around it is the app's own. */
+export function returnVisit(): boolean {
+	const entry = globalThis.performance?.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
+	return entry?.type === 'reload' || entry?.type === 'back_forward';
+}
+
 /**
  * True when this tab's app wrote the address of the entry the browser stands
  * on. A reload cannot tell otherwise: SvelteKit empties the entry's state, and

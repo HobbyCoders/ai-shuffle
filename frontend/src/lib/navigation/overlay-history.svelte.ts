@@ -9,8 +9,8 @@
  */
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
 import { backToChats } from '$lib/services/session-navigation';
-import { openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
-import { addressedHere, appHistory, overlayEntry } from './app-history.svelte';
+import { decodeTarget, openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
+import { addressedHere, appHistory, overlayEntry, returnVisit } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -88,12 +88,6 @@ function dropDrawerEntry(): void {
 	if (!(state.sidebarOverlay && !state.sidebarCollapsed)) webDrawerEntry.dismissed();
 }
 
-/** The document was reloaded or brought back by Back/Forward: the history around it is the app's own. */
-function returnVisit(): boolean {
-	const entry = globalThis.performance?.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
-	return entry?.type === 'reload' || entry?.type === 'back_forward';
-}
-
 /**
  * Boot has settled the page: make Settings agree with the address the app
  * loaded on (`search`).
@@ -135,7 +129,7 @@ export function openSettingsAddress(search: string, claimed = false): void {
 	}
 	void appHistory.replace(() => ({}));
 	// The entry Settings opens with names the linked page from its first write.
-	if (target && target !== 'index') settingsNav.preset(target);
+	if (target && target !== 'index') settingsNav.preset(target, { link: true });
 	if (restored) {
 		// Already showing, so no layout change will push its entry.
 		settingsEntry.opened();
@@ -167,7 +161,14 @@ export function installOverlayHistory(): () => void {
 			// close only follows once its change has finished.
 			if (!drawer && drawerShown) queueMicrotask(dropDrawerEntry);
 			if (!settings && settingsShown) settingsEntry.dismissed();
-			if (settings && !settingsShown) settingsEntry.opened();
+			if (settings && !settingsShown) {
+				// Opened at a target (a search hit, a "set up GitHub" link): Settings'
+				// entry names that page from its first write, not the page it was
+				// last on until the shell loads and applies the target.
+				const target = decodeTarget(state.activeView?.itemId);
+				if (target) settingsNav.preset(target);
+				settingsEntry.opened();
+			}
 			if (drawer && !drawerShown) webDrawerEntry.opened();
 			else if (drawer && !webDrawerEntry.live) queueMicrotask(keepDrawerEntry);
 		}

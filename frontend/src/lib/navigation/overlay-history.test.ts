@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
-type LayoutState = { activeView: { type: string } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
+type LayoutState = { activeView: { type: string; itemId?: string | null } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
 const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0, urls: [] as string[] }));
 const store = vi.hoisted(() => {
 	let state = { activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true } as LayoutState;
@@ -49,6 +49,7 @@ vi.mock('$lib/services/session-navigation', () => ({ backToChats: vi.fn() }));
 import { appHistory, followOverlays, resetAppHistoryForTests } from './app-history.svelte';
 import { installOverlayHistory, openSettingsAddress } from './overlay-history.svelte';
 import { backToChats } from '$lib/services/session-navigation';
+import { settingsNav } from '$lib/settings/navigation.svelte';
 
 /** The reader's Back or Forward, as the page's follower hears it. */
 function browserStep(delta: number) {
@@ -148,6 +149,15 @@ describe('installOverlayHistory', () => {
 		expect(history.go).toHaveBeenCalledExactlyOnceWith(-2);
 		expect(h.index).toBe(0);
 		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('Settings opened at a target (a search hit, a setup link) takes that page before its entry is written', async () => {
+		settingsNav.category = 'general';
+		store.set({ activeView: { type: 'settings', itemId: 'category=providers&item=anthropic' } });
+		// The entry's address is computed when it is written, from this state.
+		expect(settingsNav.category).toBe('providers');
+		expect(settingsNav.selectedItem('providers')).toBe('anthropic');
+		await appHistory.settled();
 	});
 
 	it('Forward onto Settings’ entry opens Settings again, and Back from it closes it again', async () => {
@@ -278,6 +288,16 @@ describe('openSettingsAddress', () => {
 
 		browserBack();
 		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a link to a page without an item opens its list, not the item last open there', async () => {
+		loadedBy('navigate');
+		settingsNav.selected.providers = 'anthropic';
+		window.history.replaceState(null, '', '/?settings=providers');
+		openSettingsAddress(window.location.search);
+		expect(settingsNav.category).toBe('providers');
+		expect(settingsNav.selectedItem('providers')).toBeNull();
+		await appHistory.settled();
 	});
 
 	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
