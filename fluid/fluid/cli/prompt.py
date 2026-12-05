@@ -74,6 +74,18 @@ HOST_ONLY_TOOL_NAMES = frozenset({
 })
 _FULL_TOOLSET = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
 
+# Builtins an unattended one-shot run (no human attached) starts deferred:
+# announced by name in the deferred-tool catalog and loadable with ToolSearch,
+# but their schemas stay out of every request until the run asks for one.
+# Delegation, messaging, memory, session and usage tools serve a person or a
+# long-lived session; a piped run starts with the core coding tools only. The
+# prompt leaves out prose about them the same way (profile_for).
+UNATTENDED_DEFERRED_TOOLS = frozenset({
+    "Task", "Swarm", "ListAgents", "SendMessage",
+    "Remember", "Recall", "Forget", "Ledger", "GetUsage",
+    "SessionSearch", "SessionView", *HOST_ONLY_TOOL_NAMES,
+})
+
 # Builtins only the native loop can serve. Each needs a host capability that
 # NativeLoop alone wires onto the tool context (recall over its own context
 # ledger and the deferred catalog), so on the delegated
@@ -553,6 +565,10 @@ def profile_for(
         tools = wired_builtin_tools(tools, wired)
     else:
         tools -= HOST_ONLY_TOOL_NAMES
+    if not attended and not delegated:
+        # Deferred at session build (make_engine): the prompt names only the
+        # tools whose schemas the request carries.
+        tools -= UNATTENDED_DEFERRED_TOOLS
     inst = config.instruction_files
     identity = (config.identity or "").strip() or None
     if identity is None and config.identity_file:

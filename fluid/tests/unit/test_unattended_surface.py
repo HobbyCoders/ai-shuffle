@@ -1,0 +1,71 @@
+"""What an unattended one-shot run puts in front of the model, and what an
+attended run keeps exactly as before."""
+import io
+import json
+import sys
+
+from fluid.cli import __main__ as cli_main
+from fluid.cli.__main__ import run_once
+from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS
+from fluid.config.loader import BUILTIN_DEFAULTS
+from fluid.config.model import HarnessConfig
+from fluid.store.base import MemoryStore
+from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
+
+# A stock `fluid chat` / `fluid run` on a terminal: the full standalone surface.
+ATTENDED_TOOLS = {
+    "AskUser", "Bash", "Edit", "Forget", "GetUsage", "Glob", "Grep",
+    "HistoryExpand", "HistorySearch", "Ledger", "ListAgents", "Monitor", "Note",
+    "Plan", "Read", "Recall", "Remember", "SendMessage", "Skill", "Swarm",
+    "Task", "ToolSearch", "WebFetch", "WebSearch", "Write",
+}
+
+
+def _system(request) -> str:
+    if isinstance(request.system, str):
+        return request.system
+    return "\n".join(str(b.get("text", "")) for b in request.system)
+
+
+def _config(tmp_path) -> HarnessConfig:
+    return HarnessConfig.from_dict(dict(BUILTIN_DEFAULTS, cwd=str(tmp_path)))
+
+
+async def _run(tmp_path, script):
+    provider = ScriptedProvider(script)
+    rc = await run_once(_config(tmp_path), MemoryStore(), "fix the build",
+                        provider=provider, out=io.StringIO())
+    assert rc == 0
+    return provider
+
+
+async def test_unattended_run_starts_with_core_tools_and_defers_the_rest(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # piped: nobody attached
+    provider = await _run(tmp_path, [
+        _tool("t1", "ToolSearch", json.dumps({"query": "select:Task"})),
+        _text("done"),
+    ])
+    first = {t["name"] for t in provider.requests[0].tools}
+    deferred = ATTENDED_TOOLS & UNATTENDED_DEFERRED_TOOLS
+    assert deferred == {"Task", "Swarm", "ListAgents", "SendMessage", "Remember",
+                        "Recall", "Forget", "Ledger", "GetUsage"}
+    assert first == ATTENDED_TOOLS - deferred
+    # Still reachable: the deferred catalog names them and ToolSearch loads one.
+    catalog = provider.requests[0].messages[-1].text()
+    assert all(name in catalog for name in deferred)
+    second = {t["name"] for t in provider.requests[1].tools}
+    assert second == first | {"Task"}
+    # The prompt does not send the model to a tool it cannot see yet.
+    system = _system(provider.requests[0])
+    for prose in ("Use Swarm", "Use Remember", "message you with SendMessage",
+                  "lists what the Task tool can delegate to"):
+        assert prose not in system
+
+
+async def test_attended_run_keeps_the_full_tool_list(tmp_path, monkeypatch):
+    async def answer(event):
+        return "eu-west"
+
+    monkeypatch.setattr(cli_main, "tty_question_responder", lambda: answer)
+    provider = await _run(tmp_path, [_text("done")])
+    assert {t["name"] for t in provider.requests[0].tools} == ATTENDED_TOOLS

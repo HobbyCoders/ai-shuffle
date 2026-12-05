@@ -238,7 +238,26 @@ def make_engine(
             config, store, provider=provider, provider_name=provider_name,
             permission_responder=permission_responder,
         ).attach(engine)
+    if not attended and not is_delegated_provider(config, provider_name):
+        defer_unattended_tools(engine)
     return engine
+
+
+def defer_unattended_tools(engine: Any) -> None:
+    """Start an unattended run's person- and session-facing tools deferred.
+
+    :data:`~fluid.cli.prompt.UNATTENDED_DEFERRED_TOOLS` stay registered and
+    callable: the deferred-tool catalog names them and ToolSearch loads one on
+    demand. Done once at session build, after the host registered its tools
+    and before the first request, so the tool list is stable from the start.
+    """
+    from fluid.cli.prompt import UNATTENDED_DEFERRED_TOOLS
+
+    registry = getattr(engine, "registry", None)
+    if registry is None:
+        return
+    for name in sorted(UNATTENDED_DEFERRED_TOOLS):
+        registry.defer_schema(name)
 
 
 def mark_unattended(engine: Any) -> None:
