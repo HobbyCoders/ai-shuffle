@@ -821,6 +821,22 @@ api_key_env = "OPENROUTER_API_KEY"
 
 Then `fluid run --provider fast "..."`.
 
+A ChatGPT subscription works through the built-in `chatgpt` provider (an
+`openai_responses` block with `auth_mode = "chatgpt"`). It needs no API key:
+sign in once by device code, then select it.
+
+```sh
+fluid login chatgpt            # saves ~/.config/fluid/codex_auth.json (0600)
+fluid run --provider chatgpt --model gpt-6-luna "..."
+```
+
+`token_file = "<path>"` on the block (or `fluid login chatgpt --token-file
+<path>`) uses another login file. Fluid refreshes the login itself under a
+file lock. Never give two machines or programs copies of one file: the
+refresh token rotates, and a second copy that refreshes ends the login with
+`refresh_token_reused`. A file whose `refresh_token` is empty is used as is
+and never refreshed.
+
 ### `[mcp.<name>]`
 
 MCP servers connected at session start. Their tools appear as

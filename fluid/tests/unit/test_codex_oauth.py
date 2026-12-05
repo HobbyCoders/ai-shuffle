@@ -365,3 +365,200 @@ async def test_refresh_gives_up_when_another_process_holds_the_lock(
     await auth.get_access_token()
     await http.aclose()
     assert calls == ["rt_old"]
+
+
+# ─── access-only copies (benchmark containers) never refresh ─────────────────
+
+
+def _access(minutes: float) -> str:
+    return _jwt({"exp": int((datetime.now(UTC) + timedelta(minutes=minutes)).timestamp())})
+
+
+def _refusing_endpoint(calls: list):
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(500)
+
+    return handler
+
+
+def test_access_only_copy_drops_the_refresh_and_id_tokens() -> None:
+    bundle = StoredBundle(access_token="at", refresh_token="rt", id_token="it",
+                          account_id="acct_1", last_refresh=_now_iso())
+    copy = ox.access_only_copy(bundle)
+    assert (copy.access_token, copy.refresh_token, copy.id_token, copy.account_id) == (
+        "at", "", None, "acct_1")
+
+
+async def test_access_only_copy_is_used_without_refreshing_even_when_due(tmp_path) -> None:
+    """A copy that never refreshed (no last_refresh: due by the 8-day rule) is
+    used as is: the refresh POST is what would kill the shared login."""
+    path = tmp_path / "codex_auth.json"
+    token = _access(30)
+    save_bundle(StoredBundle(access_token=token, refresh_token="", account_id="acct_1"), path)
+    calls: list = []
+    http = httpx.AsyncClient(transport=httpx.MockTransport(_refusing_endpoint(calls)))
+    auth = CodexAuth(token_path=path, client=http)
+    assert await auth.get_access_token() == token
+    # Within the usual 5-minute skew: still used, still no refresh.
+    save_bundle(StoredBundle(access_token=_access(1), refresh_token=""), path)
+    assert await CodexAuth(token_path=path, client=http).get_access_token()
+    await http.aclose()
+    assert calls == []
+
+
+async def test_access_only_copy_fails_clearly_once_expired_or_refused(tmp_path) -> None:
+    path = tmp_path / "codex_auth.json"
+    save_bundle(StoredBundle(access_token=_access(-1), refresh_token=""), path)
+    calls: list = []
+    http = httpx.AsyncClient(transport=httpx.MockTransport(_refusing_endpoint(calls)))
+    with pytest.raises(ox.CodexAuthError) as expired:
+        await CodexAuth(token_path=path, client=http).get_access_token()
+    assert expired.value.code == "access_token_expired"
+
+    token = _access(30)
+    save_bundle(StoredBundle(access_token=token, refresh_token=""), path)
+    auth = CodexAuth(token_path=path, client=http)
+    await auth.get_access_token()
+    with pytest.raises(ox.CodexAuthError) as refused:
+        await auth.on_401(token)
+    await http.aclose()
+    assert refused.value.code == "refresh_unavailable"
+    assert calls == []
+
+
+async def test_fresh_bundle_keeps_a_token_with_enough_time_left(tmp_path) -> None:
+    path = tmp_path / "codex_auth.json"
+    token = _access(55)
+    save_bundle(StoredBundle(access_token=token, refresh_token="rt", last_refresh=_now_iso()), path)
+    calls: list = []
+    http = httpx.AsyncClient(transport=httpx.MockTransport(_refusing_endpoint(calls)))
+    bundle = await CodexAuth(token_path=path, client=http).fresh_bundle(45 * 60)
+    await http.aclose()
+    assert bundle.access_token == token
+    assert calls == []
+
+
+async def test_fresh_bundle_refreshes_a_short_token_once_across_holders(tmp_path) -> None:
+    """Two holders of the same file (parallel trials) that both find the
+    token short refresh it once: the second adopts the first's rotation."""
+    path = tmp_path / "codex_auth.json"
+    save_bundle(StoredBundle(access_token=_access(10), refresh_token="rt_old",
+                             last_refresh=_now_iso()), path)
+    calls: list = []
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(_token_endpoint(calls, rotate_to="rt_new"))
+    )
+    first = CodexAuth(token_path=path, client=http)
+    second = CodexAuth(token_path=path, client=http)
+    a = await first.fresh_bundle(45 * 60)
+    b = await second.fresh_bundle(45 * 60)
+    await http.aclose()
+    assert calls == ["rt_old"]
+    assert a.access_token == b.access_token
+    assert load_bundle(path).refresh_token == "rt_new"
+
+
+async def test_fresh_bundle_refuses_an_access_only_file_and_a_token_still_short(
+    tmp_path,
+) -> None:
+    path = tmp_path / "codex_auth.json"
+    save_bundle(StoredBundle(access_token=_access(50), refresh_token=""), path)
+    with pytest.raises(ox.CodexAuthError) as copy:
+        await CodexAuth(token_path=path).fresh_bundle(45 * 60)
+    assert copy.value.code == "refresh_unavailable"
+
+    # The refreshed token lives 30 min; the caller needs 45: refuse it rather
+    # than start a trial that would outlive its token.
+    save_bundle(StoredBundle(access_token=_access(1), refresh_token="rt_old",
+                             last_refresh=_now_iso()), path)
+    short = _access(30)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"access_token": short, "refresh_token": "rt_new"})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(ox.CodexAuthError) as expiring:
+        await CodexAuth(token_path=path, client=http).fresh_bundle(45 * 60)
+    await http.aclose()
+    assert expiring.value.code == "access_token_expiring"
+    assert short not in str(expiring.value)
+
+
+# ─── `fluid run --provider chatgpt` builds the client on the login ───────────
+
+
+def test_chatgpt_provider_builds_a_codex_client_on_the_login(tmp_path, monkeypatch) -> None:
+    from fluid.config.loader import _build_provider_client, load_config
+    from fluid.providers.openai_responses.client import (
+        CODEX_RESPONSES_URL,
+        OpenAIResponsesClient,
+    )
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    login = tmp_path / "logins" / "bench.json"
+    save_bundle(StoredBundle(access_token=_far_future_access(), refresh_token="rt",
+                             account_id="acct_1", last_refresh=_now_iso()), login)
+    config = load_config(
+        cwd=tmp_path, include_system=False, include_user=False, env={},
+        overrides={"default_provider": "chatgpt",
+                   "providers": {"chatgpt": {"token_file": "~/logins/bench.json"}}},
+    )
+    client = _build_provider_client(config, config.default_provider)
+    assert isinstance(client, OpenAIResponsesClient)
+    assert isinstance(client._auth, CodexAuth)
+    assert client._auth.token_path == login  # "~" expanded
+    assert client._auth.account_id == "acct_1"
+    assert client._base_url == CODEX_RESPONSES_URL
+    assert client._api_key == ""  # no key needed or read
+
+    # Without token_file: the file `fluid login chatgpt` writes by default.
+    default = load_config(cwd=tmp_path, include_system=False, include_user=False, env={})
+    assert _build_provider_client(default, "chatgpt")._auth.token_path == ox.DEFAULT_TOKEN_PATH
+
+
+def test_chatgpt_auth_mode_needs_the_responses_kind() -> None:
+    from fluid.config.model import ProviderConfig
+
+    with pytest.raises(ValueError, match="openai_responses"):
+        ProviderConfig.from_dict({"kind": "anthropic", "auth_mode": "chatgpt"})
+    assert ProviderConfig.from_dict(
+        {"kind": "openai_responses", "auth_mode": "chatgpt", "token_file": "x.json"}
+    ).token_file == "x.json"
+
+
+async def test_device_login_saves_the_bundle_and_prints_no_token(tmp_path, monkeypatch) -> None:
+    import io
+
+    from fluid.cli import __main__ as cli
+
+    access = _far_future_access()
+    polls = []
+
+    async def start():
+        return ox.DeviceCodeStart(device_code="dc", user_code="ABCD-1234", code_verifier="v",
+                                  verification_uri="https://example.test/device",
+                                  interval=0, expires_in=60)
+
+    async def poll(device_code, code_verifier, user_code):
+        polls.append(device_code)
+        if len(polls) == 1:
+            raise ox.CodexAuthPending()
+        return ox.TokenBundle(access_token=access, refresh_token="rt_new", account_id="acct_1")
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(ox, "start_device_code", start)
+    monkeypatch.setattr(ox, "poll_device_code", poll)
+    monkeypatch.setattr(cli.asyncio, "sleep", no_sleep)
+    out = io.StringIO()
+    target = tmp_path / "bench.json"
+    assert await cli._device_login(target, out=out) == 0
+    assert load_bundle(target).refresh_token == "rt_new"
+    if sys.platform != "win32":
+        assert os.stat(target).st_mode & 0o777 == 0o600
+    printed = out.getvalue()
+    assert "ABCD-1234" in printed and str(target) in printed
+    assert access not in printed and "rt_new" not in printed

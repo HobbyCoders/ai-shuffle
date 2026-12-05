@@ -20,6 +20,10 @@ Mechanics (verified against openai/codex ``main``):
     (proactive refresh when the 8-day interval elapsed or the JWT ``exp`` is
     within 5 min), ``on_401`` (refresh-once, skipping the POST if a peer already
     rotated), and an ``account_id`` property.
+  * A bundle with an empty ``refresh_token`` is an access-only copy (what the
+    benchmark adapter hands each task container): it is used until its access
+    token expires and is never refreshed, so a copy can never rotate, and so
+    never kill, the login it was cut from.
 
 Reference implementations studied (NOT vendored): openai/codex ``login``,
 ``numman-ali/opencode-openai-codex-auth``.
@@ -531,6 +535,26 @@ def load_bundle(path: Path | None = None) -> StoredBundle | None:
         return None
 
 
+def access_token_seconds_left(bundle: StoredBundle) -> float | None:
+    """Seconds until the bundle's access token expires (negative once past),
+    or ``None`` when the token carries no readable ``exp``."""
+    exp = _access_token_exp(bundle.access_token)
+    if exp is None:
+        return None
+    return (exp - datetime.now(UTC)).total_seconds()
+
+
+def access_only_copy(bundle: StoredBundle) -> StoredBundle:
+    """The bundle without its refresh token (and id token): usable until the
+    access token expires, unable to rotate the login it came from."""
+    return StoredBundle(
+        access_token=bundle.access_token,
+        refresh_token="",
+        account_id=bundle.account_id,
+        last_refresh=bundle.last_refresh,
+    )
+
+
 def _needs_refresh(bundle: StoredBundle) -> bool:
     """Proactive-refresh window: 8-day interval elapsed OR JWT exp within 5 min."""
     now = datetime.now(UTC)
@@ -631,10 +655,53 @@ class CodexAuth:
     async def get_access_token(self) -> str:
         async with self._lock:
             bundle = self._ensure_loaded()
+            if not bundle.refresh_token:
+                # Access-only copy: never refreshed (see the module docstring).
+                left = access_token_seconds_left(bundle)
+                if left is not None and left <= 0:
+                    raise CodexAuthError(
+                        "access_token_expired",
+                        f"the access token in {self.token_path} has expired and "
+                        "this copy has no refresh token; start the run again "
+                        "with a fresh copy",
+                    )
+                return bundle.access_token
             if _needs_refresh(bundle):
                 await self._refresh_locked()
             assert self._bundle is not None
             return self._bundle.access_token
+
+    async def fresh_bundle(self, min_seconds: float) -> StoredBundle:
+        """The stored bundle, refreshed first when its access token has less
+        than ``min_seconds`` left (or no readable expiry).
+
+        Re-reads the file each call, and refreshes under the same file lock
+        as every other holder of this path, so callers in one or several
+        processes share one rotation. Raises when even a just-refreshed
+        token has less than ``min_seconds`` left (the server's access-token
+        lifetime is shorter than the caller needs).
+        """
+        async with self._lock:
+            self._bundle = load_bundle(self.token_path)
+            bundle = self._ensure_loaded()
+            if not bundle.refresh_token:
+                raise CodexAuthError(
+                    "refresh_unavailable",
+                    f"{self.token_path} has no refresh token; sign in again",
+                )
+            left = access_token_seconds_left(bundle)
+            if left is None or left < min_seconds:
+                await self._refresh_locked()
+            assert self._bundle is not None
+            left = access_token_seconds_left(self._bundle)
+            if left is not None and left < min_seconds:
+                raise CodexAuthError(
+                    "access_token_expiring",
+                    f"the access token in {self.token_path} expires in "
+                    f"{max(left, 0):.0f}s even after a refresh; "
+                    f"{min_seconds:.0f}s were required",
+                )
+            return self._bundle
 
     async def on_401(self, rejected_token: str | None = None) -> None:
         """Refresh once after an upstream 401.
@@ -658,5 +725,12 @@ class CodexAuth:
                 return
             if disk is not None:
                 self._bundle = disk
-            self._ensure_loaded()
+            bundle = self._ensure_loaded()
+            if not bundle.refresh_token:
+                raise CodexAuthError(
+                    "refresh_unavailable",
+                    f"the server refused the access token in {self.token_path} "
+                    "and this copy has no refresh token; start the run again "
+                    "with a fresh copy",
+                )
             await self._refresh_locked()

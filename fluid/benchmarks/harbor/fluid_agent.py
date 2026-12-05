@@ -28,6 +28,14 @@ Agent kwargs (pass with ``--agent-kwarg key=value``):
     code_mode=true    run fluid with --code-mode (code-as-actions kernel)
     continual=true    run fluid with --continual (implies code-mode)
 
+ChatGPT subscription instead of an API key, named like Harbor's own codex
+switches: ``FLUID_CODEX_AUTH_JSON_PATH=<path>`` (a ``fluid login chatgpt``
+token file) or ``FLUID_CODEX_FORCE_AUTH_JSON=1`` (the default
+``~/.config/fluid/codex_auth.json``), with an ``openai/<model>`` model. The
+refresh token rotates and two holders of one login kill it, so only this
+host process ever refreshes it (under fluid's file lock); each container gets
+an access-token-only copy that cannot refresh. See the README.
+
 The wheel is found via $FLUID_WHEEL, else the newest ``dist/*.whl`` in the
 repo root.
 """
@@ -38,7 +46,10 @@ from collections import Counter, defaultdict
 import json
 import math
 import os
+import re
 import shlex
+import shutil
+import tempfile
 from pathlib import Path
 from typing import override
 
@@ -47,7 +58,7 @@ from harbor.agents.installed.base import (
     CliFlag,
     with_prompt_template,
 )
-from harbor.agents.agent_auth_resolution import ModelConnectionSpec
+from harbor.agents.agent_auth_resolution import ModelConnectionSpec, resolve_auth_file
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
@@ -61,6 +72,31 @@ _PROVIDERS = {
 _CONTAINER_LOG = "/logs/agent/fluid.txt"
 _METRICS_FILE = "fluid-usage.jsonl"
 _CONTAINER_METRICS = f"/logs/agent/{_METRICS_FILE}"
+
+# ChatGPT-subscription leg (mirrors Harbor's CODEX_AUTH_JSON_PATH /
+# CODEX_FORCE_AUTH_JSON). The container copy goes where fluid's "chatgpt"
+# provider reads by default, under the agent user's home.
+_SUBSCRIPTION_PATH_ENV = "FLUID_CODEX_AUTH_JSON_PATH"
+_SUBSCRIPTION_FORCE_ENV = "FLUID_CODEX_FORCE_AUTH_JSON"
+_SUBSCRIPTION_DEFAULT = Path.home() / ".config" / "fluid" / "codex_auth.json"
+_SUBSCRIPTION_PROVIDER = "chatgpt"
+_CONTAINER_TOKEN_DIR = ".config/fluid"
+_CONTAINER_TOKEN_NAME = "codex_auth.json"
+# Each container's copy is good only until its access token expires (about an
+# hour after a refresh), so a trial starts only with this much left; with
+# less, this host refreshes first.
+_MIN_TOKEN_MINUTES_ENV = "FLUID_CODEX_MIN_TOKEN_MINUTES"
+_DEFAULT_MIN_TOKEN_MINUTES = 45.0
+
+
+def _subscription_file(get_env) -> Path | None:
+    """The host login file named by the subscription switches, else None."""
+    return resolve_auth_file(
+        get_env,
+        path_env=_SUBSCRIPTION_PATH_ENV,
+        force_env=_SUBSCRIPTION_FORCE_ENV,
+        default=_SUBSCRIPTION_DEFAULT,
+    )
 
 
 class FluidAgent(BaseInstalledAgent):
@@ -154,10 +190,23 @@ class FluidAgent(BaseInstalledAgent):
                 f"Unsupported provider: {provider_prefix} "
                 f"(supported: {', '.join(sorted(_PROVIDERS))})"
             )
-        fluid_provider, api_key_env = _PROVIDERS[provider_prefix]
-        if not access.api_key:
-            raise ValueError(f"No API key found for provider: {provider_prefix}")
-        env = {**access.env, api_key_env: access.api_key}
+        subscription = self._subscription_login()
+        if subscription is not None:
+            if provider_prefix != "openai":
+                raise ValueError(
+                    f"{_SUBSCRIPTION_PATH_ENV}/{_SUBSCRIPTION_FORCE_ENV} need an "
+                    f"openai/<model> model, not {provider_prefix}/"
+                )
+            fluid_provider = _SUBSCRIPTION_PROVIDER
+            # No key is forwarded; a blank one keeps a key set in the image
+            # out of the run and its tools.
+            env = {"OPENAI_API_KEY": ""}
+            await self._upload_subscription_login(environment, subscription)
+        else:
+            fluid_provider, api_key_env = _PROVIDERS[provider_prefix]
+            if not access.api_key:
+                raise ValueError(f"No API key found for provider: {provider_prefix}")
+            env = {**access.env, api_key_env: access.api_key}
         # Output budget per model call. Claude Code's default is 32k; pass
         # FLUID_MAX_TOKENS through so both legs can run with the same cap.
         max_tokens = os.environ.get("FLUID_MAX_TOKENS")
@@ -186,6 +235,81 @@ class FluidAgent(BaseInstalledAgent):
                 f"2>&1 | stdbuf -oL tee {_CONTAINER_LOG}"
             ),
             env=env,
+        )
+
+    @classmethod
+    @override
+    def check_model_credentials(cls, connection, *, kwargs, env, explicit_env=None):
+        # Before any trial is queued: a missing login file, or a login paired
+        # with a non-OpenAI model, fails the job up front.
+        if (_subscription_file(env.get) is not None
+                and connection.provider not in (None, "openai")):
+            raise ValueError(
+                f"{_SUBSCRIPTION_PATH_ENV}/{_SUBSCRIPTION_FORCE_ENV} need an "
+                f"openai/<model> model, not {connection.provider}/"
+            )
+
+    def _subscription_login(self) -> Path | None:
+        """The host token file the subscription leg uses, or None (API key)."""
+        return _subscription_file(self._get_env)
+
+    async def _upload_subscription_login(
+        self, environment: BaseEnvironment, host_file: Path
+    ) -> None:
+        """Give the container an access-token-only copy of the host login.
+
+        The host file is refreshed here first when its access token has less
+        than FLUID_CODEX_MIN_TOKEN_MINUTES left; that refresh takes fluid's
+        file lock, so parallel trials (and a host `fluid` using the same
+        file) share one rotation. The copy carries no refresh token, so the
+        container can never rotate, and so never kill, the login. The token
+        travels only as a file: never in a command line, env value or log.
+        """
+        from fluid.providers.openai_responses.codex_oauth import (
+            CodexAuth,
+            CodexAuthError,
+            access_only_copy,
+            save_bundle,
+        )
+
+        minutes = float(os.environ.get(_MIN_TOKEN_MINUTES_ENV) or _DEFAULT_MIN_TOKEN_MINUTES)
+        try:
+            bundle = await CodexAuth(token_path=host_file).fresh_bundle(minutes * 60)
+        except CodexAuthError as exc:
+            raise RuntimeError(
+                f"The ChatGPT login in {host_file} is not usable ({exc.code}); "
+                "sign in again with `fluid login chatgpt --token-file "
+                f"{host_file}`"
+            ) from None
+
+        # The agent user makes its own config folder, so nothing above it
+        # turns root-owned, and reports who it is and where its home is.
+        result = await self.exec_as_agent(
+            environment,
+            command=(
+                f'mkdir -p "$HOME/{_CONTAINER_TOKEN_DIR}" && '
+                f'chmod 700 "$HOME/{_CONTAINER_TOKEN_DIR}" && '
+                'printf "\\nFLUID_RUNTIME_ID %s %s %s\\n" "$(id -u)" "$(id -g)" "$HOME"'
+            ),
+        )
+        identity = re.search(
+            r"^FLUID_RUNTIME_ID ([0-9]+) ([0-9]+) (/.*)$", result.stdout or "", re.MULTILINE
+        )
+        if identity is None:
+            raise RuntimeError("Could not resolve the agent user and home for the ChatGPT login")
+        uid, gid, home = identity.groups()
+        remote = f"{home.rstrip('/')}/{_CONTAINER_TOKEN_DIR}/{_CONTAINER_TOKEN_NAME}"
+
+        local_dir = Path(tempfile.mkdtemp(prefix="fluid-login-"))
+        try:
+            local = save_bundle(access_only_copy(bundle), local_dir / _CONTAINER_TOKEN_NAME)
+            await environment.upload_file(local, remote)
+        finally:
+            shutil.rmtree(local_dir, ignore_errors=True)
+        # upload_file copies as root: hand the copy to the agent user alone.
+        quoted = shlex.quote(remote)
+        await self.exec_as_root(
+            environment, command=f"chown {uid}:{gid} {quoted} && chmod 600 {quoted}"
         )
 
     @override
