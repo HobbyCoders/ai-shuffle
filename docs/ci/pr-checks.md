@@ -1418,7 +1418,7 @@ instance (`python -m scripts.devloop up --ci`: real app, its own throwaway
 PostgreSQL 16 from the runner's `/usr/lib/postgresql/16/bin`, seed data, the
 scripted fake AI, loopback only), waits for its ready line and `status`, runs
 the shard's `frontend/tests/journeys/*.journey.mjs` files in Chromium, then
-`down`. The plan step splits the selected journey files across the eighteen shards by
+`down`. The plan step splits the selected journey files across the nineteen shards by
 measured hosted runtime, longest first, each file exactly once
 (`python -m scripts.devloop.ci plan --shards 19 --only <selection>`). On a pull
 request only, the plan job also splits a heavy file into parts of about 2.5
