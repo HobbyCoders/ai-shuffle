@@ -410,7 +410,11 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
         raise
 
 
-_OWNER_SETTING_KEYS = ("effort", "context_window", "fast", "speed")
+# Speed is not relayed: the owner saves a sent speed pick and announces it to
+# its own sockets in save order, but this reply can arrive after a newer pick
+# made here, and pushing the older pair would undo it (and the next send would
+# save it back over the newer one).
+_OWNER_SETTING_KEYS = ("effort", "context_window")
 
 
 async def announce_owner_settings(session_id: str, submitted: Any) -> None:

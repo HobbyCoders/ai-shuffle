@@ -672,6 +672,9 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
      {"effort": None, "context_window": 200_000}),
     # Only run settings are pushed, never another field an owner might add.
     ({"turn_id": "t", "session_updates": {"effort": "high", "title": "x"}}, {"effort": "high"}),
+    # A sent speed pick is never relayed: a late reply would undo a newer pick here.
+    ({"turn_id": "t", "session_updates": {"effort": None, "fast": True, "speed": "fast"}}, {"effort": None}),
+    ({"turn_id": "t", "session_updates": {"fast": True, "speed": "fast"}}, None),
     # An owner too old to report them, or nothing to correct.
     ({"turn_id": "t"}, None),
     ({"turn_id": "t", "session_updates": {"title": "x"}}, None),
