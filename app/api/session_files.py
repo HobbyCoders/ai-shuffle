@@ -82,7 +82,7 @@ async def forward(owner: str, session_id: str, action: str, params: Dict[str, An
             result = await control.call(owner, "session-files", {
                 "action": action, "session_id": session_id, "params": params,
             }, timeout=FORWARD_SECONDS)
-    except (control.RunnerUnreachable, TimeoutError) as exc:
+    except (control.RunnerUnreachable, TimeoutError) as exc:  # maybe-applied: file actions by path repeat safely
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, WORKER_UNREACHABLE) from exc
     except control.ControlRefused as exc:
         detail = WORKER_OUTDATED if _UNKNOWN_ACTION in str(exc) else str(exc)

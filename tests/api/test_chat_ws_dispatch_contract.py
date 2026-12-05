@@ -1513,6 +1513,35 @@ async def test_stop_forwarded_to_an_offline_worker_offers_a_fork(ws_env, monkeyp
     assert replies[1:] == [_queue_frame(sid, [])]
 
 
+@pytest.mark.parametrize("lost", [True, False])
+async def test_new_chat_on_another_worker_whose_creation_is_unconfirmed_is_refused(ws_env, monkeypatch, lost):
+    """Only the chat was created there, never a turn: the send is refused so its
+    draft comes back, also when the owner's answer to the creation was lost."""
+    from app.network import control
+
+    exc = control.MaybeApplied("runner did not answer in time") if lost else control.RunnerUnreachable("gone")
+    create = AsyncMock(side_effect=exc)
+    monkeypatch.setattr(control, "create_session", create)
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_may_send_elsewhere", AsyncMock(return_value=True))
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_validate_target_install", AsyncMock(return_value=True))
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev"))
+    command_id = "client-" + "a" * 32
+    async with _connect(ws_env) as conn:
+        replies = await conn.roundtrip({
+            "type": "query", "prompt": "hi", "profile": "default",
+            "target_instance_id": "peer-1", "client_message_id": command_id,
+        })
+    create.assert_awaited_once()
+    errors = [frame for frame in replies if frame.get("type") == "error"]
+    assert len(errors) == 1 and errors[0]["client_message_id"] == command_id
+    assert "maybe_applied" not in errors[0]
+    if lost:
+        assert "may exist there" in errors[0]["message"] and "not sent" in errors[0]["message"]
+    else:
+        assert errors[0]["offer_fork"] is True
+    assert turns_db.get_queued_turns(errors[0]["session_id"]) == []
+
+
 # ═══ tabs_update ═════════════════════════════════════════════════════════════
 
 
