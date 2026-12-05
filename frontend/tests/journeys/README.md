@@ -68,9 +68,10 @@ map against the same checkout without changing `map.json`.
 Hosted CI deliberately builds only the desktop bundle. Phone variants exercise
 that responsive UI, not `/mobile/`. Native cases in `notes-writing`,
 `back-navigation`, `question-tray`, `open-unloaded-chat`, `sidebar-snooze`,
-`away-all-chats`, `model-picker-provider-artwork` and the `settings-*` journeys
-are opt-in with `--mobile-shell`; `--mobile-shell --list` shows what a journey
-adds there.
+`away-all-chats`, `model-picker-provider-artwork`, `settings-address`,
+`settings-detail-link`, `settings-memory` and `settings-vault` are opt-in with
+`--mobile-shell`; `--mobile-shell --list` shows what a journey adds there. Any
+other journey ignores the flag and runs the responsive UI.
 For native evidence, build both bundles (`cd frontend && npm run build`), stamp
 with `python -m app.preview stamp`, and start the dev instance with `--no-vite`.
 Run the selected journey with `--mobile-shell` and report it separately from
