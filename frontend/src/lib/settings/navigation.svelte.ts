@@ -207,11 +207,18 @@ function inStack(state: SettingsHistoryState, current: HistoryState): HistorySta
 	return { ...state, settingsOpen: true };
 }
 
-/** A queued step as `noteEntry` expects it: settles once the entry exists, rejects when none was written. */
-function landedOrThrow(step: Promise<boolean>): Promise<void> {
-	return step.then((ok) => {
-		if (!ok) throw new Error('no history entry');
-	});
+/**
+ * Write a Settings entry through the queue, as `noteEntry` expects it:
+ * resolves with the number of the entry the write landed on, null when none
+ * was written. The number is taken when the write lands, not when this
+ * settles: a step queued behind it (a page then its detail) has moved the
+ * browser on by then.
+ */
+function writeEntry(kind: 'push' | 'replace', build: (current: HistoryState) => HistoryState): Promise<number | null> {
+	let landedOn: number | null = null;
+	return appHistory[kind](build, (id) => {
+		landedOn = id;
+	}).then((ok) => (ok ? landedOn : null));
 }
 
 function isChatEntry(state: unknown): boolean {
@@ -265,8 +272,6 @@ export class SettingsNavigation {
 	private hasPlace = false;
 	/** The entries Settings stood on in this tab (`noteEntry`), oldest first. */
 	private ownEntries: OwnEntry[] = [];
-	/** Counts `noteEntry` calls, so a note still waiting for its entry yields to a later one. */
-	private entryNotes = 0;
 	/** Mounted SettingsShell count; `openSettings` updates in place when > 0. */
 	mounted = 0;
 	/** On-screen SettingsShell count: while > 0, Ctrl+K focuses Settings search. */
@@ -382,7 +387,7 @@ export class SettingsNavigation {
 			...(this.overList ? { settingsOverList: true } : {})
 		};
 		// Settings' own entry, the one it is standing on.
-		this.noteEntry(state, landedOrThrow(appHistory.replace((current) => inStack(state, current))));
+		this.noteEntry(state, writeEntry('replace', (current) => inStack(state, current)));
 		this.requestFocus('detail');
 		this.persist();
 	}
@@ -412,14 +417,14 @@ export class SettingsNavigation {
 		};
 		// The item is gone, so its entry becomes the list: neither Back nor
 		// Forward can reopen it.
-		const listed = appHistory.replace((current) => inStack(state, current));
+		const listed = writeEntry('replace', (current) => inStack(state, current));
 		if (this.overList) {
 			// Opened from the list: Back returns to the list's own entry, so the
 			// list is not there twice behind the reader.
 			this.stepBack(1);
 			return;
 		}
-		this.noteEntry(state, landedOrThrow(listed));
+		this.noteEntry(state, listed);
 	}
 
 	/**
@@ -626,15 +631,13 @@ export class SettingsNavigation {
 	}
 
 	/**
-	 * Remember the entry Settings stands on. `landed` is what `pushState`
-	 * returned: SvelteKit creates the entry asynchronously, so its number can
-	 * only be read once that settles.
+	 * Remember the entry Settings stands on: the current one, or the one a
+	 * write lands on (`writeEntry`). Every write is remembered, each by its own
+	 * number: a page and its detail pushed together are both entries Back and
+	 * Forward can bring a new document onto.
 	 */
-	private noteEntry(position: SettingsHistoryState | null, landed?: Promise<void> | void): void {
-		const note = ++this.entryNotes;
-		const record = () => {
-			if (note !== this.entryNotes) return;
-			const id = currentEntryId();
+	private noteEntry(position: SettingsHistoryState | null, landed?: Promise<number | null>): void {
+		const record = (id: number | null) => {
 			if (id === null) return;
 			const entries = this.ownEntries.filter((entry) => entry.id !== id);
 			if (position) entries.push({ id, state: position });
@@ -642,7 +645,7 @@ export class SettingsNavigation {
 			this.persist();
 		};
 		if (landed) void landed.then(record, () => {});
-		else record();
+		else record(currentEntryId());
 	}
 
 	private entryShows(position: SettingsHistoryState | null, place: SettingsView): boolean {
@@ -707,7 +710,7 @@ export class SettingsNavigation {
 	/** `from`: the category on screen before this move, when a detail opens. */
 	private moveTo(view: SettingsView, from?: CategoryId): void {
 		let pushed: SettingsHistoryState | null = null;
-		let landed: Promise<void> | void = undefined;
+		let landed: Promise<number | null> | undefined;
 		if (this.stacked && view !== 'index') {
 			// Every step into a page or detail is its own Back step, even
 			// sideways (detail to another detail via a link).
@@ -722,7 +725,7 @@ export class SettingsNavigation {
 				...(overList ? { settingsOverList: true } : {})
 			};
 			// Router not ready (tests, early boot): the in-UI back still works.
-			landed = landedOrThrow(appHistory.push((current) => inStack(state, current)));
+			landed = writeEntry('push', (current) => inStack(state, current));
 			this.depth = depth;
 			this.overList = overList;
 			pushed = state;

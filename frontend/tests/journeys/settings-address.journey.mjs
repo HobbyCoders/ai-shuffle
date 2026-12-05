@@ -413,7 +413,7 @@ const desktopCases = mobileShell ? [] : [reloadCase('reload-keeps-providers'), r
 		await mark('Back closes Settings onto the app');
 		await backClosesSettings(page, origin, log, 'Settings opened from search');
 	}
-}];
+}, backAcrossALink('back-across-a-page-link', '?settings=general', 'General', 2, 'desktop')];
 
 await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [...desktopCases, {
 	name: 'phone-pages-have-addresses',
@@ -518,8 +518,50 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 		await backClosesSettings(page, origin, log, 'the Settings index');
 	}
 }, backAcrossALink('phone-back-across-the-index-link', '?settings=', null, 2),
-backAcrossALink('phone-back-across-a-page-link', '?settings=general', 'General', 3),
-backAcrossALink('back-across-a-page-link', '?settings=general', 'General', 2, 'desktop')] });
+backAcrossALink('phone-back-across-a-page-link', '?settings=general', 'General', 3), {
+	// A provider's link at phone width pushes the Providers list and the
+	// provider together, then a link loads in the same tab. Going back straight
+	// to the list's entry in the earlier document shows the list there and
+	// rewrites no entry, so Forward still reaches the provider, then the link.
+	name: 'phone-back-across-a-link-to-the-list',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await recordAddresses(page);
+		await load(page, status, `?settings=providers&item=${encodeURIComponent(PROVIDER)}`);
+		await providerPage(page).waitFor({ timeout: 10_000 });
+		await page.waitForTimeout(800);
+		await page.goto(new URL(appPath() + '?settings=', page.url()).href);
+		await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).waitFor({ timeout: 30_000 });
+	},
+	async act({ page, mark }) {
+		const entries = await page.evaluate(() => history.length);
+		await mark('back to the Providers list in the earlier document');
+		// Back past the index link's two entries (its chat, Settings over it)
+		// and the provider's lands on the list's.
+		await page.evaluate(() => history.go(-3));
+		await page.waitForURL((url) => url.searchParams.get('settings') === 'providers' && !url.searchParams.has('item'), { timeout: 30_000 })
+			.catch(() => { throw new Error('going back 3 entries did not reach the Providers list’s entry'); });
+		await heading(page, 'Providers').waitFor({ timeout: 30_000 })
+			.catch(() => { throw new Error('Back to the list’s entry did not show the Providers list'); });
+		await page.waitForTimeout(800);
+		expect(await providerPage(page).count() === 0, 'Back to the list does not reopen the provider');
+		await expectAddress(page, { settings: 'providers' }, 'Back to the list');
+		await expectOnlyAddress(page, { settings: 'providers' }, 'Back to the list');
+		expect(await page.evaluate(() => history.length) === entries, 'Back to the list adds or drops no history entry');
+		await mark('Forward reaches the provider, then the link');
+		await page.evaluate(() => history.forward());
+		await page.waitForURL((url) => url.searchParams.has('item'), { timeout: 30_000 })
+			.catch(() => { throw new Error('Forward from the list did not reach the provider’s entry'); });
+		await providerPage(page).waitFor({ timeout: 30_000 })
+			.catch(() => { throw new Error('Forward to the provider’s entry did not show the provider'); });
+		await page.waitForTimeout(800);
+		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'Forward to the provider');
+		await page.evaluate(() => history.go(2));
+		await page.waitForURL((url) => url.searchParams.get('settings') === '', { timeout: 30_000 })
+			.catch(() => { throw new Error('Forward from the provider did not reach the index link’s entry'); });
+	}
+}] });
 
 /**
  * A provider open, then a link loaded in the same tab: going back straight to

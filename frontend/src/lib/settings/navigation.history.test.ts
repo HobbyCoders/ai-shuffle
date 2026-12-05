@@ -335,6 +335,35 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		expect(nav.view).toBe('page');
 	});
 
+	it('Back into the app onto the list a link pushed with its detail opens the list and keeps Forward', async () => {
+		// One link pushes the list and its detail together.
+		await atClaudeDetail();
+		const list = { ...h.stack[1] };
+		const detail = { ...h.stack[2] };
+		// Another document takes over the tab above the detail (a link to the index).
+		h.stack = [...h.stack, {}];
+		h.urls = [...h.urls, '/?settings='];
+		h.index = 3;
+		numberEntry();
+		// Back straight to the list's entry loads it as a new document.
+		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
+		try {
+			h.index = 1;
+			numberEntry();
+			await reload();
+		} finally {
+			traversal.mockRestore();
+		}
+		expect(nav.view).toBe('page');
+		expect(nav.category).toBe('providers');
+		expect(here()).toEqual(list);
+		expect(h.stack).toHaveLength(4); // nothing pushed: Forward is whole
+		land(+1);
+		expect(here()).toEqual(detail);
+		expect(nav.view).toBe('detail');
+		expect(nav.selectedItem('providers')).toBe('claude:subscription');
+	});
+
 	it('side by side, a page Back brings into the app opens as its address names it, not as the tab left it', () => {
 		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
 		try {

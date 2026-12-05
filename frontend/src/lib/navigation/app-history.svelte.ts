@@ -196,13 +196,17 @@ function settleAddress(): void {
 	for (const resolve of waiters) resolve(rewrote);
 }
 
-async function write(kind: 'push' | 'replace', build: BuildState): Promise<boolean> {
+/** Told the number of the entry a write landed on, before any later step runs. */
+type OnLanded = (id: number | null) => void;
+
+async function write(kind: 'push' | 'replace', build: BuildState, onLanded?: OnLanded): Promise<boolean> {
 	const current = { ...((page.state ?? {}) as HistoryState) };
 	const next = build(kind === 'push' ? withoutClosedMarkers(current) : current);
 	if (!next) return false;
 	try {
 		await (kind === 'push' ? pushState : replaceState)(addressFor(next), next as App.PageState);
 		noteAddressed(next);
+		onLanded?.(currentEntryId());
 		return true;
 	} catch {
 		// Router not ready (early boot, tests): there is no entry, the UI still works.
@@ -257,14 +261,15 @@ export const appHistory = {
 	/**
 	 * Add an entry over the current one. Resolves true once it has landed.
 	 * `build` gets the current state without the markers of overlays that are
-	 * not open.
+	 * not open. `onLanded` gets the number of the entry written, read before a
+	 * step queued after this one can move the browser on.
 	 */
-	push(build: BuildState): Promise<boolean> {
-		return enqueue(() => write('push', build));
+	push(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
+		return enqueue(() => write('push', build, onLanded));
 	},
-	/** Rewrite the current entry. Resolves true once it has landed. */
-	replace(build: BuildState): Promise<boolean> {
-		return enqueue(() => write('replace', build));
+	/** Rewrite the current entry. Resolves true once it has landed; `onLanded` as for `push`. */
+	replace(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
+		return enqueue(() => write('replace', build, onLanded));
 	},
 	/**
 	 * Give the current entry the address its state now calls for, when that
