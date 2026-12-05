@@ -410,3 +410,20 @@ def test_the_phone_plan_runs_every_phone_width_case_once_in_balanced_shards():
     # Cut by case: no shard is more than one case's cost over an even share.
     assert max(loads) - sum(loads) / len(loads) <= max(seconds(name) for name in names)
     assert ci.phone_plan([]) == []
+
+
+def test_a_journey_whose_phone_cases_cannot_be_listed_still_runs_whole(monkeypatch):
+    names = ci.phone_journeys()[:3]
+    listed = ci.phone_case_ids
+
+    def listing(path):
+        if path.name == names[1]:
+            raise subprocess.TimeoutExpired(["node", str(path)], 60)
+        return listed(path)
+    monkeypatch.setattr(ci, "phone_case_ids", listing)
+    plan = ci.phone_plan(names)
+    # In exactly one shard, with no ids: that shard lists it (parse_phone accepts it).
+    assert [shard[names[1]] for shard in plan if names[1] in shard] == [ci.LIST_WHEN_RUN]
+    assert ci.parse_phone(json.dumps(plan)) == plan
+    planned = {name for shard in plan for name in shard}
+    assert planned == set(names)

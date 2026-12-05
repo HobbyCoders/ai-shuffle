@@ -233,6 +233,29 @@ def test_a_phone_shard_runs_and_retries_its_cases_in_the_phone_app(phone_driver)
     assert "phone app shard 2/2" in summary.read_text()
 
 
+@pytest.mark.parametrize("listed", [["a@phone-fast", "b@fold-inner-slow"], []])
+def test_a_journey_the_plan_could_not_list_is_listed_by_its_shard(driver, monkeypatch, listed):
+    run, calls, *_ = driver
+    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [
+        Path("flow.journey.mjs"), Path("other.journey.mjs")])
+    seen = []
+    monkeypatch.setattr(ci, "phone_case_ids", lambda path: seen.append(path.name) or list(listed))
+    plan = [{"flow.journey.mjs": ci.LIST_WHEN_RUN, "other.journey.mjs": ["y@phone-slow"]}]
+    if not listed:
+        # Still nothing to run in the phone app: the shard fails, it never passes empty.
+        with pytest.raises(ValueError, match="lists no phone-width cases"):
+            run({}, {}, shard="1/1", phone=plan)
+        assert calls == []
+        return
+    first = {"flow.journey.mjs": [case(id, "pass") for id in listed],
+             "other.journey.mjs": [case("y@phone-slow", "pass")]}
+    assert run(first, {}, shard="1/1", phone=plan) == 0
+    assert seen == ["flow.journey.mjs"]
+    assert [(a, n, ids) for a, n, ids, *_ in calls] == [
+        (1, "flow.journey.mjs", ["--mobile-shell", *listed]),
+        (1, "other.journey.mjs", ["--mobile-shell", "y@phone-slow"])]
+
+
 @pytest.mark.parametrize("shard, phone, error", [
     ("1/1", PHONE, "2 shards, not 1"),
     ("1/1", [{"gone.journey.mjs": ["a@phone-fast"]}], "unknown journey"),

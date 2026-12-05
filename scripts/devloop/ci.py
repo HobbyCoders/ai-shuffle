@@ -111,6 +111,8 @@ PHONE_VARIANTS = ("@phone-", "@fold-")
 PHONE_UI = "mobile/"
 PHONE_SHARD_SECONDS = 450
 PHONE_MAX_SHARDS = 8
+# A phone plan entry whose cases the plan could not list: its shard lists them.
+LIST_WHEN_RUN: list[str] = []
 
 
 # ─── plan ──────────────────────────────────────────────────────────────────
@@ -612,14 +614,21 @@ def phone_plan(names: list[str], directory: Path = JOURNEYS,
     A case is estimated at its file's measured seconds per case (the global
     per-case median for an unmeasured file). Cases keep their file and run
     order and are cut into equal-time runs, so a heavy file spans neighbouring
-    shards and a shard holds each file once.
+    shards and a shard holds each file once. A file whose cases cannot be
+    listed here goes whole into one shard with no ids (LIST_WHEN_RUN): that
+    shard lists its phone-width cases itself and fails if it still cannot.
     """
     data = json.loads(weights_path.read_text(encoding="utf-8"))
     measured, per_case, counts = data["seconds"], data["seconds_per_case"], data.get("case_counts", {})
     cases = []
     for name in names:
-        ids = phone_case_ids(directory / name)
         seconds = measured[name] / counts[name] if name in measured and counts.get(name) else per_case
+        try:
+            ids = phone_case_ids(directory / name)
+        except Exception as error:  # noqa: BLE001 - listing failed: run the whole file, never skip it
+            print(f"[ci] could not list {name}'s phone-app cases ({error}); its shard lists them", file=sys.stderr)
+            cases.append((name, None, measured.get(name, per_case * max(1, counts.get(name, 1)))))
+            continue
         cases += [(name, id, seconds) for id in ids]
     total = sum(seconds for _, _, seconds in cases)
     if not cases:
@@ -629,14 +638,16 @@ def phone_plan(names: list[str], directory: Path = JOURNEYS,
     spent = 0.0
     for name, id, seconds in cases:
         # The shard whose time slot this case starts in.
-        buckets[min(shards - 1, int(spent * shards / total))].setdefault(name, []).append(id)
+        ids = buckets[min(shards - 1, int(spent * shards / total))].setdefault(name, [])
+        if id is not None:
+            ids.append(id)
         spent += seconds
     return [bucket for bucket in buckets if bucket]
 
 
 def parse_phone(value: str | None, directory: Path = JOURNEYS) -> list[dict[str, list[str]]]:
     """A ``phone`` plan from ``matrix``; anything but a list of shards of known files'
-    unique phone-width case ids raises ValueError."""
+    unique phone-width case ids (or LIST_WHEN_RUN) raises ValueError."""
     try:
         plan = json.loads(value or "[]")
     except ValueError as error:
@@ -646,7 +657,7 @@ def parse_phone(value: str | None, directory: Path = JOURNEYS) -> list[dict[str,
         raise ValueError("--phone must be a list of non-empty shards")
     for shard in plan:
         for name, ids in shard.items():
-            if (name not in known or not isinstance(ids, list) or not ids
+            if (name not in known or not isinstance(ids, list)
                     or not all(isinstance(id, str) and any(v in id for v in PHONE_VARIANTS) for id in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError(f"--phone names an unknown journey or a case that is not phone-width: {name}")
@@ -1143,6 +1154,12 @@ def journeys(args: argparse.Namespace) -> int:
         if len(assigned) != shards:
             raise ValueError(f"the phone plan has {len(assigned)} shards, not {shards}")
         mine = list(assigned[index - 1])
+        for name, ids in assigned[index - 1].items():
+            if ids == LIST_WHEN_RUN:
+                # The plan could not list this file: list it now, and fail if it still cannot.
+                assigned[index - 1][name] = phone_case_ids(JOURNEYS / name)
+                if not assigned[index - 1][name]:
+                    raise ValueError(f"{name} lists no phone-width cases in the phone app")
         commands = [["node", str(JOURNEYS / name), MOBILE_SHELL, *[f"--case={id}" for id in ids]]
                     for name, ids in assigned[index - 1].items()]
         # A retry of a crashed file is judged by these cases' share of its measured runtime.
