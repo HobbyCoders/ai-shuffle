@@ -70,8 +70,11 @@ that responsive UI, not `/mobile/`. Native cases in `notes-writing`,
 `back-navigation`, `question-tray`, `open-unloaded-chat`, `sidebar-snooze`,
 `away-all-chats`, `model-picker-provider-artwork`, `settings-address`,
 `settings-detail-link`, `settings-memory` and `settings-vault` are opt-in with
-`--mobile-shell`; `--mobile-shell --list` shows what a journey adds there. Any
-other journey ignores the flag and runs the responsive UI.
+`--mobile-shell`; `--mobile-shell --list` shows the cases they add there.
+`phone-composer` (`type-and-send`) keeps the same case ID and opens `/mobile/`
+instead when the flag is set, so `--list` names cases, not the shell they open.
+A journey uses the flag only if its file reads `--mobile-shell`; check the file
+before reporting a run as native or responsive evidence.
 For native evidence, build both bundles (`cd frontend && npm run build`), stamp
 with `python -m app.preview stamp`, and start the dev instance with `--no-vite`.
 Run the selected journey with `--mobile-shell` and report it separately from
