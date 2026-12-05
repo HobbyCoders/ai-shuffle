@@ -53,6 +53,13 @@
 									{/each}
 								</ul>
 							{/if}
+							{#if p.merged_rules?.length}
+								<ul class="lb-rules" aria-label="Duplicate rules merged">
+									{#each p.merged_rules as r (r.id)}
+										<li><span class="lb-gone" title="Archived: merged into a rule above">{r.text ?? 'A merged rule'}</span></li>
+									{/each}
+								</ul>
+							{/if}
 						</li>
 					{/each}
 				</ol>

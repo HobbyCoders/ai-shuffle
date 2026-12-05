@@ -942,7 +942,10 @@ Three things keep a cell's output honest:
   cell's stdout budget is 8,000 chars; heaviest drops: print 11 (-48200),
   print 12 (-31005). This cell's full tool output is held in the kernel:
   _refs[4] (55,123 bytes) — slice it instead of re-running the tools or
-  re-printing.]`). A cut cell's whole stdout is also written to a spill file
+  re-printing.]`). When the shares get too thin to show a readable piece of
+  every print (a loop printing hundreds of lines), the cell instead shows its
+  first and last lines whole with one `…[N lines cut, M chars]…` marker between
+  them. A cut cell's whole stdout is also written to a spill file
   (see "Spill files" below) and the result names it. The cap is stated in
   `run_python`'s own description.
 - **Committed-call manifest.** A tool error aborts the whole cell, so a cell

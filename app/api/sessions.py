@@ -205,7 +205,7 @@ async def _prepare_local_checkout(session: dict, session_id: str, me: str) -> bo
             )
         try:
             cwd = await handoff.receive(session)
-        except (control.RunnerUnreachable, control.ControlRefused, ValueError) as exc:
+        except (control.RunnerUnreachable, control.ControlRefused, ValueError) as exc:  # maybe-applied: handoff words it
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         transferred = cwd is not None
         if not has_project:
@@ -456,7 +456,7 @@ async def move_session_to(session_id: str, session: dict, target_instance_id: st
                 )
         except HTTPException:
             raise
-        except (control.RunnerUnreachable, control.ControlRefused, engine.NotEnrolled, ValueError) as exc:
+        except (control.RunnerUnreachable, control.ControlRefused, engine.NotEnrolled, ValueError) as exc:  # maybe-applied: a read
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception:
             logger.warning("Move preflight failed for session %s", session_id, exc_info=True)
@@ -487,8 +487,10 @@ async def move_session_to(session_id: str, session: dict, target_instance_id: st
     try:
         moved = await handoff.move(session, target)
     except (control.RunnerUnreachable, control.ControlRefused, engine.NotEnrolled,
-            PermissionError, ValueError) as exc:
-        logger.warning("Move handoff refused for session %s to %s: %s", session_id, target, exc)
+            PermissionError, ValueError) as exc:  # maybe-applied: handoff words it and holds the lease
+        # A background-work refusal names tasks by subject; its log text does not.
+        logger.warning("Move handoff refused for session %s to %s: %s", session_id, target,
+                       handoff.log_reason(exc))
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception:
         logger.warning("Move handoff failed for session %s", session_id, exc_info=True)
@@ -539,7 +541,7 @@ async def _queued_move(session: dict, op: str, target: Optional[str] = None, *, 
     try:
         return await session_handoff.route(session, op, target, stop=stop)
     except (control.RunnerUnreachable, control.ControlRefused, engine.NotEnrolled,
-            PermissionError, LookupError, ValueError) as exc:
+            PermissionError, LookupError, ValueError) as exc:  # maybe-applied: a repeat is refused there
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
@@ -1883,7 +1885,7 @@ async def _delete_session(existing: dict, background_tasks: BackgroundTasks, *,
             raise HTTPException(503, unreachable[owner])
         try:
             response = await control.call(owner, "session-delete", {"session_id": session_id})
-        except control.RunnerUnreachable as exc:
+        except control.RunnerUnreachable as exc:  # maybe-applied: the mirror follows the owner's delete
             if unreachable is not None:
                 unreachable[owner] = str(exc)
             raise HTTPException(503, str(exc)) from exc
@@ -2358,7 +2360,7 @@ async def set_session_active(
             existing, payload.is_active, payload.archived, snoozed_until=snoozed_until)
     except session_active.MembershipUpdateFailed as exc:
         raise HTTPException(500, str(exc)) from exc
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: setting a value again is harmless
         raise HTTPException(503, str(exc)) from exc
     except (control.ControlRefused, PermissionError) as exc:
         raise HTTPException(409, str(exc)) from exc
