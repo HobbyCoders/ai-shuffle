@@ -671,12 +671,15 @@ def test_install_requests_the_compared_agents_system_packages(adapter, tmp_path,
     assert {"ca_certificates", "coreutils"} <= set(requested)  # fluid's own
 
 
-def test_run_trusts_the_task_directory(adapter, tmp_path, monkeypatch):
-    """Codex and Claude Code read the task's AGENTS.md / CLAUDE.md unasked."""
+def test_run_leaves_the_task_directory_untrusted(adapter, tmp_path, monkeypatch):
+    """The container holds a provider credential; a task's project config
+    could redirect the request that carries it."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     login, _token = _host_login(tmp_path)
     calls, _uploads = _subscription_run(adapter, tmp_path, login)
-    assert " --trust-project " in calls[-1][1]
+    command = calls[-1][1]
+    assert "fluid run " in command
+    assert "--trust-project" not in command
 
 
 def test_reasoning_effort_kwarg_maps_to_fluid_run_effort(adapter):

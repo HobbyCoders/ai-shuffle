@@ -257,10 +257,6 @@ class FluidAgent(BaseInstalledAgent):
         cli_flags = self.build_cli_flags()
         extra_flags = f"{cli_flags} " if cli_flags else ""
 
-        # --trust-project: Codex reads AGENTS.md and Claude Code reads
-        # CLAUDE.md from the task directory without asking; an untrusted
-        # fluid run would leave the task's instruction files out. The task
-        # container is disposable and exists only for this trial.
         await self.exec_as_agent(
             environment,
             command=(
@@ -269,7 +265,6 @@ class FluidAgent(BaseInstalledAgent):
                 f"--provider {fluid_provider} "
                 f"--model {shlex.quote(model)} "
                 "--approval-policy never_ask "
-                "--trust-project "
                 f"--usage-jsonl {_CONTAINER_METRICS} "
                 f"{extra_flags}"
                 f"{shlex.quote(instruction)} "

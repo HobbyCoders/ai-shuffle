@@ -24,9 +24,9 @@ Fairness notes:
   the agents it is compared with. On some hosts this makes fluid's setup take
   about 10 minutes; if setup times out, add
   `--agent-setup-timeout-multiplier 3` (or higher).
-- The task directory is trusted (`fluid run --trust-project`): Codex reads
-  `AGENTS.md` and Claude Code reads `CLAUDE.md` from it without asking, so
-  fluid loads the task's own `AGENTS.md` too.
+- The run is untrusted on purpose: the container holds a provider credential,
+  so fluid does not load the task directory's project config or instruction
+  files (a project config can change where requests are sent).
 - Resolve rate is only half the story. fluid's pitch is efficiency, so compare
   tokens, cost per solved task, and cache hit rate too — the adapter reports
   all of these into Harbor's results (see below).
