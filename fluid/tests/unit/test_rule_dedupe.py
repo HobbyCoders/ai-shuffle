@@ -287,6 +287,28 @@ def test_replaces_of_another_scope_is_refused_before_the_keeper_is_saved(tmp_pat
                      local.id: ("When running tests: use pytest with the staging fixture.", "proj-a")}
 
 
+def test_replaces_naming_a_kept_rule_of_another_scope_is_still_refused(tmp_path):
+    """The owner's own project rule named in ``replaces`` is skipped by the
+    merge, but the rewrite that says it would still carry its wording into
+    every project: the scope check covers it too, so nothing is saved."""
+    store = SkillStore(tmp_path)
+    general = learned(store, "When running tests: use pytest.")
+    text = "When running tests: use pytest with the staging fixture."
+    local = store.save_memory(text, scope="proj-a", provenance="user", protected=True,
+                              key=behavior.rule_key("all", text), when=OWNER_WHEN)
+    learner = synth(store, project="proj-a")
+    lines = learner._rule_lines()
+    assert any(line.startswith(f"[{local.id}]") for line in lines)
+    errors: list[str] = []
+    changed = learner._apply_rules(
+        f'<rule id="{general.id}" replaces="{general.id} {local.id}" applies_to="all" '
+        f'quote="stop with a short ack">{text}</rule>', ENTRIES, errors)
+    assert changed == [] and any("another scope" in e for e in errors)
+    rules = {m.id: (m.text, m.scope) for m in live_rules(store)}
+    assert rules == {general.id: ("When running tests: use pytest.", "global"),
+                     local.id: (text, "proj-a")}
+
+
 def test_replaces_never_rewrites_a_rule_for_other_models(tmp_path):
     """A rule for every model naming a GPT-only rule first rewrites the
     first rule it names for the same models; the GPT rule stays as it is."""
@@ -530,6 +552,44 @@ async def test_case_only_copies_two_workers_learn_are_folded_not_disputed(tmp_pa
                   key=key, when=OWNER_WHEN)
     sync(c, d)
     assert all(facts.open_conflict(m) for m in live_rules(c))
+
+
+def flag_conflicted(store, *ids):
+    """Leave the stored ``conflicted`` flag a sync writes on these rules,
+    with no live contention behind it (a settled or stale dispute)."""
+    with facts.file_transaction(store._facts.lock):
+        doc = store._facts._prepare()
+        for e in doc["entries"]:
+            if e["id"] in ids:
+                e["conflicted"] = True
+        store._facts._write(doc)
+
+
+def test_a_rule_still_flagged_disputed_is_not_merged_into_a_paraphrase(tmp_path):
+    """A rule whose dispute the owner has not answered keeps its flag: a
+    model merge may not retire it into a differently worded rule."""
+    store = SkillStore(tmp_path)
+    flagged, other = learned(store, REVIEW[0]), learned(store, REVIEW[1])
+    flag_conflicted(store, flagged.id)
+    flagged = next(m for m in live_rules(store) if m.id == flagged.id)
+    assert not store.propose_memory_supersession(
+        flagged.id, other.id, old_revision=flagged.revision,
+        new_revision=other.revision, merged_rule=True)
+    assert {m.id for m in live_rules(store)} == {flagged.id, other.id}
+
+
+async def test_case_only_copies_with_an_old_false_conflict_flag_still_fold(tmp_path):
+    """The flag an older sync left on two case-only copies of one rule does
+    not stop the copy fold: the texts are the same rule word for word."""
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    upper, lower = "When reviewing: read the diff first.", "when reviewing: read the diff first."
+    learned(a, upper)
+    learned(b, lower)
+    sync(a, b)
+    flag_conflicted(a, *(m.id for m in live_rules(a)))
+    await synth(a, Reply()).merge_duplicate_rules()
+    (left,) = live_rules(a)
+    assert behavior.same_rule(left.text, upper)
 
 
 def sync(a, b):

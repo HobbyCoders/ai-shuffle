@@ -2762,21 +2762,32 @@ class Synthesizer:
                     old, rule_id, body = twin, twin.id, twin.text
             # The scope the saved rule ends up in: its explicit scope, else
             # the rewritten rule's, else global (as save_memory resolves it).
-            keeper_scope = scope or (old.scope if old is not None else "global")
+            keeper_scope = scope or (old.scope if old is not None else None) or "global"
+            # Every listed operand's scope is checked first, the owner's own
+            # and other models' rules too: whatever the merge then skips, a
+            # keeper that says another scope's rule must not be saved here.
+            other_scope = [other for other in replaced if other != rule_id
+                           and listed.get(other) is not None
+                           and (listed[other].scope or "global") != keeper_scope]
+            if (old is not None and (old.scope or "global") != keeper_scope
+                    and any(other != rule_id and listed.get(other) is not None
+                            for other in replaced)):
+                # Moving a rule to another scope while folding rules into it
+                # mixes scopes the same way.
+                other_scope.append(old.id)
             folds = []
-            other_scope = []
             for other in replaced:
                 prior = listed.get(other)
                 if prior is None:
                     errors.append(f"rule {other!r}: not a rule listed this pass")
+                elif other in other_scope:
+                    continue
                 elif prior.protected:
                     errors.append(f"rule {other!r}: kept by the owner")
                 elif other == rule_id:
                     continue
                 elif behavior.rule_family(prior.key) != applies_to:
                     errors.append(f"rule {other!r}: only a rule for the same models can be merged")
-                elif (prior.scope or "global") != keeper_scope:
-                    other_scope.append(other)
                 else:
                     folds.append(prior)
             if other_scope:
@@ -2784,7 +2795,7 @@ class Synthesizer:
                 # rule of another scope would carry that rule's wording into
                 # the keeper's scope (a project's instruction into every
                 # project) while the archive of the other rule is refused.
-                errors.append(f"{label}: replaces {' '.join(other_scope)} of another scope; "
+                errors.append(f"{label}: replaces {' '.join(dict.fromkeys(other_scope))} of another scope; "
                               "only rules of the same scope can be merged")
                 continue
             if old is None:
