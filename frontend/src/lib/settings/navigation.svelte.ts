@@ -15,11 +15,13 @@
  */
 import { get } from 'svelte/store';
 import {
+	addressedHere,
 	addressRule,
 	appHistory,
 	claimOverlayEntry,
 	currentEntryId,
 	registerOverlayKeys,
+	returnVisit,
 	type HistoryState
 } from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
@@ -171,9 +173,12 @@ interface Persisted {
 	selected?: Record<string, string>;
 	tabs?: Record<string, string>;
 	view?: SettingsView;
-	/** The history entry Settings last stood on, by number, and what it held. */
-	entry?: OwnEntry;
+	/** The history entries Settings stood on, by number, and what each held. */
+	entries?: OwnEntry[];
 }
+
+/** Plenty for one tab's Back stack of Settings pages; the oldest go first. */
+const OWN_ENTRY_LIMIT = 50;
 
 interface OwnEntry {
 	id: number;
@@ -258,7 +263,8 @@ export class SettingsNavigation {
 	private overList = false;
 	/** The reader chose a page here: a reload or a shrink to one pane keeps it (#1043). */
 	private hasPlace = false;
-	private ownEntry: OwnEntry | null = null;
+	/** The entries Settings stood on in this tab (`noteEntry`), oldest first. */
+	private ownEntries: OwnEntry[] = [];
 	/** Counts `noteEntry` calls, so a note still waiting for its entry yields to a later one. */
 	private entryNotes = 0;
 	/** Mounted SettingsShell count; `openSettings` updates in place when > 0. */
@@ -594,17 +600,20 @@ export class SettingsNavigation {
 	}
 
 	/**
-	 * SvelteKit empties the current entry's state when a document loads, so a
-	 * reloaded entry cannot say what it was. Its number can: only an entry
-	 * Settings itself pushed or stood on is ever remembered here, which is why a
-	 * chat entry carrying copied markers can never be mistaken for one. The
-	 * reloaded entry may already carry Settings' marker: a reload onto Settings
-	 * takes its entry back (`openSettingsAddress`), and that can come first.
+	 * SvelteKit empties the current entry's state when a document loads (a
+	 * reload, or Back/Forward onto an entry of an earlier document), so the entry
+	 * cannot say what it was. Its number can: only entries Settings itself pushed
+	 * or stood on are remembered here, which is why a chat entry carrying copied
+	 * markers can never be mistaken for one. A number is used again once the
+	 * entries above it are replaced, so the entry's address must name the same
+	 * page too. The entry may already carry Settings' marker: a reload onto
+	 * Settings takes its entry back (`openSettingsAddress`), and that can come first.
 	 */
 	private positionLostToReload(state: SettingsHistoryState | null | undefined): SettingsHistoryState | null {
 		if (state && Object.keys(state).some((key) => key !== 'settingsOpen')) return null;
 		const id = currentEntryId();
-		return id !== null && this.ownEntry?.id === id ? this.ownEntry.state : null;
+		const own = id === null ? undefined : this.ownEntries.find((entry) => entry.id === id);
+		return own && namesSamePage(own.state, settingsAddressTarget(location.search)) ? own.state : null;
 	}
 
 	private restoreEntry(position: SettingsHistoryState): void {
@@ -625,8 +634,11 @@ export class SettingsNavigation {
 		const note = ++this.entryNotes;
 		const record = () => {
 			if (note !== this.entryNotes) return;
-			const id = position ? currentEntryId() : null;
-			this.ownEntry = position && id !== null ? { id, state: position } : null;
+			const id = currentEntryId();
+			if (id === null) return;
+			const entries = this.ownEntries.filter((entry) => entry.id !== id);
+			if (position) entries.push({ id, state: position });
+			this.ownEntries = entries.slice(-OWN_ENTRY_LIMIT);
 			this.persist();
 		};
 		if (landed) void landed.then(record, () => {});
@@ -666,7 +678,7 @@ export class SettingsNavigation {
 
 	/** Back to a fresh state (tests; never needed in the app). */
 	reset(): void {
-		this.ownEntry = null;
+		this.ownEntries = [];
 		this.category = 'general';
 		this.selected = {};
 		this.tabs = {};
@@ -729,7 +741,7 @@ export class SettingsNavigation {
 			const data: Persisted = {
 				category: this.category, selected: { ...this.selected }, tabs: { ...this.tabs },
 				...(this.hasPlace ? { view: this.view } : {}),
-				...(this.ownEntry ? { entry: this.ownEntry } : {})
+				...(this.ownEntries.length ? { entries: this.ownEntries } : {})
 			};
 			sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data));
 		} catch {
@@ -755,12 +767,50 @@ export class SettingsNavigation {
 			const tabs: Record<string, string> = {};
 			for (const [k, v] of Object.entries(data.tabs ?? {})) if (typeof v === 'string') tabs[k] = v;
 			this.tabs = tabs;
-			const entry = data.entry;
-			if (typeof entry?.id === 'number' && typeof entry.state?.settingsView === 'string') this.ownEntry = entry;
+			this.ownEntries = (Array.isArray(data.entries) ? data.entries : [])
+				.filter((entry) => typeof entry?.id === 'number' && typeof entry.state?.settingsView === 'string');
 		} catch {
 			// Missing or malformed: start at General.
 		}
+		this.placeFromAddress();
 	}
+
+	/**
+	 * A reload, or Back/Forward into the app, onto an entry this tab addressed:
+	 * Settings opens on the page that entry's address names, not on the page this
+	 * tab had open last. A link loaded since, in another document, moved that.
+	 * Runs before anything shows Settings, so no frame shows the other page.
+	 */
+	private placeFromAddress(): void {
+		if (typeof location === 'undefined' || !returnVisit() || !addressedHere()) return;
+		const target = settingsAddressTarget(location.search);
+		if (!target) return;
+		if (target === 'index') {
+			this.view = 'index';
+			this.hasPlace = false;
+			return;
+		}
+		const own = this.positionLostToReload(null);
+		const { category, item, tab } = target;
+		this.category = category;
+		this.hasPlace = true;
+		if (item) {
+			this.selected[category] = item;
+			if (tab) this.tabs[tabKey(category, item)] = tab;
+		} else if (PAGE_TYPES[category] === 'collection' && !panesStack(window.innerWidth)) {
+			// Side by side, an open item would put its id in the address too.
+			delete this.selected[category];
+		}
+		this.view = own?.settingsView ?? (item ? 'detail' : 'page');
+	}
+}
+
+/** The entry `state` shows the page `target` (an address) names. */
+function namesSamePage(state: SettingsHistoryState, target: SettingsTarget | 'index' | null): boolean {
+	if (!target) return false;
+	if (target === 'index') return state.settingsView === 'index';
+	if (state.settingsCategory !== target.category) return false;
+	return state.settingsView === 'detail' ? state.settingsItem === target.item : !target.item;
 }
 
 export const settingsNav = new SettingsNavigation();

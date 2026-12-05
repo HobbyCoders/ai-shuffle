@@ -121,8 +121,8 @@ export function openSettingsAddress(search: string, claimed = false): void {
 	}
 	if (target && returnVisit() && addressedHere()) {
 		// Its rewrite also gives the entry the page's address. Live first, so
-		// opening Settings adds no entry; Settings comes back to the place this
-		// tab left it, which it keeps per tab.
+		// opening Settings adds no entry; Settings comes back on the page the
+		// address names (`placeFromAddress`), which it took before anything showed.
 		settingsEntry.adopt();
 		if (!restored) layout.openFeaturePage('settings');
 		return;

@@ -517,4 +517,36 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 		await mark('Back closes Settings in one step');
 		await backClosesSettings(page, origin, log, 'the Settings index');
 	}
-}] });
+}, backAcrossALink('phone-back-across-the-index-link', '?settings=', null, 2),
+backAcrossALink('phone-back-across-a-page-link', '?settings=general', 'General', 3),
+backAcrossALink('back-across-a-page-link', '?settings=general', 'General', 2, 'desktop')] });
+
+/**
+ * A provider open, then a link loaded in the same tab: going back straight to
+ * the provider's entry in the earlier document (the Back button's history
+ * menu: `steps` entries, past the link's own Back steps and the entry it opened
+ * on) shows the provider there again, not the link's page, and the reloaded
+ * document's address never names another page.
+ */
+function backAcrossALink(name, search, title, steps, viewport = 'phone') {
+	return {
+		name,
+		viewports: [viewport],
+		throttles: ['fast'],
+		async setup({ page, status }) {
+			await linkOverAProvider(page, status, search, title);
+		},
+		async act({ page, mark }) {
+			await mark('back to the provider in the earlier document');
+			await page.evaluate((n) => history.go(-n), steps);
+			await page.waitForURL((url) => url.searchParams.has('item'), { timeout: 30_000 })
+				.catch(() => { throw new Error(`going back ${steps} entries did not reach the provider’s entry`); });
+			await providerPage(page).waitFor({ timeout: 30_000 })
+				.catch(() => { throw new Error('Back to the provider’s entry did not show the provider'); });
+			await page.waitForTimeout(800);
+			if (viewport === 'phone') expect(await shell(page, 'detail').count() === 1, 'Back shows the provider’s own page');
+			await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'Back to the provider');
+			await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'Back to the provider');
+		}
+	};
+}
