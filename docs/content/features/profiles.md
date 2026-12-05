@@ -115,7 +115,7 @@ Until you pick a level the composer reads **Auto** and the model runs at its own
 
 ## Text the app writes for you
 
-Session titles, commit messages, pull request descriptions, branch names and generated agents use their own model. Set it once under **Settings → Default models → Text tasks**.
+Session titles, commit messages, pull request descriptions and generated agents use their own model. Set it once under **Settings → Default models → Text tasks**. A new chat's branch is named from the words of your first message, without a model, so its checkout starts as soon as you send.
 
 ## Export and import
 

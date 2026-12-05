@@ -1,8 +1,10 @@
 <script lang="ts">
 	/**
 	 * TextTasksDetail: the one model + effort behind every internal one-shot
-	 * call (session titles, commit messages, PR descriptions, branch names,
-	 * agent generation). Warns when the model is Claude and Claude is off.
+	 * call (session titles, commit messages, PR descriptions, agent
+	 * generation, and branch names asked for over the API; the composer names
+	 * a new chat's branch without a model). Warns when the model is Claude and
+	 * Claude is off.
 	 */
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';

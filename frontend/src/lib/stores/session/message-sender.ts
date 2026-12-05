@@ -14,7 +14,7 @@ import { compactRetryId, clearCompactRetry } from './compact-first-retry';
 import { isCallActiveFor, sendVoiceText } from '$lib/services/voiceCall';
 import { persistVoiceContext, voiceContextFor } from '$lib/services/voiceExecutionContext';
 import { STREAM_DEBUG } from '$lib/utils/debug-log';
-import { generateBranchName, generateBranchNameLocal } from '$lib/api/git';
+import { generateBranchNameLocal } from '$lib/api/git';
 import { deriveSessionTitle, typedWords } from '$lib/utils/message-presentation';
 import { ATTACHMENTS_NEED_RUNS_ON } from '$lib/components/chat/attach-disable';
 import { keepStopRecovery, STOP_TURN_NOT_NAMED, stopPressedOn } from '$lib/utils/not-sent-hold';
@@ -1354,19 +1354,15 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			});
 
 			try {
-				let branchName: string;
-				// Named from the typed words, never an attachment's path (#1654).
-				const branchWords = typedWords(prompt, pendingUploadPaths);
-				if (projectId && branchWords) {
-					try {
-						const result = await generateBranchName(projectId, branchWords);
-						branchName = result.branch_name;
-					} catch {
-						branchName = generateBranchNameLocal(branchWords);
-					}
-				} else {
-					branchName = generateBranchNameLocal(branchWords);
-				}
+				// Named from the typed words, never an attachment's path (#1654),
+				// locally and at once: waiting on the AI namer held the checkout
+				// back by its whole model call (2-3 s), and a branch is never
+				// renamed once its checkout exists, so a late name has no use.
+				let branchName = generateBranchNameLocal(typedWords(prompt, pendingUploadPaths));
+				// Another worker's own branches are invisible here: one made there by
+				// hand would refuse the checkout on that worker, after this request
+				// returned, with no 409 to retry on. Make that name distinct up front.
+				if (deviceIntentSnap?.id) branchName = uniqueBranchName(branchName);
 
 				// Update the branch label even if the user has navigated away —
 				// generation guard only matters for state that binds to the

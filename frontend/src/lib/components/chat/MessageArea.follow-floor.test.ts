@@ -17,7 +17,7 @@ import { resolve } from 'node:path';
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: () => false, sendVoiceText: vi.fn() }));
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(), voiceContextFor: () => ({}) }));
-vi.mock('$lib/api/git', () => ({ reopenWorktree: vi.fn(), generateBranchName: vi.fn(), generateBranchNameLocal: () => 'auto/test' }));
+vi.mock('$lib/api/git', () => ({ reopenWorktree: vi.fn(), generateBranchNameLocal: () => 'auto/test' }));
 vi.mock('$lib/api/client', () => ({ api: { post: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 
 const source = readFileSync(resolve(process.cwd(), 'src/lib/components/chat/MessageArea.svelte'), 'utf8');

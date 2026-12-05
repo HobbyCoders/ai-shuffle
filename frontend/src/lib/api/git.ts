@@ -625,32 +625,11 @@ export async function syncWorktrees(projectId: string): Promise<WorktreeSyncResu
 // Branch Name Generation
 // ============================================================================
 
-export interface GenerateBranchNameResponse {
-    branch_name: string;
-    display_name: string;
-}
-
 /**
- * Generate a branch name from a user message using AI.
- * Falls back to slugification on the backend if AI fails.
- */
-export async function generateBranchName(
-    projectId: string,
-    message: string,
-    prefix?: string
-): Promise<GenerateBranchNameResponse> {
-    const body: Record<string, string> = { message };
-    if (prefix) body.prefix = prefix;
-    return api.post<GenerateBranchNameResponse>(
-        `${BASE}/${projectId}/git/generate-branch-name`,
-        body
-    );
-}
-
-/**
- * Client-side fallback for branch name generation (no API call).
- * Used when the backend is unreachable or as instant fallback.
- * Filters common filler/stop words to produce meaningful branch names.
+ * Branch name for a new chat's checkout, made here with no API call so the
+ * checkout starts at once (the AI namer, POST .../git/generate-branch-name,
+ * took 2-3 s). Filters common filler/stop words to produce meaningful names.
+ * Port of `slugify_branch` / `infer_prefix` in app/api/git_ai.py.
  */
 const STOP_WORDS = new Set([
     'a', 'an', 'the', 'is', 'it', 'in', 'on', 'at', 'to', 'for', 'of',
@@ -669,26 +648,80 @@ const CHORE_WORDS = new Set(['chore', 'deps', 'dependency', 'upgrade', 'bump', '
 const DOCS_WORDS = new Set(['docs', 'documentation', 'readme', 'comment', 'comments', 'jsdoc', 'docstring']);
 const TEST_WORDS = new Set(['test', 'tests', 'testing', 'spec', 'coverage']);
 
-function inferPrefix(message: string): string {
-    const words = new Set(message.toLowerCase().split(/\s+/));
-    for (const w of words) {
-        if (FIX_WORDS.has(w)) return 'fix';
-        if (REFACTOR_WORDS.has(w)) return 'refactor';
-        if (CHORE_WORDS.has(w)) return 'chore';
-        if (DOCS_WORDS.has(w)) return 'docs';
-        if (TEST_WORDS.has(w)) return 'test';
+const PREFIX_WORDS: ReadonlyArray<[string, Set<string>]> = [
+    ['fix', FIX_WORDS], ['refactor', REFACTOR_WORDS], ['chore', CHORE_WORDS], ['docs', DOCS_WORDS], ['test', TEST_WORDS],
+];
+
+/**
+ * The first kind any of the message's plain lead words names, in this order
+ * (as `infer_prefix` in app/api/git_ai.py).
+ */
+function inferPrefix(lead: string): string {
+    const words = lead.toLowerCase().split(/\s+/);
+    for (const [prefix, kind] of PREFIX_WORDS) {
+        if (words.some(w => kind.has(w))) return prefix;
     }
     return 'feat';
 }
 
+const LETTER = /^\p{L}$/u;
+const ASCII_LETTER = /^[A-Za-z]$/;
+const TRAILING_MARKS = new Set(['.', ',', '!', '?', ';', ':']);
+
+/**
+ * A word of the task itself: letters (any script) and underscores, joined by
+ * single hyphens, or by apostrophes between ASCII letters ("auto-attachment",
+ * "Don't", "snake_case"),
+ * optionally in parentheses and with one trailing mark ("Fix:", "saving!").
+ * Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
+ * can be a path, address, file name, key or quoted text. Same rule as
+ * `_is_plain_word` in app/api/git_ai.py.
+ */
+function isPlainWord(token: string): boolean {
+    let word = token;
+    if (word.startsWith('(')) word = word.slice(1);
+    if (TRAILING_MARKS.has(word.slice(-1))) word = word.slice(0, -1);
+    if (word.endsWith(')')) word = word.slice(0, -1);
+    let last = '';
+    for (const ch of word) {
+        const asciiLetter = ASCII_LETTER.test(ch);
+        // An apostrophe sits between two ASCII letters ("Don't"); elsewhere
+        // ("L’Éclipse") it may begin a pasted name.
+        if (last === 'apostrophe' && !asciiLetter) return false;
+        if (ch === '_' || LETTER.test(ch)) last = asciiLetter ? 'ascii' : 'letter';
+        else if (ch === '-' && (last === 'ascii' || last === 'letter')) last = 'joiner';
+        else if ((ch === "'" || ch === '’') && last === 'ascii') last = 'apostrophe';
+        else return false;
+    }
+    return last === 'ascii' || last === 'letter';
+}
+
+/**
+ * The plain words the message starts with. Branch names are public, so the
+ * name and its prefix come only from these: an allow-list, because private
+ * text (paths, addresses, keys, quoted file names) takes too many shapes to
+ * list. Linear on any input: this runs on Send, whatever was pasted.
+ */
+function plainLead(message: string): string {
+    const words: string[] = [];
+    for (const m of message.normalize('NFC').matchAll(/\S+/g)) {
+        if (!isPlainWord(m[0])) break;
+        words.push(m[0]);
+    }
+    return words.join(' ');
+}
+
 export function generateBranchNameLocal(message: string, prefix?: string): string {
-    const resolvedPrefix = prefix || inferPrefix(message);
-    const slug = message
+    const lead = plainLead(message);
+    const resolvedPrefix = prefix || inferPrefix(lead);
+    const slug = lead
+        .normalize('NFKD')
         .toLowerCase()
         .trim()
-        .replace(/[^\w\s-]/g, '')  // Remove special chars
+        .replace(/[^\w\s-]/g, '')  // Remove special chars (and accents, after NFKD)
         .split(/\s+/)              // Split on whitespace
-        .filter(w => w.length > 1 && !STOP_WORDS.has(w)) // Skip single chars and stop words
+        // Skip single chars, stop words and the prefix itself ("fix/login", not "fix/fix-login")
+        .filter(w => w.length > 1 && !STOP_WORDS.has(w) && w !== resolvedPrefix)
         .slice(0, 5)               // Take first 5 meaningful words
         .join('-');
     const clean = slug.slice(0, 50).replace(/-+$/, '');

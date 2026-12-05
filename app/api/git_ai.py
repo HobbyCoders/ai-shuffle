@@ -9,6 +9,7 @@ Provides AI-powered generation for:
 
 import re
 import time
+import unicodedata
 import logging
 from typing import Optional
 
@@ -63,8 +64,9 @@ _PREFIX_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')
 
 
 def infer_prefix(msg: str) -> str:
-    """Infer a conventional branch prefix from message keywords."""
-    words = set(msg.lower().split())
+    """Infer a conventional branch prefix from the keywords among the plain
+    words the message starts with (the words a branch name may use)."""
+    words = set(_plain_lead(msg).lower().split())
     if words & FIX_KEYWORDS:
         return 'fix'
     if words & REFACTOR_KEYWORDS:
@@ -78,16 +80,72 @@ def infer_prefix(msg: str) -> str:
     return 'feat'
 
 
+_WORD_RE = re.compile(r'\S+')
+
+
+def _is_plain_word(token: str) -> bool:
+    """A word of the task itself: letters (any script) and underscores, joined
+    by single hyphens, or by apostrophes between ASCII letters ("auto-attachment",
+    "Don't", "snake_case"),
+    optionally in parentheses and with one trailing mark ("Fix:", "saving!").
+    Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
+    can be a path, address, file name, key or quoted text."""
+    if token.startswith('('):
+        token = token[1:]
+    if token[-1:] in ('.', ',', '!', '?', ';', ':'):
+        token = token[:-1]
+    if token.endswith(')'):
+        token = token[:-1]
+    last = ''
+    for ch in token:
+        ascii_letter = ch.isascii() and ch.isalpha()
+        # An apostrophe sits between two ASCII letters ("Don't"); elsewhere
+        # ("L’Éclipse") it may begin a pasted name.
+        if last == 'apostrophe' and not ascii_letter:
+            return False
+        if ch == '_' or ch.isalpha():
+            last = 'ascii' if ascii_letter else 'letter'
+        elif ch == '-' and last in ('ascii', 'letter'):
+            last = 'joiner'
+        elif ch in "'’" and last == 'ascii':
+            last = 'apostrophe'
+        else:
+            return False
+    return last in ('ascii', 'letter')
+
+
+def _plain_lead(msg: str) -> str:
+    """The plain words the message starts with. Branch names are public, so the
+    name and its prefix come only from these: an allow-list, because private
+    text (paths, addresses, keys, quoted file names) takes too many shapes to
+    list. Linear on any input: the composer runs the same rule on Send."""
+    words = []
+    for m in _WORD_RE.finditer(unicodedata.normalize('NFC', msg)):
+        if not _is_plain_word(m.group()):
+            break
+        words.append(m.group())
+    return ' '.join(words)
+
+
 def slugify_branch(msg: str, prefix: str) -> str:
-    """Fallback: extract meaningful words from message into a branch name."""
-    import unicodedata
+    """Extract meaningful words from message into a branch name.
+
+    The web UI names a new chat's branch with a port of this
+    (``generateBranchNameLocal`` in frontend/src/lib/api/git.ts); both pass
+    ``frontend/src/lib/api/branch-slug-cases.json``. Branch names are public,
+    so only the plain words the message starts with are used.
+    """
+    # Joined with ASCII spaces: the ASCII step below would erase a Unicode
+    # separator (U+2028) and glue its words together.
+    msg = _plain_lead(msg)
     # Normalize unicode
     value = unicodedata.normalize('NFKD', msg).encode('ascii', 'ignore').decode('ascii')
     value = value.lower().strip()
     # Remove non-word chars (keep spaces and hyphens)
     value = re.sub(r'[^\w\s-]', '', value)
-    # Filter out stop words and single-char words, take first 5 meaningful words
-    words = [w for w in value.split() if len(w) > 1 and w not in STOP_WORDS][:5]
+    # Filter out stop words, single-char words and the prefix itself
+    # ("fix/login", not "fix/fix-login"); take the first 5 meaningful words
+    words = [w for w in value.split() if len(w) > 1 and w not in STOP_WORDS and w != prefix][:5]
     slug = '-'.join(words)
     # Truncate and clean
     slug = slug[:50].rstrip('-')
