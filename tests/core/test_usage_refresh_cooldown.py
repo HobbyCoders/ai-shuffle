@@ -448,7 +448,7 @@ async def test_claude_refresh_cooldown(monkeypatch, cooldown, expected):
 # reading that still carries that window cannot put it back
 # ---------------------------------------------------------------------------
 
-REFILLED = {"type": "five_hour", "utilization": 0, "resets_at": None}
+REFILLED = {"type": "seven_day", "utilization": 0, "resets_at": None}
 OLD_RESET = int(time.time()) + 3 * 86400
 
 
@@ -459,11 +459,12 @@ def _no_reset_guards(monkeypatch):
     monkeypatch.setattr(provider_usage_snapshots, "_reset_guards", {})
 
 
-def _grok_snapshot(five_hour=100.0, seven_day=40.0):
+def _grok_snapshot(weekly=100.0, chat=40.0):
+    """What normalize_grok_billing stores: the weekly window plus product meters."""
     db.upsert_provider_usage_snapshot(
         "reset-grok", "grok", "SuperGrok",
-        [{"type": "five_hour", "utilization": five_hour, "resets_at": str(OLD_RESET)},
-         {"type": "seven_day", "utilization": seven_day, "resets_at": str(OLD_RESET + 60)}],
+        [{"type": "seven_day", "utilization": weekly, "resets_at": str(OLD_RESET)},
+         {"type": "grok_chat", "utilization": chat, "resets_at": str(OLD_RESET)}],
         None, {"source": "grok_subscription"}, 1234,
     )
 
@@ -483,7 +484,7 @@ async def test_banked_reset_without_a_reset_leaves_usage(outcome):
     assert row["fetched_at"] == 1234 and row["plan_type"] == "SuperGrok"
     # Nothing was reset, so a later reading is not filtered either.
     db.upsert_provider_usage_snapshot("reset-grok", "grok", "SuperGrok",
-                                      [{"type": "five_hour", "utilization": 100.0, "resets_at": "1"}],
+                                      [{"type": "seven_day", "utilization": 100.0, "resets_at": str(OLD_RESET)}],
                                       None, {}, 2000)
     assert _windows()["windows"][0]["utilization"] == 100.0
 
@@ -494,7 +495,7 @@ async def test_banked_reset_refills_the_exhausted_window():
     before = int(time.time() * 1000)
     await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
     row = _windows()
-    assert row["windows"] == [REFILLED, {"type": "seven_day", "utilization": 40.0, "resets_at": str(OLD_RESET + 60)}]
+    assert row["windows"] == [REFILLED, {"type": "grok_chat", "utilization": 40.0, "resets_at": str(OLD_RESET)}]
     assert row["fetched_at"] >= before and row["plan_type"] == "SuperGrok"
 
 
@@ -510,7 +511,7 @@ async def test_late_readings_cannot_bring_back_the_reset_window(monkeypatch):
         db.upsert_provider_usage_snapshot("reset-grok", "grok", "SuperGrok", windows, None, {}, fetched_at)
         return _windows()
 
-    stale = {"type": "five_hour", "utilization": 100.0, "resets_at": str(OLD_RESET)}
+    stale = {"type": "seven_day", "utilization": 100.0, "resets_at": str(OLD_RESET)}
     # Taken before the reset (a reading in flight, a peer's): older than the refill.
     assert reading([stale], refilled_at - 1)["windows"][0] == REFILLED
     # Taken after it, but the provider still reports the old window.
@@ -521,18 +522,19 @@ async def test_late_readings_cannot_bring_back_the_reset_window(monkeypatch):
     assert reading([{**stale, "resets_at": str(OLD_RESET + 600)}], refilled_at + 3)["windows"] == [REFILLED]
     # The provider's reading of the new window is stored, and is what a later
     # exhausted reading of that type is answered with.
-    fresh = {"type": "five_hour", "utilization": 3.0, "resets_at": str(OLD_RESET + 3 * 86400)}
+    fresh = {"type": "seven_day", "utilization": 3.0, "resets_at": str(OLD_RESET + 3 * 86400)}
     assert reading([fresh], refilled_at + 4)["windows"] == [fresh]
     assert reading([stale], refilled_at + 5)["windows"] == [fresh]
-    # Other windows are not filtered.
-    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(OLD_RESET + 60)}
-    assert reading([weekly], refilled_at + 6)["windows"] == [weekly]
+    # Other windows (a product meter) are not filtered.
+    chat = {"type": "grok_chat", "utilization": 100.0, "resets_at": str(OLD_RESET)}
+    assert reading([fresh, chat], refilled_at + 6)["windows"] == [fresh, chat]
     # The guard is bounded.
     monkeypatch.setattr(provider_usage_snapshots, "RESET_GUARD_SECONDS", 0)
     provider_usage_snapshots._reset_guards.clear()
+    assert reading([stale], refilled_at + 7)["windows"] == [stale]
     await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
-    assert _windows()["windows"] == [{**weekly, "utilization": 0, "resets_at": None}]
-    assert reading([weekly], int(time.time() * 1000) + 10)["windows"] == [weekly]
+    assert _windows()["windows"] == [REFILLED]
+    assert reading([stale], int(time.time() * 1000) + 10)["windows"] == [stale]
 
 
 @pytest.mark.asyncio
@@ -552,22 +554,39 @@ async def test_banked_reset_leaves_a_retired_five_hour_window():
 @pytest.mark.asyncio
 async def test_banked_reset_uses_the_count_when_no_window_reads_full():
     # 99.6 is drawn as "100% used".
-    _grok_snapshot(five_hour=99.6)
-    await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
-    assert _windows()["windows"][0] == REFILLED
-    # The only live window is the one the provider reset.
+    five_hour = {"type": "five_hour", "utilization": 99.6, "resets_at": str(OLD_RESET - 3600)}
     weekly = {"type": "seven_day", "utilization": 80.0, "resets_at": str(OLD_RESET)}
-    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [weekly], None, {}, 1234)
+    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [five_hour, weekly], None, {}, 1234)
     await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
-    assert _windows("reset-codex")["windows"] == [{**weekly, "utilization": 0, "resets_at": None}]
+    assert _windows("reset-codex")["windows"] == [{**five_hour, "utilization": 0, "resets_at": None}, weekly]
+    # The only live window is the one the provider reset.
+    db.upsert_provider_usage_snapshot("reset-codex2", "chatgpt", "prolite", [weekly], None, {}, 1234)
+    await provider_usage.note_banked_reset("reset-codex2", {"outcome": "reset", "windows_reset": 1})
+    assert _windows("reset-codex2")["windows"] == [{**weekly, "utilization": 0, "resets_at": None}]
+
+
+@pytest.mark.asyncio
+async def test_supergrok_reset_refills_only_the_weekly_window():
+    """A SuperGrok banked reset refills weekly usage, never a product meter."""
+    _grok_snapshot(weekly=95.0, chat=99.6)
+    await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
+    chat = {"type": "grok_chat", "utilization": 99.6, "resets_at": str(OLD_RESET)}
+    assert _windows()["windows"] == [REFILLED, chat]
+    # The product meter's later full readings are stored as read.
+    full_chat = {**chat, "utilization": 100.0}
+    db.upsert_provider_usage_snapshot("reset-grok", "grok", "SuperGrok", [REFILLED, full_chat], None, {},
+                                      int(time.time() * 1000) + 10)
+    assert _windows()["windows"] == [REFILLED, full_chat]
 
 
 @pytest.mark.asyncio
 async def test_banked_reset_leaves_an_ambiguous_target():
-    _grok_snapshot(five_hour=70.0, seven_day=90.0)
-    await provider_usage.note_banked_reset("reset-grok", {"outcome": "reset", "windows_reset": 1})
-    assert [w["utilization"] for w in _windows()["windows"]] == [70.0, 90.0]
-    assert _windows()["fetched_at"] == 1234
+    windows = [{"type": "five_hour", "utilization": 70.0, "resets_at": str(OLD_RESET - 3600)},
+               {"type": "seven_day", "utilization": 90.0, "resets_at": str(OLD_RESET)}]
+    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", windows, None, {}, 1234)
+    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
+    assert _windows("reset-codex")["windows"] == windows
+    assert _windows("reset-codex")["fetched_at"] == 1234
 
 
 @pytest.mark.asyncio

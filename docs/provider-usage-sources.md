@@ -216,7 +216,8 @@ failure time separately from the last success.
 ### Banked resets
 
 When a Codex or SuperGrok banked reset is consumed with outcome `reset`, the
-windows drawn as 100% used (at least 99.5% used, reset still ahead) are marked
+eligible windows (for SuperGrok only the weekly window, never a product meter)
+drawn as 100% used (at least 99.5% used, reset still ahead) are marked
 refilled in that provider's snapshot: 0% used, no reset time. When none is and
 the provider reset at least one window, the only live window is refilled; with
 several live windows below 100% the target is unknown and usage is left as it

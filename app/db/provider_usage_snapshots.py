@@ -314,8 +314,9 @@ def _guard_reset_windows(provider_id: str, windows: List[Dict[str, Any]]) -> Lis
 def refill_exhausted_provider_windows(provider_id: str, windows_reset: Any = None) -> int:
     """Mark the windows a banked reset refilled as refilled.
 
-    Those are the windows drawn as 100% used (reset still ahead), or, when none
-    is and the provider reset at least one, the only live window. They read 0%
+    Those are the eligible windows (for SuperGrok only the weekly one) drawn as
+    100% used (reset still ahead), or, when none is and the provider reset at
+    least one, the only live eligible window. They read 0%
     used with no reset time until the provider reports the new window. The row
     is dated now so an older reading cannot overwrite it, and for
     ``RESET_GUARD_SECONDS`` a newer reading that still shows one of them
@@ -325,7 +326,7 @@ def refill_exhausted_provider_windows(provider_id: str, windows_reset: Any = Non
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT windows, fetched_at FROM provider_usage_snapshots "
+            "SELECT provider_type, windows, fetched_at FROM provider_usage_snapshots "
             "WHERE provider_id = %s FOR UPDATE",
             (provider_id,),
         )
@@ -333,8 +334,11 @@ def refill_exhausted_provider_windows(provider_id: str, windows_reset: Any = Non
         if not rows:
             return 0
         windows = _parse_json_list(rows[0].get("windows"))
-        targets = [w for w in windows if _exhausted(w)]
-        live = [w for w in windows if _live(w)]
+        # A SuperGrok reset refills weekly usage only, not the product meters.
+        eligible = ([w for w in windows if isinstance(w, dict) and w.get("type") == "seven_day"]
+                    if rows[0].get("provider_type") == "grok" else windows)
+        targets = [w for w in eligible if _exhausted(w)]
+        live = [w for w in eligible if _live(w)]
         if not targets and len(live) == 1 and isinstance(windows_reset, int) and windows_reset >= 1:
             targets = live
         if not targets:
