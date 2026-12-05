@@ -2930,9 +2930,22 @@ async def _send_tracked(device_id: str, body: Dict[str, Any], key: Tuple[str, st
         if earlier:
             raise _Unconfirmed(exc) from exc
         raise
-    if earlier:
+    if _receipt_status(answer) is None:
+        # An answer that is no receipt (an intermediary's empty 200) says
+        # nothing of whether the message applied: keep its id for a resend.
+        await asyncio.to_thread(remote_tasks.note_unconfirmed_message, *key, body["message_id"])
+    elif earlier:
         await asyncio.to_thread(remote_tasks.clear_unconfirmed_message, *key, body["message_id"])
     return answer
+
+
+def _receipt_status(answer: Any) -> Optional[str]:
+    """The status of a recognised delivery or resume receipt, else None."""
+    from app.core import agent_messaging
+
+    status = answer.get("status") if isinstance(answer, dict) else None
+    known = (RESUMED, agent_messaging.DELIVERED, agent_messaging.QUEUED, agent_messaging.HELD)
+    return status if status in known else None
 
 
 async def _message_id(key: Tuple[str, str, str, str]) -> Tuple[str, Optional[str]]:
@@ -2944,10 +2957,17 @@ async def _message_id(key: Tuple[str, str, str, str]) -> Tuple[str, Optional[str
 
 
 def _message_key(worker_session_id: str, sender_session_id: str, direction: str,
-                 text: str) -> Tuple[str, str, str, str]:
+                 text: str, *, kind: Optional[str], urgent: bool) -> Tuple[str, str, str, str]:
+    """Who sends what to whom, and how: a resend is the same message only
+    with the same delivery mode, since the receiver answers a repeated id
+    from the first send (a held ``progress`` note must not swallow a later
+    ``alert`` of the same words that was meant to wake the child)."""
+    import json
+
     from app.db import remote_tasks
 
-    return worker_session_id, sender_session_id, direction, remote_tasks.message_digest(text)
+    how = json.dumps([kind or "alert", bool(urgent), text], ensure_ascii=False)
+    return worker_session_id, sender_session_id, direction, remote_tasks.message_digest(how)
 
 
 def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
@@ -2963,8 +2983,18 @@ def _unconfirmed_text(exc: _Unconfirmed, *, who: str, where: str) -> str:
     else:
         head = (f"Could not confirm delivery to {who}: {where} is not answering ({reason}), and an "
                 "earlier send of this message may have arrived.")
-    return (f"{head} Do not assume either way. To find out, send the same message again, word for word, "
-            "when that worker answers: it keeps its id, so it is delivered at most once.")
+    return (f"{head} Do not assume either way. To find out, send the same message again, word for word "
+            "and with the same kind and urgency, when that worker answers: it keeps its id, so it is "
+            "delivered at most once.")
+
+
+def _with_pending(text: str, earlier: Optional[str]) -> str:
+    """A refusal made here while an earlier send of this message is unanswered:
+    the refusal says nothing of that send, which may have arrived."""
+    if not earlier:
+        return text
+    return (f"{text.rstrip('.')}. An earlier send of this message is unconfirmed and may have "
+            "arrived; do not assume either way.")
 
 
 def _resumed_turn_reported(worker_session_id: str, turn_id: Any) -> bool:
@@ -3098,26 +3128,27 @@ async def _send_to_child(sender_session_id: str, row: Mapping[str, Any], text: s
     if dispatch is None:
         return {"text": f"Could not deliver to {who}: this worker has no record of sending it there.",
                 "is_error": True}
+    if len(text) > MAX_MESSAGE_CHARS:
+        return {"text": (f"Could not deliver to {who}: the message is {len(text)} characters; another "
+                         f"worker takes at most {MAX_MESSAGE_CHARS}."), "is_error": True}
+    key = _message_key(worker_id, sender_session_id, TO_CHILD, text, kind=kind, urgent=urgent)
+    message_id, earlier = await _message_id(key)
     # A stop asked for here is durable (S8): refuse even before the target
     # answered it, so a message never resumes what this worker stopped.
     if (await user_stop_holds(worker_id) or row.get("status") == "killed"
             or dispatch.get("stop_requested_at")):
-        return {"text": (f"Could not deliver to {who}: it was stopped, and a message cannot restart it. "
-                         "Ask the owner to continue it in its chat."), "is_error": True}
-    if len(text) > MAX_MESSAGE_CHARS:
-        return {"text": (f"Could not deliver to {who}: the message is {len(text)} characters; another "
-                         f"worker takes at most {MAX_MESSAGE_CHARS}."), "is_error": True}
+        return {"text": _with_pending(f"Could not deliver to {who}: it was stopped, and a message cannot "
+                                      "restart it. Ask the owner to continue it in its chat.", earlier),
+                "is_error": True}
     from app.core import spending_limits
 
     # The assistant's daily spending limit (S11): that worker cannot see it.
     refusal = await asyncio.to_thread(spending_limits.message_refusal, worker_id)
     if refusal:
-        return {"text": f"Could not deliver to {who}: {refusal}", "is_error": True}
+        return {"text": _with_pending(f"Could not deliver to {who}: {refusal}", earlier), "is_error": True}
     admitted = {sid: task_registry.current_input_order(sid)
                 for sid in dict.fromkeys((dispatch["root_session_id"], dispatch["owner_session_id"]))}
     known = dispatch.get("completion_id")
-    key = _message_key(worker_id, sender_session_id, TO_CHILD, text)
-    message_id, earlier = await _message_id(key)
     body = _with_kind({
         "version": WIRE_VERSION, "to": TO_CHILD, "worker_session_id": worker_id,
         "message_id": message_id, "sender_session_id": sender_session_id,
@@ -3190,7 +3221,7 @@ async def send_to_parent(sender_session_id: str, row: Mapping[str, Any], text: s
     if len(text) > MAX_MESSAGE_CHARS:
         return {"text": (f"Could not deliver to {who}: the message is {len(text)} characters; another "
                          f"worker takes at most {MAX_MESSAGE_CHARS}."), "is_error": True}
-    key = _message_key(sender_session_id, sender_session_id, TO_MAIN, text)
+    key = _message_key(sender_session_id, sender_session_id, TO_MAIN, text, kind=kind, urgent=urgent)
     message_id, earlier = await _message_id(key)
     body = _with_kind({
         "version": WIRE_VERSION, "to": TO_MAIN, "worker_session_id": sender_session_id,

@@ -4,8 +4,9 @@ Two in-process workers over the real signed control endpoint (``network``):
 ServerWorker runs the child, Windows runs the parent chat. The target's
 ``task-message`` answers are replaced per request: ``lost`` (applied there,
 the answer is an HTTP 502), ``502`` (never reached the handler), ``403`` (a
-proxy's refusal, never reached the handler) or ``down`` (connection refused,
-until the plan is cleared).
+proxy's refusal, never reached the handler), ``empty`` (an intermediary's
+HTTP 200 with no receipt, never reached the handler) or ``down``
+(connection refused, until the plan is cleared).
 """
 import httpx
 import pytest
@@ -43,6 +44,8 @@ def answers(router, monkeypatch, base, *plan):
                 return httpx.Response(502, json={"detail": "Bad gateway"})
             if verdict == "403":
                 return httpx.Response(403, json={"detail": "Blocked by the proxy"})
+            if verdict == "empty":
+                return httpx.Response(200, json={})
         return real(request)
     monkeypatch.setattr(served, "handler", handler)
     return plan
@@ -157,7 +160,7 @@ def test_the_record_of_an_unconfirmed_message_is_kept_until_it_is_known(workers,
     child = started_child(a, b)
     answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
     unconfirmed(send(b, child, TEXT))
-    key = (child, "caller", remote_task.TO_CHILD, remote_tasks.message_digest(TEXT))
+    key = remote_task._message_key(child, "caller", remote_task.TO_CHILD, TEXT, kind=None, urgent=False)
     with b.active():
         message_id = remote_tasks.unconfirmed_message_id(*key)
     assert message_id
@@ -234,6 +237,68 @@ def test_a_capability_refusal_of_a_new_message_is_still_not_delivered(workers, m
     outcome = send(b, child, TEXT)
     assert outcome.is_error and "The message was not delivered" in outcome.text, outcome.text
     assert on(a, child) == []
+
+
+def test_the_same_words_as_an_alert_after_an_unconfirmed_progress_note_are_a_new_message(
+        workers, monkeypatch, kicks):
+    """A receiver answers a repeated id from the first send: a held progress
+    note must not stand in for an alert meant to wake the child."""
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    text = unconfirmed(send(b, child, TEXT, kind="progress"))
+    assert "with the same kind and urgency" in text
+    alert = send(b, child, TEXT)
+    assert not alert.is_error and "already arrived" not in alert.text, alert.text
+    again = send(b, child, TEXT, kind="progress")
+    assert not again.is_error and "already arrived" in again.text, again.text
+
+
+def test_a_spending_limit_refusal_while_an_earlier_send_is_unconfirmed_says_so(workers, monkeypatch, kicks):
+    from app.core import spending_limits
+
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    limit = ["the assistant reached its daily spending limit"]
+    monkeypatch.setattr(spending_limits, "message_refusal", lambda worker_id: limit[0] if limit else None)
+    outcome = send(b, child, TEXT)
+    assert outcome.is_error and "daily spending limit" in outcome.text
+    assert "earlier send of this message is unconfirmed and may have arrived" in outcome.text
+    # A different message has no earlier send: a plain refusal.
+    other = send(b, child, "And the disk.")
+    assert other.is_error and "may have arrived" not in other.text
+    limit.clear()
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
+
+
+def test_a_stop_refusal_while_an_earlier_send_is_unconfirmed_says_so(workers, monkeypatch, kicks):
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    with b.active(), get_db() as conn:
+        conn.cursor().execute("UPDATE remote_tasks SET stop_requested_at=%s WHERE worker_session_id=%s",
+                              ("2026-01-01T00:00:00+00:00", child))
+    outcome = send(b, child, TEXT)
+    assert outcome.is_error and "it was stopped" in outcome.text
+    assert "earlier send of this message is unconfirmed and may have arrived" in outcome.text
+
+
+def test_an_answer_that_is_no_receipt_keeps_the_unconfirmed_id(workers, monkeypatch, kicks):
+    """An intermediary's empty 200 between resends says nothing of the first
+    send: the next resend still carries its id, so it applies once."""
+    a, b, router = network(workers, monkeypatch)
+    child = started_child(a, b)
+    plan = answers(router, monkeypatch, UNRAID_URL, "lost", "lost")
+    unconfirmed(send(b, child, TEXT))
+    plan.append("empty")
+    invalid = send(b, child, TEXT)
+    assert invalid.is_error and "invalid answer" in invalid.text
+    assert "already arrived" in send(b, child, TEXT).text
+    assert len(on(a, child)) == 1
 
 
 def as_older_receiver(monkeypatch, older_receiver):
@@ -357,7 +422,7 @@ def test_a_retry_sent_before_the_report_arrived_still_reopens_on_the_resend(work
     unconfirmed(send(b, child, TEXT))
     with b.active():
         message_id = remote_tasks.unconfirmed_message_id(
-            *remote_task._message_key(child, "caller", remote_task.TO_CHILD, TEXT))
+            *remote_task._message_key(child, "caller", remote_task.TO_CHILD, TEXT, kind=None, urgent=False))
     assert message_id
     first = deliver(a, child)
     with b.active():
