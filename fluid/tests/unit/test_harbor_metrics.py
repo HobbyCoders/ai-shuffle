@@ -64,6 +64,10 @@ def adapter(monkeypatch):
         },
         "harbor.environments.base": {"BaseEnvironment": object},
         "harbor.models.agent.context": {"AgentContext": object},
+        "harbor.utils.env": {
+            "parse_bool_env_value": lambda value, *, name, default: (
+                default if value is None else value.lower() in {"1", "true", "yes"}),
+        },
     }.items():
         module = ModuleType(module_name)
         vars(module).update(attrs)
@@ -146,6 +150,74 @@ def test_subscription_leg_on_installed_harbor(tmp_path, monkeypatch, caplog):
     assert uploads[0][1]["refresh_token"] == ""
     recorded = json.dumps(execs) + caplog.text + repr([vars(r) for r in caplog.records])
     assert token not in recorded and "rt_host_secret" not in recorded
+
+
+def test_subscription_leg_keeps_a_job_key_out_of_the_container(tmp_path, monkeypatch):
+    """A job whose agent env carries OPENAI_API_KEY (say, reused from an
+    API-key run) must not deliver it on the subscription leg. Harbor applies
+    that env as a scoped overlay over each exec's own env, so blanking it per
+    exec is not enough. The execs go through Harbor's own merge."""
+    pytest.importorskip("harbor")
+    from harbor.environments.base import BaseEnvironment
+
+    path = Path(__file__).resolve().parents[2] / "benchmarks/harbor/fluid_agent.py"
+    spec = spec_from_file_location("fluid_harbor_adapter_real_scoped", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    wheel = tmp_path / "fluid-0-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    monkeypatch.setenv("FLUID_WHEEL", str(wheel))
+    login, _token = _host_login(tmp_path)
+    job_env = {"OPENAI_API_KEY": "sk-job-key", "FLUID_MARKER": "kept"}
+
+    delivered = []
+
+    class Environment:
+        # Harbor's scoped overlay and merge, on a fake container.
+        _merge_env = BaseEnvironment._merge_env
+        scoped_exec_env = BaseEnvironment.scoped_exec_env
+
+        def __init__(self):
+            import contextvars
+
+            self._persistent_env = {"OPENAI_API_KEY": "sk-image-key"}
+            self._exec_env_overlays = contextvars.ContextVar("overlays", default=())
+            self.default_user = None
+
+        async def exec(self, command, user=None, env=None, cwd=None, timeout_sec=None):
+            delivered.append(self._merge_env(env) or {})
+            identity = "FLUID_RUNTIME_ID" in command
+            return SimpleNamespace(
+                return_code=0, stderr="",
+                stdout="FLUID_RUNTIME_ID 1001 1001 /home/agent\n" if identity else "apt-get\n")
+
+        async def upload_file(self, source_path, target_path):
+            return None
+
+    async def trial(agent, environment):
+        # What Harbor's Trial does around agent setup and run.
+        with environment.scoped_exec_env(agent.extra_env):
+            await agent.install(environment)
+        with environment.scoped_exec_env(agent.extra_env):
+            await agent.run("solve the task", environment, SimpleNamespace())
+
+    sub = module.FluidAgent(logs_dir=tmp_path, model_name="openai/gpt-6-luna",
+                            extra_env={**job_env, "FLUID_CODEX_AUTH_JSON_PATH": str(login)})
+    asyncio.run(trial(sub, Environment()))
+    assert delivered and all("sk-job-key" not in json.dumps(e) for e in delivered)
+    assert all(e.get("FLUID_MARKER") == "kept" for e in delivered)
+    # A key in the task image's own env is blanked for the fluid run itself.
+    assert delivered[-1]["OPENAI_API_KEY"] == ""
+    assert sub._extra_env["OPENAI_API_KEY"] == "sk-job-key"  # the agent's own state is untouched
+    assert sub.model_connection.api_key == "sk-job-key"  # so Harbor still scrubs it from output
+
+    # The API-key leg still delivers the job's key.
+    delivered.clear()
+    api = module.FluidAgent(logs_dir=tmp_path, model_name="openai/gpt-6-luna", extra_env=job_env)
+    asyncio.run(trial(api, Environment()))
+    assert delivered[-1]["OPENAI_API_KEY"] == "sk-job-key"
 
 
 def test_transcript_alone_cannot_report_metrics(adapter, tmp_path):

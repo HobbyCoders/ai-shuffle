@@ -344,6 +344,16 @@ async def start_device_code(*, client: httpx.AsyncClient | None = None) -> Devic
     )
 
 
+# The poll answers 403/404 while the user has not approved the code yet.
+DEVICE_PENDING_STATUSES = frozenset({403, 404})
+
+
+def _is_final_device_error(code: str | None) -> bool:
+    """A code that ends the device sign-in even on a pending status
+    (RFC 8628 ``access_denied`` / ``expired_token`` and their variants)."""
+    return bool(code) and ("denied" in code or "expired" in code)
+
+
 async def poll_device_code(
     device_code: str,
     code_verifier: str,
@@ -368,6 +378,12 @@ async def poll_device_code(
             raise CodexAuthPending(slow_down=False)
         if "slow_down" in err_code:
             raise CodexAuthPending(slow_down=True)
+    if resp.status_code in DEVICE_PENDING_STATUSES and not _is_final_device_error(err_code):
+        # codex-rs (device_code_auth.rs) keeps polling on 403/404 until its
+        # deadline, whatever the body says; only a code that names a denied
+        # or expired authorization ends the wait here.
+        raise CodexAuthPending(slow_down=False)
+    if err_code:
         raise CodexAuthError(err_code, err_message)
     if resp.status_code >= 400:
         raise CodexAuthError(f"http_{resp.status_code}")

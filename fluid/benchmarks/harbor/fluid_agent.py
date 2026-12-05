@@ -61,6 +61,7 @@ from harbor.agents.installed.base import (
 from harbor.agents.agent_auth_resolution import ModelConnectionSpec, resolve_auth_file
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+from harbor.utils.env import parse_bool_env_value
 
 # harbor model prefix -> (fluid --provider name, api key env var)
 _PROVIDERS = {
@@ -80,6 +81,8 @@ _SUBSCRIPTION_PATH_ENV = "FLUID_CODEX_AUTH_JSON_PATH"
 _SUBSCRIPTION_FORCE_ENV = "FLUID_CODEX_FORCE_AUTH_JSON"
 _SUBSCRIPTION_DEFAULT = Path.home() / ".config" / "fluid" / "codex_auth.json"
 _SUBSCRIPTION_PROVIDER = "chatgpt"
+# The model key this leg never delivers into the container.
+_SUBSCRIPTION_KEY_ENV = "OPENAI_API_KEY"
 _CONTAINER_TOKEN_DIR = ".config/fluid"
 _CONTAINER_TOKEN_NAME = "codex_auth.json"
 # Each container's copy is good only until its access token expires (about an
@@ -97,6 +100,22 @@ def _subscription_file(get_env) -> Path | None:
         force_env=_SUBSCRIPTION_FORCE_ENV,
         default=_SUBSCRIPTION_DEFAULT,
     )
+
+
+def _subscription_requested(get_env) -> bool:
+    """Whether a subscription switch is set, without checking the file.
+
+    The env overlay is read again during cleanup, where a login file that has
+    since gone missing must not raise; an unreadable force value counts as
+    set, so a key is withheld rather than leaked."""
+    if get_env(_SUBSCRIPTION_PATH_ENV):
+        return True
+    try:
+        return parse_bool_env_value(
+            get_env(_SUBSCRIPTION_FORCE_ENV), name=_SUBSCRIPTION_FORCE_ENV, default=False
+        )
+    except ValueError:
+        return True
 
 
 class FluidAgent(BaseInstalledAgent):
@@ -252,6 +271,19 @@ class FluidAgent(BaseInstalledAgent):
     def _subscription_login(self) -> Path | None:
         """The host token file the subscription leg uses, or None (API key)."""
         return _subscription_file(self._get_env)
+
+    @property
+    @override
+    def extra_env(self) -> dict[str, str]:
+        # Trial overlays this env on every setup and run exec, after (so over)
+        # the per-exec env. On the subscription leg the model key must not
+        # reach the container even when the job's agent env carries one, so
+        # it is dropped from the overlay here. Harbor still scrubs that key
+        # from the job output: it collects it from model_connection.
+        env = super().extra_env  # a fresh dict on every read
+        if _subscription_requested(self._get_env):
+            env.pop(_SUBSCRIPTION_KEY_ENV, None)
+        return env
 
     async def _upload_subscription_login(
         self, environment: BaseEnvironment, host_file: Path

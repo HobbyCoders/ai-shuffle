@@ -130,7 +130,8 @@ to use the default `~/.config/fluid/codex_auth.json`) and an `openai/` model:
 FLUID_CODEX_AUTH_JSON_PATH=~/bench/fluid-chatgpt.json PYTHONPATH=. harbor run -d terminal-bench/terminal-bench-2 -a benchmarks.harbor.fluid_agent:FluidAgent -m openai/gpt-6-luna -l 5
 ```
 
-No `OPENAI_API_KEY` is needed or forwarded; fluid runs its `chatgpt` provider
+No `OPENAI_API_KEY` is needed or forwarded, even when the job's agent env
+(`--agent-env`) sets one; fluid runs its `chatgpt` provider
 against the ChatGPT Codex endpoint. How the login is kept safe across
 parallel trials:
 

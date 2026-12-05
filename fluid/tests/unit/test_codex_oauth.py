@@ -3,6 +3,7 @@
 All offline — the token endpoint is an ``httpx.MockTransport``; no network."""
 
 import base64
+import io
 import json
 import os
 import sys
@@ -562,3 +563,77 @@ async def test_device_login_saves_the_bundle_and_prints_no_token(tmp_path, monke
     printed = out.getvalue()
     assert "ABCD-1234" in printed and str(target) in printed
     assert access not in printed and "rt_new" not in printed
+
+
+def _device_poll_replies(monkeypatch, replies: list[httpx.Response]) -> list[str]:
+    """Route the real poll through a mock endpoint answering ``replies`` in turn."""
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        return replies.pop(0)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    real_post = ox._post
+
+    async def post(_client, url, **kwargs):
+        return await real_post(http, url, **kwargs)
+
+    async def start():
+        return ox.DeviceCodeStart(device_code="dc", user_code="ABCD-1234", code_verifier="v",
+                                  verification_uri="https://example.test/device",
+                                  interval=0, expires_in=60)
+
+    async def no_sleep(_):
+        return None
+
+    from fluid.cli import __main__ as cli
+
+    monkeypatch.setattr(ox, "_post", post)
+    monkeypatch.setattr(ox, "start_device_code", start)
+    monkeypatch.setattr(cli.asyncio, "sleep", no_sleep)
+    return urls
+
+
+async def test_device_login_waits_through_pending_http_statuses(tmp_path, monkeypatch) -> None:
+    """The poll answers 403/404 until the code is approved (as codex-rs
+    expects); a body without a pending code must not end the sign-in."""
+    from fluid.cli import __main__ as cli
+
+    access = _far_future_access()
+    urls = _device_poll_replies(monkeypatch, [
+        httpx.Response(403, text="Forbidden"),
+        httpx.Response(404, json={"error": {"code": "deviceauth_authorization_unknown"}}),
+        httpx.Response(200, json={"access_token": access, "refresh_token": "rt_new"}),
+    ])
+    target = tmp_path / "bench.json"
+    assert await cli._device_login(target, out=io.StringIO()) == 0
+    assert len(urls) == 3 and all(u == ox.DEVICE_TOKEN_URL for u in urls)
+    assert load_bundle(target).refresh_token == "rt_new"
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(403, json={"error": {"code": "deviceauth_access_denied"}}),
+    httpx.Response(404, json={"error": "expired_token"}),
+    httpx.Response(400, text="Bad Request"),
+])
+async def test_device_login_stops_on_a_final_poll_error(tmp_path, monkeypatch, reply) -> None:
+    from fluid.cli import __main__ as cli
+
+    urls = _device_poll_replies(monkeypatch, [reply])
+    target = tmp_path / "bench.json"
+    assert await cli._device_login(target, out=io.StringIO()) == 1
+    assert len(urls) == 1 and not target.exists()
+
+
+async def test_device_login_gives_up_at_the_code_deadline(tmp_path, monkeypatch) -> None:
+    from fluid.cli import __main__ as cli
+
+    import itertools
+
+    clock = itertools.count(0, 30)  # 30 s per reading; the code lasts 60 s
+    monkeypatch.setattr("time.monotonic", lambda: next(clock))
+    urls = _device_poll_replies(monkeypatch, [httpx.Response(403) for _ in range(10)])
+    target = tmp_path / "bench.json"
+    assert await cli._device_login(target, out=io.StringIO()) == 1
+    assert 0 < len(urls) < 10 and not target.exists()
