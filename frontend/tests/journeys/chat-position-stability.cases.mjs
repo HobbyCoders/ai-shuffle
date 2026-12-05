@@ -166,7 +166,7 @@ async function ensureFast(page, variant) {
 	// A mobile portal can already be open before its dialog semantics mount.
 	// Close it through the real control path before choosing the model.
 	await page.keyboard.press('Escape');
-	const models = page.getByRole('dialog', { name: mobileShell ? 'Model' : 'Choose model', exact: true });
+	const models = page.getByRole('dialog', { name: 'Choose model', exact: true });
 	await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), models);
 	await models.getByRole('textbox', { name: 'Search models' }).fill('Opus');
 	await models.getByRole('option', { name: /^Opus/ }).first().click();
@@ -198,8 +198,10 @@ async function openHistory(ctx) {
 
 async function pickNativeAgent({ page, variant }) {
 	const inMobileShell = mobile && variant.viewport === 'phone';
+	const controls = page.getByRole('dialog', { name: 'Chat controls', exact: true });
 	if (inMobileShell) await page.getByRole('button', { name: /^All chat controls/ }).click();
-	await pickAgent(page, page);
+	// The context line under the composer names the agent too: pick in the sheet.
+	await pickAgent(page, inMobileShell ? controls : page);
 	if (inMobileShell) {
 		await page.keyboard.press('Escape');
 		await page.getByRole('dialog', { name: 'Chat controls', exact: true }).waitFor({ state: 'hidden' });
