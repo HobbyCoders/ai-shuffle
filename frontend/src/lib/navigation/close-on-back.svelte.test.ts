@@ -54,9 +54,9 @@ let close: ReturnType<typeof vi.fn>;
 let reopen: ReturnType<typeof vi.fn>;
 let teardown: (() => void) | null = null;
 
-function mountDialog() {
+function mountDialog(key = 'row-1') {
 	teardown = $effect.root(() => {
-		closeOnBack('testDialog', () => open.value, close, reopen);
+		closeOnBack('testDialog', { key: () => key, isOpen: () => open.value, close, reopen });
 	});
 	flushSync();
 }
@@ -193,7 +193,7 @@ describe('closeOnBack', () => {
 		});
 		mountDialog();
 		const otherTeardown = $effect.root(() => {
-			closeOnBack('testDialog', () => other.value, otherClose, otherReopen);
+			closeOnBack('testDialog', { key: () => 'row-2', isOpen: () => other.value, close: otherClose, reopen: otherReopen });
 		});
 		flushSync();
 		open.value = true;
@@ -216,6 +216,48 @@ describe('closeOnBack', () => {
 		expect(open.value).toBe(false);
 		expect(other.value).toBe(true);
 		otherTeardown();
+	});
+
+	it('the same row mounted again after Back (paged out and in) still reopens on Forward; another row does not', async () => {
+		mountDialog('row-1');
+		open.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		// Paged out: a different row mounts first, then the same row again.
+		teardown?.();
+		await settled();
+		mountDialog('row-9');
+		teardown?.();
+		await settled();
+		mountDialog('row-1');
+		browserForward();
+		flushSync();
+		await settled();
+		expect(reopen).toHaveBeenCalledOnce();
+		expect(open.value).toBe(true);
+		expect(h.stack).toHaveLength(2);
+		expect(h.index).toBe(1);
+	});
+
+	it('Forward onto its entry shows no other row’s dialog', async () => {
+		mountDialog('row-1');
+		open.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		teardown?.();
+		await settled();
+		mountDialog('row-9');
+		browserForward();
+		flushSync();
+		await settled();
+		expect(reopen).not.toHaveBeenCalled();
+		expect(open.value).toBe(false);
 	});
 
 	it('its owner going away with the dialog open pops its entry', async () => {

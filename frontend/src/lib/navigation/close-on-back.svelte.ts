@@ -10,28 +10,32 @@
  * request it started is still running) keeps showing and gets its entry back,
  * so the next Back closes it. `reopen` shows it again without touching history
  * and says whether it could. Many owners can share a marker (one per row);
- * only the one that opened last has the entry Forward lands on.
+ * Forward shows the dialog of the one that opened last, named by `key` (what
+ * the dialog is for, such as its message), so the same row mounted again
+ * (paged out of the transcript and back) still has it, and no other row does.
  */
 import { untrack } from 'svelte';
 import { overlayEntry } from './app-history.svelte';
 
-const lastOpened = new Map<string, symbol>();
+const lastOpened = new Map<string, string>();
 
-export function closeOnBack(marker: string, isOpen: () => boolean, close: () => void, reopen: () => boolean): void {
-	const owner = Symbol(marker);
+export function closeOnBack(
+	marker: string,
+	{ key, isOpen, close, reopen }: { key: () => string; isOpen: () => boolean; close: () => void; reopen: () => boolean }
+): void {
 	const entry = overlayEntry(
 		marker,
 		() => {
 			close();
 			if (isOpen()) entry.opened();
 		},
-		{ reopen: () => lastOpened.get(marker) === owner && reopen() }
+		{ reopen: () => lastOpened.get(marker) === key() && reopen() }
 	);
 	$effect(() => {
 		const open = isOpen();
 		untrack(() => {
 			if (open) {
-				lastOpened.set(marker, owner);
+				lastOpened.set(marker, key());
 				entry.opened();
 			} else entry.dismissed();
 		});
@@ -43,7 +47,6 @@ export function closeOnBack(marker: string, isOpen: () => boolean, close: () => 
 		queueMicrotask(() => {
 			entry.dismissed();
 			entry.release();
-			if (lastOpened.get(marker) === owner) lastOpened.delete(marker);
 		});
 	});
 }

@@ -373,7 +373,12 @@
 	}
 	// Browser Back cancels the dialog and stays in the chat, like the other
 	// overlays; Forward shows it again while this row can still rewind.
-	closeOnBack('rewindDialog', () => showRewindDialog && $actionsAllowed, handleRewindCancel, openRewindDialog);
+	closeOnBack('rewindDialog', {
+		key: () => `${sessionId}|${notSentMessageId ?? messageUuid ?? `${messageRole}#${userPromptOccurrence}#${messageContent}`}`,
+		isOpen: () => showRewindDialog && $actionsAllowed,
+		close: handleRewindCancel,
+		reopen: openRewindDialog
+	});
 
 	// Truncate message for preview
 	function getMessagePreview(content: string, maxLength: number = 100): string {
