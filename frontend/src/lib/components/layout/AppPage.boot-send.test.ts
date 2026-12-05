@@ -34,7 +34,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 });
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'chat', set: vi.fn() }, normalizeSessionMode: (mode: string) => mode || 'code' }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), followChatHistory: vi.fn() }));
-vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {} }));
+vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: vi.fn() }));
 vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));

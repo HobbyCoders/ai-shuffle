@@ -9,7 +9,8 @@
  */
 import { layout, type ActiveView } from '$lib/stores/layout.svelte';
 import { backToChats } from '$lib/services/session-navigation';
-import { overlayEntry } from './app-history.svelte';
+import { decodeTarget, openSettings, settingsAddressTarget, settingsNav } from '$lib/settings/navigation.svelte';
+import { addressedHere, appHistory, overlayEntry, returnVisit } from './app-history.svelte';
 
 /** Marks Settings' own entries: the one it opened on and every step inside it. */
 export const SETTINGS_ENTRY = 'settingsOpen';
@@ -76,6 +77,71 @@ function keepDrawerEntry(): void {
 	if (state.sidebarOverlay && !state.sidebarCollapsed && !webDrawerEntry.live) webDrawerEntry.opened();
 }
 
+/**
+ * The drawer closed: its entry goes, once the change that closed it has
+ * finished. The rail's Chats button closes the list as it opens the chat and
+ * shows it again in the same change; popping the entry then would only push
+ * another over the page that is about to close.
+ */
+function dropDrawerEntry(): void {
+	const state = layout.current;
+	if (!(state.sidebarOverlay && !state.sidebarCollapsed)) webDrawerEntry.dismissed();
+}
+
+/**
+ * Boot has settled the page: make Settings agree with the address the app
+ * loaded on (`search`).
+ *
+ * - A reload (or Back/Forward into the app) onto Settings: its entry is the one
+ *   it loaded on, and the Back steps under it are still there. Settings takes
+ *   that entry over and pushes nothing. The entry is proved this tab's Settings
+ *   by number (`addressedHere`), never by the layout: the layout is shared by
+ *   every tab, and another tab may have opened a chat (or Settings) since.
+ * - A link or bookmark to a Settings page, including one reloaded after its
+ *   first load failed: that page opens over an entry without the address, so
+ *   Back closes Settings and stays in the app.
+ * - The reader moved on during boot (`claimed`): their choice stays and only
+ *   the address is put right.
+ */
+export function openSettingsAddress(search: string, claimed = false): void {
+	const target = settingsAddressTarget(search);
+	const restored = layout.current.activeView?.type === 'settings';
+	if (claimed || (!target && !restored)) {
+		void appHistory.readdress();
+		return;
+	}
+	if (!target && returnVisit()) {
+		// Every Settings entry carries its address, so a reload or Back/Forward
+		// onto an entry without one is not Settings: the layout restored the view
+		// the app last showed (Back pressed while a reload was starting lands on
+		// the page under Settings as a new document).
+		backToChats();
+		void appHistory.readdress();
+		return;
+	}
+	if (target && returnVisit() && addressedHere()) {
+		// Its rewrite also gives the entry the page's address. Live first, so
+		// opening Settings adds no entry; Settings comes back on the page the
+		// address names (`placeFromAddress`), which it took before anything showed.
+		settingsEntry.adopt();
+		if (!restored) layout.openFeaturePage('settings');
+		return;
+	}
+	void appHistory.replace(() => ({}));
+	// The entry Settings opens with names the linked page from its first write.
+	if (target && target !== 'index') settingsNav.preset(target, { link: true });
+	// The index's own address opens the index, not the page this tab last had
+	// open (a phone stack would otherwise be rebuilt up to it).
+	else if (target === 'index') settingsNav.forgetPlace();
+	if (restored) {
+		// Already showing, so no layout change will push its entry.
+		settingsEntry.opened();
+		if (settingsNav.stacked) settingsNav.resetStack('index');
+	}
+	if (target && target !== 'index') openSettings(target);
+	else if (!restored) layout.openFeaturePage('settings');
+}
+
 let installed: (() => void) | null = null;
 
 /** Start following the layout. Returns the stop function; installing twice is one install. */
@@ -93,11 +159,19 @@ export function installOverlayHistory(): () => void {
 		// The first call is the page as loaded (a reload onto Settings): no step.
 		if (!first) {
 			// Closings pop top-first: a drawer open over Settings has its entry
-			// above Settings' (opening Settings closes the drawer), and that entry
-			// carries Settings' marker too, so Settings popping first would take it.
-			if (!drawer && drawerShown) webDrawerEntry.dismissed();
+			// above Settings' and carries Settings' marker too, so Settings
+			// closing pops the drawer's entry first itself; the drawer's own
+			// close only follows once its change has finished.
+			if (!drawer && drawerShown) queueMicrotask(dropDrawerEntry);
 			if (!settings && settingsShown) settingsEntry.dismissed();
-			if (settings && !settingsShown) settingsEntry.opened();
+			if (settings && !settingsShown) {
+				// Opened at a target (a search hit, a "set up GitHub" link): Settings'
+				// entry names that page from its first write, not the page it was
+				// last on until the shell loads and applies the target.
+				const target = decodeTarget(state.activeView?.itemId);
+				if (target) settingsNav.preset(target);
+				settingsEntry.opened();
+			}
 			if (drawer && !drawerShown) webDrawerEntry.opened();
 			else if (drawer && !webDrawerEntry.live) queueMicrotask(keepDrawerEntry);
 		}

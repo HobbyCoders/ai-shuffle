@@ -312,7 +312,7 @@ jobs:
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m scripts.devloop.ci matrix --shards 18 >> "$GITHUB_OUTPUT"
+        run: python3 -m scripts.devloop.ci matrix --shards 19 >> "$GITHUB_OUTPUT"
       # The selection in a step name, where CI's gate reads it from the
       # run's job list (scripts/ci/main_gate.py) to wait for every chosen shard.
       - name: 'Selected UI journey shards: ${{ steps.select.outputs.shards }}'
@@ -321,7 +321,7 @@ jobs:
         run: 'true'
 
   journeys:
-    name: UI journeys (${{ matrix.shard }}/18)
+    name: UI journeys (${{ matrix.shard }}/19)
     # Real app, real PostgreSQL 16, fake AI, real Chromium: the selected
     # frontend/tests/journeys/*.journey.mjs against a fresh dev instance
     # (python -m scripts.devloop up --ci). Shards split those files by measured
@@ -344,10 +344,10 @@ jobs:
       - name: Plan this shard
         id: plan
         run: |
-          plan=$(python3 -m scripts.devloop.ci plan --shards 18 --only "$JOURNEY_SELECTION" --parts "$JOURNEY_PARTS")
+          plan=$(python3 -m scripts.devloop.ci plan --shards 19 --only "$JOURNEY_SELECTION" --parts "$JOURNEY_PARTS")
           files=$(python3 -c 'import json, sys; print(" ".join(json.loads(sys.argv[1])[int(sys.argv[2]) - 1]))' "$plan" "${{ matrix.shard }}")
           echo "files=$files" >> "$GITHUB_OUTPUT"
-          echo "UI journeys shard ${{ matrix.shard }}/18: ${files:-no journey files} (plan: $plan)" >> "$GITHUB_STEP_SUMMARY"
+          echo "UI journeys shard ${{ matrix.shard }}/19: ${files:-no journey files} (plan: $plan)" >> "$GITHUB_STEP_SUMMARY"
       - if: steps.plan.outputs.files != ''
         uses: actions/setup-python@v5
         with:
@@ -428,7 +428,7 @@ jobs:
           # The runner's preinstalled, stopped PostgreSQL 16 binaries; the dev
           # instance initializes its own throwaway cluster on a free port.
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          python -m scripts.devloop.ci journeys --shard "${{ matrix.shard }}/18" --only "$JOURNEY_SELECTION" --parts "$JOURNEY_PARTS" --out "$RUNNER_TEMP/ui-journeys" --retry-failures
+          python -m scripts.devloop.ci journeys --shard "${{ matrix.shard }}/19" --only "$JOURNEY_SELECTION" --parts "$JOURNEY_PARTS" --out "$RUNNER_TEMP/ui-journeys" --retry-failures
       - name: Upload journey timelines
         # A green retry is still a bug signal: retain both attempts.
         if: failure() || steps.journeys.outputs.retried == 'true'

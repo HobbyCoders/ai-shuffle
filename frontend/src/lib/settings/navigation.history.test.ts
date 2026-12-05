@@ -8,24 +8,32 @@ import { writable, get, type Writable } from 'svelte/store';
 import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
-const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0 }));
-/** SvelteKit numbers every entry and keeps that number across a reload. */
-const numberEntry = vi.hoisted(() => () => history.replaceState({ 'sveltekit:metadata': { historyIndex: 1000 + h.index } }, ''));
+const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], urls: [] as string[], index: 0 }));
+/**
+ * SvelteKit numbers every entry and keeps that number across a reload; the
+ * browser keeps each entry's address ('' from the app: the address stays).
+ */
+const numberEntry = vi.hoisted(() => () =>
+	history.replaceState({ 'sveltekit:metadata': { historyIndex: 1000 + h.index } }, '', h.urls[h.index] || undefined));
 const active = vi.hoisted(() => ({ store: null as unknown as ReturnType<typeof writable<{ sessionId: string | null }>> }));
 
 vi.mock('$app/navigation', async () => {
 	const { page } = await import('$app/state');
 	return {
 		goto: vi.fn(),
-		pushState: (_url: string, state: Entry) => {
+		pushState: (url: string, state: Entry) => {
+			const here = `${location.pathname}${location.search}`;
 			h.stack = [...h.stack.slice(0, h.index + 1), state];
+			h.urls = [...h.urls.slice(0, h.index + 1), url || here];
 			h.index = h.stack.length - 1;
 			page.state = state;
 			numberEntry();
 		},
-		replaceState: (_url: string, state: Entry) => {
+		replaceState: (url: string, state: Entry) => {
 			h.stack[h.index] = state;
+			if (url) h.urls[h.index] = url;
 			page.state = state;
+			numberEntry();
 		}
 	};
 });
@@ -79,6 +87,7 @@ const settled = () => appHistory.settled();
 beforeEach(() => {
 	resetAppHistoryForTests();
 	h.stack = [{}];
+	h.urls = ['/'];
 	h.index = 0;
 	page.state = {};
 	numberEntry();
@@ -246,10 +255,14 @@ describe('Settings and chat in one history', () => {
 });
 
 describe('a reload, which SvelteKit answers by emptying the current entry', () => {
-	/** A new document: the entry loses its state, Settings restores from storage. */
-	async function reload() {
-		h.stack[h.index] = {};
-		page.state = {};
+	/**
+	 * A new document: the entry loses its state, Settings restores from storage.
+	 * `marked`: the layout took the entry back for Settings before the shell
+	 * started its stack (`openSettingsAddress` on a reload).
+	 */
+	async function reload({ marked = false } = {}) {
+		h.stack[h.index] = marked ? { settingsOpen: true } : {};
+		page.state = h.stack[h.index];
 		nav = new SettingsNavigation();
 		nav.stacked = true;
 		nav.startStack(page.state as never);
@@ -279,6 +292,105 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		land(-1);
 		expect(nav.view).toBe('index');
 		expect(h.index).toBe(0); // the next Back leaves Settings
+	});
+
+	it('stays on its entry when the layout already marked it as Settings’ own, adding no step', async () => {
+		await atClaudeDetail();
+		const detail = { ...here() };
+
+		await reload({ marked: true });
+
+		expect(h.stack).toHaveLength(3);
+		expect(here()).toEqual(detail);
+		expect(nav.view).toBe('detail');
+		land(-1);
+		land(-1);
+		expect(nav.view).toBe('index');
+		expect(h.index).toBe(0);
+	});
+
+	it('Back into the app onto an earlier page of this tab opens that page, though Settings moved on since', async () => {
+		await atClaudeDetail();
+		const detail = { ...here() };
+		const at = h.index;
+		// Settings moved on before a new document took over the tab (a link).
+		settingsNav.selectCategory('general');
+		await settled();
+		expect(h.stack).toHaveLength(4);
+		// Back straight to the provider's entry loads it as a new document.
+		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
+		try {
+			h.index = at;
+			numberEntry();
+			await reload();
+		} finally {
+			traversal.mockRestore();
+		}
+		expect(nav.view).toBe('detail');
+		expect(nav.category).toBe('providers');
+		expect(nav.selectedItem('providers')).toBe('claude:subscription');
+		expect(here()).toEqual(detail);
+		expect(h.stack).toHaveLength(4); // nothing pushed
+		land(-1);
+		expect(nav.view).toBe('page');
+	});
+
+	it('Back into the app onto the list a link pushed with its detail opens the list and keeps Forward', async () => {
+		// One link pushes the list and its detail together.
+		await atClaudeDetail();
+		const list = { ...h.stack[1] };
+		const detail = { ...h.stack[2] };
+		// Another document takes over the tab above the detail (a link to the index).
+		h.stack = [...h.stack, {}];
+		h.urls = [...h.urls, '/?settings='];
+		h.index = 3;
+		numberEntry();
+		// Back straight to the list's entry loads it as a new document.
+		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
+		try {
+			h.index = 1;
+			numberEntry();
+			await reload();
+		} finally {
+			traversal.mockRestore();
+		}
+		expect(nav.view).toBe('page');
+		expect(nav.category).toBe('providers');
+		expect(here()).toEqual(list);
+		expect(h.stack).toHaveLength(4); // nothing pushed: Forward is whole
+		land(+1);
+		expect(here()).toEqual(detail);
+		expect(nav.view).toBe('detail');
+		expect(nav.selectedItem('providers')).toBe('claude:subscription');
+	});
+
+	it('side by side, a page Back brings into the app opens as its address names it, not as the tab left it', () => {
+		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
+		try {
+			sessionStorage.setItem('settings.nav', JSON.stringify({ category: 'general', selected: { providers: 'anthropic' } }));
+			h.urls[h.index] = '/?settings=providers';
+			numberEntry();
+			sessionStorage.setItem('app-history.addressed', JSON.stringify([1000 + h.index]));
+			const back = new SettingsNavigation();
+			expect(back.category).toBe('providers');
+			// The open item would name itself in the address too.
+			expect(back.selectedItem('providers')).toBeNull();
+			expect(back.address({})).toEqual({ settings: 'providers' });
+		} finally {
+			traversal.mockRestore();
+			h.urls[h.index] = '/';
+			numberEntry();
+		}
+	});
+
+	it('names the reloaded page in the address from the layout’s first write, not the list for a frame', async () => {
+		await atClaudeDetail();
+		const detail = settingsNav.address(here() as never);
+		expect(detail).toEqual({ settings: 'providers', item: 'claude:subscription' });
+		// The layout takes the emptied entry back before the shell writes its page onto it.
+		h.stack[h.index] = { settingsOpen: true };
+		page.state = h.stack[h.index];
+		expect(settingsNav.address(page.state as never)).toEqual(detail);
 	});
 
 	it('leaves the reloaded entry whole for Forward', async () => {

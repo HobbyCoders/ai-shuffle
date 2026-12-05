@@ -170,15 +170,21 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     const bounds = await speed(page).boundingBox();
     expect(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width, 'tier selector fits the viewport');
 
-    await mark('check list summary, isolation and an unsupported model');
+    // One mark per page opened: each page has its own address, and the
+    // recorder reads an address that comes back within one step as a flicker.
+    await mark('check the list summary');
     await modelList(page);
     await item(page, model).getByText(/Ultrafast/).waitFor();
+    await mark('open another model');
     await item(page, otherModel).click();
     expect(await speed(page).inputValue() === '', 'the other model has no speed override');
+    await mark('back to the model list');
     await modelList(page);
+    await mark('open a model without Ultrafast');
     await item(page, fastOnly).click();
     await page.getByRole('switch', { name: 'Fast mode', exact: true }).waitFor();
     expect(await speed(page).count() === 0, 'a model without Ultrafast keeps the Fast switch');
+    await mark('reopen the Ultrafast model');
     await modelList(page);
     await item(page, model).click();
     expect(await speed(page).inputValue() === 'ultrafast', 'reopening the model shows Ultrafast');

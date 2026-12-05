@@ -19,6 +19,9 @@
  * closing it in the app pops it, and Back off it closes the overlay. A
  * navigation that adds an entry of its own (a chat pick, opening Settings)
  * first leaves the other overlays, so its entry lands where they were opened.
+ *
+ * Places with an address of their own (`addressRule`) get it on every entry
+ * written here, so the address bar always names the entry the app stands on.
  */
 import { pushState, replaceState } from '$app/navigation';
 import { page } from '$app/state';
@@ -40,7 +43,9 @@ function enqueue<T>(step: () => Promise<T>): Promise<T> {
 	// With nothing in flight the step starts now, in the caller's own turn.
 	const started = idle ? step() : tail.then(step);
 	const run = started.finally(() => {
-		if (mine === generation) pending -= 1;
+		if (mine !== generation) return;
+		pending -= 1;
+		if (pending === 0) settleAddress();
 	});
 	tail = run.catch(() => {});
 	return run;
@@ -80,12 +85,128 @@ function withoutClosedMarkers(current: HistoryState): HistoryState {
 	return current;
 }
 
-async function write(kind: 'push' | 'replace', build: BuildState): Promise<boolean> {
+/** Writes an entry's search parameters from its state; null leaves them off. */
+export type AddressRule = (state: HistoryState) => Record<string, string> | null;
+
+const addressRules: { params: readonly string[]; rule: AddressRule }[] = [];
+
+/**
+ * A place with an address of its own (Settings' `?settings=<page>`): every
+ * entry written here gets `params` from `rule`, so the address bar names what
+ * the entry shows and a reload or a copied link can open it again.
+ */
+export function addressRule(params: readonly string[], rule: AddressRule): void {
+	addressRules.push({ params, rule });
+}
+
+/**
+ * Where SvelteKit keeps its own record of a history entry. Its `historyIndex`
+ * numbers the entry and, unlike the entry's `page.state`, survives a reload.
+ */
+const KIT_ENTRY_KEY = 'sveltekit:metadata';
+
+/** The number of the entry the browser stands on; null before the router numbered it. */
+export function currentEntryId(): number | null {
+	if (typeof history === 'undefined') return null;
+	const entry = (history.state as Record<string, unknown> | null)?.[KIT_ENTRY_KEY];
+	const id = (entry as { historyIndex?: unknown } | null | undefined)?.historyIndex;
+	return typeof id === 'number' ? id : null;
+}
+
+/** This tab's record of the entries its app gave an address (`addressedHere`). */
+const ADDRESSED_KEY = 'app-history.addressed';
+/** Plenty for one tab's Back stack; the oldest go first. */
+const ADDRESSED_LIMIT = 100;
+
+function readAddressed(): number[] {
+	try {
+		const ids: unknown = JSON.parse(sessionStorage.getItem(ADDRESSED_KEY) ?? '[]');
+		return Array.isArray(ids) ? ids.filter((id): id is number => typeof id === 'number') : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Remember that the current entry got its address from a rule, in this tab. */
+function noteAddressed(state: HistoryState): void {
+	if (!addressRules.some(({ rule }) => Object.keys(rule(state) ?? {}).length > 0)) return;
+	const id = currentEntryId();
+	if (id === null) return;
+	const ids = readAddressed();
+	if (ids.at(-1) === id) return;
+	try {
+		sessionStorage.setItem(ADDRESSED_KEY, JSON.stringify([...ids.filter((known) => known !== id), id].slice(-ADDRESSED_LIMIT)));
+	} catch {
+		// Storage blocked: a reload treats the address as a link.
+	}
+}
+
+/** The document was reloaded or brought back by Back/Forward: the history around it is the app's own. */
+export function returnVisit(): boolean {
+	const entry = globalThis.performance?.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
+	return entry?.type === 'reload' || entry?.type === 'back_forward';
+}
+
+/**
+ * True when this tab's app wrote the address of the entry the browser stands
+ * on. A reload cannot tell otherwise: SvelteKit empties the entry's state, and
+ * an address is in the bar just the same when a link put it there and the app
+ * never loaded on it (the first load failed and the reader reloaded).
+ */
+export function addressedHere(): boolean {
+	const id = currentEntryId();
+	return id !== null && readAddressed().includes(id);
+}
+
+/** The address an entry holding `state` gets; '' when it is the current one. */
+export function addressFor(state: HistoryState): string {
+	if (typeof location === 'undefined' || addressRules.length === 0) return '';
+	const url = new URL(location.href);
+	for (const { params, rule } of addressRules) {
+		for (const param of params) url.searchParams.delete(param);
+		for (const [param, value] of Object.entries(rule(state) ?? {})) url.searchParams.set(param, value);
+	}
+	return url.href === location.href ? '' : `${url.pathname}${url.search}${url.hash}`;
+}
+
+/** Give the current entry the address its state calls for. Only the address changes. */
+function rewriteAddress(): boolean {
+	const state = { ...((page.state ?? {}) as HistoryState) };
+	const url = addressFor(state);
+	if (!url) return false;
+	try {
+		// The entry keeps its state, the router's own included, so nothing that
+		// follows entries sees a new one.
+		history.replaceState(history.state, '', url);
+		noteAddressed(state);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** `readdress` calls made while a step was in flight; answered once none is. */
+let addressWaiters: ((rewrote: boolean) => void)[] = [];
+
+function settleAddress(): void {
+	if (addressWaiters.length === 0) return;
+	const waiters = addressWaiters;
+	addressWaiters = [];
+	const rewrote = rewriteAddress();
+	for (const resolve of waiters) resolve(rewrote);
+}
+
+/** Told the number of the entry a write landed on, before any later step runs. */
+type OnLanded = (id: number | null) => void;
+
+async function write(kind: 'push' | 'replace', build: BuildState, onLanded?: OnLanded): Promise<boolean> {
 	const current = { ...((page.state ?? {}) as HistoryState) };
 	const next = build(kind === 'push' ? withoutClosedMarkers(current) : current);
 	if (!next) return false;
 	try {
-		await (kind === 'push' ? pushState : replaceState)('', next as App.PageState);
+		await (kind === 'push' ? pushState : replaceState)(addressFor(next), next as App.PageState);
+		noteAddressed(next);
+		onLanded?.(currentEntryId());
 		return true;
 	} catch {
 		// Router not ready (early boot, tests): there is no entry, the UI still works.
@@ -140,14 +261,40 @@ export const appHistory = {
 	/**
 	 * Add an entry over the current one. Resolves true once it has landed.
 	 * `build` gets the current state without the markers of overlays that are
-	 * not open.
+	 * not open. `onLanded` gets the number of the entry written, read before a
+	 * step queued after this one can move the browser on.
 	 */
-	push(build: BuildState): Promise<boolean> {
-		return enqueue(() => write('push', build));
+	push(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
+		return enqueue(() => write('push', build, onLanded));
 	},
-	/** Rewrite the current entry. Resolves true once it has landed. */
-	replace(build: BuildState): Promise<boolean> {
-		return enqueue(() => write('replace', build));
+	/** Rewrite the current entry. Resolves true once it has landed; `onLanded` as for `push`. */
+	replace(build: BuildState, onLanded?: OnLanded): Promise<boolean> {
+		return enqueue(() => write('replace', build, onLanded));
+	},
+	/**
+	 * Give the current entry the address its state now calls for, when that
+	 * changed without a step of its own (a wide Settings page switched, which
+	 * adds no Back step). Resolves true when it rewrote the entry.
+	 */
+	readdress(): Promise<boolean> {
+		// Never a step of the queue: it neither delays the steps after it nor
+		// keeps `busy` set, which would hide a Back the reader takes meanwhile
+		// from the followers. With steps in flight it waits for the entry they
+		// land on; several calls then make one rewrite.
+		//
+		// Asked once the change that called it has finished: the same change
+		// can also close an overlay, whose pop is queued only then (the web
+		// drawer over a medium-width Settings closes on the page pick). Decided
+		// now, the rewrite would name the new page on the drawer's entry, and the
+		// pop would then land on the entry under it, still naming the old page,
+		// until a second rewrite. Decided after, it waits for the pop and names
+		// the entry the pop lands on, once.
+		return new Promise((resolve) =>
+			queueMicrotask(() => {
+				if (pending === 0) resolve(rewriteAddress());
+				else addressWaiters.push(resolve);
+			})
+		);
 	},
 	/**
 	 * Step back `steps` entries when `still` agrees. Both are asked when the step
@@ -200,7 +347,7 @@ export function leaveOverlays(except?: OverlayEntry): void {
  * `leave` pops it. Returns the release to call once the entry is gone.
  */
 export function holdEntry(leave: () => void): () => void {
-	const layer: OverlayEntry = { opened() {}, dismissed: leave, follow() {}, reopen: () => false, release() {}, live: true };
+	const layer: OverlayEntry = { opened() {}, adopt() {}, dismissed: leave, follow() {}, reopen: () => false, release() {}, live: true };
 	layers.add(layer);
 	return () => {
 		layers.delete(layer);
@@ -250,6 +397,11 @@ export function followOverlays(state: HistoryState | null | undefined): void {
 export interface OverlayEntry {
 	/** The overlay opened in the app: push its entry. */
 	opened(): void;
+	/**
+	 * The page loaded with the overlay already showing, on what was its entry
+	 * (a reload): that entry is its own again, marked, and nothing is pushed.
+	 */
+	adopt(): void;
 	/** The overlay closed in the app: pop its entries. */
 	dismissed(): void;
 	/** `page.state` changed by Back or Forward: close the overlay when its entry is gone. */
@@ -313,6 +465,20 @@ export function overlayEntry(
 			void appHistory.push(build).then((ok) => {
 				if (!live) return;
 				if (ok || adopted) landed = true;
+				else {
+					live = false;
+					layers.delete(self);
+				}
+			});
+		},
+		adopt() {
+			if (live) return;
+			live = true;
+			landed = false;
+			layers.add(self);
+			void appHistory.replace((current) => ({ ...current, [marker]: true })).then((ok) => {
+				if (!live) return;
+				if (ok) landed = true;
 				else {
 					live = false;
 					layers.delete(self);
@@ -384,5 +550,11 @@ export function resetAppHistoryForTests(): void {
 	generation += 1;
 	tail = Promise.resolve();
 	pending = 0;
+	addressWaiters = [];
 	layers.clear();
+	try {
+		sessionStorage.removeItem(ADDRESSED_KEY);
+	} catch {
+		// No storage in this environment.
+	}
 }

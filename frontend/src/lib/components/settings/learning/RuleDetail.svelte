@@ -53,9 +53,8 @@
 	});
 
 	function close() {
-		const pop = settingsNav.stacked && settingsNav.view === 'detail' && settingsNav.depth >= 2;
+		// On a phone this also takes the detail's Back step back.
 		settingsNav.clearSelection(CATEGORY);
-		if (pop) settingsNav.back();
 	}
 
 	async function save() {

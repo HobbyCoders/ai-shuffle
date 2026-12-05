@@ -76,21 +76,33 @@ async function closeModelPicker(page, picker) {
 	await picker.waitFor({ state: 'hidden', timeout: 5_000 });
 }
 
-async function openAnthropicApiKey(page, variant) {
+// `mark` (recorded steps): each move is its own step. Settings reopens on the
+// key it left open, Providers clicked again closes it onto the list, and the
+// address names each of those pages in turn.
+async function openAnthropicApiKey(page, variant, mark = async () => {}) {
 	if (isPhone(variant)) await showSidebar(page);
 	await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Settings', exact: true }).click();
+	await mark('open the Providers list');
 	await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('button', { name: 'Providers', exact: true }).click();
+	await mark('open the Claude provider');
 	await page.locator('[data-settings-item="provider:claude"]:visible').first().click();
+	await mark('open the Anthropic API key');
 	await page.getByRole('button', { name: 'Open Anthropic API key', exact: true }).click();
 }
 
 async function openChatModelPicker(page, variant) {
 	if (isPhone(variant)) {
-		const backToChats = page.getByRole('button', { name: 'Back to chats', exact: true });
-		for (let i = 0; i < 4 && !(await backToChats.isVisible()); i++) {
-			const backBtn = page.getByRole('button', { name: /^Back to / }).first();
-			if (await backBtn.isVisible()) await backBtn.click();
-			else break;
+		// Walk the stacked Settings pages back to its index, judged by the
+		// address (`?settings=` with no page once there), not by what happens
+		// to be visible mid-slide: on a slow phone the index's "Back to chats"
+		// is not visible yet when the last Back lands, and the old loop then
+		// clicked it too, leaving Settings before the click below. Each Back
+		// waits for its address before the next.
+		const openPage = () => new URL(page.url()).searchParams.get('settings');
+		for (let i = 0; i < 4 && openPage(); i++) {
+			const before = page.url();
+			await page.getByRole('button', { name: /^Back to (?!chats$)/ }).filter({ visible: true }).first().click();
+			await page.waitForURL((url) => url.href !== before, { timeout: 5_000 });
 		}
 	}
 	await page.getByRole('button', { name: 'Back to chats', exact: true }).click();
@@ -175,7 +187,8 @@ await runJourney({
 
 				// Reopen Settings and confirm the unchecked state persisted.
 				await mark('reopen Settings and confirm unchecked persistence');
-				await openAnthropicApiKey(page, variant);
+				await openAnthropicApiKey(page, variant, mark);
+				await mark('confirm unchecked persistence on the Models tab');
 				await page.getByRole('tab', { name: 'Models', exact: true }).click();
 				const reopenedPanel = page.getByRole('tabpanel', { name: 'Models' });
 				const reopenedList = reopenedPanel.getByTestId('claude-api-models');
@@ -200,7 +213,7 @@ await runJourney({
 
 				// Return to the Models tab for refresh / rejection / wrapping checks.
 				await mark('return to Models tab for refresh checks');
-				await openAnthropicApiKey(page, variant);
+				await openAnthropicApiKey(page, variant, mark);
 				await page.getByRole('tab', { name: 'Models', exact: true }).click();
 				const finalPanel = page.getByRole('tabpanel', { name: 'Models' });
 				const finalList = finalPanel.getByTestId('claude-api-models');

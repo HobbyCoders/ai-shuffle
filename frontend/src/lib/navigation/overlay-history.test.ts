@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from '$app/state';
 
 type Entry = Record<string, unknown>;
-type LayoutState = { activeView: { type: string } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
-const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0 }));
+type LayoutState = { activeView: { type: string; itemId?: string | null } | null; sidebarOverlay: boolean; sidebarCollapsed: boolean };
+const h = vi.hoisted(() => ({ stack: [] as Record<string, unknown>[], index: 0, urls: [] as string[] }));
 const store = vi.hoisted(() => {
 	let state = { activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true } as LayoutState;
 	const listeners = new Set<(value: LayoutState) => void>();
@@ -30,13 +30,15 @@ const store = vi.hoisted(() => {
 vi.mock('$app/navigation', async () => {
 	const { page } = await import('$app/state');
 	return {
-		pushState: async (_url: string, state: Entry) => {
+		pushState: async (url: string, state: Entry) => {
 			h.stack = [...h.stack.slice(0, h.index + 1), state];
 			h.index = h.stack.length - 1;
+			h.urls.push(url);
 			page.state = state as App.PageState;
 		},
-		replaceState: async (_url: string, state: Entry) => {
+		replaceState: async (url: string, state: Entry) => {
 			h.stack[h.index] = state;
+			h.urls.push(url);
 			page.state = state as App.PageState;
 		}
 	};
@@ -45,8 +47,9 @@ vi.mock('$lib/stores/layout.svelte', () => ({ layout: store }));
 vi.mock('$lib/services/session-navigation', () => ({ backToChats: vi.fn() }));
 
 import { appHistory, followOverlays, resetAppHistoryForTests } from './app-history.svelte';
-import { installOverlayHistory } from './overlay-history.svelte';
+import { installOverlayHistory, openSettingsAddress } from './overlay-history.svelte';
 import { backToChats } from '$lib/services/session-navigation';
+import { settingsNav } from '$lib/settings/navigation.svelte';
 
 /** The reader's Back or Forward, as the page's follower hears it. */
 function browserStep(delta: number) {
@@ -63,6 +66,7 @@ beforeEach(() => {
 	store.openFeaturePage.mockClear();
 	h.stack = [{ chatSession: 'a' }];
 	h.index = 0;
+	h.urls = [];
 	page.state = h.stack[0] as App.PageState;
 	store.set({ activeView: { type: 'session' }, sidebarOverlay: true, sidebarCollapsed: true });
 	const land = (delta: number) =>
@@ -147,6 +151,15 @@ describe('installOverlayHistory', () => {
 		expect(page.state).toEqual({ chatSession: 'a' });
 	});
 
+	it('Settings opened at a target (a search hit, a setup link) takes that page before its entry is written', async () => {
+		settingsNav.category = 'general';
+		store.set({ activeView: { type: 'settings', itemId: 'category=providers&item=anthropic' } });
+		// The entry's address is computed when it is written, from this state.
+		expect(settingsNav.category).toBe('providers');
+		expect(settingsNav.selectedItem('providers')).toBe('anthropic');
+		await appHistory.settled();
+	});
+
 	it('Forward onto Settings’ entry opens Settings again, and Back from it closes it again', async () => {
 		store.set({ activeView: { type: 'settings' } });
 		await appHistory.settled();
@@ -198,6 +211,39 @@ describe('installOverlayHistory', () => {
 		expect(page.state).toEqual({ chatSession: 'a' });
 	});
 
+	it('the rail’s Chats button over Settings moves the drawer’s entry over the chat and adds nothing on the way', async () => {
+		store.set({ activeView: { type: 'settings' } });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		const written = h.urls.length;
+		vi.mocked(history.back).mockClear();
+
+		// Opening the chat collapses the list, and the rail shows it again in the
+		// same click; the chat itself opens a frame later.
+		store.set({ sidebarCollapsed: true });
+		store.set({ sidebarCollapsed: false });
+		await Promise.resolve();
+		store.set({ activeView: { type: 'session' } });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { chatSession: 'a', mobileDrawer: true }]);
+		expect(h.index).toBe(1);
+		// The drawer's entry and Settings' popped, and one drawer entry over the chat.
+		expect(history.back).toHaveBeenCalledTimes(2);
+		expect(h.urls.length - written).toBe(1);
+	});
+
+	it('a drawer closed on its own pops its entry once the change has finished', async () => {
+		store.set({ sidebarCollapsed: false });
+		await appHistory.settled();
+		store.set({ sidebarCollapsed: true });
+		await Promise.resolve();
+		await appHistory.settled();
+		expect(h.index).toBe(0);
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
 	it('a drawer open when Settings opens from the rail gets its entry over Settings’', async () => {
 		store.set({ sidebarCollapsed: false });
 		await appHistory.settled();
@@ -205,5 +251,164 @@ describe('installOverlayHistory', () => {
 		await Promise.resolve();
 		await appHistory.settled();
 		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true, settingsOwned: true }, { settingsOpen: true, settingsOwned: true, mobileDrawer: true }]);
+	});
+});
+
+describe('openSettingsAddress', () => {
+	/** How the document was loaded, as the browser reports it. */
+	const loadedBy = (type: NavigationTimingType) =>
+		vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type } as PerformanceNavigationTiming]);
+	/** The app loads with Settings already showing (the layout restored it): the first layout call takes no step. */
+	function loadOnSettings() {
+		uninstall();
+		store.set({ activeView: { type: 'settings' } });
+		uninstall = installOverlayHistory();
+	}
+	/**
+	 * Earlier, in this tab, the app gave entry `id` a Settings address (the
+	 * router numbers entries in `history.state`, which a reload keeps).
+	 */
+	async function addressedEarlier(id: number) {
+		window.history.replaceState({ 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		await appHistory.replace(() => ({ settingsOpen: true }));
+	}
+	afterEach(() => window.history.replaceState(null, '', '/'));
+
+	it('a link to a Settings page opens it over an entry without the address, so Back closes Settings and stays in the app', async () => {
+		loadedBy('navigate');
+		window.history.replaceState(null, '', '/?settings=providers&item=anthropic');
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings', 'category=providers&item=anthropic');
+		await appHistory.settled();
+		// The overlay pushed it, so its stack is Settings' own (`settingsOwned`).
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
+		expect(h.urls[0]).toBe('/');
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a link to a page without an item opens its list, not the item last open there', async () => {
+		loadedBy('navigate');
+		settingsNav.selected.providers = 'anthropic';
+		window.history.replaceState(null, '', '/?settings=providers');
+		openSettingsAddress(window.location.search);
+		expect(settingsNav.category).toBe('providers');
+		expect(settingsNav.selectedItem('providers')).toBeNull();
+		await appHistory.settled();
+	});
+
+	it('a link to the index opens the index, not the phone page this tab last had open', async () => {
+		loadedBy('navigate');
+		settingsNav.go({ category: 'providers', item: 'anthropic' });
+		settingsNav.view = 'detail';
+		window.history.replaceState(null, '', '/?settings=');
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
+		await appHistory.settled();
+		// The phone shell mounting starts its stack from the place it remembers.
+		settingsNav.startStack(null);
+		expect(settingsNav.view).toBe('index');
+	});
+
+	it('a reload with Settings showing again takes over its entry and pushes nothing, so Back closes it onto the page under it', async () => {
+		loadedBy('reload');
+		loadOnSettings();
+		await addressedEarlier(41);
+		// The router empties the reloaded entry's state; the chat's entry is still under it.
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('?settings=general');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload onto this tab’s Settings takes over its entry even when another tab left the shared layout on a chat', async () => {
+		loadedBy('reload');
+		await addressedEarlier(42);
+		// The layout restored the chat another tab opened since; this tab's entry names Settings.
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('?settings=providers&item=provider%3Aclaude');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, { settingsOpen: true }]);
+		// Shown again, adding no entry; Settings brings back its own place.
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings');
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload of a link the app never loaded on opens the link’s page, though another tab left the shared layout on a chat', async () => {
+		loadedBy('reload');
+		// Another entry of this tab has a Settings address; this one only has the link's.
+		await addressedEarlier(43);
+		window.history.replaceState({ 'sveltekit:metadata': { historyIndex: 44 } }, '', '/?settings=providers&item=provider%3Aclaude');
+		h.stack = [{}];
+		h.index = 0;
+		page.state = {} as App.PageState;
+		openSettingsAddress(window.location.search);
+		expect(store.openFeaturePage).toHaveBeenCalledExactlyOnceWith('settings', 'category=providers&item=provider%3Aclaude');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('a reload onto an entry of this tab outside Settings closes Settings, though another tab left the shared layout on Settings', async () => {
+		loadedBy('reload');
+		loadOnSettings();
+		h.stack = [{ chatSession: 'a' }, {}];
+		h.index = 1;
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		// Every Settings entry carries its address: this one has none, so it is the chat's.
+		expect(backToChats).toHaveBeenCalledOnce();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, {}]);
+	});
+
+	it('Back pressed while a reload starts lands without an address, so Settings stays closed', async () => {
+		loadedBy('back_forward');
+		loadOnSettings();
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		expect(backToChats).toHaveBeenCalledOnce();
+		expect(h.stack).toEqual([{}]);
+	});
+
+	it('Settings restored on a fresh visit gets an entry of its own, so Back closes it without leaving the app', async () => {
+		loadedBy('navigate');
+		loadOnSettings();
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		expect(h.stack).toEqual([{}, { settingsOpen: true, settingsOwned: true }]);
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+
+		browserBack();
+		expect(backToChats).toHaveBeenCalledOnce();
+	});
+
+	it('the reader’s own choice during boot outranks the address, which only comes off', async () => {
+		loadedBy('navigate');
+		window.history.replaceState(null, '', '/?settings=providers');
+		openSettingsAddress(window.location.search, true);
+		await appHistory.settled();
+		expect(store.openFeaturePage).not.toHaveBeenCalled();
+		expect(h.stack).toEqual([{ chatSession: 'a' }]);
+		expect(window.location.search).toBe('');
 	});
 });

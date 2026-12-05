@@ -786,6 +786,17 @@ export async function watchRowFlicker(page) {
 		}, key);
 }
 
+/**
+ * Wait until the address bar reads `search` (`'?settings=mcp'`), then for the
+ * frame after. The flight recorder reads the address once a frame, so a step
+ * that ends on an address change waits here before the next step's mark;
+ * otherwise the change lands inside the next step and reads as a move back.
+ */
+export async function waitAddress(page, search, { timeout = 5000 } = {}) {
+	await page.waitForURL(url => new URL(url).search === search, { timeout });
+	await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
 /** Throw with a readable message (journeys fail by throwing; the runner reports it). */
 export function expect(condition, message) {
 	if (!condition) throw new Error(`expectation failed: ${message}`);
