@@ -463,6 +463,10 @@ const FAILED_OPEN = {
 		if (inMobileShell(variant)) {
 			// The phone shell has no New chat of its own: a reload places the row afresh.
 			await page.reload({ waitUntil: 'domcontentloaded' });
+			// A new step once the recorder has seen the old page go: the reload
+			// itself is not the app going backwards.
+			await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+			await mark('page reloaded: the row is placed afresh');
 			await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 90_000 });
 		} else {
 			await backToNew(page);
