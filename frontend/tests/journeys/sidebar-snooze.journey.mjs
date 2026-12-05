@@ -436,9 +436,18 @@ await runJourney({
 				const chats = await showSidebar(page);
 
 				await mark('the first Tab stop is Skip to main content, and it lands in the message box');
-				await page.evaluate(() => { document.activeElement?.blur?.(); window.scrollTo(0, 0); });
-				await page.locator('body').focus().catch(() => {});
+				// Start Tab from the top of the page, as a fresh load does. A blur
+				// alone keeps the open chat's message box as the starting point.
+				await page.evaluate(() => {
+					window.scrollTo(0, 0);
+					const start = document.createElement('span');
+					start.tabIndex = -1;
+					start.setAttribute('data-tab-start', '');
+					document.body.prepend(start);
+					start.focus();
+				});
 				await page.keyboard.press('Tab');
+				await page.evaluate(() => document.querySelector('[data-tab-start]')?.remove());
 				const skip = await page.evaluate(() => {
 					const el = document.activeElement;
 					const box = el?.getBoundingClientRect();
