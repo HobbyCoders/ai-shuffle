@@ -28,6 +28,10 @@ import { PROJECT, SLOW_REPLY, chatState, composer, countUserRows, expect, openNe
 import { STOP_SELECTOR, anyFrame, markTime, spans } from './lib/timeline.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
+/** `uniq()` in letters: a branch is named only from the words before the
+ *  first one holding a digit, so the word that keeps it unique has none. */
+const uniqWord = () => uniq().replace(/\d/g, (d) => 'ghijklmnop'[d]);
+
 const REFUSAL = 'refused by the journey';
 const FALLBACK_REFUSED_STEP = 'the server refuses the fallback send';
 const REFUSED_STEP = 'the socket announces another turn ahead of the feed, then refuses this send';
@@ -175,7 +179,7 @@ const worktreeFallbackRefused = {
 	},
 	async act(ctx) {
 		const { page, mark, variant, hook, log } = ctx;
-		const words = `refused fallback ${uniq()} ${fakeAiTag(variant)}`.trim();
+		const words = `refused fallback ${uniqWord()} ${fakeAiTag(variant)}`.trim();
 		// The fallback's turn goes out over the socket: the server refuses it.
 		hook.onQuery = (frame, ws) => {
 			if (!frame.client_message_id) return false;

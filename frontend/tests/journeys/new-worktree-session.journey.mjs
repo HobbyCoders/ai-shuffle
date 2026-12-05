@@ -47,6 +47,9 @@ const CLAUDE_AGENT = 'Dev (Claude Code)';
 
 let counter = 0;
 const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
+/** `uniq()` in letters: a branch is named only from the words before the
+ *  first one holding a digit, so a word that keeps it unique has none. */
+const uniqWord = () => uniq().replace(/\d/g, (d) => 'ghijklmnop'[d]);
 /** Five letters, different each run: a word that keeps a typed branch name
  *  unique without changing its length class (or looking private). */
 const tag = () => {
@@ -121,7 +124,7 @@ async function sendFirstMessage(ctx, label, words) {
 
 /** Type the first message (`words`, which name the branch, or a unique line)
  *  and press Send; returns when Send was pressed. */
-async function typeAndSend({ page, variant, mark = async () => {} }, label, words = `${label} journey ${uniq()}`) {
+async function typeAndSend({ page, variant, mark = async () => {} }, label, words = `${label} journey ${uniqWord()}`) {
 	const text = `${words} ${fakeAiTag(variant)}`.trim();
 	const box = page.getByRole('textbox', { name: 'Message' });
 	await mark('type the first message');
@@ -448,7 +451,7 @@ function narrowChips(chat) {
 			await ctx.page.evaluate(() => { window.__chipProbe.armed = true; });
 			// A long name, unique so the create never meets an earlier run's
 			// branch (its retry would rename the label mid-measurement).
-			await sendFirstMessage(ctx, `narrow-chips-${chat}`, `Fix overlong branchlabel truncation ${uniq()}`);
+			await sendFirstMessage(ctx, `narrow-chips-${chat}`, `Fix overlong branchlabel truncation ${uniqWord()}`);
 		},
 		verify: async ({ page }) => {
 			const probe = await page.evaluate(() => window.__chipProbe);
