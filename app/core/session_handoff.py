@@ -1091,18 +1091,19 @@ def busy_state(session_id: str) -> Dict[str, Any]:
     from app.db import turns as turns_db
     from app.db import wakeups
 
-    tasks = [str(task.get("subject") or task.get("agent") or "Background task")
+    from app.network.handoff import task_subject
+
+    tasks = [task_subject(task.get("subject") or task.get("agent")) or "Background task"
              for task in task_registry.get_active(session_id)]
     if not tasks:
         # Match the transfer's idle gate: pending local launches and durable
         # remote tasks are work too, even when get_active's running-only view
         # is empty (notably after a restart). Wait rather than start and fail.
         from app.db.base import get_db
-        from app.network.handoff import _has_live_tasks
+        from app.network.handoff import _live_tasks
 
         with get_db() as conn:
-            if _has_live_tasks(conn.cursor(), session_id):
-                tasks = ["Background work"]
+            tasks = _live_tasks(conn.cursor(), session_id)
     try:
         # One SELECT over queued/running/interrupting/draining, so a turn
         # flipping from queued to running is never missed between two reads.
@@ -1372,8 +1373,11 @@ async def _wait_idle(session_id: str, pending: PendingHandoff) -> bool:
             if "wake_due_at" in state:
                 wake_detail = (f" (wake due_at={state['wake_due_at']:.3f}, "
                                f"overdue={state['wake_overdue']}, timer={state['wake_armed']})")
+            # Task subjects can be command lines: the log counts tasks instead.
+            count = len(state.get("tasks") or [])
+            logged = {**state, "tasks": [f"{count} background {'task' if count == 1 else 'tasks'}"] if count else []}
             logger.info("Hand-off waiting for session %s: %s%s", session_id,
-                        _busy_words(state) or "preparing question cards or target capabilities", wake_detail)
+                        _busy_words(logged) or "preparing question cards or target capabilities", wake_detail)
             last_log = now
         await asyncio.sleep(POLL_S)
     return False
@@ -1402,6 +1406,10 @@ async def _expire(session_id: str, pending: PendingHandoff) -> str:
     state = await asyncio.to_thread(busy_state, session_id)
     still = _busy_words(state)
     still_text = f" Still running: {still}." if still else ""
+    if state.get("tasks") and not state.get("running"):
+        # Not every task has a working Stop (a background command does not):
+        # name what to do without promising a stop that may not happen.
+        still_text += " Let that work finish or stop it, then move again."
     minutes = max(1, round(IDLE_TIMEOUT_S / 60))
     reason = (f"{_noun(pending)} to {pending.label} cancelled: this chat was still busy after "
               f"{minutes} minutes.{still_text}")
@@ -1617,7 +1625,8 @@ async def _failed(session_id: str, pending: PendingHandoff, error: Any) -> str:
                            exc_info=True)
         await asyncio.sleep(END_RETRY_DELAYS[min(attempt, len(END_RETRY_DELAYS) - 1)])
     if owner is not None:
-        logger.warning("Move of %s raised (%s) but it now runs on %s", session_id, error, owner)
+        from app.network.handoff import log_reason
+        logger.warning("Move of %s raised (%s) but it now runs on %s", session_id, log_reason(error), owner)
         return await _moved(session_id, pending, owner)
     reason = f"{_noun(pending)} to {pending.label} failed: {error}"
     sent, unsent = await _end_here(session_id, pending, reason, release=pending.holding)

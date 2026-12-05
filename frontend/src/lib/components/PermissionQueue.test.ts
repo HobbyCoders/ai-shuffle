@@ -79,7 +79,7 @@ describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 		await fireEvent.keyDown(panel(), { key: 'Enter' });
 		await settle();
 		expect(onRespond.mock.calls.map(([r]) => r.request_id)).toEqual(['req-1']);
-		expect(screen.getByText(/rm -rf build/)).toBeTruthy();
+		expect(screen.getByRole('heading', { name: /rm -rf build/ })).toBeTruthy();
 
 		// The key stays down: auto-repeat keeps firing for well past the window.
 		for (let i = 0; i < 30; i++) {
@@ -125,7 +125,7 @@ describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 		await fireEvent.click(approve);
 		await settle();
 
-		expect(screen.getByText(/rm -rf build/)).toBeTruthy();
+		expect(screen.getByRole('heading', { name: /rm -rf build/ })).toBeTruthy();
 		expect(document.activeElement).toBe(screen.getByRole('dialog', { name: /Bash|Permission/ }));
 	});
 
@@ -418,5 +418,43 @@ describe('PermissionQueue with a provider safety check queued', () => {
 		await settle();
 		expect(screen.getByText('Safety check')).toBeTruthy();
 		expect(screen.queryByText('ModelGuardrail')).toBeNull();
+	});
+
+	it('a queued Task through an MCP prefix names its agent; a foreign server gets no snippet', async () => {
+		const task = (id: string, agent: string) => ({ request_id: id, tool_name: 'mcp__builtins__Task', tool_input: { agent, prompt: 'go' } });
+		const foreign = { request_id: 'f-1', tool_name: 'mcp__other__Bash', tool_input: { command: 'curl example.com' } };
+		render(PermissionQueue, { props: { requests: [bash, task('t-1', 'engineer'), task('t-2', 'reviewer'), foreign], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const chips = [...document.querySelectorAll('.queue-item')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
+		expect(chips).toEqual(['2 Task engineer', '3 Task reviewer', '4 Bash · other']);
+	});
+
+	it('writes out hidden characters in a queued chip and its tooltip', async () => {
+		const hiddenPath = `src/te${String.fromCharCode(0x200b)}sts`;
+		const grep = { request_id: 'g-2', tool_name: 'mcp__fluid_bundled__Grep', tool_input: { pattern: 'x', path: hiddenPath } };
+		render(PermissionQueue, { props: { requests: [bash, grep], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const snippet = document.querySelector('.queue-item span.truncate') as HTMLElement;
+		expect(snippet.textContent?.trim()).toBe('te<U+200B>sts');
+		expect(snippet.title).toBe('te<U+200B>sts');
+		// A separate, untruncated marker that needs no hover.
+		expect(document.querySelector('.queue-item .queue-hidden')?.textContent).toBe('Hidden characters');
+	});
+
+	it('marks a queued chip whose hidden character is past the snippet or outside it', async () => {
+		const zw = String.fromCharCode(0x200b);
+		const longPath = { request_id: 'g-3', tool_name: 'Grep', tool_input: { pattern: 'x', path: `src/quarterly-inventory-report-final.pdf${zw}` } };
+		const inOther = { request_id: 'g-4', tool_name: 'Grep', tool_input: { pattern: `TO${zw}DO`, path: 'src' } };
+		const clean = { request_id: 'g-5', tool_name: 'Grep', tool_input: { pattern: 'TODO', path: 'src' } };
+		render(PermissionQueue, { props: { requests: [bash, longPath, inOther, clean], onRespond: vi.fn() } });
+		await settle();
+		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
+		await settle();
+		const marked = [...document.querySelectorAll('.queue-item')].map((el) => Boolean(el.querySelector('.queue-hidden')));
+		expect(marked).toEqual([true, true, false]);
 	});
 });

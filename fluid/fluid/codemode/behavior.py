@@ -110,6 +110,37 @@ def rule_key(applies_to: str, text: str) -> str:
     return f"{KEY_PREFIX}{applies_to}.{digest}"
 
 
+# The learner's refusal when a rule it writes adds nothing to a live one.
+ALREADY_SAID = "already says this"
+
+def same_rule(a: Any, b: Any) -> bool:
+    """Whether two rules are the same text, spacing, letter case and a
+    closing full stop aside (what :func:`rule_key` already treats as one
+    rule): the only sameness provable without a judgement, so the only one
+    that archives or refuses a rule with no model asked. Any other
+    difference (a word, its order, punctuation inside the rule) can change
+    what a rule asks, so the model decides those."""
+    left = _closed(a)
+    return bool(left) and left == _closed(b)
+
+
+def rule_identity(text: Any) -> str:
+    """What :func:`same_rule` compares: two rules are the same rule exactly
+    when this is equal and not empty."""
+    return _closed(text)
+
+
+def _closed(text: Any) -> str:
+    """``text`` normalised as :func:`rule_key` does, less one full stop
+    that closes its last word. A dot after a space or another dot is part
+    of the rule ("git add -A ." is not "git add -A", "default to .." is
+    not "default to .")."""
+    text = _normal(text)
+    if len(text) > 1 and text.endswith(".") and text[-2] not in ". ":
+        return text[:-1]
+    return text
+
+
 def validate_rule(text: Any) -> str:
     """The rule text, trimmed; raises ValueError with a reason otherwise."""
     body = " ".join(str(text or "").split())

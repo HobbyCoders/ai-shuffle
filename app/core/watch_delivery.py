@@ -191,7 +191,7 @@ async def destination(watch: dict[str, Any]) -> str | None:
                 if (await placement.call(peer["id"], "locate", session_id=sid))["owned"]:
                     target = peer["id"]
                     break
-            except control.RunnerUnreachable:
+            except control.RunnerUnreachable:  # maybe-applied: a read
                 continue
     if target:
         await run_sync(save_origin, watch["id"], target)
@@ -225,7 +225,7 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> b
     event.update(await run_sync(store.assign_route, event["id"], "remote", None))
     try:
         reply = await placement.call(target, "deliver", watch_id=watch["id"], event_id=event["id"])
-    except control.RunnerUnreachable:
+    except control.RunnerUnreachable:  # maybe-applied: keyed by event id, a repeat is dropped there
         await notify(
             watch,
             event,
@@ -306,7 +306,7 @@ async def flush() -> None:
                             await placement.call(row["target"], "report", event_id=row["event_id"])
                         await run_sync(delivery.acknowledge, row["event_id"], row["target"])
                     _retry_after.pop(key, None)
-                except (TimeoutError, control.RunnerUnreachable, control.ControlRefused):
+                except (TimeoutError, control.RunnerUnreachable, control.ControlRefused):  # maybe-applied: kept, resent by id
                     continue
     except TimeoutError:
         return

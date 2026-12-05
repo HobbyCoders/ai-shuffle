@@ -918,7 +918,7 @@ async def test_wait_logs_reason_without_question_contents(caplog):
         caplog.at_level(logging.INFO, logger=sh.__name__),
     ):
         assert not await sh._wait_idle("s1", pending)
-    assert "the turn and 1 queued message, Build and a scheduled wake-up" in caplog.text
+    assert "the turn and 1 queued message, 1 background task and a scheduled wake-up" in caplog.text
 
 
 async def test_durable_remote_task_holds_move_until_report_settlement_without_owner_input():
@@ -949,7 +949,7 @@ async def test_durable_remote_task_holds_move_until_report_settlement_without_ow
             sh.request("s1", "DesktopWorker")
             sh.schedule("s1")
             assert await _settle(lambda: "s1" in sh._waiting)
-            assert sh.busy_state("s1")["tasks"] == ["Background work"]
+            assert sh.busy_state("s1")["tasks"] == ['"Build" (task remote-child, running on another worker)']
             move.assert_not_awaited()
             report = remote_task._Report("remote-child", "completed-1", "completed", "Build passed",
                                          False, [], dispatch, "DesktopWorker")
@@ -1178,7 +1178,7 @@ async def test_wait_logs_busy_reason_once_per_minute(caplog):
     ):
         assert not await sh._wait_idle("s1", pending)
     messages = [record.getMessage() for record in caplog.records if record.name == sh.__name__]
-    assert messages == ["Hand-off waiting for session s1: the turn, Build and a scheduled wake-up"] * 3
+    assert messages == ["Hand-off waiting for session s1: the turn, 1 background task and a scheduled wake-up"] * 3
     assert "private handoff note" not in caplog.text
 
 

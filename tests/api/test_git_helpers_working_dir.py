@@ -102,7 +102,7 @@ def test_missing_v2_checkout_never_uses_legacy_path(db, resolvers, use_async, wo
             else:
                 _resolve("p1", worktree_id, "ses-1")
         assert exc.value.status_code == 409
-        assert "checkout is not available" in exc.value.detail
+        assert exc.value.detail["error_code"] == "checkout_absent"
         materialize.assert_not_called()
         helpers.get_project_path.assert_not_called()
         assert len(helpers._working_dir_cache) == 0
