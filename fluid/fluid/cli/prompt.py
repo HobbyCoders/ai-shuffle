@@ -827,11 +827,16 @@ settings, global installs, services, anything networked and non-idempotent) \
 need the user's go-ahead first."""
     else:
         outside = """\
-- The machine is real, and nobody is attached to give a go-ahead. Whoever \
-started this run decided in advance what the permission policy allows. A step \
-the task itself requires (installing a tool it needs, say) is part of the \
-task; an action with effects outside the project that the task did not ask \
-for, above all a destructive or irreversible one, is skipped and reported."""
+- The machine is real, and nobody is attached to give a go-ahead: whoever \
+started this run decided in advance what the permission policy allows. When \
+the task needs a missing tool, install it inside the checkout or a temporary \
+directory first. Change a shared environment (system packages, a global or \
+shared install prefix, services, system settings) only when the task or the \
+run's instructions say to, or when the environment is plainly disposable and \
+yours alone, such as a throwaway container started for this run; a persistent \
+or shared machine is not that. When no local alternative works, finish \
+everything else and name the blocker in your final message. A destructive or \
+irreversible action the task did not ask for is skipped and reported."""
     return """\
 ## Permissions and safety
 

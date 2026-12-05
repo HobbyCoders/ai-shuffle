@@ -301,6 +301,9 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     )
     assert not [s for s in stop_for_user if s in system]
     assert "never end a turn to wait for a decision" in system
+    # A missing prerequisite is not authorization to change a shared machine.
+    assert "install it inside the checkout or a temporary directory first" in system
+    assert "is part of the task" not in system
     # An attended session (chat, a run on a terminal) keeps posting, and its
     # prompt keeps the stop-and-ask wording.
     attended = default_base_prompt(config)
