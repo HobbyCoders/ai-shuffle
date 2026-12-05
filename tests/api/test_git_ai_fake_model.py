@@ -280,7 +280,8 @@ def test_slugify_branch_stays_linear_on_a_huge_paste():
 
     started = time.monotonic()
     for message in ("A" * 200_000, '"' + "/" * 200_000, ":" * 200_000, ":" * 200_000 + "a",
-                    "“" * 100_000, "“ " * 100_000, "' " * 100_000, "'" * 200_000):
+                    "“" * 100_000, "“ " * 100_000, "' " * 100_000, "'" * 200_000,
+                    "a::" * 70_000, "ab:" * 70_000, '"x.' * 70_000):
         slugify_branch(message, "feat")
     # About 1 s here; any quadratic pattern takes minutes on these.
     assert time.monotonic() - started < 8

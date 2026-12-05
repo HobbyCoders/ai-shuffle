@@ -7,6 +7,7 @@ import cases from './branch-slug-cases.json';
 const HUGE_PASTES = [
 	'A'.repeat(200_000), `"${'/'.repeat(200_000)}`, ':'.repeat(200_000), `${':'.repeat(200_000)}a`,
 	'“'.repeat(100_000), '“ '.repeat(100_000), "' ".repeat(100_000), "'".repeat(200_000),
+	'a::'.repeat(70_000), 'ab:'.repeat(70_000), '"x.'.repeat(70_000),
 ];
 
 // A new chat's branch is named here, at Send, with no model call. The server's

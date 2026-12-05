@@ -82,15 +82,16 @@ def infer_prefix(msg: str) -> str:
 # pasted.
 _PRIVATE_WORD_RE = re.compile(
     r'[@/\\]|\d{1,3}(?:\.\d{1,3}){3}'
-    r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+    r'|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    r'|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}',
     re.ASCII | re.IGNORECASE,
 )
 _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
 _HEX_COLON_RUN_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
 _WORD_RE = re.compile(r'\S+')
 _QUOTES = set("'\"`“”‘’")
-# A file name ("Severance.xlsx"): private when quoted, where it can hold spaces.
-_FILE_NAME_RE = re.compile(r'[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])', re.ASCII)
+# A file name ("Severance.xlsx", "Résumé.pdf"): private when quoted, where it can hold spaces.
+_FILE_NAME_RE = re.compile(r'[^.]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])')
 
 
 def _is_ascii_char(text: str, i: int, letters_only: bool = False) -> bool:
@@ -101,24 +102,51 @@ def _is_ascii_char(text: str, i: int, letters_only: bool = False) -> bool:
 
 
 def _is_private_word(word: str) -> bool:
-    """An email, path or URL, IPv4 or IPv6 address, or key/ID (16+ letters
+    """An email, path or URL, IPv4, IPv6 or MAC address, or key/ID (16+ letters
     and digits unbroken with a digit among them, or a UUID): not the task."""
     if _PRIVATE_WORD_RE.search(word) or any(
         len(run) >= 16 and any(c.isdigit() for c in run) for run in _ALNUM_RUN_RE.findall(word)
     ):
         return True
-    # IPv6: a run of hex digits with two or more colons, not touching other
-    # ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
-    # After a label ("ip:fd12::42") the label's colon is not part of the address.
+    # IPv6: within a run of hex digits and colons, groups that form an
+    # address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
+    # touch no other ASCII letter or digit unless a colon divides them
+    # ("ip:"), and hold a digit or three groups, so "std::path",
+    # "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
     for m in _HEX_COLON_RUN_RE.finditer(word):
-        start, end = m.start(), m.end()
-        if word[start] == ':' and _is_ascii_char(word, start - 1, letters_only=True):
-            start += 1
-        run = word[start:end]
-        if (run.count(':') >= 2 and any(c != ':' for c in run)
-                and not _is_ascii_char(word, start - 1) and not _is_ascii_char(word, end)):
-            return True
+        groups = m.group().split(':')
+        open_left = not _is_ascii_char(word, m.start() - 1)
+        open_right = not _is_ascii_char(word, m.end())
+        for i, first in enumerate(groups):
+            if len(first) > 4 or (i == 0 and not open_left):
+                continue
+            for j in range(i + 1, min(len(groups), i + 10)):
+                if len(groups[j]) > 4:
+                    break
+                span = ':'.join(groups[i:j + 1])
+                if ':::' in span or span.count('::') > 1:
+                    break
+                n = _ipv6_groups(span)
+                if (n >= 2 and (n >= 3 or any(c.isdigit() for c in span))
+                        and (j < len(groups) - 1 or open_right)):
+                    return True
     return False
+
+
+def _ipv6_groups(span: str) -> int:
+    """How many groups ``span`` (hex digits and colons) has as an IPv6 address; 0 if it is not one."""
+    if ':::' in span or span.count('::') > 1:
+        return 0
+    if '::' in span:
+        left, right = span.split('::')
+        parts = (left.split(':') if left else []) + (right.split(':') if right else [])
+        if len(parts) > 7:
+            return 0
+    else:
+        parts = span.split(':')
+        if len(parts) != 8:
+            return 0
+    return len(parts) if all(1 <= len(p) <= 4 for p in parts) else 0
 
 
 def _is_quote(msg: str, i: int) -> bool:

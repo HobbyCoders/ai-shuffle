@@ -625,33 +625,57 @@ function inferPrefix(message: string): string {
 
 /**
  * A word that names something private rather than the task: an email, a path or
- * URL, an IPv4 or IPv6 address, or a key/ID (16+ letters and digits unbroken
+ * URL, an IPv4, IPv6 or MAC address, or a key/ID (16+ letters and digits unbroken
  * with a digit among them, or a UUID). Same rule as `slugify_branch` in
  * app/api/git_ai.py. Linear on any input: this runs on Send, whatever was pasted.
  */
-const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const PRIVATE_WORD = /[@/\\]|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}/i;
 const ASCII_ALNUM = /[A-Za-z0-9]/;
 const ASCII_LETTER = /[A-Za-z]/;
 
 function isPrivateWord(word: string): boolean {
     if (PRIVATE_WORD.test(word)) return true;
     if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
-    // IPv6: a run of hex digits with two or more colons, not touching other
-    // ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
-    // After a label ("ip:fd12::42") the label's colon is not part of the address.
+    // IPv6: within a run of hex digits and colons, groups that form an
+    // address ("[fd12::42]:22", "fe80::1%eth0", "ipv6:fd12::42"). The groups
+    // touch no other ASCII letter or digit unless a colon divides them
+    // ("ip:"), and hold a digit or three groups, so "std::path",
+    // "Http2::Frame", "ui::face::fade" and "12:34:56" are not addresses.
     for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
-        let start = m.index ?? 0;
-        const end = start + m[0].length;
-        if (word[start] === ':' && ASCII_LETTER.test(word[start - 1] ?? '')) start += 1;
-        const run = word.slice(start, end);
-        if (run.split(':').length > 2 && /[0-9a-f]/i.test(run)
-            && !ASCII_ALNUM.test(word[start - 1] ?? '') && !ASCII_ALNUM.test(word[end] ?? '')) return true;
+        const start = m.index ?? 0;
+        const groups = m[0].split(':');
+        const openLeft = !ASCII_ALNUM.test(word[start - 1] ?? '');
+        const openRight = !ASCII_ALNUM.test(word[start + m[0].length] ?? '');
+        for (let i = 0; i < groups.length; i++) {
+            if (groups[i].length > 4 || (i === 0 && !openLeft)) continue;
+            for (let j = i + 1; j < groups.length && j <= i + 9 && groups[j].length <= 4; j++) {
+                const span = groups.slice(i, j + 1).join(':');
+                if (span.includes(':::') || span.split('::').length > 2) break;
+                const n = ipv6Groups(span);
+                if (n >= 2 && (n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
+            }
+        }
     }
     return false;
 }
 
-/** A file name ("Severance.xlsx"): private when quoted, where it can hold spaces. */
-const FILE_NAME = /[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])/;
+/** How many groups `span` (hex digits and colons) has as an IPv6 address; 0 if it is not one. */
+function ipv6Groups(span: string): number {
+    if (span.includes(':::') || span.split('::').length > 2) return 0;
+    let parts: string[];
+    if (span.includes('::')) {
+        const [left, right] = span.split('::');
+        parts = [...(left ? left.split(':') : []), ...(right ? right.split(':') : [])];
+        if (parts.length > 7) return 0;
+    } else {
+        parts = span.split(':');
+        if (parts.length !== 8) return 0;
+    }
+    return parts.every(p => p.length >= 1 && p.length <= 4) ? parts.length : 0;
+}
+
+/** A file name ("Severance.xlsx", "Résumé.pdf"): private when quoted, where it can hold spaces. */
+const FILE_NAME = /[^.]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])/;
 
 const QUOTES = new Set(["'", '"', '`', '“', '”', '‘', '’']);
 
