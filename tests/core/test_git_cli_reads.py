@@ -524,6 +524,157 @@ def test_list_branches_upstreams_and_ordering(svc, tmp_path, repo):
     remote_msg = by_name["origin/pushed"]["commit_message"]
     assert remote_msg == "pushed work | with pipe"
     assert [b["name"] for b in svc.list_branches(str(repo), include_remote=False)] == local
+    assert by_name["origin/main"]["remote"] == "origin"
+    assert by_name["main"]["remote"] is None
+
+
+def add_nested_remote(repo, name, url):
+    """Configure remote ``name`` as ``git remote add`` would, writing the config
+    directly. Newer Git's ``git remote add`` refuses a name nested under an
+    existing remote ("team/fork" beside "team": "is a subset of existing
+    remote"), but repositories set up by older Git still carry such remotes."""
+    git(repo, "config", f"remote.{name}.url", str(url))
+    git(repo, "config", f"remote.{name}.fetch", f"+refs/heads/*:refs/remotes/{name}/*")
+
+
+def test_list_branches_names_each_refs_remote(svc, tmp_path, repo):
+    """#1920: a ref from a second remote names that remote, not "origin",
+    including a remote whose name holds a slash; no remote's HEAD is listed."""
+    make_origin(tmp_path, repo)
+    for name in ("upstream", "team/fork"):
+        bare = tmp_path / f"{name.replace('/', '-')}.git"
+        git(tmp_path, "init", "-q", "--bare", str(bare))
+        git(repo, "remote", "add", name, str(bare))
+        git(repo, "push", "-q", name, "main:feature")
+        git(repo, "fetch", "-q", name)
+        git(repo, "remote", "set-head", name, "feature")
+
+    by_name = {b["name"]: b for b in svc.list_branches(str(repo))}
+
+    assert (by_name["upstream/feature"]["remote"], by_name["upstream/feature"]["remote_branch"]) == ("upstream", "feature")
+    assert (by_name["team/fork/feature"]["remote"], by_name["team/fork/feature"]["remote_branch"]) == ("team/fork", "feature")
+    assert (by_name["origin/main"]["remote"], by_name["origin/main"]["remote_branch"]) == ("origin", "main")
+    assert not [n for n in by_name if n.endswith("/HEAD") or n in {"upstream", "team/fork", "origin"}]
+
+
+def test_list_branches_remote_ref_edge_shapes(svc, tmp_path, repo):
+    """#1920 review: the owner comes from the fetch refspecs, not the ref's
+    path; a real branch named HEAD stays; a ref two remotes can write is not
+    claimed for either; git's "remotes/" disambiguation does not leak through."""
+    make_origin(tmp_path, repo)
+    git(repo, "push", "-q", "origin", "main:release/HEAD")
+    git(repo, "branch", "origin/main")  # a local branch shadowing origin/main's short name
+    # "team" fetches everything under refs/remotes/team/*, which overlaps "team/fork".
+    for name in ("team", "team/fork"):
+        bare = tmp_path / f"{name.replace('/', '-')}.git"
+        git(tmp_path, "init", "-q", "--bare", str(bare))
+        add_nested_remote(repo, name, bare)
+    git(repo, "push", "-q", "team", "main:fork/feature")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "fetch", "-q", "team")
+
+    remote_refs = {b["name"]: b for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    # git shortens this one to "origin/release"; the worker still names it.
+    assert ("origin", "release/HEAD") in {(b["remote"], b["remote_branch"]) for b in remote_refs.values()}
+    shadowed = remote_refs["remotes/origin/main"]
+    assert (shadowed["remote"], shadowed["remote_branch"]) == ("origin", "main")
+    overlap = remote_refs["team/fork/feature"]
+    assert (overlap["remote"], overlap["remote_branch"]) == (None, None)
+
+
+def test_list_branches_remote_refspec_shapes(svc, tmp_path, repo):
+    """#1920 review: an exact refspec (``git remote add -t``), a negative one,
+    and a wildcard under a fixed prefix each name the right remote and the
+    branch as it is called on that remote."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "remote", "add", "seed", str(src))
+    for branch in ("release", "releases/1.0", "fork/feature", "feature"):
+        git(repo, "push", "-q", "seed", f"main:{branch}")
+    git(repo, "remote", "remove", "seed")
+
+    # Exact: only "release", into refs/remotes/solo/fork/release; no "solo" remote.
+    git(repo, "remote", "add", "-t", "release", "solo/fork", str(src))
+    # Fixed prefix: refs/heads/releases/* lands under refs/remotes/up/releases/*.
+    git(repo, "remote", "add", "up", str(src))
+    git(repo, "config", "--replace-all", "remote.up.fetch", "+refs/heads/releases/*:refs/remotes/up/releases/*")
+    # "wide" would also write refs/remotes/wide/fork/*, but excludes those sources.
+    git(repo, "remote", "add", "wide", str(src))
+    git(repo, "config", "--add", "remote.wide.fetch", "^refs/heads/fork/*")
+    add_nested_remote(repo, "wide/fork", src)
+    for remote in ("solo/fork", "up", "wide", "wide/fork"):
+        git(repo, "fetch", "-q", remote)
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["solo/fork/release"] == ("solo/fork", "release")
+    assert owner["up/releases/1.0"] == ("up", "releases/1.0")
+    assert owner["wide/fork/feature"] == ("wide/fork", "feature")
+    assert owner["wide/feature"] == ("wide", "feature")
+
+
+def test_list_branches_remote_refspec_empty_capture_and_ambiguous_source(svc, tmp_path, repo):
+    """#1920 review: ``*`` may match nothing (git fetches "release" through
+    refs/heads/release*), and a ref one remote could source two ways keeps
+    that remote while its branch stays unnamed."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "remote", "add", "seed", str(src))
+    # No branch "pr/7": git refuses a fetch that writes one ref from two sources.
+    for ref in ("refs/heads/release", "refs/pull/7/head"):
+        git(repo, "push", "-q", "seed", f"main:{ref}")
+    git(repo, "remote", "remove", "seed")
+
+    git(repo, "remote", "add", "up", str(src))
+    git(repo, "config", "--replace-all", "remote.up.fetch", "+refs/heads/release*:refs/remotes/up/release*")
+    git(repo, "remote", "add", "origin", str(src))
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/7/head:refs/remotes/origin/pr/7")
+    for remote in ("up", "origin"):
+        git(repo, "fetch", "-q", remote)
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["up/release"] == ("up", "release")
+    assert owner["origin/pr/7"] == ("origin", None)
+
+
+def test_list_branches_remote_refspec_ignores_impossible_empty_capture(svc, tmp_path, repo):
+    """#1920 review: an exact mapping and a wildcard both reach origin/pr, but
+    the wildcard's empty capture spells refs/pull//head, which Git never
+    fetches, so the branch name from the exact mapping stands."""
+    src = tmp_path / "src.git"
+    git(tmp_path, "init", "-q", "--bare", str(src))
+    git(repo, "push", "-q", str(src), "main:refs/heads/integration")
+    git(repo, "remote", "add", "origin", str(src))
+    git(repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/pr")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr*")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/integration:refs/remotes/origin/release")
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/release.*.candidate:refs/remotes/origin/release*")
+    git(repo, "fetch", "-q", "origin")
+
+    owner = {b["name"]: (b["remote"], b["remote_branch"]) for b in svc.list_branches(str(repo)) if b["is_remote"]}
+
+    assert owner["origin/pr"] == ("origin", "integration")
+    # release..candidate is not a ref name either.
+    assert owner["origin/release"] == ("origin", "integration")
+
+
+@pytest.mark.parametrize("name", [
+    "refs/heads/main", "main", "refs/heads/feature/x-1", "refs/pull/7/head",
+])
+def test_plausible_ref_accepts_valid_names(name):
+    assert GitService._plausible_ref(name)
+
+
+@pytest.mark.parametrize("name", [
+    "", "@", "refs/pull//head", "refs/heads/release..candidate", "refs/heads/a@{b",
+    "refs/heads/x.", "refs/heads/.hidden", "refs/heads/x.lock", "/refs/heads/x",
+    "refs/heads/x/", "refs/heads/a b", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a:b",
+    "refs/heads/a?", "refs/heads/a*", "refs/heads/a[", "refs/heads/a\\b", "refs/heads/a\x01",
+])
+def test_plausible_ref_rejects_what_git_rejects(name):
+    assert not GitService._plausible_ref(name)
 
 
 def test_commit_graph_refs_filter_and_limit(svc, repo):

@@ -291,8 +291,10 @@
 
 		// Persisted profile may point to an ID that no longer exists
 		// (deleted on another device / tab). Reconcile against the freshly
-		// loaded profiles list before any new session is created.
-		activeSession.validateSelectedProfile(appData.current.profiles);
+		// loaded profiles list before any new session is created, with the
+		// composer's rule: a lone agent is chosen, several are left to the user.
+		// A list that failed to load says nothing about the pick.
+		if (appData.current.profilesLoaded) activeSession.reconcileDraftAgent(appData.current.profiles);
 
 		// Same reconciliation for the restored session's LANE. init() adopts a
 		// sessionId from a per-tab snapshot before any row exists, so this is the

@@ -29,6 +29,14 @@ describe('composerContextLine', () => {
 		expect(texts({ ...facts, agentName: null, newChat: true })).toEqual(['Choose an agent', 'No project']);
 	});
 
+	it('says why Send waits in the agent\'s place when one must be chosen', () => {
+		expect(texts({ ...facts, agentName: null, newChat: true, agentNeeded: 'Choose an agent to send' }))
+			.toEqual(['Choose an agent to send', 'No project']);
+		// A chosen agent is named even if a stale reason lingers.
+		expect(texts({ ...facts, newChat: true, agentNeeded: 'Choose an agent to send' }))
+			.toEqual(['Dev agent', 'No project']);
+	});
+
 	it('ties each name to the Chat controls row it opens', () => {
 		expect(composerContextLine({ ...facts, newChat: true, pickedWorkerName: 'Worker B' }).map((p) => p.row))
 			.toEqual(['agent', 'project', 'worker']);

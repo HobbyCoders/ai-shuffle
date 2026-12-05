@@ -30,7 +30,7 @@ vi.mock('$lib/api/client', () => ({
 
 // app-data imports activeSession at module load (used only in deleteProfile).
 vi.mock('./active-session', () => ({
-	activeSession: { validateSelectedProfile: vi.fn() },
+	activeSession: { reconcileDraftAgent: vi.fn() },
 }));
 
 import { appData } from './app-data.svelte';

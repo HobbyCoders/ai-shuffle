@@ -274,10 +274,12 @@ def test_list_and_create_branch_with_start_point(api):
     by_name = {b["name"]: b for b in body["branches"]}
     assert set(by_name) == {"main", "feature/x"}
     assert set(by_name["main"]) == {
-        "name", "is_current", "is_remote", "commit", "commit_message", "upstream",
-        "ahead", "behind", "has_worktree", "worktree_id",
+        "name", "is_current", "is_remote", "remote", "remote_branch", "commit", "commit_message",
+        "upstream", "ahead", "behind", "has_worktree", "worktree_id",
     }
     assert by_name["main"]["is_current"] is True and by_name["main"]["has_worktree"] is False
+    # A local branch belongs to no remote.
+    assert by_name["main"]["remote"] is None and by_name["main"]["remote_branch"] is None
     assert by_name["feature/x"]["commit"] == first[:7]
 
 

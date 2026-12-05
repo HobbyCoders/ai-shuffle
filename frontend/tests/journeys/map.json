@@ -43,6 +43,7 @@
 				"frontend/src/lib/components/chat/BoundedTranscriptRows.svelte",
 				"frontend/src/lib/services/session-navigation.ts",
 				"frontend/src/lib/services/live-sync.ts",
+				"frontend/src/lib/services/preference-sync.ts",
 				"frontend/src/lib/api/client.ts",
 				"frontend/src/lib/api/sessions.ts",
 				"frontend/src/routes/+page.svelte",
@@ -379,6 +380,7 @@
 				"frontend/src/lib/components/layout/SessionCard*",
 				"frontend/src/lib/components/layout/session-card-data*",
 				"frontend/src/lib/components/layout/workspace-catalog*",
+				"frontend/src/lib/components/chat/BranchSelector*",
 				"app/db/turns.py",
 				"app/core/lifecycle_events.py",
 				"app/core/session_runtime.py",
@@ -621,6 +623,16 @@
 			]
 		},
 		{
+			"why": "the new-chat row holds still: the Worktree switch stays under the pointer and the branch word settles once",
+			"journeys": ["new-chat-row"],
+			"globs": [
+				"frontend/tests/journeys/new-chat-row.journey.mjs",
+				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
+				"frontend/src/lib/components/layout/ExecutionModeBar.svelte",
+				"frontend/src/lib/components/chat/BranchSelector.svelte"
+			]
+		},
+		{
 			"why": "a cold reload paints the composer where the chat will settle",
 			"journeys": ["composer-reload"],
 			"globs": [
@@ -815,7 +827,9 @@
 				"frontend/src/lib/components/chat/composer-*",
 				"frontend/src/lib/components/layout/RunsOnPicker*",
 				"frontend/src/lib/components/GroupedSelector*",
-				"frontend/src/lib/components/ui/**"
+				"frontend/src/lib/components/ui/**",
+				"frontend/src/lib/components/chat/phone/ComposerContextLine*",
+				"frontend/src/lib/components/chat/phone/context-line*"
 			]
 		},
 		{
@@ -1017,6 +1031,11 @@
 			"why": "the sidebar-truth cases, which two journey files run in halves",
 			"journeys": ["sidebar-truth", "sidebar-truth-2"],
 			"globs": ["frontend/tests/journeys/sidebar-truth*"]
+		},
+		{
+			"why": "how a preference choice is kept and synced: sidebar-truth's project-choice-survives reads the composer's remembered project (#2130 changed this and its pull request never ran sidebar-truth)",
+			"journeys": ["sidebar-truth", "sidebar-truth-2"],
+			"globs": ["frontend/src/lib/services/preference-sync.ts", "frontend/src/lib/services/live-sync.ts"]
 		},
 		{
 			"why": "the stop-with-queued-messages cases, which two journey files run in halves",
