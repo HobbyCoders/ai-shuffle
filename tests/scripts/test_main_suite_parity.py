@@ -187,18 +187,26 @@ def test_a_run_skips_only_the_areas_whose_files_already_passed():
     assert called["record-journeys"]["with"] == {"area": "journeys", "key": "${{ needs.journey-plan.outputs.key }}"}
     own = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
     record = called["record-journeys"]
-    assert record["if"] == " && ".join([*(f"needs.{name}.result == 'success'" for name in record["needs"]), own])
+    # Each journey job passed, or chose none after a successful plan (its key names
+    # both selections); at least one of them ran.
+    ran = {"journeys": "shards", "phone-journeys": "phone_shards"}
+    assert record["needs"] == ["journey-plan", *ran]
+    assert record["if"] == " && ".join([
+        "always()", "needs.journey-plan.result == 'success'",
+        *(f"(needs.{name}.result == 'success' || (needs.{name}.result == 'skipped'"
+          f" && needs.journey-plan.outputs.{output} == '[]'))" for name, output in ran.items()),
+        "(" + " || ".join(f"needs.{name}.result == 'success'" for name in ran) + ")", own])
     # These read no recorded pass: they differ per run or have no files of their own.
     assert set(suite.REQUIRED) - set(suite.PROVABLE) == {
         "javascript", "policy", "android-and-docs", "supply-chain", "update-reach"}
     # The non-journey JavaScript jobs are exactly the ones the record stands for.
-    checks = set(called["javascript"]["needs"]) - {"journey-plan", "journeys"}
+    checks = set(called["javascript"]["needs"]) - {"journey-plan", "journeys", "phone-journeys"}
     for name in checks:
         assert called[name]["if"] == "inputs.checks_proven != true"
     assert "if" not in called["journey-plan"]
     excepted = set(plan.AREAS["javascript-checks"]["except"])
     assert excepted == {"javascript / " + called[name].get("name", name).split(" (")[0]
-                        for name in ("journey-plan", "journeys")} | {"javascript / record-journeys"}
+                        for name in ("journey-plan", "journeys", "phone-journeys")} | {"javascript / record-journeys"}
 
 
 def test_record_pass_names_the_record_as_the_lookup_expects():

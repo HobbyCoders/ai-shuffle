@@ -25,6 +25,9 @@ SELF = {"id": 999, "name": "CI", "status": "in_progress", "conclusion": None}
 SHARDS = sorted((job["name"] for job in FIXTURE if job["name"].startswith("javascript / UI journeys (")),
                 key=lambda name: int(name.split("(")[1].split("/")[0]))
 JOURNEYS_TEMPLATE = next(slot.full for slot in PLAN.slots if slot.key == "journeys")
+PHONE_TEMPLATE = next(slot.full for slot in PLAN.slots if slot.key == "phone-journeys")
+PHONE_STEP = gate.SELECTED[("javascript", "phone-journeys")][2]
+PHONE_SHARDS = [job["name"] for job in FIXTURE if job["name"].startswith("javascript / Phone app journeys (")]
 
 
 def lookup(**found):
@@ -45,14 +48,29 @@ def skip_area(jobs, area):
     return kept + [{"id": 900 + len(kept), "name": area, "status": "completed", "conclusion": "skipped"}]
 
 
-def selection(jobs, shards, step=gate.SELECTED[("javascript", "journeys")][2]):
-    """Set what the journey selection job names as its choice (None: no such step)."""
+def selection(jobs, shards, step=gate.SELECTED[("javascript", "journeys")][2], phone=...):
+    """Set what the journey selection job names as its choice (None: no such step).
+
+    ``phone`` sets the phone app's choice the same way; left out, it stays as listed.
+    """
     plan = named(jobs, "javascript / Select UI journeys")
+    kept = [item for item in plan["steps"] if item["name"].startswith(PHONE_STEP)]
     plan["steps"] = [{"name": "Select the journeys and their shards", "status": "completed",
                       "conclusion": "success"}]
     if shards is not None:
         plan["steps"].append({"name": step + json.dumps(shards), "status": "completed", "conclusion": "success"})
+    if phone is not ...:
+        kept = [] if phone is None else [{"name": PHONE_STEP + json.dumps(phone), "status": "completed",
+                                          "conclusion": "success"}]
+    plan["steps"].extend(kept)
     return jobs
+
+
+def journey_step(jobs):
+    """The step naming the desktop journeys' choice."""
+    prefix = gate.SELECTED[("javascript", "journeys")][2]
+    return next(item for item in named(jobs, "javascript / Select UI journeys")["steps"]
+                if item["name"].startswith(prefix))
 
 
 def workflow(name):
@@ -204,7 +222,7 @@ def test_inner_rules_match_the_pull_request_verdict_jobs():
                 del broken[name]
             else:
                 broken[name] = {"result": result}
-            if name == "journeys" and result == "skipped":
+            if name in ("journeys", "phone-journeys") and result == "skipped":
                 gate.check_javascript(broken, expected, False)
                 continue
             with pytest.raises(ValueError):
@@ -595,12 +613,11 @@ def test_an_unreadable_selection_is_never_complete(change):
     if change == "no step":
         selection(jobs, None)
     elif change == "not json":
-        named(jobs, "javascript / Select UI journeys")["steps"][-1]["name"] += "]"
+        journey_step(jobs)["name"] += "]"
     elif change == "not a list":
         selection(jobs, {"1": 1})
     elif change == "two steps":
-        plan = named(jobs, "javascript / Select UI journeys")
-        plan["steps"].append(dict(plan["steps"][-1]))
+        named(jobs, "javascript / Select UI journeys")["steps"].append(dict(journey_step(jobs)))
     elif change == "selection failed":
         named(jobs, "javascript / Select UI journeys")["conclusion"] = "failure"
     else:
@@ -614,6 +631,34 @@ def test_an_unreadable_selection_is_never_complete(change):
         with pytest.raises(SystemExit):
             watch(run)
         assert not run.cancelled
+
+
+def test_the_phone_app_shards_are_expected_as_their_own_selection_names_them():
+    assert workflow("ci-frontend.yml")["jobs"]["phone-journeys"]["if"] == "needs.journey-plan.outputs.phone_shards != '[]'"
+    assert len(PHONE_SHARDS) == 8
+    assert gate.missing(PLAN, listing()) == []
+    # Fewer chosen: only those are waited for, and a chosen one absent is missing.
+    jobs = selection([job for job in listing() if job["name"] not in PHONE_SHARDS[2:]],
+                     list(range(1, len(SHARDS) + 1)), phone=[1, 2])
+    assert gate.missing(PLAN, jobs) == []
+    gate.verdict(PLAN, jobs, lookup())
+    assert gate.missing(PLAN, [job for job in jobs if job["name"] != PHONE_SHARDS[1]]) == [PHONE_SHARDS[1]]
+    # None chosen: the job is skipped as a whole (its `if` above), as the desktop
+    # journeys are, and passes.
+    jobs = selection([job for job in listing() if job["name"] not in PHONE_SHARDS],
+                     list(range(1, len(SHARDS) + 1)), phone=[])
+    jobs.append({"id": 900, "name": PHONE_TEMPLATE, "status": "completed", "conclusion": "skipped"})
+    gate.verdict(PLAN, jobs, lookup())
+    # Its choice unreadable: never complete.
+    jobs = selection(listing(), list(range(1, len(SHARDS) + 1)), phone=None)
+    assert f"{PHONE_TEMPLATE} (its selection is not readable yet)" in gate.missing(PLAN, jobs)
+    with pytest.raises(ValueError):
+        gate.verdict(PLAN, jobs, lookup())
+    # A failed phone shard fails the run.
+    jobs = listing()
+    named(jobs, PHONE_SHARDS[3])["conclusion"] = "failure"
+    with pytest.raises(ValueError):
+        gate.verdict(PLAN, jobs, lookup())
 
 
 def test_the_gate_expects_exactly_the_journey_shards_the_workflow_names():

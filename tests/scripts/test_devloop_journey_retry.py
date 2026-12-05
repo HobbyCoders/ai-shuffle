@@ -242,7 +242,8 @@ def test_a_phone_shard_runs_and_retries_its_cases_in_the_phone_app(phone_driver)
 ])
 def test_a_phone_plan_that_does_not_fit_fails_closed(driver, monkeypatch, shard, phone, error):
     run, calls, *_ = driver
-    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [Path("flow.journey.mjs")])
+    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [
+        Path("flow.journey.mjs"), Path("other.journey.mjs")])
     with pytest.raises(ValueError, match=error):
         run({}, {}, shard=shard, phone=phone)
     assert calls == []
