@@ -331,7 +331,7 @@ describe('openSettingsAddress', () => {
 		expect(backToChats).toHaveBeenCalledOnce();
 	});
 
-	it('a reload onto an entry of this tab outside Settings never takes it over, though another tab left the shared layout on Settings', async () => {
+	it('a reload onto an entry of this tab outside Settings closes Settings, though another tab left the shared layout on Settings', async () => {
 		loadedBy('reload');
 		loadOnSettings();
 		h.stack = [{ chatSession: 'a' }, {}];
@@ -339,8 +339,20 @@ describe('openSettingsAddress', () => {
 		page.state = {} as App.PageState;
 		openSettingsAddress('');
 		await appHistory.settled();
-		// Settings gets its own entry over the reader's, so Back returns to it, not to chat a.
-		expect(h.stack).toEqual([{ chatSession: 'a' }, {}, { settingsOpen: true, settingsOwned: true }]);
+		// Every Settings entry carries its address: this one has none, so it is the chat's.
+		expect(backToChats).toHaveBeenCalledOnce();
+		expect(h.stack).toEqual([{ chatSession: 'a' }, {}]);
+	});
+
+	it('Back pressed while a reload starts lands without an address, so Settings stays closed', async () => {
+		loadedBy('back_forward');
+		loadOnSettings();
+		h.stack = [{}];
+		page.state = {} as App.PageState;
+		openSettingsAddress('');
+		await appHistory.settled();
+		expect(backToChats).toHaveBeenCalledOnce();
+		expect(h.stack).toEqual([{}]);
 	});
 
 	it('Settings restored on a fresh visit gets an entry of its own, so Back closes it without leaving the app', async () => {

@@ -125,7 +125,21 @@ function persistState(state: LayoutState) {
 // Reactive State
 // ============================================
 
+/**
+ * Every Settings entry carries its address (`?settings=`), so a reload or
+ * Back/Forward onto an entry without one is not Settings, whatever view the
+ * app last saved (another tab's, or Back pressed while a reload was starting):
+ * Settings stays closed instead of showing for the length of the boot.
+ */
+function settingsOffAddress(view: ActiveView | null | undefined): boolean {
+	if (!browser || view?.type !== 'settings') return false;
+	const entry = performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
+	if (entry?.type !== 'reload' && entry?.type !== 'back_forward') return false;
+	return !new URLSearchParams(location.search).has('settings');
+}
+
 const persisted = loadPersistedState();
+if (persisted && settingsOffAddress(persisted.activeView)) persisted.activeView = { type: 'session', sessionId: null };
 
 let _state = $state<LayoutState>({
 	sidebarCollapsed: persisted?.sidebarCollapsed ?? false,

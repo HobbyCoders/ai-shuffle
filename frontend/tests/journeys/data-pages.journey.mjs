@@ -1,7 +1,7 @@
 // Content-first data destinations must expose the real content and every moved
 // control without taking a panel/detail history step on responsive and native phone.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, holdBootLoad, openRailPlace } from './lib/app.mjs';
+import { expect, gotoApp, holdBootLoad, openRailPlace, waitAddress } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const native = process.argv.includes('--mobile-shell');
 await runJourney({
@@ -46,6 +46,9 @@ await runJourney({
     await general.waitFor();
     expect((await general.boundingBox()).y===statsTitle.y,'Settings and data-page title text share the exact top line');
     const settingsFrame=await page.locator('.st-page-title').filter({visible:true}).boundingBox();
+    // Each Settings move is its own step: the address names every page in turn.
+    await waitAddress(page,'?settings=general');
+    await mark('Notes reserves the Settings reading frame');
     await open('Notes');
     await page.getByRole('button',{name:'New note',exact:true}).filter({visible:true}).first().click();
     await page.getByRole('textbox',{name:'Note title',exact:true}).waitFor();
@@ -61,13 +64,16 @@ await runJourney({
     const agentGap=await agentHeader.evaluate(el=>({art:el.querySelectorAll('.st-identity > *').length,
      gap:el.querySelector('h2').getBoundingClientRect().left-el.getBoundingClientRect().left-parseFloat(getComputedStyle(el).paddingLeft)}));
     expect(agentGap.art===0&&Math.abs(agentGap.gap)<1,'Agent header has no art and no leftover title gap '+JSON.stringify(agentGap));
+    await mark('provider-logo header column');
     await open('Settings');
     await page.getByRole('navigation',{name:'Settings',exact:true}).getByRole('button',{name:'Providers',exact:true}).click();
     await page.locator('.pgn').first().click();
+    await page.waitForURL(url=>new URL(url).searchParams.get('settings')==='providers'&&new URL(url).searchParams.has('item'));
     const providerHeader=page.locator('[data-view-shell=Settings] .st-dh').filter({has:page.locator('.st-identity > *')});
     const logo=await providerHeader.locator('.st-identity > *').boundingBox();
     const providerTitle=await providerHeader.locator('h2').boundingBox();
     expect(Math.abs(providerTitle.x-logo.x-logo.width-14)<1,'Provider logo keeps the original 14px title gap '+JSON.stringify({logo,providerTitle}));
+    await mark('back to Stats');
     await open('Stats');
     await page.locator('[data-view-shell="Stats"] .metrics').waitFor();
    }
@@ -217,10 +223,23 @@ await runJourney({
    expect(await page.locator('.pl .checking').count() === 0, 'the initial account status has settled too');
    await page.waitForTimeout(700);
    log('first provider snapshot settled without provisional groups');
-   await mark('a later refresh keeps the existing provider rows');
-   if(variant.viewport==='phone')await page.getByRole('button',{name:'Back to Settings',exact:true}).click();
+   // Each Settings move is its own step, so the address naming every page in
+   // turn (Providers, the index, General, the index) never reads as a move back.
+   const phone=variant.viewport==='phone';
+   if(phone) {
+    await mark('back to the Settings index');
+    await page.getByRole('button',{name:'Back to Settings',exact:true}).click();
+    await waitAddress(page,'?settings=');
+   }
+   await mark('open General');
    await page.getByRole('navigation',{name:'Settings',exact:true}).getByRole('button',{name:/^General/}).filter({visible:true}).first().click();
-   if(variant.viewport==='phone')await page.getByRole('button',{name:'Back to Settings',exact:true}).click();
+   await waitAddress(page,'?settings=general');
+   if(phone) {
+    await mark('back to the Settings index again');
+    await page.getByRole('button',{name:'Back to Settings',exact:true}).click();
+    await waitAddress(page,'?settings=');
+   }
+   await mark('a later refresh keeps the existing provider rows');
    await providers.click();
    expect(!await page.getByText('Loading providers…',{exact:true}).count(), 'warm opens do not replace the list with loading');
    await page.locator('.pl .pgn').filter({hasText:'Fake AI (dev)'}).waitFor();

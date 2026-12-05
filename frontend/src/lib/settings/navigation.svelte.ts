@@ -310,6 +310,10 @@ export class SettingsNavigation {
 		// A reload empties the entry before one pane writes its page back onto
 		// it (`startStack`): it names that page at once, not the index for a frame.
 		const own = settingsPosition(state) ?? this.positionLostToReload(state);
+		if (!own && this.opening) {
+			const { category: page, item } = this.opening;
+			return item && PAGE_TYPES[page] === 'collection' ? { [SETTINGS_PARAM]: page, [SETTINGS_ITEM_PARAM]: item } : { [SETTINGS_PARAM]: page };
+		}
 		const category = own?.settingsCategory;
 		if (!own || own.settingsView === 'index' || !category || !isCategoryId(category)) return { [SETTINGS_PARAM]: '' };
 		return own.settingsView === 'detail' && own.settingsItem
@@ -412,10 +416,42 @@ export class SettingsNavigation {
 		this.noteEntry(state, landedOrThrow(listed));
 	}
 
+	/**
+	 * Settings is about to open at `requested`: take its page and item now, with
+	 * no history step and no focus. The entry Settings opens with gets its
+	 * address from this state when it is written, which is before the shell has
+	 * loaded and applied the target (`go`); without this the address named the
+	 * page Settings was last on until then.
+	 */
+	preset(requested: SettingsTarget): void {
+		const target = redirectTarget(requested);
+		this.opening = target;
+		this.category = target.category;
+		this.hasPlace = true;
+		if (target.item) {
+			this.selected[target.category] = target.item;
+			if (target.tab) this.tabs[tabKey(target.category, target.item)] = target.tab;
+		}
+	}
+
+	/**
+	 * The target Settings is opening at (`preset`) until the shell applies it
+	 * (`go`). Stacked, the entry Settings opens on is the index, but the shell
+	 * that builds the Back steps above it loads later: until then that entry
+	 * names this target, so no frame shows the index's address.
+	 */
+	private opening: SettingsTarget | null = null;
+
 	/** Jump to a target: deep links, search results, cross-category links. */
 	go(requested: SettingsTarget): void {
 		const target = redirectTarget(requested);
 		const { category } = target;
+		if (this.opening) {
+			this.opening = null;
+			// The entry Settings opened on gets the index's address back in the
+			// same task as the steps above it are pushed, so it is never painted.
+			if (this.stacked && this.view === 'index') void appHistory.replace((current) => (settingsPosition(current) ? null : current));
+		}
 		let from = this.category;
 		this.category = category;
 		this.hasPlace = true;
@@ -739,6 +775,7 @@ export function openSettings(target: SettingsTarget): void {
 		settingsNav.go(target);
 		return;
 	}
+	settingsNav.preset(target);
 	layout.openFeaturePage('settings', encodeTarget(target));
 }
 

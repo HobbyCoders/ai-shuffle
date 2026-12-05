@@ -77,6 +77,66 @@ async function expectAddress(page, want, what, { anyItem = false } = {}) {
 
 const settingsShown = (page) => visible(settingsNav(page)).isVisible().catch(() => false);
 
+/**
+ * Record the addresses of each document from its first byte: every one the
+ * page writes, and the one the address bar holds at each frame (what a reader
+ * can see). The flight recorder samples once a frame too, but from later on,
+ * and a page named for less than a frame would slip past a sampler alone.
+ */
+async function recordAddresses(page) {
+	await page.addInitScript(() => {
+		const writes = [location.search];
+		const frames = [location.search];
+		// Each frame Settings is on screen under an address with no Settings page.
+		const settingsOffAddress = [];
+		Object.defineProperty(window, '__journeyAddresses', { value: { writes, frames, settingsOffAddress } });
+		const note = () => {
+			if (writes.at(-1) !== location.search) writes.push(location.search);
+		};
+		for (const name of ['pushState', 'replaceState']) {
+			const native = history[name];
+			history[name] = function (...args) {
+				const result = native.apply(this, args);
+				note();
+				return result;
+			};
+		}
+		addEventListener('popstate', note);
+		const sample = () => {
+			if (frames.at(-1) !== location.search) frames.push(location.search);
+			if (!new URLSearchParams(location.search).has('settings') && document.querySelector('.settings-shell')) {
+				settingsOffAddress.push(`${Math.round(performance.now())}ms ${location.search || '/'}`);
+			}
+			requestAnimationFrame(sample);
+		};
+		requestAnimationFrame(sample);
+	});
+}
+
+/**
+ * Since the document loaded, no address written named another Settings page
+ * than `want` (`{ settings, item }`), and no frame showed any other address.
+ * An address with no Settings page may be written in passing (the entry under
+ * a linked Settings page), never shown. `anyItem`: only the page is checked.
+ */
+async function expectOnlyAddress(page, want, what, { anyItem = false, backSteps = false } = {}) {
+	const { writes, frames } = await page.evaluate(() => window.__journeyAddresses ?? { writes: [], frames: [] });
+	const other = (search) => {
+		const p = new URLSearchParams(search);
+		return p.get('settings') !== want.settings || (!anyItem && (p.get('item') ?? null) !== (want.item ?? null));
+	};
+	// `backSteps`: a phone link writes the Back steps under the linked item, in
+	// order, before the item's own entry: the Settings index, then its page.
+	const step = (search) => {
+		const p = new URLSearchParams(search);
+		return backSteps && !p.has('item') && (p.get('settings') === '' || p.get('settings') === want.settings);
+	};
+	const wrongPage = writes.filter((search) => new URLSearchParams(search).has('settings') && other(search) && !step(search));
+	expect(wrongPage.length === 0, `${what}: no address written names another Settings page (written ${JSON.stringify(writes)})`);
+	const shown = frames.filter(other);
+	expect(shown.length === 0, `${what}: the address bar shows no other address at any frame (shown ${JSON.stringify(frames)})`);
+}
+
 /** Press browser Back and check it stayed in the app. */
 async function back(page, origin, log, what) {
 	await page.goBack();
@@ -119,7 +179,78 @@ async function backClosesSettings(page, origin, log, what) {
 	await expectAddress(page, null, 'Settings closed');
 }
 
-const desktopCases = mobileShell ? [] : [{
+/**
+ * Settings open on Providers, then a reload: the reloaded document shows
+ * Providers and its address never names another page, not even for a frame.
+ * `width`: the window width (768 puts the sidebar over the page).
+ */
+function reloadCase(name, width) {
+	return {
+		name,
+		viewports: ['desktop'],
+		throttles: ['fast', 'slow'],
+		async setup({ page, status }) {
+			if (width) await page.setViewportSize({ width, height: 900 });
+			await recordAddresses(page);
+			await load(page, status);
+		},
+		async act({ page, mark, log }) {
+			const origin = new URL(page.url()).origin;
+			await mark('open Settings on Providers');
+			await openSettings(page);
+			await openCategory(page, 'Providers');
+			await expectAddress(page, { settings: 'providers' }, 'Providers', { anyItem: true });
+			await mark('reload');
+			await reload(page, mark, 'the reloaded app reopens Providers');
+			// At 768 the Settings menu is in the closed overlay sidebar: judge by the page.
+			await heading(page, 'Providers').waitFor({ timeout: 30_000 });
+			await page.waitForTimeout(1000);
+			await expectAddress(page, { settings: 'providers' }, 'after a reload', { anyItem: true });
+			await expectOnlyAddress(page, { settings: 'providers' }, 'the reload', { anyItem: true });
+			await mark('Back closes Settings onto the app');
+			await backClosesSettings(page, origin, log, 'reloaded Settings');
+		}
+	};
+}
+
+/**
+ * Settings open on a page, a reload, and Back before the reloaded app has
+ * finished starting: Back closes Settings and the app does not open it again
+ * from the address it loaded on.
+ */
+function backDuringBootCase(name, width) {
+	return {
+		name,
+		viewports: ['desktop'],
+		throttles: ['fast', 'slow'],
+		async setup({ page, status }) {
+			if (width) await page.setViewportSize({ width, height: 900 });
+			await recordAddresses(page);
+			await load(page, status);
+		},
+		async act({ page, mark }) {
+			await mark('open Settings on Providers');
+			await openSettings(page);
+			await openCategory(page, 'Providers');
+			await expectAddress(page, { settings: 'providers' }, 'Providers', { anyItem: true });
+			await mark('reload, then Back at once');
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await page.goBack({ waitUntil: 'commit' });
+			await mark('the app finishes starting on the entry Back reached');
+			await page.locator(CHAT).waitFor({ timeout: 30_000 })
+				.catch(() => { throw new Error('Back during the reload left no chat on screen'); });
+			// Long enough for the boot to finish and act on the address it loaded on.
+			await page.waitForTimeout(2500);
+			expect(!(await shell(page).isVisible().catch(() => false)), 'Settings stays closed after Back during the reload');
+			const { settingsOffAddress } = await page.evaluate(() => window.__journeyAddresses);
+			expect(settingsOffAddress.length === 0, `Settings never shows under the address Back reached (frames ${JSON.stringify(settingsOffAddress.slice(0, 5))}, ${settingsOffAddress.length} in all)`);
+			await expectAddress(page, null, 'after Back during the reload');
+		}
+	};
+}
+
+const desktopCases = mobileShell ? [] : [reloadCase('reload-keeps-providers'), reloadCase('reload-keeps-providers-medium-width', 768),
+	backDuringBootCase('back-while-the-reload-starts'), backDuringBootCase('back-while-the-reload-starts-medium-width', 768), {
 	name: 'address-follows-the-page',
 	viewports: ['desktop'],
 	throttles: ['fast'],
@@ -158,6 +289,7 @@ const desktopCases = mobileShell ? [] : [{
 	viewports: ['desktop'],
 	throttles: ['fast'],
 	async setup({ page, status }) {
+		await recordAddresses(page);
 		await load(page, status, `?settings=providers&item=${encodeURIComponent(PROVIDER)}`);
 	},
 	async act({ page, mark, log }) {
@@ -168,6 +300,7 @@ const desktopCases = mobileShell ? [] : [{
 		const current = await visible(settingsNav(page).getByRole('button', { name: 'Providers', exact: true })).getAttribute('aria-current');
 		expect(!!current && current !== 'false', `the Settings menu marks Providers as the page (aria-current=${current})`);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
+		await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
 		await mark('Back closes Settings onto the app');
 		await backClosesSettings(page, origin, log, 'linked Settings');
 	}
@@ -176,8 +309,9 @@ const desktopCases = mobileShell ? [] : [{
 await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [...desktopCases, {
 	name: 'phone-pages-have-addresses',
 	viewports: ['phone'],
-	throttles: ['fast'],
+	throttles: ['fast', 'slow'],
 	async setup({ page, status }) {
+		await recordAddresses(page);
 		await load(page, status);
 	},
 	async act({ page, mark, log }) {
@@ -197,6 +331,7 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 		expect(await shell(page, 'detail').count() === 1, 'the reload stays on the provider’s page');
 		await page.waitForTimeout(800);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'after a reload');
+		await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'the reload');
 		await back(page, origin, log, 'the provider');
 		await heading(page, 'Providers').waitFor({ timeout: 5000 })
 			.catch(() => { throw new Error('Back from the reloaded provider did not show the Providers list'); });
@@ -212,6 +347,7 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 	viewports: ['phone'],
 	throttles: ['fast'],
 	async setup({ page, status }) {
+		await recordAddresses(page);
 		await load(page, status, `?settings=providers&item=${encodeURIComponent(PROVIDER)}`);
 	},
 	async act({ page, mark, log }) {
@@ -221,6 +357,7 @@ await runJourney({ name: 'settings-address', allow: DEV_INSTANCE_NOISE, cases: [
 			.catch(() => { throw new Error(`the link did not open ${PROVIDER}'s own page`); });
 		await page.waitForTimeout(800);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'the link');
+		await expectOnlyAddress(page, { settings: 'providers', item: PROVIDER }, 'the link', { backSteps: true });
 		await mark('Back steps up through Providers and the index, then closes Settings');
 		await back(page, origin, log, 'the provider');
 		await heading(page, 'Providers').waitFor({ timeout: 5000 })

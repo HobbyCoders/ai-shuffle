@@ -231,6 +231,12 @@
 		// loading state until the linked session opens below, instead of the
 		// New Chat hero for the length of init and the first loads.
 		const bootSearch = window.location.search;
+		// Back or Forward while boot runs (a reader who reloaded and at once went
+		// back) leaves the entry `bootSearch` was read on: that address is stale
+		// by the time Settings is matched to it below.
+		let traversedDuringBoot = false;
+		const noteTraversal = () => { traversedDuringBoot = true; };
+		window.addEventListener('popstate', noteTraversal);
 		const deepLinkSessionId = deepLinkSessionIdFrom(bootSearch);
 		const note = pendingOpening();
 		const opening = !deepLinkSessionId && note?.generation === getInitGeneration() ? note : null;
@@ -377,8 +383,11 @@
 			requestAnimationFrame(() => pendingDeepLink.set(null));
 		}
 		// A Settings address (`?settings=<page>`) opens that page; a chat link
-		// outranks it and only clears it from the address bar.
-		openSettingsAddress(deepLinkSessionId ? '' : bootSearch, navigationClaimed);
+		// outranks it and only clears it from the address bar. After a Back or
+		// Forward during boot the entry now on screen says what to show.
+		window.removeEventListener('popstate', noteTraversal);
+		const settingsSearch = deepLinkSessionId ? '' : traversedDuringBoot ? window.location.search : bootSearch;
+		openSettingsAddress(settingsSearch, navigationClaimed);
 
 		cancelBootstrapPaint = finishJourneyAfterPaint('app.bootstrap', bootstrapKey);
 

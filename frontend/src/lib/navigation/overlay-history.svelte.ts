@@ -116,6 +116,15 @@ export function openSettingsAddress(search: string, claimed = false): void {
 		void appHistory.readdress();
 		return;
 	}
+	if (!target && returnVisit()) {
+		// Every Settings entry carries its address, so a reload or Back/Forward
+		// onto an entry without one is not Settings: the layout restored the view
+		// the app last showed (Back pressed while a reload was starting lands on
+		// the page under Settings as a new document).
+		backToChats();
+		void appHistory.readdress();
+		return;
+	}
 	if (target && returnVisit() && addressedHere()) {
 		// Its rewrite also gives the entry the page's address. Live first, so
 		// opening Settings adds no entry; Settings comes back to the place this
@@ -125,6 +134,8 @@ export function openSettingsAddress(search: string, claimed = false): void {
 		return;
 	}
 	void appHistory.replace(() => ({}));
+	// The entry Settings opens with names the linked page from its first write.
+	if (target && target !== 'index') settingsNav.preset(target);
 	if (restored) {
 		// Already showing, so no layout change will push its entry.
 		settingsEntry.opened();
