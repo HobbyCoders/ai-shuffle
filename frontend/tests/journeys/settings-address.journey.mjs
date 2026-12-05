@@ -51,6 +51,17 @@ async function reload(page, mark, next) {
 	await mark(next);
 }
 
+/**
+ * Back or Forward onto an entry of another document, as `reload` does: once
+ * the address is `reached`, the new document's first paint ends this step.
+ */
+async function intoAnotherDocument(page, mark, next, reached, failure) {
+	await page.waitForURL(reached, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+		.catch(() => { throw new Error(failure); });
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+	await mark(next);
+}
+
 /** What the address bar says about Settings. */
 function address(page) {
 	const url = new URL(page.url());
@@ -540,8 +551,9 @@ backAcrossALink('phone-back-across-a-page-link', '?settings=general', 'General',
 		// Back past the index link's two entries (its chat, Settings over it)
 		// and the provider's lands on the list's.
 		await page.evaluate(() => history.go(-3));
-		await page.waitForURL((url) => url.searchParams.get('settings') === 'providers' && !url.searchParams.has('item'), { timeout: 30_000 })
-			.catch(() => { throw new Error('going back 3 entries did not reach the Providers list’s entry'); });
+		await intoAnotherDocument(page, mark, 'the earlier document shows the list',
+			(url) => url.searchParams.get('settings') === 'providers' && !url.searchParams.has('item'),
+			'going back 3 entries did not reach the Providers list’s entry');
 		await heading(page, 'Providers').waitFor({ timeout: 30_000 })
 			.catch(() => { throw new Error('Back to the list’s entry did not show the Providers list'); });
 		await page.waitForTimeout(800);
@@ -558,8 +570,11 @@ backAcrossALink('phone-back-across-a-page-link', '?settings=general', 'General',
 		await page.waitForTimeout(800);
 		await expectAddress(page, { settings: 'providers', item: PROVIDER }, 'Forward to the provider');
 		await page.evaluate(() => history.go(2));
-		await page.waitForURL((url) => url.searchParams.get('settings') === '', { timeout: 30_000 })
-			.catch(() => { throw new Error('Forward from the provider did not reach the index link’s entry'); });
+		await intoAnotherDocument(page, mark, 'the link’s document loads',
+			(url) => url.searchParams.get('settings') === '',
+			'Forward from the provider did not reach the index link’s entry');
+		await visible(settingsNav(page)).waitFor({ timeout: 30_000 });
+		await page.waitForTimeout(800);
 	}
 }] });
 
@@ -581,8 +596,9 @@ function backAcrossALink(name, search, title, steps, viewport = 'phone') {
 		async act({ page, mark }) {
 			await mark('back to the provider in the earlier document');
 			await page.evaluate((n) => history.go(-n), steps);
-			await page.waitForURL((url) => url.searchParams.has('item'), { timeout: 30_000 })
-				.catch(() => { throw new Error(`going back ${steps} entries did not reach the provider’s entry`); });
+			await intoAnotherDocument(page, mark, 'the earlier document shows the provider',
+				(url) => url.searchParams.has('item'),
+				`going back ${steps} entries did not reach the provider’s entry`);
 			await providerPage(page).waitFor({ timeout: 30_000 })
 				.catch(() => { throw new Error('Back to the provider’s entry did not show the provider'); });
 			await page.waitForTimeout(800);
