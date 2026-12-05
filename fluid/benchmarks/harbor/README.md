@@ -205,6 +205,13 @@ Useful variants:
   (and `--agent-kwarg continual=true` for the continual harness). Running
   fluid with and without `code_mode` is its own interesting ablation.
 - Retry transient API failures: `--max-retries 3`
+- Pin reasoning effort on every side with the same kwarg:
+  `--agent-kwarg reasoning_effort=high` works for fluid, `codex` and
+  `claude-code` alike (fluid passes it as `fluid run --effort`; Codex as
+  `-c model_reasoning_effort=`; Claude Code as `--effort`). Without it each
+  harness sends no effort setting and the provider's default applies. Claude
+  models take `low` to `max`, and Claude Haiku 4.5 takes no effort setting
+  at all, so fluid sends none for it.
 
 ## 4. Reading results
 

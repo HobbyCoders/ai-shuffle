@@ -27,6 +27,8 @@ comparison protocol):
 Agent kwargs (pass with ``--agent-kwarg key=value``):
     code_mode=true    run fluid with --code-mode (code-as-actions kernel)
     continual=true    run fluid with --continual (implies code-mode)
+    reasoning_effort=<level>  fluid run --effort <level>; same name and
+                      meaning as Harbor's codex and claude-code agents
 
 ChatGPT subscription instead of an API key, named like Harbor's own codex
 switches: ``FLUID_CODEX_AUTH_JSON_PATH=<path>`` (a ``fluid login chatgpt``
@@ -146,6 +148,11 @@ class FluidAgent(BaseInstalledAgent):
                 env_fallback="FLUID_CODE_MODE"),
         CliFlag("continual", cli="--continual", type="bool",
                 env_fallback="FLUID_CONTINUAL"),
+        # Same kwarg name as Harbor's codex and claude-code agents, so one
+        # sweep can pin every harness to the same effort. Unset sends none.
+        CliFlag("reasoning_effort", cli="--effort", type="enum",
+                choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+                env_fallback="FLUID_EFFORT"),
     ]
 
     @staticmethod

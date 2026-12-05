@@ -679,6 +679,14 @@ def test_run_trusts_the_task_directory(adapter, tmp_path, monkeypatch):
     assert " --trust-project " in calls[-1][1]
 
 
+def test_reasoning_effort_kwarg_maps_to_fluid_run_effort(adapter):
+    """Same kwarg name as Harbor's codex and claude-code agents."""
+    cli_flag = sys.modules["harbor.agents.installed.base"].CliFlag
+    [call] = [c for c in cli_flag.call_args_list if c.args[0] == "reasoning_effort"]
+    assert call.kwargs["cli"] == "--effort"
+    assert call.kwargs.get("default") is None  # unset sends nothing
+
+
 def test_subscription_leg_needs_an_openai_model(adapter, tmp_path):
     login, _ = _host_login(tmp_path)
     with pytest.raises(ValueError, match="openai/<model>"):
