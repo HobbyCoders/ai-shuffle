@@ -42,7 +42,7 @@ async function watchFrames(page, { deferAssertions = false } = {}) {
 			const elements = {
 				composer: document.querySelector('.input-slot'), rail: document.querySelector('nav.turn-nav'),
 				send: document.querySelector('.send-cluster'), prose, anchor,
-				banner: document.querySelector('.chat-error-banner'), errorRow: [...document.querySelectorAll(errorRowProbe.rows)].filter(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === errorRowProbe.title)).at(-1), pending: document.querySelector('.pending-messages .userrow:last-child'),
+				banner: document.querySelector('.chat-error-banner'), errorRow: [...document.querySelectorAll(errorRowProbe.rows)].at(-1), pending: document.querySelector('.pending-messages .userrow:last-child'),
 				tailControls: document.querySelector('.tail-controls'), pendingList: document.querySelector('.pending-messages'),
 				tailError: document.querySelector('.tail-error'), tailSpacer: document.querySelector('.transcript-tail-spacer'),
 			};
@@ -166,7 +166,7 @@ async function ensureFast(page, variant) {
 	// A mobile portal can already be open before its dialog semantics mount.
 	// Close it through the real control path before choosing the model.
 	await page.keyboard.press('Escape');
-	const models = page.getByRole('dialog', { name: mobileShell ? 'Model' : 'Choose model', exact: true });
+	const models = page.getByRole('dialog', { name: 'Choose model', exact: true });
 	await openPopup(page.getByRole('button', { name: /^Model:/ }).first(), models);
 	await models.getByRole('textbox', { name: 'Search models' }).fill('Opus');
 	await models.getByRole('option', { name: /^Opus/ }).first().click();
@@ -198,8 +198,10 @@ async function openHistory(ctx) {
 
 async function pickNativeAgent({ page, variant }) {
 	const inMobileShell = mobile && variant.viewport === 'phone';
+	const controls = page.getByRole('dialog', { name: 'Chat controls', exact: true });
 	if (inMobileShell) await page.getByRole('button', { name: /^All chat controls/ }).click();
-	await pickAgent(page, page);
+	// The context line under the composer names the agent too: pick in the sheet.
+	await pickAgent(page, inMobileShell ? controls : page);
 	if (inMobileShell) {
 		await page.keyboard.press('Escape');
 		await page.getByRole('dialog', { name: 'Chat controls', exact: true }).waitFor({ state: 'hidden' });
@@ -706,7 +708,7 @@ cases.push({
 							key: tracked.row.dataset.transcriptKey ?? tracked.row.closest('[data-transcript-key]')?.dataset.transcriptKey,
 							text: tracked.range.toString(), rect: tracked.range.getBoundingClientRect().toJSON(), rowRect: tracked.row.getBoundingClientRect().toJSON() } : null };
 					p.frames.push(f);
-					if (tracked && [...document.querySelectorAll(errorRowProbe.rows)].filter(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === errorRowProbe.title)).some(d => tracked.row.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && view.dataset.uiStreaming === 'false' && p.errorAt === null) p.errorAt = t;
+					if (tracked && [...document.querySelectorAll(errorRowProbe.rows)].some(d => tracked.row.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && view.dataset.uiStreaming === 'false' && p.errorAt === null) p.errorAt = t;
 					return f;
 				};
 				p.observer = new PerformanceObserver(list => {
@@ -803,7 +805,7 @@ cases.push({
 			slot: parseFloat(document.querySelector('.tail-controls')?.style.minHeight),
 			error: !!document.querySelector('.chat-error-banner'),
 			// The failure is presented by its own Error row once the banner steps aside (#1341).
-			errorRow: [...document.querySelectorAll(probe.rows)].some(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === probe.title))
+			errorRow: document.querySelectorAll(probe.rows).length > 0
 		}), { token: freshQueueToken, probe: ERROR_ROW_PROBE });
 		await mark('fresh local send during the automatically delivered queued stream');
 		const before = await readState();

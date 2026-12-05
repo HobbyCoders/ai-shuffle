@@ -69,6 +69,7 @@ import { markQuestionSent, sentQuestions } from './sent-questions';
 import { get } from 'svelte/store';
 import { rateLimit } from '../rate-limit';
 import { sessionEphemeralCache } from '../session-cache';
+import { noteSentEffortPin } from './sent-effort-pin';
 import { _resetProseQuestions, proseQuestionSessions, observeSessionRows,
 	rememberLeavingProseQuestion } from './prose-questions';
 
@@ -2332,6 +2333,8 @@ describe('ws-message-handlers', () => {
 			b.announce('session-1', null);
 			// message-sender sends overrides.effort only when this is set.
 			expect(b.state.effortLevelOverride).toBeNull();
+			// And the saved effort its next send states as its base (#1609).
+			expect(b.state.effortPin).toBeNull();
 			expect(deps.onPersistSession).toHaveBeenCalled();
 			// The row a later switch falls back to says Auto too.
 			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { effort: null });
@@ -2346,6 +2349,35 @@ describe('ws-message-handlers', () => {
 			b.announce('elsewhere', null);
 			expect(sessionEphemeralCache.restore('elsewhere')?.effortLevelOverride).toBeNull();
 			expect(b.state.effortLevelOverride).toBe('high');
+		});
+
+		it('puts back the pin a refused send moved, unless a newer one replaced it (#1609)', () => {
+			const b = openAtMedium();
+			// The send carried a remembered Low: its dispatch moved the pin to Low.
+			b.state.effortPin = 'low';
+			noteSentEffortPin('client-low', { sessionId: 'session-1', before: 'medium', after: 'low' });
+			handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: 'client-low', message: 'Attachment missing' });
+			// The worker saved nothing: a retry states Medium, which it still has.
+			expect(b.state.effortPin).toBe('medium');
+
+			b.state.effortPin = 'high';
+			noteSentEffortPin('client-low-2', { sessionId: 'session-1', before: 'medium', after: 'low' });
+			handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: 'client-low-2', message: 'Attachment missing' });
+			expect(b.state.effortPin).toBe('high');
+		});
+
+		it('gives back the saved pin when two sends in a row are both refused (#1609)', () => {
+			const b = openAtMedium();
+			// Low went out, then High before Low's refusal came back.
+			noteSentEffortPin('client-a', { sessionId: 'session-1', before: 'medium', after: 'low' });
+			noteSentEffortPin('client-b', { sessionId: 'session-1', before: 'low', after: 'high' });
+			b.state.effortPin = 'high';
+			const refuse = (id: string) => handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: id, message: 'Worker unreachable' });
+			refuse('client-a');
+			expect(b.state.effortPin).toBe('high');
+			refuse('client-b');
+			// Neither was saved: the retry states Medium, which the worker still has.
+			expect(b.state.effortPin).toBe('medium');
 		});
 
 		it('adopts a speed picked elsewhere, in the open chat, its cache and its row', () => {

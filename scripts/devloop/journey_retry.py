@@ -96,8 +96,12 @@ def _whole_file_skip(name: str, remaining: float, weights_path: Path, share: flo
 
 
 def retry_failed(first: list[dict], out: Path, env: dict, run, *, directory: Path,
-                 timeout: float, started: float, alive, weights_path: Path) -> dict:
-    """One retry phase after the whole shard. No instance is started or restarted."""
+                 timeout: float, started: float, alive, weights_path: Path, args: tuple = ()) -> dict:
+    """One retry phase after the whole shard. No instance is started or restarted.
+
+    ``args`` go before the case selection, as in the first attempt (a phone
+    shard's --mobile-shell).
+    """
     rows = []
     for attempt in first:
         for c in attempt["cases"] or [None]:
@@ -145,7 +149,7 @@ def retry_failed(first: list[dict], out: Path, env: dict, run, *, directory: Pat
             continue
         attempt_out = out / "attempt-2"
         (attempt_out / "logs").mkdir(parents=True, exist_ok=True)
-        command = ["node", str(directory / name), *[f"--case={id}" for id in ids or []]]
+        command = ["node", str(directory / name), *args, *[f"--case={id}" for id in ids or []]]
         target = (f"(whole part, {len(ids)} cases)" if whole and ids
                   else ', '.join(ids) if ids else '(whole journey)')
         print(f"[ci] retrying {name}: {target} "

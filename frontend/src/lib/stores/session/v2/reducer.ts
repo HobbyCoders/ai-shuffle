@@ -748,6 +748,29 @@ function mergeSuperseded(
 	};
 }
 
+/**
+ * The typed refusal fields an error abort carries (turn_recorder copies them
+ * from the provider's error): the HTTP status, the wait the provider asked for
+ * and whether a 429 is a spent usage allowance. The failure row reads these to
+ * say what happened and when to try again, never the error text.
+ */
+function abortRefusalFields(event: Record<string, unknown>, createdAt = ''): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const key of ['api_error_status', 'retry_after_seconds', 'retry_at']) {
+		const value = event[key];
+		if (typeof value === 'number' && Number.isFinite(value) && value > 0) out[key] = value;
+	}
+	if (typeof event.usage_limit === 'boolean') out.usage_limit = event.usage_limit;
+	// The provider's wait counts from this refusal, not from the retry card
+	// it folds into (that card is as old as the first retry).
+	const failedAt = Date.parse(createdAt);
+	if (out.retry_after_seconds !== undefined && Number.isFinite(failedAt)) out.failed_at_ms = failedAt;
+	return out;
+}
+
+/** The fields `abortRefusalFields` writes: a re-spent card drops the last abort's. */
+const ABORT_REFUSAL_KEYS = ['api_error_status', 'retry_after_seconds', 'retry_at', 'usage_limit', 'failed_at_ms'];
+
 /** systemData of a `provider_retry` card, or undefined for any other message. */
 function retryCardData(m: ChatMessage): Record<string, unknown> | undefined {
 	if (m.role !== 'system' || m.systemSubtype !== 'provider_retry') return undefined;
@@ -1763,11 +1786,9 @@ function reduceInternal(
 						// clean: whatever resume brought it about is over. Older
 						// exhausted cards step aside rather than offering a second,
 						// competing button for the same head.
-						const folded: Record<string, unknown> = {
-							...retryData,
-							exhausted: true,
-							error: message,
-						};
+						const folded: Record<string, unknown> = { ...retryData };
+						for (const key of ABORT_REFUSAL_KEYS) delete folded[key];
+						Object.assign(folded, abortRefusalFields(event, createdAt), { exhausted: true, error: message });
 						delete folded.resuming;
 						const lastIndex = next.messages.length - 1;
 						const messages = next.messages.map((m, i) => {
@@ -1792,12 +1813,14 @@ function reduceInternal(
 						last.systemSubtype === 'error' &&
 						last.content === message;
 					if (!duplicate) {
+						const refusal = abortRefusalFields(event, createdAt);
 						next = appendMessage(next, {
 							id: event.id,
 							role: 'system',
 							type: 'system',
 							content: message,
 							systemSubtype: 'error',
+							...(Object.keys(refusal).length ? { systemData: refusal } : {}),
 							timestamp: createdAt || undefined,
 						}, seq);
 					}

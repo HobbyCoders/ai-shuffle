@@ -303,5 +303,9 @@ class RetryPolicy:
             )
             return None
         if attempt >= self.max_retries:
+            # The retries are spent, but the server still named its wait:
+            # it rides along so the failure says when to try again.
+            if wait is not None and wait > 0:
+                refusal["retry_after_seconds"] = wait
             return None
         return self.delay(attempt, retry_after)

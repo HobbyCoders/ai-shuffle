@@ -22,6 +22,8 @@ export interface SessionEphemeral {
 	modelOverride: string | null;
 	permissionModeOverride: string | null;
 	effortLevelOverride: string | null;
+	/** The saved effort `effortLevelOverride` was shown against (#1609). */
+	effortPin?: string | null;
 	/** Fast service tier — part of the run binding, cached like the rest of it. */
 	fastMode?: boolean;
 	/** Fast refined to OpenAI's Ultrafast tier; meaningless while `fastMode` is off. */

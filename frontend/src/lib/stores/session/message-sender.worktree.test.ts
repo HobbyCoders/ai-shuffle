@@ -286,6 +286,19 @@ describe('autoCreateWorktree', () => {
 		expect(state().messages).toEqual([]);
 	});
 
+	it('pins the effort the new chat saved, so a follow-up states its base (#1609)', async () => {
+		post.mockResolvedValueOnce({ session_id: 'wt-e', branch_name: 'b', base_branch: 'develop', worktree_path: '/w', status: 'ok', query_started: true });
+		const started = setup({ effortLevelOverride: 'medium' });
+		await started.sender.autoCreateWorktree('hi');
+		expect(started.state().effortPin).toBe('medium');
+
+		// Not started: nothing may be saved yet, so the turn sent next states Auto.
+		post.mockResolvedValueOnce({ session_id: 'wt-n', branch_name: 'b', base_branch: 'develop', worktree_path: '/w', status: 'ok', query_started: false });
+		const unstarted = setup({ effortLevelOverride: 'medium' });
+		await unstarted.sender.autoCreateWorktree('hi');
+		expect(unstarted.state().effortPin).toBeNull();
+	});
+
 	it('leaves an unpicked base to the worker instead of assuming main', async () => {
 		post.mockResolvedValueOnce({ session_id: 'wt-d', branch_name: 'feat/auto-name', base_branch: null, worktree_path: '/w', status: 'ok', query_started: true });
 		const { sender } = setup({ worktreeBaseBranch: '' });
