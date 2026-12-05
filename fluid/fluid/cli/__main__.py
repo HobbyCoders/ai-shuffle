@@ -111,11 +111,11 @@ def _resolve_config(args: argparse.Namespace, *, ask: bool = False) -> HarnessCo
     )
 
 
-# What an untrusted project's files could do, in the words of the question.
 # ``fluid run --effort`` levels: the union the OpenAI-shaped serializers
 # (none … max) and the Anthropic ladder (low … max) accept.
 EFFORT_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
+# What an untrusted project's files could do, in the words of the question.
 _TRUST_EXPLAINED = (
     "Its own files can change how fluid runs here: config (.fluid/config.toml,\n"
     "fluid.toml), settings, hooks and MCP servers (programs that start with the\n"
