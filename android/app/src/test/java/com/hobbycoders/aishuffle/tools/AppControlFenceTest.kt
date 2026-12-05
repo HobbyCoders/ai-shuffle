@@ -68,7 +68,6 @@ class AppControlFenceTest {
         assertFalse(settle(limit = 0) { reads++; FenceRead.SAME })
         assertEquals(0, reads)
     }
-        assertEquals(AppControlFence.QUIET_MS, AppControlFence.retryWindow(AppControlFence.SETTLE_MS, 60_000))
     @Test fun eventThenARealChangeIsRefused() {
         val reads = ArrayDeque(listOf(FenceRead.PENDING, FenceRead.CHANGED))
         assertFalse(settle { reads.removeFirst() })
