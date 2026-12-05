@@ -337,6 +337,10 @@ async def test_http_429_retries_but_a_daily_quota_does_not(server):
                               messages=[Message(role="user", content=[Text("hi")])])
     chunks = [c async for c in client.stream(request)]
     assert chunks[-1].kind == "message_stop" and len(server.requests) == 2
+    # The wait is reported, so the chat can say it is rate limited and retrying.
+    [retry] = [c for c in chunks if c.kind == "provider_retry"]
+    assert retry.payload["cause"] == "rate_limited" and retry.payload["attempt"] == 1
+    assert retry.payload["reason"] == "HTTP 429"
 
     server.script(fps.error_reply(429, body={"error": {"code": "quota_exceeded",
                                                        "message": "You have exceeded your daily quota."}}))

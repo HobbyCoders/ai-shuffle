@@ -696,6 +696,9 @@ async def test_rate_limit_status_is_retried() -> None:
 
     assert calls == 2
     assert chunks[-1].kind == "message_stop"
+    [retry] = [c.payload for c in chunks if c.kind == "provider_retry"]
+    assert retry["cause"] == "rate_limited" and retry["attempt"] == 1
+    assert retry["max_attempts"] == client._retry.max_retries
 
 
 async def test_retry_after_longer_than_the_wait_budget_surfaces_instead_of_retrying(
@@ -731,6 +734,39 @@ async def test_retry_after_longer_than_the_wait_budget_surfaces_instead_of_retry
     assert error.kind == "error"
     assert error.payload["retry_after_seconds"] == 120.0
     assert "120s" in error.payload["message"]
+
+
+async def test_spent_retries_keep_the_final_refusals_retry_after(monkeypatch) -> None:
+    """Once the retries are spent, a Retry-After inside the wait budget still
+    reaches the error, so the failure can say when to try again."""
+    sleeps: list[float] = []
+
+    async def no_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(_chat_completions.asyncio, "sleep", no_sleep)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            503, json={"error": {"message": "busy"}}, headers={"retry-after": "20"}
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    retry = RetryPolicy(max_retries=2, max_transport_retries=0, base_delay=0,
+                        max_delay=30.0, jitter=0)
+    client = OpenRouterClient(api_key="or-test", http_client=http, retry=retry)
+    chunks = [c async for c in client.stream(_request())]
+    await http.aclose()
+
+    # When the client re-sends is unchanged: two waits of the asked 20 s.
+    assert calls == 3
+    assert sleeps == [20.0, 20.0]
+    error = chunks[-1]
+    assert error.kind == "error"
+    assert error.payload["retry_after_seconds"] == 20.0
 
 
 async def test_in_stream_retriable_error_before_content_is_retried() -> None:

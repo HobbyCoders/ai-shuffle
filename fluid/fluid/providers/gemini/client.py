@@ -41,6 +41,7 @@ from fluid.providers._transport import (
     open_stream,
     redact_errors,
     refusal_payload,
+    refusal_retry_payload,
     truncated_stream_payload,
     with_deadline,
 )
@@ -178,6 +179,8 @@ class GeminiClient:
                             )
                             wait = self._retry.refusal_delay(attempt, refusal, resp.headers.get("retry-after"))
                             if wait is not None:
+                                yield StreamChunk("provider_retry", refusal_retry_payload(
+                                    attempt, self._retry.max_retries, resp.status_code, wait))
                                 await asyncio.sleep(wait)
                                 attempt += 1
                                 continue
