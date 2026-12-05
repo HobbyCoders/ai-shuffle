@@ -35,7 +35,7 @@ async def forward_task_stop(session: dict, task_id: str) -> Optional[dict]:
             detail = str(exc) or "The worker that runs this chat refused the stop."
         return _failed(task_id, detail)
     except control.RunnerUnreachable as exc:
-        # MaybeApplied included: the stop may have landed, and the row will
+        # maybe-applied: the stop may have landed, and the row will
         # settle from the owner's events if it did.
         logger.info("Task stop for %s/%s did not reach %s: %s", session.get("id"), task_id, owner, exc)
         return _failed(task_id, str(exc))
@@ -90,7 +90,7 @@ async def forward_swarm_cancel(session: dict, swarm_id: str) -> Optional[dict]:
             return {"error": "unavailable", "detail": f"{name} needs an update to cancel a swarm from here. "
                     "Update it, or use Stop to stop everything in this chat."}
         return {"error": "unavailable", "detail": str(exc) or "The worker that runs this chat refused."}
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel repeats safely; the owner's events settle it
         logger.info("Swarm cancel for %s/%s did not reach %s: %s", session.get("id"), swarm_id, owner, exc)
         return {"error": "unavailable", "detail": f"Couldn't cancel the swarm. {exc}"}
     if not isinstance(result, dict) or not ("swarm" in result or result.get("error") in ("unknown", "unavailable")):
@@ -146,7 +146,7 @@ async def forward_paused_task_cancel(session: dict, task_id: str) -> Optional[di
             return {"error": "unavailable", "detail": f"{name} needs an update to stop a paused task from here. "
                     "Update it, or use Stop to stop everything in this chat."}
         return {"error": "unavailable", "detail": str(exc) or "The worker that runs this chat refused."}
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel repeats safely; the owner's events settle it
         logger.info("Paused task cancel for %s/%s did not reach %s: %s", session.get("id"), task_id, owner, exc)
         return {"error": "unavailable", "detail": str(exc)}
     if not isinstance(result, dict) or not (isinstance(result.get("cancelled"), bool)

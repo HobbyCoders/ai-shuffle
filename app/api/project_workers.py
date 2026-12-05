@@ -926,7 +926,7 @@ async def cancel_setup(op_id: str, token: str = Depends(require_admin)) -> Dict[
                            timeout=setup.PEER_TIMEOUT_SECONDS)
     except control.ControlRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel by op id repeats safely
         raise HTTPException(status_code=409, detail=f"Can't reach that worker to cancel: {exc}") from exc
     setup.emit_changed()
     return {"status": "cancelled"}
@@ -964,7 +964,7 @@ async def _worker_folder_action(request: Request, install_id: str, project_id: O
             if "Unknown setup action" in str(exc) or setup._UNKNOWN_ACTION in str(exc):
                 raise HTTPException(409, setup.unsupported_message(target.get("device_name"))) from exc
             raise HTTPException(409, "That worker refused the folder request. Reload and try again.") from exc
-        except control.RunnerUnreachable as exc:
+        except control.RunnerUnreachable as exc:  # maybe-applied: the text says to check first
             raise HTTPException(409, "That worker did not answer. Check its current folder before trying again.") from exc
     if "error" in result:
         code = result.get("status", 409)

@@ -786,7 +786,7 @@ async def hydrate_session(device_id: str, session_id: str, request: Request, _: 
     await require_session(request, session_id)
     try:
         return await control.hydrate(device_id, session_id)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: hydrating again is harmless
         raise HTTPException(503, f"The owning worker is offline: {exc}") from exc
     except (control.ControlRefused, engine.NotEnrolled) as exc:
         raise HTTPException(409, str(exc)) from exc

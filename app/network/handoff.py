@@ -1272,7 +1272,7 @@ async def _call(device, payload, *, timeout):
                 "session_id": payload["session_id"], "phase": "status", "operation": operation,
             })
         except control.RunnerUnreachable:
-            # A status read is safe to retry; the original mutation never is.
+            # maybe-applied: a status read is safe to retry; the original mutation never is.
             await asyncio.sleep(1)
             continue
         if result.get("error"):
@@ -1372,7 +1372,7 @@ async def _handle_phase(payload, peer_device_id):
             raise ValueError("Stop this session's active run before moving it.")
         try:
             cwd = await receive(session)
-        except (control.RunnerUnreachable, control.ControlRefused) as exc:
+        except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: the text carries it
             # Preserve the owner's refusal/offline reason across the outer
             # control hop instead of turning an expected refusal into HTTP 500.
             raise ValueError(str(exc)) from exc
@@ -2263,7 +2263,7 @@ async def _owner_commit(owner, payload):
             if attempt == 2:
                 raise control.MaybeApplied(str(exc)) from exc
         except (control.RunnerUnreachable, TimeoutError):
-            # Commit is idempotent. Never turn an uncertain applied commit into
+            # maybe-applied: commit is idempotent. Never turn an uncertain applied commit into
             # a cancellation; obtain its receipt again, or leave durable staging
             # for recovery after the ownership sync arrives.
             if attempt == 2:
@@ -2403,7 +2403,7 @@ async def _pull_steps(session, owner, ctx, project, base, remote, held, holder, 
                     await run_sync(_discard_history, sid, token)
                     if data.get("wake_barrier"):
                         await run_sync(_discard_staged_wakes, sid, owner, token)
-            except (control.RunnerUnreachable, control.ControlRefused, ValueError):
+            except (control.RunnerUnreachable, control.ControlRefused, ValueError):  # maybe-applied: only a confirmed cancel discards
                 pass
             if not cancelled.get("cancelled"):
                 # The commit marker fences admission beyond lease expiry until

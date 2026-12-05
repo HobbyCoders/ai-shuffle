@@ -75,7 +75,7 @@ async def update_watch(watch_id: str, body: WatchStatus) -> Any:
         # by itself. The watch list says whether a move left the source fenced.
         raise HTTPException(409, str(exc)) from exc
     except RunnerUnreachable as exc:
-        # Unreachable, or reached with no answer (MaybeApplied): the outcome is
+        # maybe-applied: unreachable or unanswered, the outcome is
         # unknown, so the client must not report success. 503, not 409.
         raise HTTPException(503, "Watch worker is unavailable; retry the same operation") from exc
     watch_manager.notify()

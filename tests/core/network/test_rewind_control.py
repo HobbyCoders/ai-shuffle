@@ -194,6 +194,31 @@ async def test_replication_failure_does_not_repeat_successful_rewind(pair, monke
         assert load_fluid_path(sdk)[-1]["node_id"] == "n5"
 
 
+async def test_a_rewind_whose_answer_is_lost_says_it_may_have_happened(pair, monkeypatch):
+    owner, mirror, sdk, served = pair
+    real_call = control.call
+
+    async def answer_lost(*args, **kwargs):
+        await real_call(*args, **kwargs)
+        raise control.MaybeApplied("runner did not answer in time")
+
+    monkeypatch.setattr(control, "call", answer_lost)
+    with mirror.active(), pytest.raises(HTTPException) as lost:
+        await commands.execute_rewind("s-rewind", commands.RewindRequestV2(target_uuid="n6", include_response=False))
+    assert lost.value.status_code == 503
+    assert "may have happened there" in lost.value.detail and "has not been changed" not in lost.value.detail
+    with owner.active():
+        assert load_fluid_path(sdk)[-1]["node_id"] == "n5"
+
+    async def unreachable(*args, **kwargs):
+        raise control.RunnerUnreachable("no route")
+
+    monkeypatch.setattr(control, "call", unreachable)
+    with mirror.active(), pytest.raises(HTTPException) as offline:
+        await commands.execute_rewind("s-rewind", commands.RewindRequestV2(target_uuid="n4", include_response=False))
+    assert "unreachable" in offline.value.detail and "has not been changed" in offline.value.detail
+
+
 async def test_publication_failure_reports_completed_owner_rewind(pair, monkeypatch):
     owner, mirror, sdk, served = pair
     def fail(*args, **kwargs):
