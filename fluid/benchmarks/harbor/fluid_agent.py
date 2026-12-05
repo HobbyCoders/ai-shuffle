@@ -27,6 +27,8 @@ comparison protocol):
 Agent kwargs (pass with ``--agent-kwarg key=value``):
     code_mode=true    run fluid with --code-mode (code-as-actions kernel)
     continual=true    run fluid with --continual (implies code-mode)
+    reasoning_effort=<level>  fluid run --effort <level>; same name and
+                      meaning as Harbor's codex and claude-code agents
 
 ChatGPT subscription instead of an API key, named like Harbor's own codex
 switches: ``FLUID_CODEX_AUTH_JSON_PATH=<path>`` (a ``fluid login chatgpt``
@@ -69,6 +71,19 @@ _PROVIDERS = {
     "openai": ("openai", "OPENAI_API_KEY"),
     "openrouter": ("openrouter", "OPENROUTER_API_KEY"),
 }
+
+# System packages, the union of what Harbor's own codex and claude-code
+# installers request (Harbor 0.28: codex asks for curl, bash, nodejs, npm and
+# ripgrep, claude-code for curl, bash, nodejs, npm and procps), so all three
+# harnesses start a trial from the same machine. fluid does not use Node, but
+# on Debian and Ubuntu images nodejs and npm pull in a C toolchain (gcc, make),
+# python3 and xz-utils that the other harnesses' models then find on PATH.
+# ripgrep backs fluid's Grep; ca_certificates and coreutils (stdbuf for the
+# tee pipeline in run()) are fluid's own needs.
+_SYSTEM_PACKAGES = (
+    "curl", "bash", "nodejs", "npm", "ripgrep", "procps",
+    "ca_certificates", "coreutils",
+)
 
 _CONTAINER_LOG = "/logs/agent/fluid.txt"
 _METRICS_FILE = "fluid-usage.jsonl"
@@ -133,6 +148,11 @@ class FluidAgent(BaseInstalledAgent):
                 env_fallback="FLUID_CODE_MODE"),
         CliFlag("continual", cli="--continual", type="bool",
                 env_fallback="FLUID_CONTINUAL"),
+        # Same kwarg name as Harbor's codex and claude-code agents, so one
+        # sweep can pin every harness to the same effort. Unset sends none.
+        CliFlag("reasoning_effort", cli="--effort", type="enum",
+                choices=["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+                env_fallback="FLUID_EFFORT"),
     ]
 
     @staticmethod
@@ -171,10 +191,7 @@ class FluidAgent(BaseInstalledAgent):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
-        # stdbuf (coreutils) is needed by the tee pipeline in run().
-        await self.ensure_system_dependencies(
-            environment, ("curl", "ca_certificates", "coreutils")
-        )
+        await self.ensure_system_dependencies(environment, _SYSTEM_PACKAGES)
         wheel = self._wheel_path()
         remote_wheel = f"/tmp/{wheel.name}"
         await environment.upload_file(wheel, remote_wheel)

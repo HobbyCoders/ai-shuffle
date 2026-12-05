@@ -111,6 +111,10 @@ def _resolve_config(args: argparse.Namespace, *, ask: bool = False) -> HarnessCo
     )
 
 
+# ``fluid run --effort`` levels: the union the OpenAI-shaped serializers
+# (none … max) and the Anthropic ladder (low … max) accept.
+EFFORT_CHOICES = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
 # What an untrusted project's files could do, in the words of the question.
 _TRUST_EXPLAINED = (
     "Its own files can change how fluid runs here: config (.fluid/config.toml,\n"
@@ -276,6 +280,7 @@ async def run_once(
     on_permission=auto_deny,
     session_id: str | None = None,
     usage_out: TextIO | None = None,
+    effort: str | None = None,
 ) -> int:
     """Run a single turn and stream it to ``out``. Returns a process exit code.
 
@@ -284,6 +289,8 @@ async def run_once(
     existing session instead of creating a fresh one. ``usage_out`` receives
     normalized engine accounting separately from the console transcript, through
     engine close. Some provider normalizers fill missing counters with zeros.
+    ``effort`` sets the engine's reasoning effort (each provider maps it, as
+    for the app's effort setting); None leaves the model's default.
     """
     out = out or sys.stdout
     meta = await open_session(store, session_id, cwd=config.cwd)
@@ -296,6 +303,8 @@ async def run_once(
         session_id=meta.session_id, permission_responder=on_permission,
         attended=ask is not None,
     )
+    if effort is not None:
+        engine.effort = effort
     host = host_of(engine)
     sigints = 0
 
@@ -448,6 +457,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--usage-jsonl", type=Path, metavar="PATH",
         help="write usage and turn status as JSON lines to PATH (replaces existing file)",
+    )
+    p_run.add_argument(
+        "--effort", default=None, choices=EFFORT_CHOICES,
+        help="reasoning effort for the model (default: the model's own); Claude "
+             "models take low to max, lowered to the nearest level the model accepts",
     )
     p_run.add_argument("prompt", help="the prompt to run")
 
@@ -689,6 +703,7 @@ def main(argv: list[str] | None = None) -> int:
                 return asyncio.run(run_once(
                     config, store, args.prompt, session_id=session_id,
                     on_permission=tty_permission_responder(), usage_out=usage_out,
+                    effort=args.effort,
                 ))
         if args.command == "chat":
             return asyncio.run(

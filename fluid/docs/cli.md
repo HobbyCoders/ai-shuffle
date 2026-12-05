@@ -57,6 +57,14 @@ Harbor ignores these flags when aggregating. Background checkpoint records set
 cost. If the process is killed, the file may contain only per-call records or
 end with a partial line.
 
+`--effort LEVEL` sets the model's reasoning effort for the run: one of `none`,
+`minimal`, `low`, `medium`, `high`, `xhigh` or `max`. OpenAI-style models get
+it as `reasoning.effort`. Claude models get it as `output_config.effort`
+(`low` to `max`; `none` and `minimal` are OpenAI levels Claude rejects),
+lowered to the nearest level the model accepts, and models that take no
+effort setting (Claude Haiku 4.5, for one) get none. Without the flag no
+effort is sent and the model uses its default. Subagents of the run inherit it.
+
 Permission prompts in `run` depend on where it is running:
 
 - stdin and stdout are both a terminal: you get the same `[y/N/a=always]`

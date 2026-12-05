@@ -297,6 +297,14 @@ def _resolve_selection(
     return resolved, missing
 
 
+def _loaded_names(registry: Any) -> set[str]:
+    """Names whose schemas already ride every request (empty if unknown)."""
+    try:
+        return {s.name for s in registry.list_tools(loaded_only=True)}
+    except Exception:  # noqa: BLE001 - a registry double without the accessor
+        return set()
+
+
 def _spec_line(spec: ToolSpec) -> str:
     return json.dumps(
         {
@@ -327,6 +335,13 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     def visible(name: str) -> bool:
         return tool_filter is None or bool(tool_filter(name))
 
+    in_kernel = bool((ctx.extra or {}).get("in_kernel_call"))
+    # On the JSON surface a loaded tool's schema already rides every request;
+    # repeating it in a result would re-send it, uncached, on every later call.
+    # Inside the kernel the result is how a tool gets its import line, so
+    # loaded tools are still listed there.
+    loaded = set() if in_kernel else _loaded_names(registry)
+    already: list[str] = []
     note = ""
     if query.startswith("select:"):
         names = [n.strip() for n in query[len("select:"):].split(",") if n.strip()]
@@ -350,7 +365,8 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             candidates = _candidates(registry, projection, visible)
             listing = ", ".join(n + _did_you_mean(n, candidates) for n in missing)
             note = f"\nNot loaded — no such tool: {listing}."
-        specs = [registry.load_schema(n) for n in resolved]
+        already = [n for n in resolved if n in loaded]
+        specs = [registry.load_schema(n) for n in resolved if n not in loaded]
         # A leaf that resolved to a different wire name: on the JSON surface
         # the call must use the wire name, and nothing else would say so.
         renamed = [
@@ -363,10 +379,19 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
                 + "."
             )
     else:
-        specs = [s for s in registry.search_tools(query) if visible(s.name)][:limit]
+        matches = [s for s in registry.search_tools(query) if visible(s.name)]
+        already = [s.name for s in matches if s.name in loaded][:limit]
+        specs = [s for s in matches if s.name not in loaded][:limit]
         specs = [registry.load_schema(s.name) for s in specs]
 
+    if already:
+        note = (
+            "\nAlready loaded and callable now (schema not repeated): "
+            + ", ".join(already) + "." + note
+        )
     if not specs:
+        if already:
+            return ToolOutcome(text="Nothing new to load." + note)
         return ToolOutcome(
             text=f"no tools matched {query!r}; try different keywords."
         )

@@ -78,6 +78,26 @@ def budget_seconds_of(value: Any) -> int | None:
     return seconds if seconds > 0 else None
 
 
+# When to reach for Monitor. A session with a person attached overlaps slow
+# work with other work; an unattended one-shot run needs the result of a
+# build or install before its next step, so it runs those in the foreground.
+USE_FOR_ATTENDED = (
+    "Use for work worth overlapping: CI, release/frontend builds, long test suites, "
+    "training jobs. Prefer it for waits over a few seconds: project type-checks, "
+    "webpack/vite/cargo builds, full suites and installs. "
+)
+USE_FOR_UNATTENDED = (
+    "Use for servers, watchers and jobs that outlast a foreground Bash call. Run "
+    "builds, downloads, installs and test suites as foreground Bash with a generous "
+    "timeout instead: the next step needs their result. "
+)
+
+
+def unattended_description(text: str) -> str:
+    """``text`` (a :func:`describe` result) with the unattended when-to-use advice."""
+    return text.replace(USE_FOR_ATTENDED, USE_FOR_UNATTENDED)
+
+
 def describe(
     tools: frozenset[str] | None = None,
     *,
@@ -122,9 +142,7 @@ def describe(
         "(head/tail of merged stdout/stderr, a few thousand characters), not the full buffer. "
         "TaskOutput has the full buffer: retrieve it only if failure details were cut; "
         "an exit code of 0 needs no TaskOutput pull. No polling. " + DONT_PREDICT_PENDING + "\n\n"
-        "Use for work worth overlapping: CI, release/frontend builds, long test suites, "
-        "training jobs. Prefer it for waits over a few seconds: project type-checks, "
-        "webpack/vite/cargo builds, full suites and installs. Continue useful disjoint "
+        + USE_FOR_ATTENDED + "Continue useful disjoint "
         "work and inspect completion before reporting. " + wait_here +
         "Start every known independent job before ending the turn (one park can cover several); "
         "do not start a Monitor then wait yourself: end the turn." + park + "\n\n"

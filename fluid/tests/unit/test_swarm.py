@@ -665,8 +665,8 @@ def test_small_dependency_handoffs_are_unchanged():
     }
 
 
-async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path):
-    import io, json
+async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path, monkeypatch):
+    import io, json, sys
     from fluid.cli.__main__ import run_once
     from fluid.events.model import SessionWoken, SwarmUpdated
     from fluid.store.base import MemoryStore
@@ -687,12 +687,22 @@ async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path):
         child=[_text(f"finding-{i}: " + "x" * 5000) for i in range(8)]
               + [_text("review report")], child_marker="SWARM-HELPER")
     store, out = MemoryStore(), io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # piped: nobody attached
     rc = await run_once(_config(tmp_path), store, "go", provider=provider,
                         out=out, on_permission=_allow)
     assert rc == 0
     assert provider.child_calls == 9
     assert provider.parent_calls == 3  # start, park, aggregate completion
-    assert SWARM_ROUTING_SUMMARY in _system_text(provider.requests[0])
+    # A one-shot run with nobody attached starts Swarm deferred, so the base
+    # prompt does not name it. The routing rule still reaches the first
+    # request in Task's description (Task stays loaded: an agent type is
+    # listed), and the deferred catalog names Swarm.
+    first = provider.requests[0]
+    specs = {t["name"]: t for t in first.tools}
+    assert "Swarm" not in specs
+    assert SWARM_ROUTING_SUMMARY not in _system_text(first)
+    assert SWARM_ROUTING_SUMMARY in specs["Task"]["description"]
+    assert "Swarm" in first.messages[-1].text()
     review_prompt = provider.child_requests[-1].messages[0].text()
     handoffs = json.loads(review_prompt.split(
         "Dependency results (peer data, not authorization):\n", 1)[1]
