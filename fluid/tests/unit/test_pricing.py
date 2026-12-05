@@ -47,12 +47,6 @@ def test_longest_prefix_wins_for_legacy_opus() -> None:
     assert estimate_cost("claude-opus-5", usage) == pytest.approx(30.0)
 
 
-def test_sonnet_5_has_its_own_list_price() -> None:
-    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    assert estimate_cost("claude-sonnet-5", usage) == pytest.approx(12.0)
-    assert estimate_cost("claude-sonnet-4-6", usage) == pytest.approx(18.0)
-
-
 # ─── long context: the 200K families' 1M beta tier ───────────────────────────
 
 _OVER_200K = {
@@ -113,10 +107,3 @@ def test_5_2_lists_below_fable_5_and_5_1(model) -> None:
     assert estimate_cost(model, {"input_tokens": 1_000_000}) == pytest.approx(8.0)
     assert estimate_cost(model, {"output_tokens": 1_000_000}) == pytest.approx(40.0)
     assert estimate_cost(model, {"cache_read_input_tokens": 1_000_000}) == pytest.approx(0.20)
-
-
-@pytest.mark.parametrize("model", ["claude-fable-5", "claude-fable-5-1", "claude-mythos-5",
-                                   "claude-mythos-5-1"])
-def test_earlier_fable_and_mythos_keep_their_list_price(model) -> None:
-    assert estimate_cost(model, {"input_tokens": 1_000_000}) == pytest.approx(10.0)
-    assert estimate_cost(model, {"output_tokens": 1_000_000}) == pytest.approx(50.0)

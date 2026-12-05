@@ -95,17 +95,6 @@ describe('signing an open', () => {
 		expect(peerTerminals.flow('dev_b')).toBeNull();
 	});
 
-	it('keeps waiting through a short outage while the link card is up', async () => {
-		api.peerChallenge.mockResolvedValueOnce(unlinked).mockRejectedValueOnce(new TerminalApiError('down', 503, 'peer_unavailable')).mockResolvedValue(linked);
-		api.requestPeerLink.mockResolvedValue({ status: 'pending', key_id: 'key-1', expires_in: 600 });
-		const run = peerTerminals.authorize('dev_b', 'B', 'terminal.open', target);
-		await vi.advanceTimersByTimeAsync(0);
-		const flow = peerTerminals.flow('dev_b');
-		expect(flow?.phase === 'linking' && flow.unreachable).toBe(true);
-		await vi.advanceTimersByTimeAsync(LINK_POLL_MS);
-		expect((await run)?.key_id).toBe('key-1');
-	});
-
 	it('stops with a final reason where this browser cannot hold a key', async () => {
 		key.fail = 'Needs a secure connection.';
 		expect(await peerTerminals.authorize('dev_b', 'B', 'terminal.open', target)).toBeNull();
@@ -125,11 +114,6 @@ describe('the receiving worker', () => {
 		expect(await peerTerminals.approve('ABCD 2345 EFGH')).toBeNull();
 		expect(api.approveDeviceLink).toHaveBeenCalledWith('ABCD 2345 EFGH');
 		expect(peerTerminals.links).toEqual([device]);
-	});
-
-	it('says plainly when no device is waiting with that code', async () => {
-		api.approveDeviceLink.mockRejectedValue(new TerminalApiError('nope', 404, 'not_found'));
-		expect(await peerTerminals.approve('WRONG')).toContain('No device is waiting with that code');
 	});
 
 	it('removes a revoked device straight away and keeps a failure on its row', async () => {

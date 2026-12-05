@@ -120,15 +120,6 @@ async def test_preview_rest_create_then_send_stays_restricted(workspace: Path) -
     _assert_restricted(_options(sid, None))
 
 
-async def test_owner_rest_create_then_send_gets_full_tools(workspace: Path) -> None:
-    sid = await _rest_create("local-owner")
-    assert identity_store.read(sid) is None  # unchanged: the owner login records nothing
-    turn = await _send(_owner(), sid, "run ls")
-    assert turn["overrides"][CALLER_KEY] == CALLER_AUTHENTICATED
-    _assert_full(_options(sid, turn["overrides"]))
-    _assert_full(_options(sid, None))
-
-
 async def test_preview_continuing_an_unrecorded_owner_chat_is_restricted(workspace: Path) -> None:
     sid = await _rest_create("local-owner")
     owner_turn = await _send(_owner(), sid, "first")

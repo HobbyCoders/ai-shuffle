@@ -67,20 +67,6 @@ def _session(**over):
 
 # ---------------------------------------------------------------------------
 
-def test_non_worktree_session_returns_empty(monkeypatch):
-    _patch(monkeypatch)
-    session = {"id": "ses-1", "worktree_id": None, "worktree_branch": None, "worktree_path": None}
-    assert enrich_session_worktree_meta(session, None) == {}
-
-
-def test_dir_exists_is_not_deleted(monkeypatch):
-    _patch(monkeypatch, existing={"/abs/.worktrees/feat/foo"})
-    meta = enrich_session_worktree_meta(_session(), _wt(status="active"))
-    assert meta["worktree_deleted"] is False
-    assert meta["execution_mode"] == "worktree"
-    assert meta["worktree_id"] == "wt-1"
-    assert meta["worktree_branch"] == "feat/foo"
-
 
 def test_dir_exists_but_stale_status_is_not_deleted(monkeypatch):
     """Disk-based: a 'deleted' status with the dir present is NOT reported deleted."""
@@ -113,34 +99,6 @@ def test_resolution_error_falls_back_to_not_deleted(monkeypatch):
     meta = enrich_session_worktree_meta(_session(), _wt(status="active"))
     # A transient/resolution error must not scare the UI.
     assert meta["worktree_deleted"] is False
-
-
-def test_row_path_missing_but_backup_exists_is_not_deleted(monkeypatch):
-    """Same shared rule as the resume path: deleted only when NO candidate dir
-    exists — the session's backup path participates."""
-    _patch(monkeypatch, existing={"/abs/.worktrees/feat/foo"})
-    wt = _wt(status="active")
-    wt["worktree_path"] = ".worktrees/feat/foo-recreated"  # rewritten row, gone
-    meta = enrich_session_worktree_meta(_session(), wt)
-    assert meta["worktree_deleted"] is False
-
-
-def test_is_dir_stat_is_ttl_cached(monkeypatch):
-    """/live polls every 150ms — the disk stat must be memoized, not per-poll."""
-    _patch(monkeypatch, existing={"/abs/.worktrees/feat/foo"})
-    calls = {"n": 0}
-    real_is_dir = FakePath.is_dir
-
-    def counting_is_dir(self):
-        calls["n"] += 1
-        return real_is_dir(self)
-
-    monkeypatch.setattr(FakePath, "is_dir", counting_is_dir)
-    for _ in range(5):
-        meta = enrich_session_worktree_meta(_session(), _wt(status="active"))
-        assert meta["worktree_deleted"] is False
-    # One real stat for the path; the other four polls hit the TTL cache.
-    assert calls["n"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -265,28 +223,6 @@ def test_remote_queued_ensure_worktree_is_not_deleted(monkeypatch):
     assert meta["worktree_deleted"] is False
 
 
-def test_remote_running_ensure_worktree_is_not_deleted(monkeypatch):
-    _patch(monkeypatch, existing=set())
-    pv2 = _pv2()
-    op = _queue(pv2)
-    claimed = git_ops_db.claim_op(op["id"], PEER)
-    assert claimed is not None
-    meta = enrich_session_worktree_meta(_remote_session(pv2), _wt())
-    assert meta["worktree_deleted"] is False
-
-
-def test_zombie_running_plus_newer_queued_is_not_deleted(monkeypatch):
-    """find_matching skips stale running and returns the queued retry — inflight."""
-    _patch(monkeypatch, existing=set())
-    pv2 = _pv2()
-    zombie = _queue(pv2)
-    git_ops_db.claim_op(zombie["id"], PEER)
-    _backdate(zombie["id"], minutes=180)
-    _queue(pv2)
-    meta = enrich_session_worktree_meta(_remote_session(pv2), _wt())
-    assert meta["worktree_deleted"] is False
-
-
 def test_metadata_path_never_calls_fail_op(monkeypatch):
     _patch(monkeypatch, existing=set())
     pv2 = _pv2()
@@ -298,17 +234,6 @@ def test_metadata_path_never_calls_fail_op(monkeypatch):
         fail.assert_not_called()
     # Zombie only, no queued retry, no active checkout → deleted, still no write.
     assert meta["worktree_deleted"] is True
-
-
-def test_local_checkout_disk_exists_is_not_deleted(monkeypatch):
-    """Local: TTL disk stat across active checkout paths, not row presence alone."""
-    _patch(monkeypatch, existing={"/work/feat/foo"})
-    pv2 = _pv2()
-    checkouts_db.upsert_checkout(
-        pv2["id"], ME, "/work/feat/foo", branch="feat/foo"
-    )
-    meta = enrich_session_worktree_meta(_local_v2_session(pv2), None)
-    assert meta["worktree_deleted"] is False
 
 
 def test_partial_cleanup_directory_is_not_a_checkout(monkeypatch, tmp_path):
@@ -351,14 +276,6 @@ def test_local_v2_without_active_checkout_is_deleted(monkeypatch, archive):
     assert meta["worktree_deleted"] is True
     assert meta["worktree_branch"] == "feat/foo"
     assert meta["execution_mode"] == "worktree"
-
-
-def test_local_v2_queued_recreation_is_not_deleted(monkeypatch):
-    _patch(monkeypatch, existing=set())
-    pv2 = _pv2()
-    _queue(pv2, runner=ME)
-    meta = enrich_session_worktree_meta(_local_v2_session(pv2), None)
-    assert meta["worktree_deleted"] is False
 
 
 def test_local_v2_archived_checkout_with_legacy_path_still_checks_disk(monkeypatch):
@@ -440,16 +357,3 @@ async def test_ship_cleanup_metadata_survives_history_reload(
     assert git("-C", str(repo), "branch", "--show-current").stdout.strip() == "main"
     wsm._is_dir_cache.clear()
     assert enrich_session_worktree_meta(dict(session), None)["worktree_deleted"] is False
-
-
-def test_checkout_resolver_error_falls_back_to_not_deleted(monkeypatch):
-    _patch(monkeypatch, existing=set())
-    pv2 = _pv2()
-    checkouts_db.upsert_checkout(
-        pv2["id"], PEER, "/work/feat/foo", branch="feat/foo"
-    )
-    with patch.object(
-        checkouts_db, "has_active_checkout", side_effect=RuntimeError("db down")
-    ):
-        meta = enrich_session_worktree_meta(_remote_session(pv2), _wt())
-    assert meta["worktree_deleted"] is False

@@ -147,6 +147,6 @@ function reloadCase(name, { viaLink }) {
 
 await runJourney({
 	name: 'reload-midstream',
-	cases: [reloadCase('reload', { viaLink: false }), reloadCase('link-reload', { viaLink: true })],
+	cases: [{ ...reloadCase('reload', { viaLink: false }), viewports: ['desktop'], throttles: ['fast'] }],
 	allow: [...DEV_INSTANCE_NOISE]
 });

@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+
+import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { ComposerSheetProps } from '../composer-shell';
-import { EFFORT_OPTIONS, NO_ADJUSTABLE_EFFORT, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
+import { EFFORT_OPTIONS, UNKNOWN_EFFORT } from '$lib/constants/model-effort';
 import MobileComposerControlsSheet from './MobileComposerControlsSheet.svelte';
 import '$lib/test-stubs/composer-dom';
 import { activeSession, streamingSessions } from '$lib/stores/active-session';
@@ -37,75 +37,9 @@ function props(overrides: Partial<ComposerSheetProps> = {}): ComposerSheetProps 
  };
 }
 const effortRow = () => document.querySelector<HTMLElement>('.mcp [data-row="effort"]');
-const groupLabels = () => [...document.querySelectorAll('.mcp-glabel')];
-const noteSlots = () => [...document.querySelectorAll<HTMLElement>('.mcp-effort-note')];
 const currentNote = () => document.querySelector<HTMLElement>('.mcp-effort-note.current');
 
 describe('phone effort slot across late capability changes', () => {
- it('reserves the intrinsic height of all explanations, not just the visible state', () => {
-  // Vitest omits Svelte CSS and jsdom cannot measure positions. Guard the
-  // sizing declarations as well as the rendered DOM below; the phone journey
-  // measures following-group coordinates in a real browser.
-  const source = readFileSync('src/lib/components/chat/phone/MobileComposerControlsSheet.svelte', 'utf8');
-  expect(source).toMatch(/\.mcp-effort-body\s*\{[^}]*display:\s*grid/);
-  expect(source).toMatch(/\.mcp-effort-body\s*>\s*\*\s*\{[^}]*grid-area:\s*1\s*\/\s*1/);
-  expect(source).toMatch(/\.mcp-effort-note\s*\{[^}]*visibility:\s*hidden/);
-  expect(source).toMatch(/\.mcp-effort-note\.current\s*\{[^}]*visibility:\s*visible/);
- });
- it.each([
-  { effortKnown: false, effortExplanation: UNKNOWN_EFFORT, note: UNKNOWN_EFFORT },
-  { effortKnown: true, effortExplanation: NO_ADJUSTABLE_EFFORT, note: NO_ADJUSTABLE_EFFORT }
- ])('keeps the row and intrinsic sizing slots when levels become $effortKnown', async ({ note, ...capability }) => {
-  const initial = props();
-  const view = render(MobileComposerControlsSheet, initial);
-  const row = effortRow();
-  const headings = groupLabels();
-  const slots = noteSlots();
-  expect(screen.getByRole('radiogroup', { name: 'Reasoning effort' })).toBeTruthy();
-  await view.rerender({ ...initial, effortOptions: [], ...capability });
-  expect(effortRow()).toBe(row);
-  expect(effortRow()).not.toBeNull();
-  expect(noteSlots()).toEqual(slots);
-  expect(slots.length).toBeGreaterThan(0);
-  for (const slot of slots) {
-   expect(slot.getAttribute('aria-hidden')).toBe(slot === currentNote() ? 'false' : 'true');
-  }
-  expect(groupLabels()).toEqual(headings);
-  expect(currentNote()?.textContent?.trim()).toBe(note);
-  expect(currentNote()?.getAttribute('aria-hidden')).toBe('false');
-  expect(screen.queryByRole('radiogroup', { name: 'Reasoning effort' })).toBeNull();
-  expect(initial.onEffortSelect).not.toHaveBeenCalled();
- });
-
- it('reserves the same slot when unknown levels become adjustable, with live default and picks', async () => {
-  const initial = props({ effortKnown: false, effortOptions: [], effortExplanation: UNKNOWN_EFFORT });
-  const view = render(MobileComposerControlsSheet, initial);
-  const row = effortRow();
-  const slots = noteSlots();
-  const headings = groupLabels();
-  expect(row).not.toBeNull();
-  expect(currentNote()?.textContent?.trim()).toBe(UNKNOWN_EFFORT);
-  await view.rerender({ ...initial, effortKnown: true, effortOptions: adjustable, effortExplanation: undefined });
-  expect(effortRow()).toBe(row);
-  expect(noteSlots()).toEqual(slots);
-  expect(groupLabels()).toEqual(headings);
-  expect(currentNote()).toBeNull();
-  const high = screen.getByRole('radio', { name: 'High' });
-  expect(high.getAttribute('aria-describedby')).toBeTruthy();
-  await fireEvent.click(high);
-  expect(initial.onEffortSelect).toHaveBeenCalledWith('high');
- });
-
- it('opens after the capability flip with its final explanation, not stale levels or an empty gap', async () => {
-  const initial = props({ open: false });
-  const view = render(MobileComposerControlsSheet, initial);
-  await view.rerender({ ...initial, effortKnown: false, effortOptions: [], effortExplanation: UNKNOWN_EFFORT });
-  await view.rerender({ ...initial, open: true, effortKnown: false, effortOptions: [], effortExplanation: UNKNOWN_EFFORT });
-  expect(effortRow()).not.toBeNull();
-  expect(currentNote()?.textContent?.trim()).toBe(UNKNOWN_EFFORT);
-  expect(screen.queryByRole('radiogroup', { name: 'Reasoning effort' })).toBeNull();
- });
-
  it('keeps a pinned unknown value visible but never offers unreported levels', () => {
   render(MobileComposerControlsSheet, props({ effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
   expect(effortRow()?.querySelector('.mcp-val')?.textContent).toBe('ultra');

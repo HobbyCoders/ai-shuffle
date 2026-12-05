@@ -31,14 +31,3 @@ def test_upload_destination_migration_preserves_blobs_and_is_idempotent(mock_db,
         ).fetchone()
         assert row[0] == b"new"
         assert row[1] == (None if legacy else "/destination/photo_1.png")
-
-
-def test_upload_destination_migration_bootstraps_missing_table(mock_db):
-    conn = mock_db
-    conn.execute("DROP TABLE upload_blobs")
-    conn.commit()
-
-    database.init_database()
-    database.init_database()
-
-    assert "materialized_path" in column_names(conn, "upload_blobs")

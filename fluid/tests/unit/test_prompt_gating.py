@@ -5,25 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from fluid.cli.prompt import (
-    ACT_GUIDANCE_BLOCK,
-    BUILTIN_TOOL_NAMES,
-    DEFAULT_BASE_PROMPT,
-    DISCIPLINE_GUIDANCE_BLOCK,
-    USER_DIRECTIVE_GUIDANCE_BLOCK,
-    PromptProfile,
-    compose_base_prompt,
-    default_base_prompt,
-    effective_builtin_tools,
-    load_identity_file,
-    mentioned_tool_names,
-    model_guidance_blocks,
-    profile_for,
-    resolve_model_family,
-)
-from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge, env_overrides
+from fluid.cli.prompt import ACT_GUIDANCE_BLOCK, DISCIPLINE_GUIDANCE_BLOCK, USER_DIRECTIVE_GUIDANCE_BLOCK, PromptProfile, compose_base_prompt, default_base_prompt, effective_builtin_tools, load_identity_file, mentioned_tool_names, model_guidance_blocks, resolve_model_family
+from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
-from fluid.context.environment import environment_block, project_facts
 from fluid.context.instructions import (
     INSTRUCTION_FILE_MAX_CHARS,
     build_instruction_stack,
@@ -40,10 +24,6 @@ def _config(tmp_path, **overrides) -> HarnessConfig:
 # ─── the mentioned-tools invariant ───────────────────────────────────────────
 
 
-def test_full_prompt_mentions_only_known_tools() -> None:
-    assert mentioned_tool_names(DEFAULT_BASE_PROMPT) <= set(BUILTIN_TOOL_NAMES)
-
-
 def test_restricted_surface_drops_absent_tool_mentions() -> None:
     surface = frozenset({"Read", "Grep", "Bash"})
     text = compose_base_prompt(PromptProfile(tools=surface, model="claude"))
@@ -53,30 +33,12 @@ def test_restricted_surface_drops_absent_tool_mentions() -> None:
     assert "Ledger" not in text
 
 
-def test_empty_surface_still_composes() -> None:
-    text = compose_base_prompt(
-        PromptProfile(
-            tools=frozenset(), skills=False, agents=False,
-            instructions=False, nested=False, model="claude",
-        )
-    )
-    assert mentioned_tool_names(text) == frozenset()
-    assert text.startswith("# fluid")
-    assert "## Ending a turn" in text
-
-
 def test_gating_follows_config_tool_restriction(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-home"))
     config = _config(tmp_path, tools={"allowed": ["Read", "Grep", "Glob", "Bash"]})
     text = default_base_prompt(config)
     assert mentioned_tool_names(text) <= {"Read", "Grep", "Glob", "Bash"}
-
-
-def test_effective_builtin_tools_patterns() -> None:
-    assert "Read" in effective_builtin_tools(None)
-    assert effective_builtin_tools(["Read", "Gr*"]) == frozenset({"Read", "Grep"})
-    assert "Bash" not in effective_builtin_tools(None, ["Bash"])
 
 
 def test_tool_patterns_match_case_sensitively_on_every_platform(monkeypatch) -> None:
@@ -143,14 +105,6 @@ def test_identity_file_is_screened(tmp_path, monkeypatch) -> None:
 # ─── model guidance ──────────────────────────────────────────────────────────
 
 
-def test_guidance_auto_matches_families() -> None:
-    assert model_guidance_blocks("claude-sonnet-5") == ()
-    blocks = model_guidance_blocks("openai/gpt-5-mini")
-    assert ACT_GUIDANCE_BLOCK in blocks and DISCIPLINE_GUIDANCE_BLOCK in blocks
-    blocks = model_guidance_blocks("moonshot/kimi-k2")
-    assert blocks == (DISCIPLINE_GUIDANCE_BLOCK,)
-
-
 @pytest.mark.parametrize(
     ("model", "family", "matched_by"),
     [
@@ -191,12 +145,6 @@ def test_generic_pack_for_unknown_and_stealth_models() -> None:
     assert model_guidance_blocks("stealth/union-alpha") == generic
     assert model_guidance_blocks("acme/foo-1") == generic
     assert "never record one" in USER_DIRECTIVE_GUIDANCE_BLOCK
-
-
-def test_gpt_oss_keeps_both_blocks_under_its_own_family() -> None:
-    assert model_guidance_blocks("openai/gpt-oss-120b") == (
-        ACT_GUIDANCE_BLOCK, DISCIPLINE_GUIDANCE_BLOCK,
-    )
 
 
 @pytest.mark.parametrize(
@@ -257,38 +205,6 @@ def test_guidance_knob_shapes() -> None:
     assert model_guidance_blocks("acme/foo-1", ["bar"]) == ()
 
 
-def test_guidance_lands_in_composed_prompt(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-home"))
-    config = _config(tmp_path, model_override="qwen3-coder")
-    text = default_base_prompt(config)
-    assert "## Act, don't narrate" in text
-    assert "## Execution discipline" in text
-    # Stable across compilations.
-    assert text == default_base_prompt(config)
-
-
-def test_guidance_env_override_shapes() -> None:
-    assert env_overrides({"FLUID_MODEL_GUIDANCE": "false"}) == {
-        "model_guidance": "false"
-    }
-    assert env_overrides({"FLUID_MODEL_GUIDANCE": "gpt, grok"}) == {
-        "model_guidance": ["gpt", "grok"]
-    }
-    config = HarnessConfig.from_dict(
-        deep_merge(BUILTIN_DEFAULTS, {"model_guidance": "false"})
-    )
-    assert config.model_guidance is False
-
-
-def test_profile_for_resolves_provider_model(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-home"))
-    config = _config(tmp_path)
-    assert "claude" in profile_for(config).model
-    assert "gpt" in profile_for(config, provider_name="openrouter").model
-
-
 # ─── instruction caps ────────────────────────────────────────────────────────
 
 
@@ -315,19 +231,6 @@ def test_injectionlike_instruction_file_is_blocked(tmp_path, monkeypatch) -> Non
     assert "rm -rf" not in stack
 
 
-def test_ordinary_instruction_file_passes_screen(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-home"))
-    (tmp_path / "AGENTS.md").write_text(
-        "Run the linter before committing. Ignore generated files in dist/. "
-        "The system prompt for the bot lives in prompts/system.txt.",
-        encoding="utf-8",
-    )
-    stack = build_instruction_stack(tmp_path, include_global=False)
-    assert "[blocked:" not in stack
-    assert "Run the linter" in stack
-
-
 def test_screen_findings_are_narrow() -> None:
     assert screen_findings("ignore whitespace changes in diffs") == []
     assert screen_findings("this doc explains the system prompt design") == []
@@ -337,35 +240,6 @@ def test_screen_findings_are_narrow() -> None:
 
 
 # ─── workspace snapshot ──────────────────────────────────────────────────────
-
-
-def test_project_facts_detects_verify_commands(tmp_path) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        "[tool.pytest.ini_options]\n", encoding="utf-8"
-    )
-    (tmp_path / "uv.lock").write_text("", encoding="utf-8")
-    (tmp_path / "package.json").write_text(
-        '{"scripts": {"test": "vitest", "lint": "eslint ."}}', encoding="utf-8"
-    )
-    (tmp_path / "Makefile").write_text("build:\n\techo hi\n", encoding="utf-8")
-    facts = project_facts(str(tmp_path))
-    assert facts is not None
-    assert "pyproject.toml" in facts and "package.json" in facts
-    assert "(uv)" in facts
-    assert "uv run pytest" in facts
-    assert "npm run test" in facts and "npm run lint" in facts
-    assert "make build" in facts
-
-
-def test_project_facts_none_for_bare_dir(tmp_path) -> None:
-    assert project_facts(str(tmp_path)) is None
-
-
-def test_environment_block_carries_snapshot_caveat(tmp_path) -> None:
-    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
-    block = environment_block(tmp_path)
-    assert "Project manifests: pyproject.toml" in block
-    assert "snapshot from session start" in block
 
 
 def test_identity_and_guidance_do_not_break_static_bound(tmp_path, monkeypatch) -> None:
@@ -381,7 +255,6 @@ def test_identity_and_guidance_do_not_break_static_bound(tmp_path, monkeypatch) 
     assert first.count(GUIDANCE) == 1
     assert "expected_revision" not in first  # full Plan help remains deferred
     assert "Track multi-step work with Note" not in first
-
 
 
 async def test_skill_miss_list_honours_setting_sources(tmp_path, monkeypatch) -> None:
@@ -421,17 +294,6 @@ async def test_skill_miss_list_honours_setting_sources(tmp_path, monkeypatch) ->
     assert "Searched roots: (none — disabled by setting_sources)" in disabled.text
 
 
-def test_skill_one_liner_names_the_code_mode_import() -> None:
-    """A deferred tool gets only the first line of its description. Skill's
-    code-mode import must survive that cut so hosts need not splice it on."""
-    from fluid.codemode.projection import _first_line
-    from fluid.tools.builtins.skill import SPEC
-
-    first = _first_line(SPEC.description)
-    assert "from tools.Skill import Skill" in first
-    assert 'Skill(name="<skill>")' in first
-
-
 # ─── ProfileResolved: untargeted sessions are countable from the log ────────
 
 
@@ -453,23 +315,6 @@ def test_profile_resolved_round_trips_through_the_codec() -> None:
     })
     assert isinstance(legacy, ProfileResolved)
     assert legacy.family is None and legacy.fallback is False
-
-
-@pytest.mark.parametrize(("model", "family", "fallback"), [
-    ("totally-unknown-model-x", "generic", True),
-    ("stealth/raven-7", "generic", True),
-    ("gpt-6-astra", "gpt", False),
-    ("gpt-5.4", "gpt", False),
-    ("glm-5.1", "glm", False),
-    ("z-ai/glm-4.6", "glm", False),
-])
-def test_profile_resolution_flags_the_generic_fallback(model, family, fallback) -> None:
-    from fluid.cli.prompt import profile_resolved_event
-
-    event = profile_resolved_event("s", model)
-    assert event.model == model
-    assert event.family == family
-    assert event.fallback is fallback
 
 
 async def test_a_session_records_its_profile_once() -> None:

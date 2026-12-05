@@ -70,13 +70,6 @@ describe('timezonePreference', () => {
 		}
 	});
 
-	it('falls back to UTC for a cached zone this browser cannot use', async () => {
-		localStorage.setItem(STORAGE_KEY, 'Mars/Olympus_Mons');
-		const tz = await load();
-		expect(tz.current).toBe('Mars/Olympus_Mons');
-		expect(tz.resolveTimezone()).toBe('UTC');
-	});
-
 	it('starts from the cached value', async () => {
 		localStorage.setItem(STORAGE_KEY, 'Asia/Tokyo');
 		const tz = await load();

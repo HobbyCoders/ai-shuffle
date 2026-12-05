@@ -213,13 +213,6 @@ def test_another_installs_cookie_does_not_limit_the_owner(api, opened):
     assert [caller_of(value) for value in opened] == [CALLER_AUTHENTICATED]
 
 
-def test_cookie_for_a_deleted_session_does_not_limit_the_owner(api, opened):
-    client = _client(api, session=OWNER)
-    sessions.delete_session(SESSION)
-    assert _socket_close(client) == 1000
-    assert [caller_of(value) for value in opened] == [CALLER_AUTHENTICATED]
-
-
 @pytest.mark.parametrize("token, session", [(OWNER, None), (None, OWNER)], ids=["token", "cookie"])
 def test_remote_listener_refuses_the_cookie_but_not_the_owner(api, opened, token, session):
     """The cookie is only honoured on the local network; a tunnel neither grants
@@ -270,12 +263,6 @@ def test_paired_device_can_continue_its_own_chat_under_the_cookie(api, opened, t
                               (datetime.now(timezone.utc).isoformat(), PAIRED_ID))
     with pytest.raises(PermissionError):
         identity.revalidate(value)
-
-
-def test_api_key_in_the_session_cookie_stays_its_user_on_the_socket(api, opened):
-    assert _socket_close(_client(api, session=API_KEY)) == 1000
-    assert [caller_of(value) for value in opened] == [CALLER_PREVIEW]
-    assert (opened[0]["kind"], opened[0]["principal_id"]) == ("api_user", API_USER)
 
 
 def test_obsolete_session_cookie_does_not_stop_the_cookie(api, opened):

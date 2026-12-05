@@ -105,15 +105,6 @@ test('NC-4: the worker UI and the bundled page may use the bridge; a foreign pag
 	}
 });
 
-test('NC-4: only the main frame counts, and only the main window', async () => {
-	const { invoke, info } = setup();
-	await assert.rejects(invoke('desktop:update-install', `${WORKER}/`, { subframe: true }), /not allowed/);
-	await assert.rejects(invoke('desktop:worker-tail', PAGE, { subframe: true }), /not allowed/);
-	await assert.rejects(invoke('desktop:update-install', `${WORKER}/`, { sender: 8 }), /not allowed/);
-	assert.equal(info(`${WORKER}/`, { subframe: true }), null);
-	assert.equal(info(`${WORKER}/`, { sender: 8 }), null);
-});
-
 test('NC-4: restart and the log folder, like the raw log, are for the bundled status page only', async () => {
 	const { invoke, calls } = setup();
 	for (const channel of STATUS_PAGE_CHANNELS) await assert.rejects(invoke(channel, `${WORKER}/`), /not allowed/, channel);

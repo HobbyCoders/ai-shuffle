@@ -24,11 +24,6 @@ class MobileUiTest {
                 "https://appassets.androidplatform.net/assets/mobile-ui/", "about:blank", null)) assertFalse(url.toString(), MobileUi.isUiUrl(base, url))
     }
 
-    @Test fun anOldWorkerGetsAnUpdateMessage() {
-        assertTrue(MobileUi.loadFailure(404).contains("Update the worker"))
-        assertTrue(MobileUi.loadFailure(502).contains("HTTP 502"))
-    }
-
     @Test fun bootstrapScriptCarriesTheRuntimeContractAsJson() {
         val script = MobileUi.bootstrapScript("https://Worker.Example:8443/", "shc_abc\"</script>", " 0.8.6 ", "Pixel 9", false)
         // Only the top-level phone UI page receives the session.
@@ -55,13 +50,6 @@ class MobileUiTest {
 
     private fun runtime(script: String) =
         JSONObject(script.substringAfter("window.__SHUFFLE_MOBILE__ = ").removeSuffix(" }").removeSuffix(";"))
-
-    @Test fun optionalFieldsAreOmittedWhenBlank() {
-        val json = runtime(MobileUi.bootstrapScript("https://worker.example", "shc_x", "", null, true))
-        assertFalse(json.has("version"))
-        assertFalse(json.has("deviceName"))
-        assertTrue(json.getBoolean("sendCookies"))
-    }
 
     @Test fun voiceRoutingMessagesRequireBooleanCallState() {
         assertTrue(MobileUi.CAPABILITIES.contains("voice-routing"))

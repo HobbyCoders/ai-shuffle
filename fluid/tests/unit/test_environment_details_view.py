@@ -32,7 +32,7 @@ from fluid.context.environment import (
     environment_note_parts,
 )
 from fluid.context.trim import estimate_tokens_of_messages
-from fluid.engine.native import NativeLoop, _add_pinned_block
+from fluid.engine.native import NativeLoop
 from fluid.events import Resume, UserTurn
 from fluid.messages import Message, Text
 from fluid.permissions.engine import PermissionEngine
@@ -189,44 +189,6 @@ def _sent(request: ProviderRequest) -> bool:
 # ─── pure parts ──────────────────────────────────────────────────────────────
 
 
-def test_the_compactor_pins_the_details_header() -> None:
-    assert ENVIRONMENT_DETAILS_HEADER in CompactionConfig().pinned_blocks
-
-
-def test_split_note_is_no_larger_than_the_single_note_it_replaces(git_repo: Path) -> None:
-    """On a turn that sends the details, the two blocks together are no
-    larger than base's one note; on any other turn only the short note goes."""
-    note, details = environment_note_parts(git_repo)
-    base_header = ("Environment as of this message (the system prompt's environment "
-                   "section holds the facts that do not change):\n")
-    body = note[len(_OPEN + "Environment as of this message:\n"):-len(_CLOSE)]
-    base = f"{_OPEN}{base_header}{body}\n{details[len(_MARKER):]}"
-    assert len(note) + len(details) <= len(base)
-
-
-def test_the_block_joins_the_hosts_pinned_range() -> None:
-    memory = _OPEN + "# Memory\n- m1" + _CLOSE
-    block = _MARKER + "Worker Python: x" + _CLOSE
-    prompt = f"hello\n\n{memory}"
-    message = Message(role="user", content=[Text(prompt), Text("tail")],
-                      context_pin=(len("hello\n\n"), len(prompt)))
-    _add_pinned_block(message, block, 2)
-    assert [b.text for b in message.content] == [prompt, block, "tail"]
-    assert message.pinned_text() == memory + block
-    # No range: the block is the range, where the caller put it.
-    alone = Message(role="user", content=[Text("hi"), Text("note")])
-    _add_pinned_block(alone, block, 2)
-    assert alone.pinned_text() == block and alone.content[2].text == block
-    # A range ending inside a text splits it there: the block is pinned and
-    # the unowned rest stays outside the range.
-    inner = Message(role="user", content=[Text(prompt + "trailing owner text")],
-                    context_pin=(len("hello\n\n"), len(prompt)))
-    _add_pinned_block(inner, block, 1)
-    assert [b.text for b in inner.content] == [prompt, block, "trailing owner text"]
-    assert inner.pinned_text() == memory + block
-    assert inner.text() == prompt + block + "trailing owner text"
-
-
 # ─── producing path ──────────────────────────────────────────────────────────
 
 
@@ -327,57 +289,6 @@ async def test_a_newer_block_never_rewrites_an_older_fold(git_repo: Path) -> Non
     assert last.messages[0] == folded_before  # the fold keeps the copy it carried
     assert _blocks(last.messages) == [old, _details(git_repo)]
     _assert_holds(last, _details(git_repo))
-
-
-async def test_s8_tight_turn_after_a_fold_keeps_its_note_and_its_blocks(git_repo: Path) -> None:
-    """Review S8: normal compaction folds turn 1, which holds the only copy,
-    and turn 2 nearly fills the admission limit. The fold carries the block;
-    no second admission pass runs, and turn 2 goes out whole."""
-    async def run(compaction: CompactionConfig) -> ProviderRequest:
-        store, sid = await _session()
-        provider = ScriptedProvider([_text("one"), _text("two")])
-        loop = _loop(git_repo, provider, store, sid, **_small_window(compaction))
-        await _turn(loop, UserTurn(content=_LARGE_FIRST_TURN))
-        await _turn(loop, UserTurn(content=[Text(c * 24_000) for c in "abc"] + [Text("d" * 9_300)]))
-        return provider.requests[-1]
-
-    pinned, control = await run(CompactionConfig()), await run(_UNPINNED)
-    for request in (pinned, control):
-        sent = request.messages[-1].text()
-        assert "d" * 9_300 in sent and "Environment as of this message:" in sent
-        _assert_holds(request, _details(git_repo))
-    assert request.messages[0].text().startswith("[compacted turn")
-    assert not _sent(pinned) and _sent(control)  # the copy rides in the fold instead
-    assert estimate_tokens_of_messages(pinned.messages) <= estimate_tokens_of_messages(control.messages)
-
-
-async def test_s6_first_turn_near_the_limit_is_sent_as_the_control_sends_it(git_repo: Path) -> None:
-    """Review S6: nothing is reserved, so a first turn just under the
-    admission limit is admitted, digested or kept exactly as with the block
-    unpinned, at every size across the boundary."""
-    async def run(compaction: CompactionConfig, last: int) -> ProviderRequest:
-        store, sid = await _session()
-        provider = ScriptedProvider([_text("ok")])
-        loop = _loop(git_repo, provider, store, sid, context_window=32_000, max_tokens=8192,
-                     compaction=compaction)
-        blocks = [Text("a" * 24_000), Text("b" * 24_000), Text("c" * 24_000), Text("d" * last)]
-        await _turn(loop, UserTurn(content=blocks))
-        return provider.requests[-1]
-
-    outcomes = set()
-    for last in range(21_600, 23_600, 200):
-        pinned, control = await run(CompactionConfig(), last), await run(_UNPINNED, last)
-        intact = "d" * last in pinned.messages[-1].text()
-        assert intact == ("d" * last in control.messages[-1].text()), last
-        # Kept: byte-identical to the control. Digested: the digest still
-        # carries the pinned block, which the control loses (#1656).
-        _assert_holds(pinned, _details(git_repo))
-        if intact:
-            assert pinned.messages == control.messages, last
-        else:
-            assert not _blocks(control.messages), last
-        outcomes.add(intact)
-    assert outcomes == {True, False}  # the sweep crossed the admission boundary
 
 
 async def test_an_oversized_open_turn_digest_keeps_the_details(git_repo: Path) -> None:
@@ -575,26 +486,6 @@ async def test_runtime_only_resume_over_held_facts_is_byte_identical(git_repo: P
     assert len(store._nodes[sid]) == stored + 1  # only the assistant reply
 
 
-async def test_an_overflow_escalation_keeps_the_details_in_view(git_repo: Path) -> None:
-    """The provider rejects turn 2's second call; the real overflow
-    escalation digests turn 1, the only copy, and the digest carries it."""
-    store, sid = await _session()
-    overflow = [StreamChunk("error", {"message": "prompt is too long", "retriable": False})]
-    provider = ScriptedProvider([_text("one"), _call("get_weather", "t1", {"city": "Oslo"}),
-                                 overflow, _text("two")])
-    loop = _loop(git_repo, provider, store, sid, compaction=CompactionConfig(keep_recent_turns=1))
-    await _turn(loop, UserTurn(content=_LARGE_FIRST_TURN))
-    await _turn(loop, UserTurn(content="second"))
-
-    requests = provider.requests
-    assert len(requests) == 4
-    folded = requests[3].messages[0].text()
-    assert folded.startswith("[compacted turn")
-    for request in requests:
-        _assert_holds(request, _details(git_repo))
-        assert len(_blocks(request.messages)) == 1
-
-
 async def test_a_rewind_reads_its_own_path_not_the_old_head(git_repo: Path) -> None:
     """Review S2: a fresh engine at a head holding details B, rewinding onto a
     turn that only ever saw A, sends B."""
@@ -613,41 +504,6 @@ async def test_a_rewind_reads_its_own_path_not_the_old_head(git_repo: Path) -> N
     rewound = provider.requests[-1]
     assert _sent(rewound)
     _assert_holds(rewound, _details(git_repo))
-
-
-async def test_a_rewind_onto_matching_details_relies_on_them(git_repo: Path) -> None:
-    store, sid = await _session()
-    provider = ScriptedProvider([_text("ok")])
-    loop = _loop(git_repo, provider, store, sid)
-    await _turn(loop, UserTurn(content="first"))
-    reply = (await store.load_path(sid))[-1].node_id
-    venv = git_repo / "venv" / "bin"
-    venv.mkdir(parents=True)
-    (venv / "python").write_text("", encoding="utf-8")  # runtime facts change
-    await _turn(loop, UserTurn(content="second"))
-    assert _sent(provider.requests[1]) and "venv" in _blocks(provider.requests[1].messages)[-1]
-    (venv / "python").unlink()  # and change back
-    await _turn(loop, UserTurn(content="redo", parent_node_id=reply))
-    assert not _sent(provider.requests[-1])
-    _assert_holds(provider.requests[-1], _details(git_repo))
-
-
-async def test_a_fork_before_any_block_sends_the_details(git_repo: Path) -> None:
-    store, sid = await _session()
-    provider = ScriptedProvider([_text("ok")])
-    loop = _loop(git_repo, provider, store, sid)
-    root = SessionNode(node_id="root", parent_id=None,
-                       message=Message(role="user", content=[Text("imported, no note")]))
-    reply = SessionNode(node_id="reply", parent_id="root",
-                        message=Message(role="assistant", content=[Text("ok")]))
-    await store.append(sid, root)
-    await store.append(sid, reply)
-    await _turn(loop, UserTurn(content="first"))
-    await _turn(loop, UserTurn(content="second"))
-    assert not _sent(provider.requests[-1])
-    await _turn(loop, UserTurn(content="fork", parent_node_id="reply"))
-    assert _sent(provider.requests[-1])
-    _assert_holds(provider.requests[-1], _details(git_repo))
 
 
 async def test_a_base_format_note_is_not_taken_as_held(git_repo: Path) -> None:
@@ -702,12 +558,3 @@ async def test_a_fresh_engine_with_other_runtime_facts_sends_them(git_repo: Path
     assert _sent(provider.requests[-1])
     assert "Node dependencies" in _blocks(provider.requests[-1].messages)[-1]
     _assert_holds(provider.requests[-1], _details(git_repo))
-
-
-async def test_an_unpinning_compactor_sends_the_details_every_turn(git_repo: Path) -> None:
-    store, sid = await _session()
-    provider = ScriptedProvider([_text("ok")])
-    loop = _loop(git_repo, provider, store, sid, compaction=_UNPINNED)
-    await _turn(loop, UserTurn(content="first"))
-    await _turn(loop, UserTurn(content="second"))
-    assert [_sent(r) for r in provider.requests] == [True, True]

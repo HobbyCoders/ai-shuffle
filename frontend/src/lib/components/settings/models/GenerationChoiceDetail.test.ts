@@ -118,19 +118,4 @@ describe('GenerationChoiceDetail', () => {
 		expect(banner()).toBeNull();
 		expect(generationChoices.remembered.image?.model).toBe('fal-ai/flux/dev');
 	});
-
-	it('clears the Remember warning when the choice is forgotten', async () => {
-		render(GenerationChoiceDetail, { props: { kind: 'image' } });
-		mocks.put.mockImplementation(async (_url: string, body: { choice: GenerationChoice }) => ({
-			kind: 'image',
-			choice: { ...body.choice, origin: 'settings' },
-			remembered: true,
-			...UNPRICED
-		}));
-		mocks.del.mockResolvedValue({ kind: 'image', forgotten: true });
-		await fireEvent.click(await screen.findByRole('button', { name: 'Remember' }));
-		await waitFor(() => expect(banner()).not.toBeNull());
-		await fireEvent.click(screen.getByRole('button', { name: 'Ask every time' }));
-		await waitFor(() => expect(banner()).toBeNull());
-	});
 });

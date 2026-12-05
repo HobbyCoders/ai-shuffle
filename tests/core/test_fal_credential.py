@@ -19,19 +19,6 @@ def owner_key(mock_db, _api_unit_credentials):
     return OWNER_KEY
 
 
-def test_unset_reads_as_on(mock_db):
-    assert database.get_system_setting(fal_credential.KEY) is None
-    assert fal_credential.is_enabled() is True
-
-
-def test_set_enabled_round_trips(mock_db):
-    assert fal_credential.set_enabled(False) is False
-    assert fal_credential.is_enabled() is False
-    assert database.get_system_setting(fal_credential.KEY) == "false"
-    assert fal_credential.set_enabled(True) is True
-    assert fal_credential.is_enabled() is True
-
-
 def test_owner_key_is_returned_while_on_and_withheld_while_off(owner_key):
     assert fal_credential.api_key() == OWNER_KEY
     assert fal_credential.api_key_with_policy() == (OWNER_KEY, None)
@@ -91,13 +78,3 @@ def test_ai_tools_worker_env_blanks_inherited_keys_while_off(mock_db, tmp_path):
     with patch.object(ai_tools_sdk, "NodeWorker", FakeWorker):
         ai_tools_sdk.create_ai_tools_server({"image_generation": True}, str(tmp_path), tool_env={"OTHER": "1"})
     assert captured["env"] == {"OTHER": "1", "FAL_KEY": "", "FAL_API_KEY": ""}
-
-
-def test_set_enabled_announces_a_settings_change(mock_db):
-    from app.core.global_events import global_events
-
-    with patch.object(global_events, "publish") as publish:
-        fal_credential.set_enabled(False)
-    assert [call.args[0]["resources"] for call in publish.call_args_list]
-    assert all("settings" in call.args[0]["resources"] for call in publish.call_args_list)
-

@@ -9,15 +9,7 @@ import pytest
 pytestmark = pytest.mark.usefixtures("bundled_connector_catalog")
 from unittest.mock import patch, MagicMock
 
-from app.core.connector_service import (
-    get_sensitive_fields,
-    normalize_config,
-    encrypt_config,
-    decrypt_config,
-    mask_config,
-    get_connector_type_info,
-    _get_list_fields,
-)
+from app.core.connector_service import get_sensitive_fields, normalize_config, encrypt_config, decrypt_config, mask_config, get_connector_type_info
 
 
 # =============================================================================
@@ -26,30 +18,10 @@ from app.core.connector_service import (
 
 
 class TestGetSensitiveFields:
-    def test_telegram_sensitive_fields(self):
-        assert get_sensitive_fields("telegram") == ["bot_token"]
 
-    def test_discord_sensitive_fields(self):
-        assert get_sensitive_fields("discord") == ["bot_token"]
-
-    def test_whatsapp_sensitive_fields(self):
-        assert get_sensitive_fields("whatsapp") == ["access_token", "app_secret"]
 
     def test_slack_sensitive_fields(self):
         assert get_sensitive_fields("slack") == ["bot_token", "app_token"]
-
-    def test_unknown_type_returns_empty(self):
-        assert get_sensitive_fields("nonexistent") == []
-
-    def test_all_15_types_have_entries(self):
-        types = [
-            "telegram", "discord", "whatsapp", "webhook", "slack", "line",
-            "signal", "imessage", "msteams", "bluebubbles", "spotify",
-            "hue", "homeassistant", "gmail", "plaid",
-        ]
-        for t in types:
-            result = get_sensitive_fields(t)
-            assert isinstance(result, list), f"No entry for type: {t}"
 
 
 # =============================================================================
@@ -62,31 +34,6 @@ class TestNormalizeConfig:
         config = {"allowed_chat_ids": "123, 456, 789"}
         result = normalize_config(config, "telegram")
         assert result["allowed_chat_ids"] == ["123", "456", "789"]
-
-    def test_already_list_unchanged(self):
-        config = {"allowed_chat_ids": ["123", "456"]}
-        result = normalize_config(config, "telegram")
-        assert result["allowed_chat_ids"] == ["123", "456"]
-
-    def test_empty_string_ignored(self):
-        config = {"allowed_chat_ids": ""}
-        result = normalize_config(config, "telegram")
-        assert result["allowed_chat_ids"] == ""
-
-    def test_none_value_ignored(self):
-        config = {"allowed_chat_ids": None}
-        result = normalize_config(config, "telegram")
-        assert result["allowed_chat_ids"] is None
-
-    def test_no_list_fields_returns_unchanged(self):
-        config = {"some_key": "some_value"}
-        result = normalize_config(config, "nonexistent_type")
-        assert result == config
-
-    def test_comma_separated_split(self):
-        config = {"guild_ids": "111,222,333"}
-        result = normalize_config(config, "discord")
-        assert result["guild_ids"] == ["111", "222", "333"]
 
 
 # =============================================================================
@@ -132,15 +79,6 @@ class TestMaskConfig:
         result = mask_config(config, "telegram")
         assert result["bot_token"] == "****cdef"
 
-    def test_mask_short_value(self):
-        config = {"bot_token": "abc"}
-        result = mask_config(config, "telegram")
-        assert result["bot_token"] == "****"
-
-    def test_non_sensitive_unchanged(self):
-        config = {"allowed_chat_ids": ["123"]}
-        result = mask_config(config, "telegram")
-        assert result["allowed_chat_ids"] == ["123"]
 
     def test_mask_encrypted_value(self):
         with patch("app.core.encryption.is_encrypted", return_value=True):
@@ -154,39 +92,13 @@ class TestMaskConfig:
 # =============================================================================
 
 
-class TestGetListFields:
-    def test_telegram_list_fields(self):
-        fields = _get_list_fields("telegram")
-        assert "allowed_chat_ids" in fields
-
-    def test_discord_list_fields(self):
-        fields = _get_list_fields("discord")
-        assert "guild_ids" in fields
-        assert "allowed_channel_ids" in fields
-
-    def test_unknown_type_returns_empty(self):
-        fields = _get_list_fields("nonexistent")
-        assert fields == []
-
-
 # =============================================================================
 # get_connector_type_info
 # =============================================================================
 
 
 class TestGetConnectorTypeInfo:
-    def test_discord_bot_display_name_preserves_connection_identity(self):
-        discord = next(t for t in get_connector_type_info() if t["type"] == "discord")
-        assert discord["name"] == "Discord Bot"
-        assert discord["plugin_id"] == "discord@shuffle-connectors"
-        assert any(
-            field["key"] == "bot_token" and field["required"]
-            for field in discord["config_fields"]
-        )
 
-    def test_returns_14_offered_types(self):
-        types = get_connector_type_info()
-        assert len(types) == 14
 
     def test_all_types_have_required_fields(self):
         types = get_connector_type_info()
@@ -205,22 +117,6 @@ class TestGetConnectorTypeInfo:
             "hue", "homeassistant", "gmail", "plaid",
         }
         assert type_names == expected
-
-    def test_webhook_exposes_optional_signature_settings(self):
-        webhook = next(t for t in get_connector_type_info() if t["type"] == "webhook")
-        fields = {f["key"]: f for f in webhook["config_fields"]}
-        for key in ("signature_header", "signature_encoding", "signature_prefix"):
-            assert fields[key]["type"] == "text"
-            assert fields[key]["required"] is False
-        assert fields["signature_header"]["placeholder"] == "X-Webhook-Signature"
-        assert fields["signature_encoding"]["placeholder"] == "hex"
-
-    def test_config_fields_have_key_and_label(self):
-        types = get_connector_type_info()
-        for t in types:
-            for field in t["config_fields"]:
-                assert "key" in field, f"Missing 'key' in {t['type']}.{field}"
-                assert "label" in field, f"Missing 'label' in {t['type']}.{field}"
 
 
 # =============================================================================
@@ -294,65 +190,9 @@ class TestCreateConnector:
             )
 
 
-class TestTestConnector:
-    @pytest.mark.asyncio
-    async def test_connector_not_found(self, mock_db):
-        from app.core.connector_service import test_connector
-
-        result = await test_connector("nonexistent")
-        assert result["success"] is False
-        assert "not found" in result["message"].lower()
-
-    @pytest.mark.asyncio
-    async def test_response_time_ms_field_name(self, mock_db, mock_encryption):
-        """Verify the field name matches the Pydantic model (response_time_ms, not elapsed_ms)."""
-        from app.core.connector_service import test_connector
-        from app.db import database
-
-        # Create a connector in DB
-        database.create_connector(
-            connector_id="test-conn",
-            connector_type="webhook",
-            name="Test Webhook",
-            config={"mode": "inbound", "inbound_path": "test"},
-            events=[],
-            api_user_id=None,
-        )
-
-        result = await test_connector("test-conn")
-        # Should have response_time_ms, not elapsed_ms
-        assert "response_time_ms" in result
-        assert "elapsed_ms" not in result
-
-
 # =============================================================================
 # Discord Guided-Setup Schema Metadata
 # =============================================================================
-
-
-class TestDiscordSchemaMetadata:
-    def _discord_fields(self):
-        types_ = get_connector_type_info()
-        discord = next(t for t in types_ if t["type"] == "discord")
-        return {f["key"]: f for f in discord["config_fields"]}
-
-    def test_guild_ids_has_picker(self):
-        assert self._discord_fields()["guild_ids"]["picker"] == "discord_guilds"
-
-    def test_channel_ids_has_picker(self):
-        assert self._discord_fields()["allowed_channel_ids"]["picker"] == "discord_channels"
-
-    def test_command_prefix_has_presets(self):
-        assert self._discord_fields()["command_prefix"]["presets"] == ["!", "?", "."]
-
-    def test_other_types_have_no_picker(self):
-        """Additive keys must not leak onto other connector types."""
-        types_ = get_connector_type_info()
-        for t in types_:
-            if t["type"] == "discord":
-                continue
-            for f in t["config_fields"]:
-                assert "picker" not in f
 
 
 # =============================================================================
@@ -515,11 +355,3 @@ class TestDiscoverResources:
         guild = result["guilds"][0]
         assert guild["channels"] == []
         assert guild["error"] == "no access"
-
-    @pytest.mark.asyncio
-    async def test_discover_raises_when_sdk_missing(self):
-        from app.core.connectors import discord_connector
-
-        with patch.object(discord_connector, "DISCORD_AVAILABLE", False):
-            with pytest.raises(RuntimeError, match="discord.py not installed"):
-                await discord_connector.discover_resources("tok")

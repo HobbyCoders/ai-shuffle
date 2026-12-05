@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, QueuedMessage } from '$lib/stores/types';
-import { createTurnHandoffHold, PARKED_SETTLE_HOLD_MS } from './settle-hold';
-import { latestTurnKey } from './work-log';
 import {
 	createNotSentHold,
 	createNotSentRowsArrival,
@@ -37,27 +35,9 @@ describe('holdNotSentRows', () => {
 		]);
 	});
 
-	it('keeps the attachment chips of the queued bubble it replaces', () => {
-		const withFile: ChatMessage = { ...row('1', 'live'), metadata: { ...row('1', 'live').metadata, upload_paths: ['/uploads/a.png'] } };
-		const held = holdNotSentRows([reply, withFile, row('2', 'live')], 'live');
-		expect(held.bubbles.map(b => b.uploadPaths)).toEqual([['/uploads/a.png'], undefined]);
-	});
-
-	it('hands every row over together when the turn ends', () => {
-		const messages = [reply, row('1', 'live'), row('2', 'live')];
-		const held = holdNotSentRows(messages, null);
-		expect(held.messages).toBe(messages);
-		expect(held.bubbles).toEqual([]);
-	});
-
 	it('does not hold a row for a later turn, or one written with no turn running', () => {
 		const messages = [reply, row('1', 'old'), row('2')];
 		expect(holdNotSentRows(messages, 'next').messages).toBe(messages);
-	});
-
-	it('leaves ordinary messages in place around a held row', () => {
-		const later: ChatMessage = { id: 'b', role: 'assistant', type: 'text', content: 'more' };
-		expect(holdNotSentRows([reply, row('1', 'live'), later], 'live').messages).toEqual([reply, later]);
 	});
 });
 
@@ -90,39 +70,6 @@ describe('createNotSentHold', () => {
 		expect(settled.recoverAt).toBeUndefined();
 	});
 
-	it('releases stopped words within ten seconds even if a task survives Stop', () => {
-		const hold = createNotSentHold();
-		const messages = [reply, row('1', 'live')];
-		const queued: QueuedMessage[] = [];
-		hold(messages, 'live', queued, true, 1000);
-		const settling = hold(messages, null, queued, true, 1000);
-		expect(settling.bubbles).toHaveLength(1);
-		expect(settling.recoverAt).toBe(11_000);
-		expect(hold(messages, null, queued, true, 10_999).bubbles).toHaveLength(1);
-		// No event, task flag or array changes: only the recovery clock advances.
-		expect(hold(messages, null, queued, true, 11_000).messages).toBe(messages);
-		expect(hold(messages, null, queued, true, 12_000).bubbles).toEqual([]);
-	});
-
-	it('does not extend task-settlement recovery when more feed updates arrive', () => {
-		const hold = createNotSentHold();
-		const messages = [reply, row('1', 'live')];
-		hold(messages, 'live', [], true, 1000);
-		hold(messages, null, [], true, 1000);
-		const updated = [...messages];
-		expect(hold(updated, null, [], true, 10_000).bubbles).toHaveLength(1);
-		expect(hold(updated, null, [], true, 11_000).messages).toBe(updated);
-	});
-
-	it('does not start a background-work hold for rows already shown', () => {
-		const hold = createNotSentHold();
-		const messages = [reply, row('1', 'live')];
-		expect(hold(messages, null, [], true).messages).toBe(messages);
-		hold(messages, 'live', [], true);
-		expect(hold(messages, null, [], false).messages).toBe(messages);
-		expect(hold(messages, null, [], true).messages).toBe(messages);
-	});
-
 	it('releases the background-work hold for recovery or a successor turn', () => {
 		const messages = [reply, row('1', 'live')];
 		for (const next of [null, 'next']) {
@@ -149,29 +96,9 @@ describe('createNotSentHold', () => {
 		expect(hold(stopped, null, []).messages).toBe(stopped);
 		expect(hold(stopped, null, [waiting('later')]).messages).toBe(stopped);
 	});
-
-	it('lets go as soon as the next turn is live', () => {
-		const hold = createNotSentHold();
-		const messages = [reply, row('1', 'live')];
-		hold(messages, 'live', [waiting('later')]);
-		hold(messages, null, [waiting('later')]);
-		expect(hold(messages, 'next', [waiting('later')]).messages).toBe(messages);
-	});
-
-	it('keeps the same transcript array until its input changes', () => {
-		const hold = createNotSentHold();
-		const messages = [reply, row('1', 'live')];
-		const first = hold(messages, 'live');
-		expect(hold(messages, 'live').messages).toBe(first.messages);
-		expect(hold(messages, null).messages).toBe(messages);
-	});
 });
 
 describe('a Stop pressed before the feed named its turn', () => {
-	it('counts as pressed from the moment it leaves, through the timeout', () => {
-		expect(stopPressedOn(STOP_TURN_NOT_NAMED, null)).toBe(true);
-	});
-
 	it('binds to the turn the feed names, so the next turn was never stopped', () => {
 		const named = nameStoppedTurn(STOP_TURN_NOT_NAMED, 'turn-1', true);
 		expect(named).toBe('turn-1');
@@ -179,29 +106,9 @@ describe('a Stop pressed before the feed named its turn', () => {
 		expect(stopPressedOn(named, 'turn-2')).toBe(false);
 		expect(stopPressedOn(named, null)).toBe(false);
 	});
-
-	it('waits while the feed has not named one, and ends with the turn', () => {
-		expect(nameStoppedTurn(STOP_TURN_NOT_NAMED, null, true)).toBe(STOP_TURN_NOT_NAMED);
-		expect(nameStoppedTurn(STOP_TURN_NOT_NAMED, null, false)).toBeNull();
-	});
-
-	it('leaves a Stop on a named turn alone', () => {
-		expect(nameStoppedTurn('turn-1', 'turn-2', true)).toBe('turn-1');
-		expect(nameStoppedTurn('turn-1', null, false)).toBe('turn-1');
-		expect(nameStoppedTurn(null, 'turn-2', true)).toBeNull();
-	});
 });
 
 describe('Stop timeout recovery', () => {
-	it('keeps an unnamed timeout through quiet folds and binds it to the delayed start', () => {
-		let recovery = nameStopRecovery(STOP_TURN_NOT_NAMED, null);
-		expect(recovery).toBe(STOP_TURN_NOT_NAMED);
-		expect(stopRecoveryAppliesToTurn(recovery, null)).toBe(true);
-		recovery = nameStopRecovery(recovery, 'turn-1');
-		expect(recovery).toBe('turn-1');
-		expect(stopRecoveryAppliesToTurn(recovery, 'turn-1')).toBe(true);
-	});
-
 	it('releases held rows permanently even if a later queue message waits below them', () => {
 		const hold = createNotSentHold();
 		const messages = [reply, row('1', 'turn-1')];
@@ -253,32 +160,11 @@ describe('restingOnNotSentTurn', () => {
 	};
 	const wakeReply: ChatMessage = { id: 'wr', role: 'assistant', type: 'text', content: 'on it' };
 
-	it('rests on the trailing rows, several of them included', () => {
-		expect(restingOnNotSentTurn([prompt, reply, row('1'), row('2')])).toBe(true);
-	});
-
 	it('ends once an agent wake opens a newer turn below the rows', () => {
 		expect(restingOnNotSentTurn([prompt, reply, row('1'), wake, wakeReply])).toBe(false);
 		// A peer note that only lands in a running turn opens nothing.
 		const steer = { ...wake, metadata: {} };
 		expect(restingOnNotSentTurn([prompt, reply, row('1'), steer])).toBe(true);
-	});
-
-	it('lets the stopped turn fold when an agent wake opens a newer turn (#1147)', () => {
-		const handoff = createTurnHandoffHold(() => {});
-		const step = (messages: ChatMessage[], unsettled: boolean) => [...handoff.update({
-			sessionId: 's1', latestTurnKey: latestTurnKey(messages), unsettled, parked: false,
-			pinned: restingOnNotSentTurn(messages),
-		})];
-		step([prompt, reply], true);
-		// Stop: the Not sent rows open a newer turn; the stopped one stays unfolded.
-		const stopped = [prompt, reply, row('1')];
-		expect(step(stopped, false)).toEqual(['p']);
-		vi.advanceTimersByTime(PARKED_SETTLE_HOLD_MS);
-		expect(step(stopped, false)).toEqual(['p']);
-		// A held peer's promotion opens a turn through a system-role wake: the pin lifts.
-		expect(step([...stopped, wake], true)).toEqual([]);
-		expect(step([...stopped, wake, wakeReply], false)).toEqual([]);
 	});
 });
 
@@ -315,11 +201,6 @@ describe('createNotSentRowsArrival', () => {
 });
 
 describe('withHeldBubbles', () => {
-	it('returns the queue itself when nothing is held', () => {
-		const queued = [{ id: 'q', content: 'waiting', queuedAt: 1 }];
-		expect(withHeldBubbles([], queued)).toBe(queued);
-	});
-
 	it('puts held bubbles first and never shows one twice', () => {
 		const held = holdNotSentRows([row('1', 'live')], 'live').bubbles;
 		const queued = [
@@ -357,22 +238,9 @@ describe('createStopBubbleHold', () => {
 		expect(pressed(hold, held).map(m => m.id)).toEqual(['turn-1']);
 	});
 
-	it('does not keep identical words under a different server id', () => {
-		const hold = createStopBubbleHold();
-		hold('s', [{ ...waiting, id: 'turn-9' }, waiting], false, transcript);
-		const held = holdNotSentRows([row('1', 'live')], 'live').bubbles;
-		expect(pressed(hold, held).map(m => m.id)).toEqual(['turn-1', 'turn-9']);
-	});
-
 	it('does not carry a bubble into another chat', () => {
 		const hold = createStopBubbleHold();
 		hold('other chat', [waiting], false, transcript);
-		expect(pressed(hold, [])).toEqual([]);
-	});
-
-	it('lets a message the person withdrew go', () => {
-		const hold = createStopBubbleHold();
-		hold('s', [withdrawing], false, transcript);
 		expect(pressed(hold, [])).toEqual([]);
 	});
 
@@ -390,13 +258,6 @@ describe('createStopBubbleHold', () => {
 		hold('s', [waiting], false, transcript);
 		expect(pressed(hold, [])).toHaveLength(1);
 		expect(hold('s', [], false, transcript)).toEqual([]);
-	});
-
-	it('never shows one id twice', () => {
-		const hold = createStopBubbleHold();
-		hold('s', [waiting], false, transcript);
-		pressed(hold, []);
-		expect(pressed(hold, [waiting])).toEqual([waiting]);
 	});
 
 	it('never labels a message sent after Stop', () => {

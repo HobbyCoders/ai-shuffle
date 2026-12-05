@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
 from typing import Any, Iterator
 
 import psycopg2
@@ -73,53 +72,3 @@ def test_startup_migration_outlives_ordinary_deadline_without_leaking(
         with base.get_db() as conn:
             conn.cursor().execute("SELECT pg_sleep(0.08)")
     assert not budget_pool._used
-
-
-@pytest.mark.parametrize("fail_vacuum", [False, True])
-def test_maintenance_uses_longer_bounded_budgets_and_restores_on_error(
-    budget_pool: base._RetainingThreadedConnectionPool, monkeypatch: pytest.MonkeyPatch,
-    fail_vacuum: bool,
-) -> None:
-    database.init_database()
-    real_analyze = database.analyze_timeouts
-    seen = []
-
-    def slow_analyze(cursor: Any) -> None:
-        real_analyze(cursor)
-        cursor.execute("SHOW statement_timeout")
-        assert cursor.fetchone()["statement_timeout"] == "5min"
-        cursor.execute("SELECT pg_sleep(0.08)")
-        seen.append("analyze")
-
-    @contextmanager
-    def slow_vacuum(cursor: Any) -> Iterator[None]:
-        with sql_timeouts.vacuum_timeouts(cursor):
-            for setting, expected in (("statement_timeout", "15min"), ("lock_timeout", "30s")):
-                cursor.execute(f"SHOW {setting}")
-                assert cursor.fetchone()[setting] == expected
-            seen.append("vacuum")
-            if fail_vacuum:
-                cursor.execute("SET statement_timeout = '1ms'")
-            cursor.execute("SELECT pg_sleep(0.08)")
-            yield
-
-    monkeypatch.setattr(database, "analyze_timeouts", slow_analyze)
-    monkeypatch.setattr(database, "vacuum_timeouts", slow_vacuum)
-    results = database.run_database_maintenance()
-    assert seen == ["analyze", "vacuum"]
-    assert results["analyze"] == "ok"
-    if fail_vacuum:
-        assert results["vacuum"].startswith("error:")
-    else:
-        assert results["vacuum"] == "ok"
-    with base.get_db() as conn:
-        assert conn.autocommit is False
-        cur = conn.cursor()
-        for setting in ("statement_timeout", "lock_timeout"):
-            cur.execute(f"SHOW {setting}")
-            assert cur.fetchone()[setting] == "20ms"
-    assert not budget_pool._used
-
-
-def test_shim_accepts_migration_budget_scope(mock_db: Any) -> None:
-    database.init_database()

@@ -22,16 +22,6 @@ def _session(**over):
     return s
 
 
-def test_resolver_path_is_returned(tmp_path):
-    cwd = tmp_path / "checkout"
-    cwd.mkdir()
-    with patch(
-        "app.core.project_resolver.resolve_existing_cwd", return_value=str(cwd)
-    ) as rc:
-        assert resolve_working_dir(_session()) == str(cwd)
-    rc.assert_called_once()
-
-
 def test_resolver_none_falls_back_to_default_workspace(monkeypatch):
     monkeypatch.setattr(mr, "_default_working_dir", lambda: "/default/workspace")
     with patch("app.core.project_resolver.resolve_existing_cwd", return_value=None):

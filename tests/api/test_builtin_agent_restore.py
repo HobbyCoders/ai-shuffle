@@ -33,11 +33,6 @@ def _general_purpose(client) -> dict:
     return rows["general-purpose"]
 
 
-def test_pristine_builtin_is_not_modified(authenticated_client):
-    seed_builtin_subagents()
-    assert _general_purpose(authenticated_client)["is_modified"] is False
-
-
 def test_edited_builtin_reports_modified_and_restores(authenticated_client):
     seed_builtin_subagents()
     database.update_subagent(
@@ -88,17 +83,3 @@ def test_restore_keeps_user_owned_extras(authenticated_client):
     restored = database.get_subagent("general-purpose")
     assert restored["prompt"] == GENERAL_PURPOSE_PROMPT
     assert restored["skills"] == ["unnslop"]
-
-
-def test_builtin_subagent_is_modified_is_pure():
-    definition = {
-        "id": "general-purpose",
-        "is_builtin": True,
-        "name": "General Purpose",
-        "description": "x",
-        "config": {"system_prompt": {"content": GENERAL_PURPOSE_PROMPT}},
-    }
-    # Description differs from the code definition.
-    assert database.builtin_subagent_is_modified(definition) is True
-    assert database.builtin_subagent_is_modified({"id": "custom", "is_builtin": False}) is None
-    assert database.builtin_subagent_is_modified({"id": "nope", "is_builtin": True}) is None

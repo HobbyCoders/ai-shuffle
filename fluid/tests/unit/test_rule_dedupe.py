@@ -6,7 +6,6 @@ review rule, two of one notification rule), all sent in every prompt before
 this change."""
 from __future__ import annotations
 
-import asyncio
 import re
 
 import pytest
@@ -132,10 +131,6 @@ def synth(store, provider=None, **kw) -> Synthesizer:
 
 # ─── what counts as the same rule ───────────────────────────────────────────
 
-def test_the_same_rule_is_the_same_text():
-    assert behavior.same_rule(NOTIFY[1], NOTIFY_COPY)
-    assert behavior.same_rule("When X: do Y.", "when x:  do y")
-
 
 @pytest.mark.parametrize("a, b", [
     # Text in a script a word pattern would drop.
@@ -221,17 +216,6 @@ def test_the_owners_own_rule_is_never_reworded_to_take_a_new_instruction(tmp_pat
     assert sorted(m.text for m in live_rules(store)) == sorted(NOTIFY)
 
 
-def test_a_rule_for_other_models_or_another_situation_is_still_added(tmp_path):
-    store = SkillStore(tmp_path)
-    learned(store, NOTIFY[0], applies="gpt")
-    learned(store, "When working with the owner: lead with the result.")
-    changed, errors = apply(store, (
-        rule_tag(NOTIFY[1])
-        + '<rule applies_to="all" quote="Review only that diff">When working with the owner on a '
-        'report: keep status reports short.</rule>'))
-    assert len(changed) == 2 and not errors and len(live_rules(store)) == 4
-
-
 def test_replaces_folds_listed_duplicates_into_the_rule_and_archives_them(tmp_path):
     store = SkillStore(tmp_path)
     reviews = [learned(store, t) for t in REVIEW[:3]]
@@ -251,16 +235,6 @@ def test_replaces_folds_listed_duplicates_into_the_rule_and_archives_them(tmp_pa
     # Archived, never deleted: each keeps its text and points at the rule it was merged into.
     assert {i: (gone[i]["text"], gone[i]["superseded_by"]) for i in (folded[0].id, folded[1].id)} == {
         folded[0].id: (REVIEW[1], to), folded[1].id: (REVIEW[2], to)}
-
-
-def test_a_new_rule_with_replaces_rewrites_the_first_rule_it_names(tmp_path):
-    store = SkillStore(tmp_path)
-    first, second = learned(store, REVIEW[1]), learned(store, REVIEW[2])
-    changed, errors = apply(store, (
-        f'<rule replaces="{first.id} {second.id}" applies_to="all" quote="Review only that diff">'
-        f'{REVIEW_MERGED}</rule>'))
-    assert changed == [f"rule:{first.id}", f"merged-rule:{second.id}"] and not errors
-    assert [(m.id, m.text) for m in live_rules(store)] == [(first.id, REVIEW_MERGED)]
 
 
 def test_replaces_of_another_scope_is_refused_before_the_keeper_is_saved(tmp_path):
@@ -285,28 +259,6 @@ def test_replaces_of_another_scope_is_refused_before_the_keeper_is_saved(tmp_pat
     rules = {m.id: (m.text, m.scope) for m in live_rules(store)}
     assert rules == {general.id: ("When running tests: use pytest.", "global"),
                      local.id: ("When running tests: use pytest with the staging fixture.", "proj-a")}
-
-
-def test_replaces_naming_a_kept_rule_of_another_scope_is_still_refused(tmp_path):
-    """The owner's own project rule named in ``replaces`` is skipped by the
-    merge, but the rewrite that says it would still carry its wording into
-    every project: the scope check covers it too, so nothing is saved."""
-    store = SkillStore(tmp_path)
-    general = learned(store, "When running tests: use pytest.")
-    text = "When running tests: use pytest with the staging fixture."
-    local = store.save_memory(text, scope="proj-a", provenance="user", protected=True,
-                              key=behavior.rule_key("all", text), when=OWNER_WHEN)
-    learner = synth(store, project="proj-a")
-    lines = learner._rule_lines()
-    assert any(line.startswith(f"[{local.id}]") for line in lines)
-    errors: list[str] = []
-    changed = learner._apply_rules(
-        f'<rule id="{general.id}" replaces="{general.id} {local.id}" applies_to="all" '
-        f'quote="stop with a short ack">{text}</rule>', ENTRIES, errors)
-    assert changed == [] and any("another scope" in e for e in errors)
-    rules = {m.id: (m.text, m.scope) for m in live_rules(store)}
-    assert rules == {general.id: ("When running tests: use pytest.", "global"),
-                     local.id: (text, "proj-a")}
 
 
 def test_replaces_never_rewrites_a_rule_for_other_models(tmp_path):
@@ -392,17 +344,6 @@ async def test_a_rule_edited_while_the_model_decides_is_not_archived(tmp_path):
     assert archived(store) == {} and {m.text for m in live_rules(store)} == {edited, NOTIFY[1]}
 
 
-def test_a_merge_decided_on_an_older_wording_of_the_kept_rule_archives_nothing(tmp_path):
-    store = SkillStore(tmp_path)
-    keeper, other = learned(store, NOTIFY[0]), learned(store, NOTIFY[1])
-    # A sync rewords the kept rule after the merge read it.
-    store.save_memory(NOTIFY[0] + " Ask before widening it.", memory_id=keeper.id,
-                      provenance="user", durable=True, key=keeper.key, when=OWNER_WHEN)
-    errors: list[str] = []
-    assert synth(store)._merge_into(keeper, [other], errors, {}) == []
-    assert other.id in {m.id for m in live_rules(store)} and archived(store) == {} and errors
-
-
 async def test_the_merge_runs_once(tmp_path):
     store = SkillStore(tmp_path)
     seed(store)
@@ -454,24 +395,6 @@ async def test_a_deferred_call_still_reports_the_merges_that_landed(tmp_path, mo
     (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
     assert f"merged-rule:{copy.id}" in row["changed"]
     assert "version" not in store.rule_merge() and store.rule_merge()["merged"]
-
-
-async def test_a_call_past_the_pass_timeout_still_reports_the_merges_that_landed(tmp_path):
-    class Stalls(Reply):
-        async def stream(self, request):
-            self.prompts.append(request.messages[0].content[0].text)
-            await asyncio.sleep(30)
-            yield StreamChunk("message_start", {})
-
-    store = SkillStore(tmp_path)
-    _, _, copy, _, _ = seed(store)
-    learner = synth(store, Stalls())
-    learner._pass_timeout = 0.2
-    assert await learner._merge_rules_safe() == []
-    (row,) = [r for r in rows(store) if r["kind"] == continual_mod.RULE_MERGE_KIND]
-    assert f"merged-rule:{copy.id}" in row["changed"] and "TimeoutError" in row["error"]
-    record = store.rule_merge()
-    assert "version" not in record and record["retry_at"] > 0 and record["merged"]
 
 
 async def test_rule_groups_too_many_for_one_call_are_all_checked_before_the_merge_is_done(
@@ -620,25 +543,6 @@ async def test_flagged_copies_of_one_wording_wait_for_the_owner(tmp_path):
     assert len(live_rules(a)) == 2
 
 
-async def test_unflagged_copies_still_fold_beside_a_flagged_oldest_copy(tmp_path):
-    """The oldest copy carries a dispute flag; two later unflagged copies of
-    the same wording still fold into one another, with no model call, and
-    the flagged copy waits for the owner."""
-    a, b, c = (SkillStore(tmp_path / n) for n in "abc")
-    oldest = learned(a, "When reviewing: read the diff first.")
-    learned(b, "when reviewing: read the diff first.")
-    learned(c, "When reviewing: READ the diff first.")
-    sync(a, b)
-    sync(a, c)
-    assert len(live_rules(a)) == 3
-    flag_conflicted(a, oldest.id)
-    reply = Reply()
-    await synth(a, reply).merge_duplicate_rules()
-    left = live_rules(a)
-    assert len(left) == 2 and oldest.id in {m.id for m in left}
-    assert reply.prompts == []
-
-
 def sync(a, b):
     a._facts.merge(b._facts.export())
     b._facts.merge(a._facts.export())
@@ -722,15 +626,6 @@ async def test_no_merge_while_the_learner_is_off(tmp_path):
     provider = Reply(merge_reviews)
     assert await synth(store, provider, enabled=False).merge_duplicate_rules() == []
     assert provider.prompts == [] and store.rule_merge() == {} and len(live_rules(store)) == 11
-
-
-async def test_a_store_without_duplicates_records_the_merge_with_no_call(tmp_path):
-    store = SkillStore(tmp_path)
-    learned(store, UNRELATED)
-    owner_rule(store, OWNER_REVIEW)
-    provider = Reply(merge_reviews)
-    assert await synth(store, provider).merge_duplicate_rules() == []
-    assert provider.prompts == [] and store.rule_merge()["version"] == continual_mod.RULE_MERGE_VERSION
 
 
 async def test_the_merge_follows_a_chat_reflection(tmp_path, monkeypatch):

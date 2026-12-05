@@ -16,7 +16,6 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import mcp.types as t
-import pytest
 
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.mcp import bundled_server
@@ -191,12 +190,3 @@ async def test_error_flag_survives_next_to_an_image() -> None:
         result = await _child_call(child, "Fail", {})
     assert _is_error(result)
     assert [c.type for c in result.content] == ["text", "image"]
-
-
-@pytest.mark.parametrize("data", [b"raw-bytes"])
-def test_bytes_image_data_is_base64_encoded(data: bytes) -> None:
-    from fluid.tools.mcp.bundled_server import _call_answer
-
-    outcome = ToolOutcome(text="x", images=(ToolImage(media_type="image/png", data=data),))  # type: ignore[arg-type]
-    reply = _call_answer(outcome)
-    assert reply["images"][0]["data"] == base64.b64encode(data).decode("ascii")

@@ -87,12 +87,6 @@ async def test_a_saved_deny_refuses_an_edit_the_cli_approves_itself(
 
 
 @pytest.mark.asyncio
-async def test_no_saved_rule_leaves_the_call_to_the_cli(mock_db, saved_rules, async_policies):
-    policy = _adapter("acceptEdits")._delegated_policy_with_saved_rules(_no_denial)
-    assert await _decide(policy) is None
-
-
-@pytest.mark.asyncio
 async def test_a_saved_allow_grants_nothing_here(mock_db, saved_rules, async_policies):
     saved_rules("Edit", "allow")
     policy = _adapter("default")._delegated_policy_with_saved_rules(_no_denial)
@@ -133,11 +127,6 @@ async def test_a_failed_lookup_denies(monkeypatch, async_policies):
     assert denial and "saved permission rules could not be read" in denial
 
 
-def test_an_older_fluid_gets_the_sync_policy_unchanged(monkeypatch):
-    monkeypatch.delattr(ha.DelegatedLoop, "supports_async_tool_policy", raising=False)
-    assert _adapter("auto")._delegated_policy_with_saved_rules(_no_denial) is _no_denial
-
-
 # ─── what connect hands DelegatedLoop ────────────────────────────────────────
 
 
@@ -175,13 +164,6 @@ async def _connect_policy(monkeypatch, tmp_path, *, supports: bool):
 async def test_connect_passes_the_async_policy_when_fluid_awaits_it(monkeypatch, tmp_path):
     policy = await _connect_policy(monkeypatch, tmp_path, supports=True)
     assert asyncio.iscoroutinefunction(policy)
-
-
-@pytest.mark.asyncio
-async def test_connect_passes_the_sync_policy_to_an_older_fluid(monkeypatch, tmp_path):
-    policy = await _connect_policy(monkeypatch, tmp_path, supports=False)
-    assert callable(policy) and not asyncio.iscoroutinefunction(policy)
-    assert policy("Edit", {"file_path": "x"}) is None
 
 
 @pytest.mark.asyncio

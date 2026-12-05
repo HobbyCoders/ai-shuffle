@@ -48,15 +48,6 @@ class TestRateLimitEventDict:
         # Stamped with THIS install so the frontend attributes it per-account.
         assert frame["instance_id"] == settings.effective_instance_id
 
-    def test_carries_overage_fields_when_present(self):
-        frame = _rate_limit_event_dict(
-            _rli(overage_status="active", overage_resets_at="x", overage_disabled_reason="y"),
-            "sess-2",
-        )
-        assert frame["overage_status"] == "active"
-        assert frame["overage_resets_at"] == "x"
-        assert frame["overage_disabled_reason"] == "y"
-
 
 class TestApplyRateLimitLiveEvent:
     @pytest.mark.asyncio

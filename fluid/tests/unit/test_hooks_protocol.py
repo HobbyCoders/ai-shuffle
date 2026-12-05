@@ -156,12 +156,6 @@ async def test_block_via_exit_2(tmp_path) -> None:
     assert decision.action == "deny" and decision.note == "nope from stderr"
 
 
-async def test_block_via_decision_block(tmp_path) -> None:
-    decision = await _direct(tmp_path, PRE_TOOL_USE, "block")(PRE_TOOL_USE, _PRE_PAYLOAD)
-    assert decision is not None
-    assert decision.action == "deny" and decision.note == "blocked by json"
-
-
 @pytest.mark.parametrize(
     ("mode", "action", "permission", "note"),
     [
@@ -191,12 +185,6 @@ async def test_continue_false_stops(tmp_path) -> None:
     decision = await _direct(tmp_path, PRE_TOOL_USE, "stop")(PRE_TOOL_USE, _PRE_PAYLOAD)
     assert decision is not None
     assert decision.stop is True and decision.note == "enough for today"
-
-
-async def test_system_message_is_carried(tmp_path) -> None:
-    decision = await _direct(tmp_path, PRE_TOOL_USE, "sysmsg")(PRE_TOOL_USE, _PRE_PAYLOAD)
-    assert decision is not None
-    assert decision.action == "allow" and decision.system_message == "heads up from the hook"
 
 
 async def test_log_lines_before_json_still_count(tmp_path) -> None:

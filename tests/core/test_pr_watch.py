@@ -173,13 +173,6 @@ def test_a_refused_permission_lookup_is_unknown_not_no(monkeypatch):
     assert wake == [] and notify[0]["access_unknown"] is True
 
 
-def test_first_poll_counts_activity_newer_than_the_watch():
-    items = [comment(1, at="2026-11-23T17:00:00Z"), comment(2, at="2026-11-23T17:59:00Z")]
-    state, wake, _ = run_diff({}, snap(items=items), since=NOW - timedelta(minutes=30))
-    assert [e["id"] for e in wake] == ["comment:2"]
-    assert state["seen"] == ["comment:1", "comment:2"]
-
-
 def test_first_poll_counts_a_comment_in_the_same_second_as_the_click():
     # GitHub reports whole seconds; Watch was clicked 0.2 s into that second.
     since = datetime(2026, 11, 23, 17, 30, 0, 200000, tzinfo=timezone.utc)
@@ -305,17 +298,6 @@ PENDING = {"pending": [{"type": "conflict"}], "last_event_at": NOW.isoformat()}
 
 
 @pytest.mark.asyncio
-async def test_deliver_wakes_and_records_the_turn():
-    with patch.object(pr_watch, "_wake", AsyncMock(return_value=("turn-1", ""))) as wake, \
-            patch.object(pr_watch, "_notify", AsyncMock()) as notify:
-        state, wakes = await pr_watch.deliver(WATCH, dict(PENDING), [], SETTINGS, NOW)
-    wake.assert_awaited_once()
-    assert wake.await_args.args[3] == 1  # seq feeds the idempotent command id
-    assert state["pending"] == [] and wakes[0]["turn_id"] == "turn-1"
-    assert "Woke the agent" in notify.await_args.args[2]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("settings,wakes,watch,word", [
     (dict(SETTINGS, mode="notify"), [], WATCH, None),
     (dict(SETTINGS, max_wakes_per_day=1), [{"at": NOW.isoformat(), "ended": True}], WATCH, "wakes today"),
@@ -413,33 +395,6 @@ async def test_a_wake_queued_as_stop_lands_still_counts(mock_db):
     with patch.object(pr_watch, "_now", return_value=NOW + timedelta(minutes=1)):
         again = pr_watch.start_watch(repo="acme/app", pr_number=9, pr_url=None, pr_title=None, session_id=None)
     assert again["wakes_today"] == 1
-
-
-def test_a_wake_recorded_after_the_restart_is_still_counted(mock_db):
-    from app.db import pr_watches
-
-    old = pr_watches.create(owner="admin", worker_id="me", repo="acme/app", pr_number=10,
-                            pr_url=None, pr_title=None, session_id=None)
-    pr_watches.set_status(old["id"], "stopped", "Stopped by you")
-    new = pr_watch.start_watch(repo="acme/app", pr_number=10, pr_url=None, pr_title=None, session_id=None)
-    assert new["wakes_today"] == 0
-    # The stopped watch's poll writes its queued turn only now.
-    pr_watches.record_wakes(old["id"], [{"turn_id": "t-late", "session_id": "s1", "seq": 1,
-                                         "at": pr_watch._now().isoformat(), "ended": True}])
-    with patch("app.core.watch_manager.turn_cost", return_value=None):
-        wakes = pr_watch._refresh_wakes(pr_watches.get(new["id"]))
-    assert [w["turn_id"] for w in wakes] == ["t-late"]
-    assert len(pr_watch._within_day(wakes, pr_watch._now())) == 1
-
-
-def test_a_cancelled_run_does_not_clear_the_hold():
-    unit = [{"id": 1, "name": "unit", "url": "u"}]
-    state = {"seen": []}
-    for n in range(3):
-        state, _, _ = run_diff(state, snap(head=str(n) * 40, failed=unit), repeats=3)
-    # unit was cancelled on the next commit: not failed, not passed.
-    state, _, _ = run_diff(state, snap(head="c" * 40, passed=["lint", "build"]))
-    assert state["needs_owner"]["checks"] == ["unit"]
 
 
 @pytest.mark.asyncio

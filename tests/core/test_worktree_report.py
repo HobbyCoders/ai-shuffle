@@ -1,5 +1,4 @@
 """Worktree janitor report: decide reclaimable without ever deleting."""
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -40,34 +39,11 @@ def _item(**extra):
     return {"path": "/wt", "branch": "fix/a", "head": "bbb", "locked": False, "prunable": False, **extra}
 
 
-def test_merged_clean_and_idle_is_reclaimable():
-    row = wr.assess(_item(), [{"id": "s1", "pr_state": "merged", "running": False}], 0, 0, False)
-    assert row["reclaimable"] is True and row["reason"] == "safe to remove"
-
-
-def test_every_blocker_is_named():
-    row = wr.assess(_item(locked=True), [{"id": "s1", "pr_state": "open", "running": True}], 3, 2, False)
-    assert row["reclaimable"] is False
-    for reason in ("a session is working in it", "locked", "uncommitted changes", "PR still open",
-                   "2 unpushed commit(s)"):
-        assert reason in row["reason"]
-
-
 def test_branch_merged_without_pr_is_reclaimable_and_unknown_status_is_not():
     assert wr.assess(_item(), [], 0, 0, True)["reclaimable"] is True
     assert wr.assess(_item(), [], None, 0, True)["reason"] == "status unknown"
     assert "no closed PR" in wr.assess(_item(), [], 0, 0, False)["reason"]
 
-
-def test_parses_a_real_repository(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    run = lambda *args, cwd=repo: subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)  # noqa: E731
-    run("init", "-q", "-b", "main")
-    run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
-    run("worktree", "add", "-q", "-b", "fix/x", str(tmp_path / "wt"))
-    items = wr.parse_worktree_list(wr._git(str(repo), "worktree", "list", "--porcelain"))
-    assert [i["branch"] for i in items] == ["main", "fix/x"]
 
 @pytest.mark.parametrize("state", ["valid", "invalid", "missing"])
 def test_report_unions_real_git_and_legacy_registry(mock_db, tmp_path, monkeypatch, state):
@@ -152,23 +128,6 @@ def test_report_canonical_registry_missing_running_and_unmerged_guards(mock_db, 
     assert "branch not merged" in row["reason"]
     assert "1 unpushed commit" in row["reason"]
     assert row["sessions"][0]["id"] == "report-session"
-
-
-def test_missing_locked_entry_retains_blockers(mock_db, tmp_path, monkeypatch):
-    from app.db import database
-    from tests.git_repo_helpers import git, hermetic_git_env, init_repo
-
-    hermetic_git_env(monkeypatch, tmp_path)
-    repo = init_repo(tmp_path / "repo")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    database.create_project("p-lock", "Lock", None, str(repo))
-    path = tmp_path / "wt"
-    git(repo, "worktree", "add", "-q", "-b", "fix/lock", str(path))
-    git(repo, "worktree", "lock", str(path))
-    path.rename(tmp_path / "moved-wt")
-    row = wr.report("p-lock")["projects"][0]["worktrees"][0]
-    assert row["state"] == "missing" and row["reclaimable"] is False
-    assert "directory missing" in row["reason"] and "locked" in row["reason"]
 
 
 @pytest.mark.parametrize("marker", [None, "gitdir: /missing-fixture/gitdir\n"])

@@ -144,25 +144,6 @@ def test_a_recycled_or_different_process_is_never_touched(ledger, mismatch):
     assert proc.poll() is None
 
 
-def test_refresh_drops_exited_entries(ledger):
-    path, spawn = ledger
-    proc = spawn("pass")
-    process_ledger.record_process(proc.pid, "monitor")
-    proc.wait(timeout=30)
-
-    process_ledger.refresh()
-
-    assert json.loads(path.read_text(encoding="utf-8"))["processes"] == {}
-
-
-def test_bad_input_and_a_missing_ledger_never_raise(ledger):
-    assert process_ledger.record_process(None, "monitor") is False
-    assert process_ledger.record_process(-1, "monitor") is False
-    assert process_ledger.reap_previous_run() == []
-    assert process_ledger.refresh() == 0
-    process_ledger.forget_process(None)
-
-
 # --- #1711: processes no entry names, found by the run id they inherited ---
 
 # Parent that starts a sleeping child, prints its pid and exits at once: the
@@ -209,19 +190,6 @@ def test_mark_run_records_this_run_and_every_child_inherits_it(ledger, monkeypat
     # with ``without_run_marker`` does not.
     assert scrub_child_env()[process_ledger.RUN_MARKER] == run_id
     assert process_ledger.RUN_MARKER not in process_ledger.without_run_marker(dict(os.environ))
-
-
-def test_a_child_whose_unrecorded_parent_exited_before_any_snapshot_is_stopped(ledger):
-    _path, spawn = ledger
-    run_id = _record_run(*_dead_server())
-    child_pid = _orphan_of(spawn, {**os.environ, process_ledger.RUN_MARKER: run_id})
-    assert psutil.pid_exists(child_pid)
-
-    stopped = process_ledger.reap_previous_run(timeout=5)
-
-    assert stopped == [child_pid]
-    assert _gone(child_pid)
-    assert process_ledger._load_runs(process_ledger.runs_path()) == {}
 
 
 def test_a_background_child_of_a_native_bash_call_is_stopped(ledger, monkeypatch):

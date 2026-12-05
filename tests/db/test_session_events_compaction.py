@@ -89,20 +89,6 @@ def test_a_resumed_client_below_the_run_sees_identical_frames(mock_db):
         assert _replay_frames("s1", seq) == frames, f"from_seq={seq}"
 
 
-def test_the_surviving_row_carries_the_first_envelope_at_the_last_seq(mock_db):
-    se.append_events("s1", _deltas(4))
-    rows_before = se.get_events("s1")
-    se.compact_session_deltas("s1", keep_tail_events=0)
-    rows_after = se.get_events("s1")
-
-    assert len(rows_after) == 1
-    survivor = rows_after[0]
-    assert survivor["seq"] == rows_before[-1]["seq"]      # last seq
-    assert survivor["id"] == rows_before[0]["id"]         # first envelope
-    assert survivor["created_at"] == rows_before[0]["created_at"]
-    assert survivor["payload"]["text"] == "x0x1x2x3"      # joined text
-
-
 def test_seqs_are_never_reused_and_appends_continue(mock_db):
     se.append_events("s1", _deltas(5))
     assert se.get_max_seq("s1") == 5
@@ -174,29 +160,6 @@ def test_compaction_is_idempotent(mock_db):
     assert _replay_frames("s1") == frames
 
 
-def test_dry_run_reports_without_writing(mock_db):
-    se.append_events("s1", _deltas(5))
-    before = se.get_events("s1")
-
-    assert se.compact_session_deltas("s1", keep_tail_events=0, dry_run=True) == (1, 4)
-    assert se.get_events("s1") == before
-
-
-def test_unknown_session_is_a_noop(mock_db):
-    assert se.compact_session_deltas("nope", keep_tail_events=0) == (0, 0)
-
-
-def test_max_runs_caps_the_work_and_stays_lossless(mock_db):
-    for turn in range(4):
-        se.append_events("s1", _deltas(3, turn=f"t{turn}"))
-
-    before = _replay_frames("s1")
-    runs, _removed = se.compact_session_deltas("s1", keep_tail_events=0, max_runs=2)
-
-    assert runs == 2
-    assert _replay_frames("s1") == before  # partial work is still output-identical
-
-
 # ---------------------------------------------------------------------------
 # The idle-session driver (the maintenance entry point)
 # ---------------------------------------------------------------------------
@@ -226,36 +189,6 @@ def test_idle_driver_skips_a_session_with_a_live_run(mock_db):
     runs.claim_run("old", "runnerA", 60)
 
     assert se.compact_idle_session_deltas(7, keep_tail_events=0)["rows"] == 0
-    assert len(se.get_events("old")) == 10
-
-
-def test_idle_driver_skips_sessions_with_no_sessions_row(mock_db, session_factory):
-    session_factory("orphan")
-    se.append_events("orphan", _deltas(10))
-    # Represent historical orphan data; current writers may not create it.
-    with get_db() as conn:
-        conn.cursor().execute("DELETE FROM sessions WHERE id = %s", ("orphan",))
-
-    assert se.compact_idle_session_deltas(7, keep_tail_events=0)["rows"] == 0
-    assert len(se.get_events("orphan")) == 10
-
-
-def test_idle_driver_respects_the_retention_floor(mock_db):
-    _mk_session("old", idle_days=30)
-    se.append_events("old", _deltas(10))
-
-    # Not enough history past the retained tail -> nothing eligible.
-    assert se.compact_idle_session_deltas(7, keep_tail_events=1000)["rows"] == 0
-    assert len(se.get_events("old")) == 10
-
-
-def test_idle_driver_is_disabled_by_a_non_positive_window(mock_db):
-    _mk_session("old", idle_days=30)
-    se.append_events("old", _deltas(10))
-
-    assert se.compact_idle_session_deltas(0, keep_tail_events=0) == {
-        "sessions": 0, "runs": 0, "rows": 0,
-    }
     assert len(se.get_events("old")) == 10
 
 

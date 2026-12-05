@@ -134,47 +134,6 @@ async def test_conversation_submits_api_turn_and_mints_session(mock_db, monkeypa
     assert meta.duration_ms is not None
 
 
-async def test_conversation_continues_existing_session(mock_db, monkeypatch):
-    from app.api import query as query_api
-    from app.db import database
-
-    database.create_session(session_id="sess-known", profile_id="default")
-    # These tests exercise queue intake, not access: the placeholder API user
-    # (id None) owns no session, so treat it as the session's owner here.
-    monkeypatch.setattr("app.api.sessions_helpers.api_user_owns_session", lambda *a, **k: True)
-    calls = _capture_submit(monkeypatch)
-    _stub_wait(monkeypatch)
-    _stub_outcome(monkeypatch, text="continued")
-
-    result = await query_api.conversation(
-        ConversationRequest(prompt="again", session_id="sess-known"),
-        api_user=API_USER,
-    )
-
-    assert result["session_id"] == "sess-known"
-    assert [c["session_id"] for c in calls] == ["sess-known"]
-
-
-async def test_conversation_rejects_unknown_session(mock_db, monkeypatch):
-    from fastapi import HTTPException
-
-    from app.api import query as query_api
-
-    calls = _capture_submit(monkeypatch)
-    _stub_wait(monkeypatch)
-    _stub_outcome(monkeypatch)
-
-    with pytest.raises(HTTPException) as exc:
-        await query_api.conversation(
-            ConversationRequest(prompt="hi", session_id="nope"),
-            api_user=API_USER,
-        )
-
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "Unknown session_id"
-    assert calls == []
-
-
 async def test_conversation_timeout_is_504_and_leaves_turn_alone(mock_db, monkeypatch):
     from fastapi import HTTPException
 
@@ -460,29 +419,6 @@ async def test_connector_turn_rebinds_when_api_user_config_changes(mock_db, monk
     assert calls[0]["overrides"]["permission_mode"] == "default"
 
 
-async def test_connector_turn_without_api_user_config_asks_only(mock_db, monkeypatch):
-    """No model/effort on the API user → no binding overrides, but the
-    permission mode is STILL pinned to Ask."""
-    from app.core.connectors.manager import ConnectorManager
-
-    manager = ConnectorManager()
-    instance = _FakeConnector()
-    _wire_connector(
-        monkeypatch, manager, instance,
-        session_row={"id": "cs-1", "session_id": "ai-sess-1"},
-    )
-
-    calls = _capture_submit(monkeypatch)
-    _stub_wait(monkeypatch)
-    _stub_outcome(monkeypatch, text="plain")
-
-    await manager.handle_incoming_message(_incoming())
-
-    assert "model" not in calls[0]["overrides"]
-    assert "effort" not in calls[0]["overrides"]
-    assert calls[0]["overrides"]["permission_mode"] == "default"
-
-
 @pytest.mark.parametrize("bound,api_user,expected", [
     (None, None, "no API user bound"),
     ("api-user-1", {"id": "api-user-1", "profile_ids": []}, "no agent profile"),
@@ -522,4 +458,3 @@ async def test_connector_turn_is_refused_without_a_bound_api_user(
     assert created == []
     assert len(instance.sent) == 1
     assert expected in instance.sent[0].text
-

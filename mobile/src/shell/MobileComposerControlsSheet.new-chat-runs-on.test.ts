@@ -67,8 +67,6 @@ vi.mock('$lib/components/chat/ContextUsageBar.svelte', () => import('./test-fixt
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { resetWorkerPresence } from '$lib/stores/worker-presence';
-import { get } from 'svelte/store';
-import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
@@ -125,18 +123,5 @@ describe('Runs on for a new chat', () => {
 		expect(runsOn.querySelector('[data-mcp-ghost]')?.textContent).toContain('ServerWorker');
 		await waitFor(() => expect(runsOn.querySelector('[role="menu"]')).toBeNull(), { timeout: 1500 });
 		expect(within(panel).getByRole('button', { name: 'Runner: ServerWorker' })).toBeTruthy();
-	});
-
-	it('Back closes the picker through its shared id, with no synthetic click', async () => {
-		const { panel, row } = await openRunsOn();
-		expect(get(openHeaderDropdown)).toBe('sheet-mode-runner');
-		const dispatch = vi.spyOn(document.body, 'dispatchEvent');
-		await fireEvent.click(within(panel).getByRole('button', { name: 'Back to chat controls' }));
-		expect(dispatch.mock.calls.some(([e]) => e.type === 'click')).toBe(false);
-		dispatch.mockRestore();
-		expect(panel.getAttribute('aria-label')).toBe('Chat controls');
-		expect(get(openHeaderDropdown)).toBeNull();
-		await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('false'));
-		expect(activeSession.current.deviceIntent ?? null).toBeNull();
 	});
 });

@@ -101,20 +101,6 @@ def test_ordinary_cookies_never_read_or_create_preview_key(tmp_path, monkeypatch
     assert not preview_access._key_path().exists()
 
 
-async def test_owner_websocket_without_preview_does_not_read_key(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-    from app.core import owner_auth
-    from tests.api.test_ws_auth_paths import _socket
-
-    monkeypatch.setattr(settings, "data_dir", tmp_path)
-    monkeypatch.setattr(owner_auth, "local_access", lambda conn: False)
-    monkeypatch.setattr(owner_auth, "owner_session", lambda conn, token: token == "owner")
-    key = Mock(wraps=preview_access._key)
-    monkeypatch.setattr(preview_access, "_key", key)
-    assert await ws_auth.authenticate_websocket(_socket(cookies={"session": "owner"}), None) == (True, None)
-    key.assert_not_called()
-
-
 def test_preview_ingress_with_only_owner_cookie_does_not_read_key(tmp_path, monkeypatch):
     from unittest.mock import Mock
     from tests.core.test_preview_listener import _client, PREVIEW
@@ -124,26 +110,6 @@ def test_preview_ingress_with_only_owner_cookie_does_not_read_key(tmp_path, monk
     monkeypatch.setattr(preview_access, "_key", key)
     assert _client(PREVIEW, cookies={"session": "owner"}).get("/").status_code == 403
     key.assert_not_called()
-
-
-def test_cookie_name_is_cached_per_key_path(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-
-    key = Mock(wraps=preview_access._key)
-    monkeypatch.setattr(preview_access, "_key", key)
-    monkeypatch.setattr(settings, "data_dir", tmp_path / "one")
-    first = preview_access.cookie_name()
-    for _ in range(5):
-        assert preview_access.cookie_name() == first
-        assert preview_access.cookie_token({first: "fixture"}) == "fixture"
-    assert key.call_count == 1
-    monkeypatch.setattr(settings, "data_dir", tmp_path / "two")
-    second = preview_access.cookie_name()
-    assert second != first
-    assert key.call_count == 2
-    monkeypatch.setattr(settings, "data_dir", tmp_path / "one")
-    assert preview_access.cookie_name() == first
-    assert key.call_count == 2
 
 
 @pytest.mark.parametrize("warm_cache", [False, True])

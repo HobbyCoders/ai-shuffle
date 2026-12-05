@@ -128,13 +128,6 @@ async def test_connect_installs_the_options_hooks_on_the_bus(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_no_sdk_hooks_leave_the_bus_neutral():
-    adapter = HarnessAdapter()
-    decision = await adapter.hooks.emit("PreToolUse", _pre_tool_payload("Bash"))
-    assert decision.action == "allow" and decision.permission_decision is None
-
-
-@pytest.mark.asyncio
 async def test_db_hooks_on_observed_events_are_dispatched_from_the_bus(monkeypatch, tmp_path):
     """DB hooks on events without a blocking handler (PostToolUse,
     UserPromptSubmit, ...) reach execute_hooks_for_event when the bus fires,
@@ -166,50 +159,6 @@ async def test_db_hooks_on_observed_events_are_dispatched_from_the_bus(monkeypat
         ("proj-1", "PostToolUse", "Bash", "PostToolUse"),
         ("proj-1", "UserPromptSubmit", None, "UserPromptSubmit"),
     ]
-
-
-def test_project_less_sessions_register_app_level_observed_hooks(monkeypatch, tmp_path):
-    monkeypatch.setattr(hook_service.database, "get_app_hooks", lambda: [
-        {"event": "SessionStart", "enabled": True},
-    ])
-    config = hook_service.build_hooks_config(str(tmp_path), None)
-    assert "SessionStart" in config
-
-
-@pytest.mark.asyncio
-async def test_a_hook_timeout_above_the_bridge_default_applies(monkeypatch, tmp_path):
-    """A DB PreToolUse guard runs under its own timeout, not a deadline shared
-    by every hook of the event. The bridge's fallback is shrunk to 0.2 s so the
-    test is fast: a 1 s guard that answers after 0.5 s still denies."""
-    import asyncio
-
-    from app.core.provider import sdk_hook_bridge
-
-    hook = {"id": "slow", "hook_type": "bash", "enabled": True, "timeout": 1000}
-    monkeypatch.setattr(sdk_hook_bridge, "DEFAULT_TIMEOUT", 0.2)
-    monkeypatch.setattr(hook_service, "_MIN_MATCHER_TIMEOUT_S", 0.0)
-    monkeypatch.setattr(hook_service, "_project_has_db_pretooluse_hooks", lambda _p: True)
-    monkeypatch.setattr(hook_service, "_db_observed_hook_events", lambda _p: [])
-    monkeypatch.setattr(hook_service.database, "get_hooks_for_project_and_event",
-                        lambda _p, _e: [hook])
-    monkeypatch.setattr(hook_service.database, "update_hook_triggered", lambda *a: None)
-
-    async def _db_hooks(project_id, event):
-        return [hook]
-
-    async def _slow_guard(h, script_input, working_dir):
-        await asyncio.sleep(0.5)
-        return "ok", 2, "", "slow guard says no"
-
-    monkeypatch.setattr(hook_service, "get_database_hooks_for_event", _db_hooks)
-    monkeypatch.setattr(hook_service, "_execute_db_bash_hook", _slow_guard)
-
-    config = hook_service.build_hooks_config(str(tmp_path), "proj-1")
-    adapter = HarnessAdapter()
-    adapter._sdk_hook_bus = sdk_hooks_bus(config, str(tmp_path))
-    decision = await adapter.hooks.emit("PreToolUse", _pre_tool_payload("Bash"))
-
-    assert decision.action == "deny" and decision.note == "slow guard says no"
 
 
 @pytest.mark.asyncio

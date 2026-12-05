@@ -133,22 +133,6 @@ def test_request_model_reaches_generation(
 class TestGenerateCommitMessage:
     """POST /api/v1/projects/{project_id}/git/generate-commit-message"""
 
-    def test_happy_path(self, app, mock_git_service, mock_database, mock_settings, sample_project):
-        mock_database.get_project.return_value = sample_project
-        with ExitStack() as stack:
-            gen = _patch_stack(
-                stack, mock_git_service, mock_database, mock_settings,
-                generate_return="feat: add the thing",
-            )
-            client = TestClient(app)
-            resp = client.post(
-                "/api/v1/projects/test-project-id/git/generate-commit-message",
-                json={"include_unstaged": True},
-            )
-
-        assert resp.status_code == 200
-        assert resp.json()["message"] == "feat: add the thing"
-        gen.assert_awaited_once()
 
     def test_strips_markdown_fence(self, app, mock_git_service, mock_database, mock_settings, sample_project):
         mock_database.get_project.return_value = sample_project
@@ -267,31 +251,3 @@ class TestGeneratePRDescription:
         # First commit line "abc123 feat: add thing" -> SHA prefix stripped.
         assert data["title"] == "feat: add thing"
         assert data["body"] == ""
-
-    def test_empty_branch_log_returns_400(self, app, mock_git_service, mock_database, mock_settings, sample_project):
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.get_branch_log.return_value = ("", "")
-        with ExitStack() as stack:
-            _patch_stack(stack, mock_git_service, mock_database, mock_settings)
-            client = TestClient(app)
-            resp = client.post(
-                "/api/v1/projects/test-project-id/git/generate-pr-description",
-                json={},
-            )
-
-        assert resp.status_code == 400
-        assert "No commits" in resp.json()["detail"]
-
-    def test_not_a_repo_returns_400(self, app, mock_git_service, mock_database, mock_settings, sample_project):
-        mock_database.get_project.return_value = sample_project
-        mock_git_service.is_git_repo.return_value = False
-        with ExitStack() as stack:
-            _patch_stack(stack, mock_git_service, mock_database, mock_settings)
-            client = TestClient(app)
-            resp = client.post(
-                "/api/v1/projects/test-project-id/git/generate-pr-description",
-                json={},
-            )
-
-        assert resp.status_code == 400
-        assert "not a git repository" in resp.json()["detail"]

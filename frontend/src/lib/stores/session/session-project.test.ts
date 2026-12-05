@@ -34,17 +34,6 @@ describe('resolveSessionProject', () => {
 		})).toEqual({ project: '', projectV2Id: 'pv2-remote' });
 	});
 
-	it('keeps a local project id and optional v2 stamp', () => {
-		expect(resolveSessionProject({
-			projectId: 'proj-1',
-			projectV2Id: 'pv2-1'
-		})).toEqual({ project: 'proj-1', projectV2Id: 'pv2-1' });
-	});
-
-	it('does not inherit a leaving session when nothing is provided', () => {
-		expect(resolveSessionProject({})).toEqual({ project: '', projectV2Id: null });
-	});
-
 	// #1659: who runs the chat decides, never a comparison of the two ids.
 	it('holds the shared id alone for a chat another worker runs, whatever local id the row or cache names', () => {
 		expect(resolveSessionProject({
@@ -71,13 +60,6 @@ describe('resolveSessionProject', () => {
 });
 
 describe('resolvePersistedProject', () => {
-	it('does not replace a v2-only snapshot with the last local default', () => {
-		expect(resolvePersistedProject(
-			{ project: '', projectV2Id: 'pv2-remote' },
-			'proj-default'
-		)).toEqual({ project: '', projectV2Id: 'pv2-remote' });
-	});
-
 	it('uses the last local default when the snapshot has no project at all', () => {
 		expect(resolvePersistedProject(
 			{ project: '', projectV2Id: null },
@@ -129,12 +111,5 @@ describe('openChatStoredProjectId (#1725)', () => {
 		expect(openChatStoredProjectId([], { ...open, sessionId: 'next' })).toBeUndefined();
 		expect(openChatStoredProjectId([], { ...open, projectV2Id: 'pv2-new' })).toBeUndefined();
 		expect(openChatStoredProjectId([], { sessionId: 'chat', projectV2Id: 'pv2-theirs' })).toBeUndefined();
-	});
-
-	it('lists the agents for a chat with no row once /live has answered', () => {
-		const projects = [{ id: 'mine' }];
-		const catalog = [{ project_v2_id: 'pv2-theirs', local_project_id: 'mine' }];
-		const state = { project: '', ...open };
-		expect(agentProjectOnThisWorker(state, openChatStoredProjectId([], state), projects, catalog)).toBe('mine');
 	});
 });

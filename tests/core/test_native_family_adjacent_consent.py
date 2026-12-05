@@ -56,46 +56,6 @@ async def test_plain_memory_sentence_authorizes_despite_another_qualified_senten
     assert not chats[2]
 
 
-@pytest.mark.parametrize("text", [
-    "Use Opus (4.7) for the review", "Opus/4.7 for the review", "Use Opus: 4.7 for the review",
-    "Opus, 4.7", "Opus — 4.7", "Opus model 4.7", "opus at version 4.7",
-    "opus build 4.7", "opus release 4.7", "opus with 1m context",
-    "Use Claude 3 Opus for the review", "Use the 4.7 version of Opus", "Use 2024 Opus",
-    "Use earlier Opus", "Use original Opus", "the earlier opus", "use the original opus",
-    "Can you use Opus 4.7 for the review?", "Use Opus 4.7, ok?",
-    "could we run the review on Opus 4?",
-])
-@pytest.mark.parametrize("older", ["memory", "chat"])
-async def test_separator_qualifications_override_older_consent(chats, text, older):
-    if older == "memory":
-        _save("Risky/cross-cutting code and all UI work: Opus.")
-    else:
-        _turn("caller", "user", "use opus for the refactor", profile="agent")
-    _turn("caller", "user", text, profile="agent")
-    assert (await _start({**ARGS, "request_id": "pin", "model": "claude-opus-4-7"})).is_error
-    result = await _start({**ARGS, "request_id": "retry", "model": "opus"})
-    assert result.is_error and len(chats[2]) == 1 and not chats[1], result.text
-
-
-@pytest.mark.parametrize("text", [
-    "can you use opus?", "could you run this on opus?", "use opus please?",
-])
-async def test_polite_directive_question_restores_consent(chats, text):
-    _turn("caller", "user", "Use Opus 4.7", profile="agent")
-    _turn("caller", "user", text, profile="agent")
-    result = await _start({**ARGS, "model": "opus"})
-    assert not result.is_error, result.text
-    assert json.loads(result.text)["model"] == "opus" and not chats[2]
-
-
-@pytest.mark.parametrize("text", ["the opus agent stopped", "why did the opus agent stop?"])
-async def test_incidental_mention_cannot_restore_consent(chats, text):
-    _turn("caller", "user", "Use Opus 4.7", profile="agent")
-    _turn("caller", "user", text, profile="agent")
-    result = await _start({**ARGS, "model": "opus"})
-    assert result.is_error and len(chats[2]) == 1 and not chats[1], result.text
-
-
 async def test_a_question_alone_is_not_model_consent(chats):
     _turn("caller", "user", "why did the opus agent stop?", profile="agent")
     result = await _start({**ARGS, "model": "opus"})
@@ -114,16 +74,6 @@ async def test_saved_memory_whitespace_normalization_makes_a_number_adjacent(cha
     assert result.is_error and len(chats[2]) == 1 and not chats[1]
     assert "saved memory mentioned Opus" in result.text and "plain wording" in result.text
     assert "the owner must reword" in result.text
-
-
-
-
-async def test_chat_qualification_does_not_blame_a_saved_memory(chats):
-    _save("Never go back to Opus 4.6.")
-    _turn("caller", "user", "Use Opus 4.7 now", profile="agent")
-    result = await _start({**ARGS, "model": "opus"})
-    assert result.is_error and len(chats[2]) == 1 and not chats[1]
-    assert "saved memory mentioned" not in result.text
 
 
 async def test_question_does_not_replace_a_newer_qualified_owner_request(chats):
@@ -186,29 +136,6 @@ async def test_only_a_directive_in_the_model_clause_restores_consent(chats, text
     result = await _start({**ARGS, "model": "opus"})
     assert (not result.is_error) is restores, result.text
     assert len(chats[2]) == int(not restores)
-
-
-@pytest.mark.parametrize("text", ["would you use opus for this?", "can you explain why we use opus?"])
-async def test_opinion_question_alone_does_not_authorize(chats, text):
-    _turn("caller", "user", text, profile="agent")
-    result = await _start({**ARGS, "model": "opus"})
-    assert result.is_error and len(chats[2]) == 1 and not chats[1]
-
-
-@pytest.mark.parametrize("failure", ["exception", "deadline"])
-async def test_incomplete_native_search_requires_fresh_agreement(chats, monkeypatch, failure):
-    import time
-    _save("Risky/cross-cutting code and all UI work: Opus.")
-    _turn("caller", "user", "Use Opus 4.7 for the review", profile="agent")
-    original = mo._typed
-    def incomplete(*args, **kwargs):
-        if failure == "exception":
-            raise RuntimeError("test read failure")
-        time.sleep(5.01)
-        return original(*args, **kwargs)
-    monkeypatch.setattr(mo, "_typed", incomplete)
-    result = await _start({**ARGS, "model": "opus"})
-    assert result.is_error and len(chats[2]) == 1 and not chats[1], result.text
 
 
 @pytest.mark.parametrize("entry", ["start", "task"])

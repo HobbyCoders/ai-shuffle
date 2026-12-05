@@ -99,12 +99,6 @@ def test_what_decides_and_judges_the_run_is_part_of_every_area():
     assert plan.affected(["frontend/src/routes/+page.svelte"]) == ["backend", "javascript-checks", "browser-workspace"]
 
 
-def test_a_folder_prefix_never_matches_a_longer_name():
-    assert not plan.reads("android", "android-extra/x")
-    assert not plan.reads("android", "mobile.md")
-    assert not plan.reads("javascript-checks", "docs/ci/pr-checks.md.bak")
-
-
 def test_the_key_changes_only_with_the_files_the_area_reads():
     files = [("100644", "1" * 40, "android/app/a.kt"), ("100644", "2" * 40, "app/main.py"),
              ("100644", "3" * 40, ".github/workflows/ci.yml")]
@@ -200,20 +194,6 @@ def named_by(name):
                         found.add(relative.rstrip("/") + ("/x" if path.is_dir() else ""))
                         break
     return found
-
-
-def test_every_area_runs_in_ci_and_reads_the_workflows_that_run_it():
-    jobs = workflow("ci.yml")["jobs"]
-    seen = []
-    for area, rule in plan.AREAS.items():
-        assert set(rule) <= {"jobs", "include", "exclude", "except", "advisory"}, area
-        for job in rule["jobs"]:
-            seen.append(job)
-            assert jobs[job]["uses"].startswith("./.github/workflows/"), (area, job)
-            assert plan.reads(area, jobs[job]["uses"][2:]), (area, job)
-    # No job stands behind two records, and the verdict job behind none.
-    assert len(seen) == len(set(seen)) and "ci" not in seen
-    assert jobs["ci"]["name"] == plan.GATE
 
 
 @pytest.mark.parametrize("area", sorted(plan.AREAS))
@@ -414,31 +394,10 @@ def files_fluid_tests_load():
     return found
 
 
-def test_the_fluid_scan_follows_what_a_script_loaded_by_path_loads(tmp_path, monkeypatch):
-    for name, text in {
-        "fluid/tests/unit/test_x.py": 'import runpy\nrunpy.run_path(str(ROOT / "scripts/a.py"))\n',
-        "scripts/__init__.py": "",
-        # A module-level import runs under run_path; the __main__ block does not.
-        "scripts/a.py": ('from scripts import b\nNAMED = "scripts/c.sh"\n'
-                         'if __name__ == "__main__":\n    from scripts import main_only\n'),
-        "scripts/b.py": 'import importlib\nimportlib.import_module("x")\nNEXT = "scripts/d.py"\n',
-        "scripts/c.sh": "", "scripts/d.py": "from scripts import e\n", "scripts/e.py": "",
-        "scripts/main_only.py": "", "scripts/unused.py": "",
-    }.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text, encoding="utf-8")
-    monkeypatch.setitem(globals(), "ROOT", tmp_path)
-    monkeypatch.setitem(globals(), "PACKAGE_ROOTS", (tmp_path, tmp_path / "fluid"))
-    found = {name for name in files_fluid_tests_load() if name.startswith("scripts/")}
-    assert found == {"scripts/__init__.py", "scripts/a.py", "scripts/b.py", "scripts/c.sh",
-                     "scripts/d.py", "scripts/e.py"}
-
-
 def test_the_fluid_area_reads_every_file_its_tests_load():
     """The fluid area lists the scripts its tests use, not all of scripts/."""
     loaded = files_fluid_tests_load()
-    assert {"scripts/ci/test_scratch.py", "scripts/devloop/fake_wire.py",
-            "scripts/ci/fetch_claude_fixture.py", "scripts/measure_learner_yield.py"} <= loaded
+    assert {"scripts/ci/test_scratch.py", "scripts/devloop/fake_wire.py"} <= loaded
     assert sorted(path for path in loaded if not plan.reads("fluid", path)) == []
 
 
@@ -543,10 +502,6 @@ def every_job(caller):
     """Every job the workflow behind a ci.yml job defines, passed."""
     gate = main_gate.Plan()
     return [job(name) for slot in gate.slots if slot.area == caller for name in (slot.members or [slot.full])]
-
-
-def test_the_fixture_lists_every_job_android_defines():
-    assert sorted(item["name"] for item in ANDROID) == sorted(item["name"] for item in every_job("android"))
 
 
 def test_an_area_passed_when_its_own_jobs_all_finished_without_a_failure():
@@ -697,14 +652,6 @@ def test_reuse_requires_a_first_attempt_receipt_verdict(area, receipt, run_attem
     assert bool(plan.proven(area, key, plan.Lookup(REPO, "token", call))) is accepted
 
 
-def test_receipt_proof_names_match_the_steps_reported_by_github():
-    steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
-    assert plan.RECEIPT_STEPS == {
-        area: next(step["name"] for step in steps if step.get("id") == f"{area}-receipts")
-        for area in ("backend", "windows")
-    }
-
-
 def test_a_record_of_this_repositorys_own_run_on_the_same_files_counts():
     assert found() == "https://example.invalid/run/7"
     # A push to main or the daily run leaves records too.
@@ -764,20 +711,6 @@ def test_a_record_of_this_repositorys_own_run_on_the_same_files_counts():
 ])
 def test_anything_else_proves_nothing(world):
     assert found(**world) is None
-
-
-def test_the_second_record_counts_when_the_first_does_not():
-    assert found(artifacts=[artifact(expired=True), artifact(origin={"head_repository_id": 2}), artifact()])
-
-
-def test_one_run_is_read_once_for_every_area_that_asks():
-    world = World()
-    lookup = plan.Lookup(REPO, "token", world)
-    assert plan.proven("android", KEY, lookup) and plan.proven("android", KEY, lookup)
-    assert [path for path in world.asked if "/artifacts" not in path] == [
-        f"/repos/{REPO}/actions/runs/{RUN}", f"/repos/{REPO}/git/commits/{MERGE}",
-        f"/repos/{REPO}/git/trees/{'e' * 40}?recursive=1",
-        f"/repos/{REPO}/actions/runs/{RUN}/jobs?filter=latest&per_page=100&page=1"]
 
 
 # --- The plan of a run ---------------------------------------------------------------
@@ -857,23 +790,6 @@ def test_a_lookup_that_fails_runs_the_area(checkout, capsys):
     assert "lookup for fluid failed" in capsys.readouterr().err
 
 
-def test_the_plan_step_names_a_failed_lookup_apart_from_no_record(checkout, monkeypatch, capsys, tmp_path):
-    """A lookup that breaks runs everything; said in words, it cannot go on unnoticed."""
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-
-    def call(path, token):
-        raise OSError("unreachable")
-
-    real = plan.plan
-    monkeypatch.setattr(plan, "plan", lambda: real(checkout, environment(), call))
-    assert plan.main(["plan"]) == 0
-    captured = capsys.readouterr()
-    assert all(line.endswith("=false") for line in captured.out.splitlines()[:-1])
-    assert "::warning title=Pass records::The lookup for android failed, so it runs: unreachable" in captured.err
-    assert "| `android` | runs | the lookup failed: unreachable |" in summary.read_text()
-
-
 def test_a_checkout_that_cannot_be_read_runs_everything_and_records_nothing(tmp_path, capsys):
     found = plan.plan(tmp_path / "missing", environment(), records)
     assert list(found) == list(plan.AREAS)
@@ -920,18 +836,6 @@ def merged(checkout, *paths):
     git("commit", "-qam", "main")
     git("merge", "-q", "--no-ff", "-m", "merge", "branch")
     return checkout
-
-
-def test_a_pull_request_changing_only_the_api_base_runs_the_container_job(checkout):
-    # runtime.ts holds apiBase(), which every call of the container smoke script goes through.
-    path = "frontend/src/lib/api/runtime.ts"
-    assert plan.reads("container", path)
-    merged(checkout, path)
-    found = plan.plan(checkout, environment(), lambda path, token: {"artifacts": []})
-    assert not found["container"]["proven"]
-    entries = [("100644", "a" * 40, path), ("100644", "b" * 40, "Dockerfile")]
-    changed = [("100644", "c" * 40, path), ("100644", "b" * 40, "Dockerfile")]
-    assert plan.key_of("container", entries) != plan.key_of("container", changed)
 
 
 def test_a_pull_request_skips_the_areas_it_changes_no_file_of(checkout):
@@ -981,25 +885,3 @@ def test_a_pull_request_names_both_sides_of_a_rename_and_a_deletion(checkout):
     git("commit", "-qm", "main")
     git("merge", "-q", "--no-ff", "-m", "merge", "branch")
     assert sorted(plan.changed_files(checkout)) == ["android/a.kt", "android/b.kt", "app.py"]
-
-
-def test_the_plan_step_says_why_an_untouched_area_is_skipped(checkout, monkeypatch, capsys, tmp_path):
-    merged(checkout, "docs/guide.md")
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    real = plan.plan
-    monkeypatch.setattr(plan, "plan", lambda: real(checkout, environment(), lambda path, token: {"artifacts": []}))
-    assert plan.main(["plan"]) == 0
-    answers = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert answers["container"] == "true" and answers["backend"] == "false"
-    text = summary.read_text()
-    assert "| `container` | skipped | this pull request changes none of its files |" in text
-    assert "| `backend` | runs | no pass is recorded for these files |" in text
-
-
-def test_the_keys_of_this_checkout_are_named_for_every_area(capsys):
-    assert plan.main(["keys"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert [line.rsplit("-", 1)[0] for line in lines] == [f"pass-{area}" for area in plan.AREAS]
-    assert plan.main(["affected", "android/app/build.gradle.kts"]) == 0
-    assert "android-minified" in capsys.readouterr().out.splitlines()

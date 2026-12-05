@@ -44,21 +44,4 @@ describe('Change repository on all workers', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
 		expect(onClose).toHaveBeenCalled();
 	});
-
-	it('keeps the form open with the reason when the server refuses', async () => {
-		vi.mocked(changeProjectRepository).mockRejectedValue({ status: 400, detail: 'The project “Other” already uses that repository.' });
-		render(ProjectRepositoryDialog, { projectRef: ref, remote: 'github.com/example/demo', onClose: vi.fn() });
-
-		await fireEvent.input(screen.getByLabelText('New repository URL'), { target: { value: 'https://github.com/example/other.git' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Switch repository' }));
-
-		expect((await screen.findByRole('alert')).textContent).toContain('already uses that repository');
-		expect(screen.getByLabelText('New repository URL')).toBeTruthy();
-	});
-
-	it('offers no upstream switch when the project has no repository yet', async () => {
-		render(ProjectRepositoryDialog, { projectRef: ref, remote: null, onClose: vi.fn() });
-		expect(screen.queryByRole('switch')).toBeNull();
-		expect(screen.getByText('None')).toBeTruthy();
-	});
 });

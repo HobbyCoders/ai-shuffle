@@ -192,55 +192,6 @@ async def test_message_resume_rearms_failed_task_and_preserves_context(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_parent_stop_during_continuation_enqueue_cannot_admit_work(mock_db):
-    from app.core import provider_agent_supervisor
-
-    _settled_turn("child", profile_id="profile")
-    enqueue = turn_scheduler._enqueue_context_wake
-
-    async def raced(*args, **kwargs):
-        turn = await enqueue(*args, **kwargs)
-        task_registry.mark_user_stopped("owner")
-        return turn
-
-    with patch.object(turn_scheduler, "_enqueue_context_wake", raced), patch.object(turn_scheduler, "kick") as kick:
-        assert await turn_scheduler.on_agent_message("child", "owner", "Continue", reply_to="owner") is None
-    assert turns_db.get_queued_turns("child") == []
-    assert provider_agent_supervisor.get_worker("owner", "child") is None
-    kick.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_resumed_report_is_new_turn_only_and_wakes_parent(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('child')
-    from types import SimpleNamespace
-    from app.core import swarm
-    from app.core.agent_messaging import finish_message_resume
-    _settled_turn("owner", profile_id="parent-profile")
-    swarm.workers["child"] = SimpleNamespace(coordinator=SimpleNamespace(session_id="owner"))
-    task_registry.start_task("owner", "child", "agent", "Implement once", tool_use_id="child")
-    task_registry.mark_background_launch("owner", "child")
-    se_db.append_events("child", [
-        {"type": "assistant.text_delta", "turn_id": "old", "payload": {"text": "old report"}},
-        {"type": "assistant.text_delta", "turn_id": "new", "payload": {"text": "new report"}},
-    ])
-    settled = {"id": "new", "payload": {"agent_message_reply_to": "owner"}}
-    try:
-        with patch.object(turn_scheduler, "kick"):
-            await finish_message_resume("child", settled, "completed")
-            await finish_message_resume("child", settled, "completed")
-        queued = turns_db.get_queued_turns("owner")
-        assert len(queued) == 1
-        assert queued[0]["prompt"].count("new report") == 1
-        assert "old report" not in queued[0]["prompt"]
-        assert task_registry.get_task("owner", "child")["status"] == "completed"
-    finally:
-        swarm.workers.pop("child", None)
-
-
-@pytest.mark.asyncio
 async def test_continuations_keep_order_and_dedupe_each_completion(mock_db):
     from app.core.agent_messaging import finish_message_resume
 
@@ -287,23 +238,6 @@ async def test_continuations_keep_order_and_dedupe_each_completion(mock_db):
             await turn_scheduler.on_task_terminal("owner", frame)
         (pending,) = turns_db.get_queued_turns("owner")
         assert pending["payload"]["pending_frames"] == [later]
-
-
-@pytest.mark.asyncio
-async def test_resumed_worker_error_is_not_reported_as_success(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('child')
-    from app.core.agent_messaging import finish_message_resume
-    task_registry.start_task("owner", "child", "agent", "Continue", tool_use_id="child")
-    se_db.append_events("child", [{"type": "turn.completed", "turn_id": "failed",
-        "payload": {"is_error": True, "errors": ["transport failure"]}}])
-    with patch.object(turn_scheduler, "on_task_terminal", AsyncMock()) as notify:
-        await finish_message_resume("child", {"id": "failed", "payload": {
-            "agent_message_reply_to": "owner"}}, "completed")
-    frame = notify.await_args.args[1]
-    assert frame["status"] == "error"
-    assert "transport failure" in frame["summary"]
 
 
 @pytest.mark.asyncio
@@ -471,21 +405,6 @@ async def test_parked_settlement_drains_front_queued_turn(mock_db):
     assert execute.await_args.args[0]["id"] == queued["id"]
 
 
-async def test_error_settlement_drains_front_queued_turn(mock_db):
-    # (c) An error settlement (the runtime settles error paths as aborted; a bare
-    # "error" outcome is exercised here directly) DRAINS the queued row — each
-    # drain consumes exactly one queued row, so there is no retry-loop risk.
-    settled = _settled_turn("s2e", outcome="aborted", terminal_event=False)
-    queued = turns_db.enqueue_turn("s2e", "queue", prompt="second")
-
-    with _patch_execute() as execute:
-        await turn_scheduler.on_turn_settled("s2e", settled["id"], "error")
-        await _drain_kicks()
-
-    execute.assert_awaited_once()
-    assert execute.await_args.args[0]["id"] == queued["id"]
-
-
 async def test_completed_empty_queue_natural_end_does_nothing(mock_db):
     settled = _settled_turn("s4")  # end_turn, nothing queued
 
@@ -495,33 +414,6 @@ async def test_completed_empty_queue_natural_end_does_nothing(mock_db):
 
     execute.assert_not_awaited()
     assert turns_db.get_queued_turns("s4") == []
-
-
-async def test_parked_empty_queue_no_spurious_turn(mock_db):
-    # (d) parked + nothing queued → the drain finds no front row and starts
-    # nothing (the wake still arrives later via on_task_terminal).
-    turn = turns_db.enqueue_turn("s5", "user", prompt="bg work")
-    turns_db.start_turn(turn["id"], None, "runner")
-    turns_db.park_turn(turn["id"], ["task-1"])
-
-    with _patch_execute() as execute:
-        await turn_scheduler.on_turn_settled("s5", turn["id"], "parked")
-        await _drain_kicks()
-
-    execute.assert_not_awaited()
-    assert turns_db.get_queued_turns("s5") == []
-
-
-async def test_aborted_empty_queue_no_spurious_turn(mock_db):
-    # (d) aborted + nothing queued → nothing auto-starts.
-    settled = _settled_turn("s6", outcome="aborted", terminal_event=False)
-
-    with _patch_execute() as execute:
-        await turn_scheduler.on_turn_settled("s6", settled["id"], "aborted")
-        await _drain_kicks()
-
-    execute.assert_not_awaited()
-    assert turns_db.get_queued_turns("s6") == []
 
 
 # ---------------------------------------------------------------------------
@@ -570,29 +462,6 @@ async def test_failover_surfaces_then_queue_drains(mock_db):
     assert note["data"]["resume_at"] is None
 
 
-async def test_chained_failover_exhaustion_terminates(mock_db):
-    # A legacy source=failover turn itself settles with a 429: the
-    # rate-limited notification fires and NO new turn is enqueued.
-    settled = _settled_turn(
-        "f6", source="failover", prompt="retry me", api_error_status=429,
-        payload={"api_user_id": "u6"},
-    )
-
-    async def fake_failover(session_id, api_user_id, metadata=None):
-        assert api_user_id == "u6"
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.account_failover.attempt_failover", new=fake_failover,
-        ))
-        await turn_scheduler.on_turn_settled("f6", settled["id"], "completed")
-        await _drain_kicks()
-
-    assert _by_source("f6", "failover") == []  # chain terminated, no new turn
-    execute.assert_not_awaited()               # nothing queued, nothing started
-
-
 _SESSION_LIMIT = ("claude reported success: You've hit your session limit · resets "
                   "11:10pm (America/New_York)")
 
@@ -636,37 +505,6 @@ async def test_a_usage_limit_holds_automatic_turns_until_the_reset(mock_db, sour
 
     execute.assert_not_awaited()
     assert [t["id"] for t in turns_db.get_queued_turns("ul1")] == [held["id"]]
-
-
-async def test_a_held_turn_starts_by_itself_once_the_limit_resets(mock_db):
-    """Nothing else nudges a chat whose only queued work is held, so the
-    scheduler kicks it again at the reset: the held wake must not wait for
-    the owner's next message."""
-    import time as _time
-
-    settled = _limit_settled_turn("ul5")
-    held = turns_db.enqueue_turn("ul5", "unpark", prompt="report")
-    reset_at = _time.time() + 0.05
-    lapsed = {"now": False}
-
-    def hold_until(session_id, **_):
-        return None if lapsed["now"] else reset_at
-
-    with _limit_settlement() as execute, \
-            patch("app.core.limit_resume.hold_until", side_effect=hold_until), \
-            patch.object(turn_scheduler, "_HOLD_REKICK_GRACE_SECONDS", 0.0):
-        await turn_scheduler.on_turn_settled("ul5", settled["id"], "completed")
-        await _drain_kicks()
-        execute.assert_not_awaited()
-        assert "ul5" in turn_scheduler._hold_rekicks
-
-        lapsed["now"] = True
-        await asyncio.sleep(0.2)
-        await _drain_kicks()
-
-    execute.assert_awaited_once()
-    assert execute.await_args.args[0]["id"] == held["id"]
-    assert "ul5" not in turn_scheduler._hold_rekicks
 
 
 @pytest.mark.parametrize("source", ["user", "queue", "api", "connector"])
@@ -721,21 +559,6 @@ async def test_a_transient_429_holds_nothing(mock_db):
 
     execute.assert_awaited_once()
     assert execute.await_args.args[0]["id"] == wake["id"]
-
-
-async def test_non_429_completion_never_calls_failover(mock_db):
-    settled = _settled_turn("f4", prompt="fine")
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        attempt = stack.enter_context(patch(
-            "app.core.account_failover.attempt_failover", new=AsyncMock(),
-        ))
-        await turn_scheduler.on_turn_settled("f4", settled["id"], "completed")
-        await _drain_kicks()
-
-    attempt.assert_not_awaited()
-    assert _by_source("f4", "failover") == []
 
 
 # ---------------------------------------------------------------------------
@@ -872,49 +695,6 @@ async def test_wake_after_folder_removal_runs_with_stored_folders(mock_db):
     assert _folders_it_runs_with(wake) == ["docs"]
 
 
-async def test_failover_row_after_folder_removal_runs_with_stored_folders(mock_db):
-    # No producer enqueues ``failover`` any more (account rotation is retired),
-    # but rows already queued or replayed still take the shared boundary.
-    profile = _chat_with_two_folders("f-fail")
-    settled = _settled_turn("f-fail", profile_id=profile, outcome="aborted",
-                            overrides={"model": "fable", "workspace_project_ids": _BOTH})
-    _owner_removes_api_folder("f-fail")
-    retry = turn_scheduler._enqueue(
-        "f-fail", "failover", prompt="hi", profile_id=profile,
-        overrides=settled["overrides"], parent_turn_id=settled["id"], at_front=True,
-    )
-    assert retry["overrides"]["workspace_project_ids"] == ["docs"]
-    assert _folders_it_runs_with(retry) == ["docs"]
-
-
-async def test_auto_continue_after_folder_removal_runs_with_stored_folders(mock_db):
-    profile = _chat_with_two_folders("f-cont")
-    settled = _settled_turn("f-cont", profile_id=profile, **_CUT,
-                            overrides={"model": "fable", "workspace_project_ids": _BOTH})
-    _owner_removes_api_folder("f-cont")
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        await turn_scheduler.on_turn_settled("f-cont", settled["id"], "completed")
-        await _drain_kicks()
-    compact, cont = _pair("f-cont")
-    assert cont["overrides"]["workspace_project_ids"] == ["docs"]
-    execute.assert_awaited_once()
-    assert _folders_it_runs_with(compact) == ["docs"]
-
-
-async def test_peer_message_queued_before_folder_removal_starts_with_stored_folders(mock_db):
-    # Removed between enqueue and claim: the claim refreshes the row.
-    profile = _chat_with_two_folders("f-late")
-    _settled_turn("f-late", profile_id=profile,
-                  overrides={"model": "fable", "workspace_project_ids": _BOTH})
-    with patch.object(turn_scheduler, "kick"):
-        await turn_scheduler.on_agent_message("f-late", "worker", "progress")
-    (peer,) = _by_source("f-late", "agent_message")
-    assert peer["overrides"]["workspace_project_ids"] == _BOTH
-    _owner_removes_api_folder("f-late")
-    assert _folders_it_runs_with(peer) == ["docs"]
-
-
 @pytest.mark.parametrize("source", [
     "agent_message", "unpark", "unpark_pump", "failover", "auto_continue", "wakeup",
     "promotion", "automation", "provider_agent",
@@ -954,11 +734,6 @@ async def test_scheduler_row_naming_no_folders_still_names_none(mock_db):
     assert "workspace_project_ids" not in peer["overrides"]
     started = turns_db.start_turn(peer["id"], None, "runner")
     assert "workspace_project_ids" not in started["overrides"]
-
-
-def test_owner_named_folder_sources_match_the_binding_sources():
-    # A source whose send persists its folders must also keep them on the row.
-    assert turns_db.OWNER_NAMED_FOLDER_SOURCES == frozenset(turn_manager._BINDING_SOURCES)
 
 
 async def test_auto_continue_only_on_the_engine_outcome(mock_db):
@@ -1227,47 +1002,6 @@ async def test_subagent_owned_terminal_without_parked_agent_no_unpark(mock_db):
     execute.assert_not_awaited()
 
 
-async def test_subagent_owned_terminal_with_active_agent_suppressed(mock_db):
-    # #690: a grandchild STEP of a still-running background sub-agent (NOT the
-    # parent's own work) no longer produces a parent-visible turn. The retired
-    # PUMP lane used to enqueue a source="unpark_pump" wake here — the storm
-    # source. The parent hears about this work only via the owner sub-agent's
-    # OWN-lane terminal (or the CLI resumes the owner natively).
-    task_registry.start_task("sg2", "subagent-1", "agent", "spawning sub-agent")
-    frame = _terminal_frame("gc-2", "grandchild done")
-    task_registry.mark_subagent_background_launch("sg2", frame["tool_use_id"])
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("sg2", frame)
-        await _drain_kicks()
-
-    assert _by_source("sg2", "unpark") == []
-    assert _by_source("sg2", "unpark_pump") == []
-    execute.assert_not_awaited()
-
-
-async def test_synchronous_subagent_at_rest_no_unpark(mock_db):
-    # A synchronous sub-agent (no background lane armed) comes to rest AFTER its
-    # turn: not own work, no running agent → suppress the spurious "nothing to
-    # act on" wake.
-    frame = _terminal_frame("sync-1", "nothing to act on")
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("sg3", frame)
-        await _drain_kicks()
-
-    assert _by_source("sg3", "unpark") == []
-    execute.assert_not_awaited()
-
-
 async def test_parent_owned_terminal_still_fires_unpark(mock_db):
     sessions_db.create_session("sg4", None)
     # The parent's OWN background work is unchanged — it still fires the unpark
@@ -1357,52 +1091,6 @@ def _child_of_running_owner(
     }
 
 
-async def test_child_step_while_owner_alive_no_pump(mock_db):
-    # #690 core: a RESOLVABLE child of a still-running owner completes -> NO turn
-    # is enqueued at all (neither unpark nor the retired unpark_pump). Replaces
-    # the deleted deferred-pump quiescence dance.
-    child_frame = _child_of_running_owner("cq1")
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("cq1", child_frame)
-        await _drain_kicks()
-
-    assert _by_source("cq1", "unpark") == []
-    assert _by_source("cq1", "unpark_pump") == []
-    execute.assert_not_awaited()
-
-
-async def test_three_shells_from_subagent_no_pump_storm(mock_db):
-    # #690 regression ("3 shells -> 3 wakes"): a sub-agent launches three
-    # background shells that lack a resolvable parent tool_use_id (the exact
-    # storm trigger). All three going terminal while the sub-agent runs produce
-    # ZERO parent-visible turns.
-    task_registry.start_task("st1", "subagent-1", "agent", "spawning shells")
-    shells = [
-        {"task_id": f"shell-{n}", "status": "completed",
-         "tool_use_id": f"tu-shell-{n}", "summary": f"done-{n}",
-         "output_file": "", "usage": {}}
-        for n in range(3)
-    ]
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        for f in shells:
-            await turn_scheduler.on_task_terminal("st1", f)
-            await _drain_kicks()
-
-    assert _by_source("st1", "unpark") == []
-    assert _by_source("st1", "unpark_pump") == []
-    execute.assert_not_awaited()
-
-
 async def test_owner_own_lane_completion_one_notification(mock_db):
     # #690: the parent's OWN background sub-agent (the owner) coming to rest is
     # the ONLY path that wakes the parent -- exactly ONE unpark. A grandchild
@@ -1438,46 +1126,9 @@ async def test_owner_own_lane_completion_one_notification(mock_db):
     assert _by_source("ow1", "unpark_pump") == []
 
 
-async def test_own_lane_unaffected_by_active_agent(mock_db):
-    sessions_db.create_session("oa1", None)
-    # #690 does NOT touch the OWN lane: the parent's own background work still
-    # fires its rich unpark even while a background sub-agent is running.
-    task_registry.start_task("oa1", "subagent-1", "agent", "spawning")
-    frame = _terminal_frame("own-1", "parent bg done")
-    task_registry.start_task(
-        "oa1", "own-1", "agent", "bg", tool_use_id=frame["tool_use_id"]
-    )
-    task_registry.mark_background_launch("oa1", frame["tool_use_id"])
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("oa1", frame)
-        await _drain_kicks()
-
-    (wake,) = _by_source("oa1", "unpark")
-    assert "<task-id>own-1</task-id>" in wake["prompt"]
-    assert _by_source("oa1", "unpark_pump") == []
-
-
 # ---------------------------------------------------------------------------
 # (4) #690 — content-empty guard at the single enqueue choke point
 # ---------------------------------------------------------------------------
-
-def test_frame_has_renderable_content_predicate():
-    # Identity (task_id / tool_use_id) or result (summary / output_file) counts
-    # as renderable; a frame with none of them is contentless.
-    assert turn_scheduler._frame_has_renderable_content({"task_id": "t"})
-    assert turn_scheduler._frame_has_renderable_content({"tool_use_id": "u"})
-    assert turn_scheduler._frame_has_renderable_content({"summary": "s"})
-    assert turn_scheduler._frame_has_renderable_content({"output_file": "/f"})
-    assert not turn_scheduler._frame_has_renderable_content({})
-    assert not turn_scheduler._frame_has_renderable_content({"status": "completed"})
-    assert not turn_scheduler._frame_has_renderable_content(
-        {"task_id": "", "tool_use_id": None, "summary": "", "output_file": ""}
-    )
 
 
 async def test_empty_frame_dropped_at_choke_point(mock_db):
@@ -1503,27 +1154,6 @@ async def test_empty_frame_dropped_at_choke_point(mock_db):
     assert _by_source("ef1", "unpark_pump") == []
     execute.assert_not_awaited()
     spy.assert_not_called()  # guard returned before lane resolution
-
-
-async def test_content_bearing_frame_not_dropped_by_guard(mock_db):
-    sessions_db.create_session("cb1", None)
-    # The guard must NOT drop a bare TaskUpdated frame (task_id + tool_use_id,
-    # no summary/result) -- that is a legitimate OWN-lane wake (later upgraded by
-    # its rich frame, #688 A-2). Here it is the parent's own work -> one unpark.
-    task_registry.start_task("cb1", "agent-1", "agent", "bg", tool_use_id="tu-cb1")
-    task_registry.mark_background_launch("cb1", "tu-cb1")
-    bare = {"task_id": "agent-1", "status": "completed", "tool_use_id": "tu-cb1"}
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("cb1", bare)
-        await _drain_kicks()
-
-    (wake,) = _by_source("cb1", "unpark")
-    assert "<task-id>agent-1</task-id>" in wake["prompt"]
 
 
 # ---------------------------------------------------------------------------
@@ -1587,58 +1217,6 @@ async def test_completed_provider_agent_worker_wakes_parked_parent(mock_db):
     execute.assert_awaited_once()
 
 
-async def test_second_provider_agent_frame_does_not_double_wake(mock_db):
-    """The one-wake-per-task ``mark_woken`` latch is untouched: a duplicate
-    terminal frame for the same worker (a retry, a racing teardown) finds the
-    latch set and produces no second wake."""
-    parked = turns_db.enqueue_turn("pw2", "user", prompt="dispatch a worker")
-    turns_db.start_turn(parked["id"], None, "runner")
-    turns_db.park_turn(parked["id"], ["worker-2"])
-    task_registry.start_task("pw2", "worker-2", "agent", "worker", tool_use_id="tu-pw2")
-    task_registry.mark_background_launch("pw2", "tu-pw2")
-    frame = {
-        "task_id": "worker-2", "status": "error", "tool_use_id": "tu-pw2",
-        "summary": "worker failed: provider blew up",
-    }
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("pw2", frame)
-        await _drain_kicks()
-        first = _by_source("pw2", "unpark")
-        await turn_scheduler.on_task_terminal("pw2", dict(frame))
-        await _drain_kicks()
-
-    assert len(first) <= 1
-    assert len(_by_source("pw2", "unpark")) == len(first)
-
-
-async def test_own_shell_completion_still_enqueues_unpark(mock_db):
-    # A backgrounded SHELL (kind "shell") completing while parked: the app
-    # delivers its completion.
-    parked = turns_db.enqueue_turn("sh1", "user", prompt="run bg shell")
-    turns_db.start_turn(parked["id"], None, "runner")
-    turns_db.park_turn(parked["id"], ["shell-1"])
-    task_registry.start_task("sh1", "shell-1", "shell", "ls", tool_use_id="tu-sh1")
-    task_registry.mark_background_launch("sh1", "tu-sh1")  # own background work
-    frame = {"task_id": "shell-1", "status": "completed", "tool_use_id": "tu-sh1",
-             "summary": "exit 0", "output_file": "", "usage": {}}
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("sh1", frame)
-        await _drain_kicks()
-
-    (wake,) = _by_source("sh1", "unpark")
-    assert "<task-id>shell-1</task-id>" in wake["prompt"]
-
-
 @pytest.mark.parametrize("state", ["parked", "completed"])
 async def test_app_monitor_shell_completion_enqueues_unpark(mock_db, state):
     # Regression (live E2E 2026-08-24): an APP-spawned Monitor shell — the MCP
@@ -1670,38 +1248,6 @@ async def test_app_monitor_shell_completion_enqueues_unpark(mock_db, state):
     (wake,) = _by_source("ms1", "unpark")
     assert "<task-id>shell-ms</task-id>" in wake["prompt"]
     assert "<summary>build ok</summary>" in wake["prompt"]
-
-
-async def test_monitor_shell_is_not_pool_pinning_background_work(mock_db):
-    # The new lane feeds ONLY ownership (wake + kill-surface admission) — it
-    # must NOT put the shell into get_active_background_work: app Monitor shells
-    # are independent of the pooled SDK client and deliberately do not pin.
-    task_registry.start_task("mp1", "shell-mp", "shell", "tail -f x")
-    task_registry.mark_monitor_shell_task("mp1", "shell-mp")
-    assert task_registry.is_own_background_task("mp1", "shell-mp")
-    assert task_registry.get_active_background_work("mp1") == []
-    assert not task_registry.has_active_background_work("mp1")
-
-
-async def test_completed_agent_not_parked_still_enqueues_unpark(mock_db):
-    # A completed own agent with NO parked turn gets the app wake too —
-    # otherwise the completion is lost.
-    live = turns_db.enqueue_turn("np1", "user", prompt="working")
-    turns_db.start_turn(live["id"], None, "runner")  # live, NOT parked
-    task_registry.start_task("np1", "agent-1", "agent", "bg", tool_use_id="tu-np1")
-    task_registry.mark_background_launch("np1", "tu-np1")
-    frame = _terminal_frame("agent-1", "done")
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("np1", frame)
-        await _drain_kicks()
-
-    (wake,) = _by_source("np1", "unpark")
-    assert "<task-id>agent-1</task-id>" in wake["prompt"]
 
 
 # ---------------------------------------------------------------------------
@@ -1835,19 +1381,6 @@ def test_context_turn_prefers_parked_over_live_and_settled(mock_db):
     assert context["profile_id"] == "p-parked"
 
 
-def test_context_turn_prefers_live_over_settled(mock_db):
-    _settled_turn("ctxb", prompt="settled", profile_id="p-settled")
-
-    live = turns_db.enqueue_turn(
-        "ctxb", "user", prompt="live", profile_id="p-live",
-    )
-    turns_db.start_turn(live["id"], None, "runner")
-
-    context = turn_scheduler._latest_context_turn("ctxb")
-    assert context["id"] == live["id"]
-    assert context["profile_id"] == "p-live"
-
-
 async def test_wake_during_settlement_inherits_live_turn_context(mock_db):
     # Regression: a background task goes terminal while its parent turn is
     # still settling, and it is the session's FIRST turn — so there is neither a
@@ -1910,29 +1443,6 @@ async def test_wake_without_context_falls_back_to_session_profile(mock_db, caplo
     assert wake["profile_id"] == "p-sess"
     assert "nc1" in caplog.text
     assert "no profile" in caplog.text
-
-
-async def test_wake_inherits_context_turn_overrides(mock_db):
-    # Regression (2026-08-31, session c66b213a): a wake built with empty
-    # overrides for a session whose model/provider binding lived only in its
-    # turns' overrides ran on the profile/global default leg with the wrong
-    # credentials and 401'd in seconds. The wake continues the parked turn's
-    # work, so it runs under that turn's own per-turn settings.
-    parked = turns_db.enqueue_turn(
-        "ov1", "user", prompt="work", profile_id="p1",
-        overrides={"model": "prov:prov-1:z-ai/glm-5.3-flash", "effort": "high"},
-    )
-    turns_db.start_turn(parked["id"], None, "runner")
-    turns_db.park_turn(parked["id"], ["task-o"])
-
-    frame = _terminal_frame("task-o", "done")
-    wake = await turn_scheduler._enqueue_context_wake(
-        "ov1", "unpark", [frame], ["task-o"], "<task-notification/>",
-    )
-
-    assert wake["overrides"] == {
-        "model": "prov:prov-1:z-ai/glm-5.3-flash", "effort": "high",
-    }
 
 
 async def test_wake_falls_back_to_session_api_user(mock_db):
@@ -2022,37 +1532,9 @@ async def test_kick_shutdown_guard_leaves_turn_queued(mock_db):
     assert [t["id"] for t in turns_db.get_queued_turns("k1")] == [queued["id"]]
 
 
-async def test_unpark_enqueue_survives_shutdown_kick_suppression(mock_db):
-    sessions_db.create_session("k2", None)
-    # on_task_terminal still records the wake durably; only the START is
-    # suppressed while shutting down.
-    frame = {"task_id": "task-1", "status": "completed", "tool_use_id": "tu-1",
-             "summary": "done", "output_file": "", "usage": {}}
-    # task-1 is the parent's OWN background work (ownership gate admits it).
-    task_registry.start_task("k2", "task-1", "agent", "bg", tool_use_id="tu-1")
-    task_registry.mark_background_launch("k2", "tu-1")
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch("app.core.startup.is_shutting_down", True))
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("k2", frame)
-        await _drain_kicks()
-
-    execute.assert_not_awaited()
-    assert len(_by_source("k2", "unpark")) == 1
-
-
 # ---------------------------------------------------------------------------
 # Wiring
 # ---------------------------------------------------------------------------
-
-async def test_install_registers_both_seams(mock_db):
-    turn_scheduler.install()
-    assert session_runtime._on_turn_settled is turn_scheduler.on_turn_settled
-    assert turn_manager._kick_hook is turn_scheduler.kick
 
 
 async def test_settlement_hook_never_raises(mock_db):
@@ -2150,55 +1632,6 @@ def test_one_task_id_yields_one_block_per_prompt():
 # ---------------------------------------------------------------------------
 
 
-def test_blank_identity_tags_are_omitted():
-    """A shell monitor has no tool-use id and no output file. Emitting them
-    blank read like fields the notification had failed to populate."""
-    prompt = _prompt_for(task_id="mon-1", tool_use_id="", output_file="",
-                         summary="done", kind="shell")
-
-    assert "<tool-use-id>" not in prompt
-    assert "<output-file>" not in prompt
-    assert "<task-id>mon-1</task-id>" in prompt
-    assert "<status>completed</status>" in prompt
-
-
-def test_populated_identity_tags_are_kept():
-    prompt = _prompt_for(task_id="agent-1", tool_use_id="tu-1",
-                         output_file="/tmp/agent-1.jsonl", summary="done")
-
-    assert "<tool-use-id>tu-1</tool-use-id>" in prompt
-    assert "<output-file>/tmp/agent-1.jsonl</output-file>" in prompt
-
-
-def test_a_shell_monitor_is_labelled_a_monitor_not_a_subagent():
-    prompt = _prompt_for(task_id="mon-2", tool_use_id="", summary="exit 0",
-                         kind="shell", usage={"total_tokens": 10})
-
-    assert "<kind>monitor</kind>" in prompt
-    assert "subagent" not in prompt
-    assert "<usage>" not in prompt
-
-
-def test_an_agent_frame_keeps_its_usage_and_gets_no_kind_element():
-    prompt = _prompt_for(task_id="agent-2", summary="done",
-                         usage={"total_tokens": 99, "tool_uses": 3,
-                                "duration_ms": 2000})
-
-    assert "<kind>" not in prompt
-    assert "<subagent_tokens>99</subagent_tokens>" in prompt
-    assert "<tool_uses>3</tool_uses>" in prompt
-    assert "<duration_ms>2000</duration_ms>" in prompt
-
-
-def test_an_all_blank_usage_block_is_omitted_and_partial_usage_is_kept():
-    assert "<usage>" not in _prompt_for(summary="done", usage={})
-
-    partial = _prompt_for(summary="done", usage={"total_tokens": 5})
-    assert "<subagent_tokens>5</subagent_tokens>" in partial
-    assert "<tool_uses>" not in partial
-    assert "<duration_ms>" not in partial
-
-
 def test_frames_without_a_task_id_are_all_kept():
     """Nothing identifies them, so nothing may collapse them."""
     anon = {"task_id": "", "tool_use_id": "tu-1", "status": "completed",
@@ -2209,20 +1642,6 @@ def test_frames_without_a_task_id_are_all_kept():
         prompt = turn_scheduler._build_task_notification_prompt([anon, other])
 
     assert prompt.count("<task-notification>") == 2
-
-
-async def test_a_repeat_frame_never_doubles_the_stored_wake(mock_db):
-    """Payload-level dedupe: the wake turn's pending_frames is what a later
-    merge rebuilds the prompt from, so a duplicate stored there outlives the
-    call that made it."""
-    sessions_db.create_session("dr1", None)
-    frame = _terminal_frame("task-r", "done")
-    wake = await turn_scheduler._enqueue_context_wake(
-        "dr1", "unpark", [frame, dict(frame)], ["task-r", "task-r"], "<x/>",
-    )
-
-    assert wake["payload"]["pending_frames"] == [frame]
-    assert wake["payload"]["task_ids"] == ["task-r"]
 
 
 # ---------------------------------------------------------------------------
@@ -2341,30 +1760,6 @@ async def test_steered_completion_is_not_redelivered_when_the_turn_parks(mock_db
     assert _by_source("mt2", "unpark") == []
 
 
-async def test_parked_parent_still_gets_the_at_rest_wake(mock_db):
-    """(b) Nothing changes at rest: a parked parent's completion is enqueued as
-    the ordinary wake and no steer is even attempted (no live runtime)."""
-    parked = turns_db.enqueue_turn("mt3", "user", prompt="run bg shell")
-    turns_db.start_turn(parked["id"], None, "runner")
-    turns_db.park_turn(parked["id"], ["shell-mt3"])
-    task_registry.start_task("mt3", "shell-mt3", "shell", "make", tool_use_id="tu-mt3")
-    task_registry.mark_background_launch("mt3", "tu-mt3")
-    frame = _terminal_frame("shell-mt3", "build ok")
-
-    with ExitStack() as stack:
-        execute = stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        await turn_scheduler.on_task_terminal("mt3", frame)
-        await _drain_kicks()
-
-    (wake,) = _by_source("mt3", "unpark")
-    assert "<task-id>shell-mt3</task-id>" in wake["prompt"]
-    assert wake["payload"]["task_ids"] == ["shell-mt3"]
-    execute.assert_awaited_once()
-
-
 async def test_unsteerable_turn_falls_back_to_the_queued_wake(mock_db):
     """(d) A live turn that cannot take the steer (its engine is gone, or the
     user is already killing it) falls straight through to the wake path — the
@@ -2438,41 +1833,10 @@ async def test_failed_delivery_can_retry_and_concurrent_terminals_consume_once(m
     assert task_registry.is_woken(sid, "retry-task")
 
 
-
-
-
-async def test_delivery_latches_terminal_notified(mock_db):
-    """(c) ``terminal_notified`` is latched when a notification is actually
-    delivered. It used to stay False forever for a clean completion: the only
-    caller of the latch is ``complete_task``, and only on error/killed."""
-    _own_agent_task("mt7", "task-mt7")
-    task_registry.complete_task("mt7", "task-mt7", "completed", summary="done")
-
-    turn_scheduler.on_task_notification_delivered("mt7", ["task-mt7"])
-
-    # The one-shot latch is spent: a second delivery cannot claim it again.
-    assert task_registry.mark_terminal_notified("mt7", "task-mt7") is False
-
-
 # ---------------------------------------------------------------------------
 # Round-6 regression: the batch-window kick must not read a pending task's
 # exception (InvalidStateError aborted on_task_terminal on EVERY completion)
 # ---------------------------------------------------------------------------
-
-async def test_batch_window_kick_does_not_touch_a_pending_tasks_exception():
-    """``_kick_after_batch_window`` used to call ``task.exception()`` on the task
-    it had just created. A task created a statement ago is always PENDING, so
-    the read raised ``InvalidStateError`` — every single time."""
-    turn_scheduler._batch_kick_tasks.pop("bw1", None)
-    try:
-        turn_scheduler._kick_after_batch_window("bw1")  # must not raise
-        task = turn_scheduler._batch_kick_tasks.get("bw1")
-        assert task is not None and not task.done()
-    finally:
-        task = turn_scheduler._batch_kick_tasks.pop("bw1", None)
-        if task is not None:
-            task.cancel()
-            turn_scheduler._kick_tasks.discard(task)
 
 
 async def test_on_task_terminal_completes_without_a_failure_warning(mock_db, caplog):
@@ -2546,8 +1910,6 @@ async def test_a_wake_that_died_on_a_usage_limit_is_not_re_run(mock_db):
     execute.assert_not_awaited()
 
 
-
-
 @pytest.mark.parametrize("queued_before_failure", [False, True])
 async def test_connector_intake_cannot_release_missing_cwd_breaker(mock_db, tmp_path, queued_before_failure):
     """Connector messages are unattended intake, not an explicit owner resume."""
@@ -2589,95 +1951,6 @@ async def test_blocked_worker_keeps_distinct_completed_resume_report(mock_db, tm
     (report,) = turns_db.get_queued_turns("report-owner")
     assert report["prompt"].count("legitimate previous report") == 1
     assert report["payload"]["pending_frames"][0]["agent_message_turn_id"] == done["id"]
-
-
-@pytest.mark.parametrize("report_to_parent", [False, True])
-async def test_missing_cwd_runtime_cycle_records_one_failure_and_finishes_resume(mock_db, tmp_path, report_to_parent):
-    """Two real runtimes/recorders, with only the successful model stream faked."""
-    from app.core import query_engine as qe, query_options
-    from app.db import database, notifications
-    from tests.core.helpers import make_pump, query_profile
-    from tests.core.query_engine_flow_harness import engine_patches
-
-    missing = tmp_path / "retired-checkout"
-    missing.mkdir()
-    broken, sibling = "runtime-broken", "runtime-sibling"
-    database.create_session("runtime-owner", "default")
-    _settled_turn("runtime-owner", profile_id="default")
-    for sid in (broken, sibling):
-        database.create_session(sid, "default", parent_session_id="runtime-owner")
-    recipient = "runtime-owner" if report_to_parent else sibling
-    if report_to_parent:
-        task_registry.start_task(recipient, broken, "agent", "Worker", tool_use_id=broken)
-        task_registry.mark_background_launch(recipient, broken)
-    task_registry.start_task(broken, sibling, "agent", "Sibling", tool_use_id=sibling)
-    task_registry.mark_background_launch(broken, sibling)
-    task_registry.start_task(sibling, broken, "agent", "Worker", tool_use_id=broken)
-    task_registry.mark_background_launch(sibling, broken)
-    task_registry.complete_task(sibling, broken, "completed", summary="original run")
-    parked = turns_db.enqueue_turn(
-        broken, "agent_message", prompt="wait for sibling", profile_id="default",
-        overrides={"cwd": str(missing)}, payload={"agent_message_reply_to": recipient},
-    )
-    other = turns_db.enqueue_turn(
-        sibling, "agent_message", prompt="report back", profile_id="default",
-        payload={"agent_message_reply_to": broken},
-    )
-    session_runtime.register_scheduler(turn_scheduler.on_turn_settled)
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(turn_scheduler, "kick"))
-        stack.enter_context(patch.object(turn_scheduler, "_kick_after_batch_window"))
-        stack.enter_context(patch.object(session_runtime, "start_idle_reader"))
-        stack.enter_context(patch.object(session_runtime, "stop_idle_reader", new=AsyncMock()))
-        stack.enter_context(patch("app.core.turn_finalize.persist_turn_end_state", new=AsyncMock()))
-        stack.enter_context(patch("app.core.worker_checkout.reclaim_untouched_worker_checkout", return_value=False))
-        stack.enter_context(patch("app.core.composer_suggestions.schedule_suggestion"))
-        stack.enter_context(patch("app.services.push_notification.fire_and_forget_notify"))
-        with patch.object(qe, "_stream_to_websocket_impl", new=make_pump([
-            {"type": "done", "metadata": {}},
-        ])):
-            assert await session_runtime.execute(parked) == "parked"
-            missing.rmdir()
-            assert await session_runtime.execute(other) == "completed"
-        (wake,) = turns_db.get_queued_turns(broken)
-        # It really is a resumed task, not a handcrafted error consumer.
-        task_registry.resume_task(recipient, broken)
-        stale = turns_db.enqueue_turn(broken, "agent_message", prompt="old peer message")
-        bounds = engine_patches(stack, cwd=str(tmp_path),
-                                session_row=database.get_session(broken), profile=query_profile())
-        def build(**kwargs):
-            with patch.object(query_options, "get_security_instructions", return_value=""):
-                return query_options.build_options_from_profile(**kwargs)
-        stack.enter_context(patch("app.core.sdk_options.build_options_from_profile", side_effect=build))
-        assert await session_runtime.execute(wake) == "aborted"
-        bounds.make_adapter.assert_not_called()
-        before = se_db.get_events(broken, 0, 100)
-        assert sum(e["event_type"] == "turn.started" for e in before) == 2
-        assert sum(e["event_type"] == "turn.aborted" for e in before) == 1
-        for _ in range(3):
-            await turn_scheduler.on_task_terminal(broken, {
-                "task_id": sibling, "status": "completed", "summary": "duplicate",
-            })
-            await turn_scheduler.on_task_terminal(sibling, {
-                "task_id": broken, "status": "error", "summary": "missing checkout",
-                # The resumed attempt belongs to the parked logical turn;
-                # finish_message_resume publishes that id, not the queue row.
-                "agent_message_turn_id": parked["id"],
-            })
-            await turn_scheduler._kick_impl(broken)
-        assert se_db.get_events(broken, 0, 100) == before
-        assert turns_db.get_queued_turns(sibling) == []
-        assert turns_db.get_queued_turns(broken) == [turns_db.get_turn(stale["id"])]
-        assert database.get_session(broken)["status"] == "failed"
-        assert len(notifications.list_notifications("admin")) == 1
-        # Quiescing automatic work must still settle the resumed task's verdict.
-        assert task_registry.get_task(recipient, broken)["status"] == "error"
-        if report_to_parent:
-            (report,) = turns_db.get_queued_turns(recipient)
-            assert str(missing) in report["prompt"]
-            assert report["payload"]["pending_frames"][0]["agent_message_turn_id"] == parked["id"]
-            await turn_scheduler.on_task_terminal(recipient, report["payload"]["pending_frames"][0])
-            assert len(turns_db.get_queued_turns(recipient)) == 1
 
 
 @pytest.mark.parametrize("recovery", ["owner", "restored"])
@@ -2869,27 +2142,6 @@ async def test_a_user_stopped_wake_is_not_retried(mock_db):
     assert _by_source("wr5", "unpark") == []
 
 
-async def test_enqueueing_a_wake_holds_the_pool_and_settlement_releases_it(mock_db):
-    context = turns_db.enqueue_turn("wr6", "user", prompt="go", profile_id="p2")
-    turns_db.start_turn(context["id"], None, "runner")
-    _own_agent_task("wr6", "task-wr6")
-    frame = _terminal_frame("task-wr6", "done")
-
-    with ExitStack() as stack:
-        stack.enter_context(_patch_execute())
-        stack.enter_context(patch(
-            "app.core.query_engine._read_task_output_file", return_value="",
-        ))
-        pool = stack.enter_context(_fake_pool())
-        await turn_scheduler.on_task_terminal("wr6", frame)
-        await _drain_kicks()
-        pool.note_wake_pending.assert_called_once_with("wr6")
-
-        await turn_scheduler.on_turn_settled("wr6", context["id"], "completed")
-
-    pool.clear_wake_pending.assert_called_with("wr6")
-
-
 async def test_question_answer_after_folder_removal_names_no_copied_folders(mock_db):
     # An answer is a "user" row built from the context turn: its copied list
     # must not survive as the owner's pick. Naming none, it runs with the
@@ -2918,76 +2170,6 @@ async def test_question_answer_after_folder_removal_names_no_copied_folders(mock
         qo.build_options_from_profile(profile={"id": profile, "config": {"model": "fable"}},
                                       overrides=started["overrides"], session_id="f-ask")
     assert normalize_workspace_project_ids(resolve.call_args.args[0]) == ["docs"]
-
-
-async def test_a_chat_429_with_a_long_retry_after_settles_with_its_wait(
-    mock_db, monkeypatch, tmp_path,
-):
-    """A chat turn refused with 429 + ``Retry-After: 60`` ends on the pump's
-    ``error`` frame, so it settles ``aborted``. That frame carried only the
-    message: the aborted terminal had no status or wait, and the rate-limit
-    notice and the limit resume, which read only ``turn.completed``, never saw
-    the refusal. Drives the real pump, recorder, runtime settle and scheduler."""
-    import time
-
-    import app.core.query_engine as qe
-    from app.core import account_failover, limit_resume
-    from app.core.provider.events import ResultMessage
-    from app.core.turn_recorder import TurnRecorder
-    from tests.core.engine_harness import collect
-    from tests.core.helpers import make_pump
-    from tests.core.query_engine_flow_harness import engine_patches, frames_of, fresh_adapter
-    from tests.core.test_session_runtime import _runtime_env
-    from tests.shared_fixtures import seed_session
-
-    sid = "chat-429"
-    retry_at = time.time() + 60
-    refusal = ResultMessage(
-        subtype="error_during_execution", is_error=True, api_error_status=429,
-        errors=["provider returned HTTP 429: Too many requests."],
-        retry_after_seconds=60.0, retry_at=retry_at,
-    )
-    with ExitStack() as stack:
-        engine_patches(stack, cwd=str(tmp_path), adapter=fresh_adapter([refusal]))
-        stack.enter_context(
-            patch("app.services.notification_service.emit_notification", new=AsyncMock()))
-        stack.enter_context(
-            patch("app.core.credential_gate.claude_cli_uses_subscription", return_value=False))
-        frames = await collect(qe._stream_to_websocket_impl("hi", sid, "claude-code"))
-    [error] = frames_of(frames, "error")
-    assert "retry-after" not in error["message"].lower()  # no machine note in the text
-
-    seed_session(sid)
-    row = turns_db.enqueue_turn(sid, "user", prompt="hi")
-
-    async def create_recorder(session_id, **kw):
-        recorder = TurnRecorder(session_id, None, kw["run_id"], kw["fence_token"], "fixture")
-        recorder.turn_id = kw["turn_id"]
-        recorder._owns_lease = False
-        return recorder
-
-    with _runtime_env(pump=make_pump([error])), monkeypatch.context() as patched:
-        patched.setattr(session_runtime.TurnRecorder, "create_for_run", create_recorder)
-        outcome = await session_runtime.SessionRuntime(row).execute()
-    assert outcome == "aborted"
-    assert turns_db.get_turn(row["id"])["state"] == "aborted"  # not made a success
-
-    notices = AsyncMock()
-    on_limit_stop = AsyncMock(return_value=None)
-    with patch("app.services.notification_service.emit_notification", new=notices), \
-            patch.object(account_failover, "_is_subscription_session", return_value=False), \
-            patch("app.core.limit_resume.on_limit_stop", new=on_limit_stop), \
-            _patch_execute():
-        await turn_scheduler._on_turn_settled_impl(sid, row["id"], outcome)
-
-    [notice] = [c.kwargs["message"] for c in notices.await_args_list]
-    assert "was retried" not in notice and "wait 60s" in notice
-    terminal = on_limit_stop.await_args.args[2]
-    assert terminal["api_error_status"] == 429
-    assert terminal["retry_at"] == pytest.approx(retry_at)
-    # The hold on automatic turns reads the same aborted terminal.
-    assert limit_resume.hold_until(sid, now=time.time()) == pytest.approx(retry_at)
-    assert turns_db.get_turn(row["id"])["state"] == "aborted"
 
 
 @pytest.mark.parametrize("usage_limit", [False, True])

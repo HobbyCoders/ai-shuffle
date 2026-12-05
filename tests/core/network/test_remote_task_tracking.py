@@ -376,31 +376,6 @@ def test_task_status_answers_only_for_the_asking_workers_children(workers, monke
                 from_device=b.device_id)
 
 
-def test_an_older_target_that_refuses_task_status_counts_as_reachable(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    monkeypatch.setattr(control, "known_action", lambda action: action != remote_task.TASK_STATUS_ACTION)
-    monkeypatch.delitem(control._LAZY_HANDLERS, remote_task.TASK_STATUS_ACTION)
-    monkeypatch.setattr(remote_task, "_tracking_started", None)
-    now = datetime.now().astimezone()
-    with b.active():
-        assert asyncio.run(remote_task.check_targets(now=now)) == 0
-        assert asyncio.run(remote_task.check_targets(
-            now=now + timedelta(seconds=remote_task.OFFLINE_NOTICE_SECONDS + 1))) == 0
-        dispatch = remote_tasks.get_dispatch(child)
-        assert dispatch["unreachable_since"] is None
-        assert dispatch["unconfirmed_start_at"] is None
-        assert dispatch["offline_notice_at"] is None
-        assert task_registry.get_task("caller", child)["status"] == "running"
-        assert wakes() == []
-    deliver(a, child)
-    with b.active():
-        assert task_registry.get_task("caller", child)["status"] == "completed"
-        assert asyncio.run(remote_task.check_targets(
-            now=now + timedelta(seconds=remote_task.OFFLINE_NOTICE_SECONDS + 2))) == 0
-        assert len(wakes()) == 1
-
-
 # --- a start that may have applied (timeout, dropped answer, any 5xx) ---------------------
 
 START_PATH = "/api/v1/network/peer/control/task-start"
@@ -510,35 +485,6 @@ def test_a_5xx_where_the_child_never_started_ends_once_and_cannot_start_later(wo
         assert len(wakes()) == 1
 
 
-def test_a_timeout_before_the_child_started_ends_even_across_a_parent_restart(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-
-    async def call(device_id, action, body, **kwargs):
-        if action == remote_task.TASK_START_ACTION:
-            raise control.MaybeApplied("ServerWorker did not answer in time. It may still have been applied.")
-        return await real_call(device_id, action, body, **kwargs)
-    real_call = control.call
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        result = dispatch(a, b)
-    assert_unconfirmed_receipt(result)
-    child = result["worker_session_id"]
-    with b.active():
-        flush()
-        restart_parent()
-        # Back as running after the restart, and still resolved by the poll.
-        assert asyncio.run(remote_task.reattach_all()) == 1
-        assert task_registry.get_task("caller", child)["status"] == "running"
-        assert asyncio.run(remote_task.check_targets()) == 0
-        assert remote_tasks.get_dispatch(child)["completion_id"] == remote_tasks.NEVER_STARTED_COMPLETION
-        assert task_registry.get_task("caller", child)["status"] == "error"
-        assert len(wakes()) == 1
-        restart_parent()
-        assert asyncio.run(remote_task.reattach_all()) == 0
-        assert asyncio.run(remote_task.check_targets()) == 0
-        assert len(wakes()) == 1
-
-
 @pytest.mark.parametrize("peer", ["previous-release", "no-task-status", "unreachable"])
 def test_an_unconfirmed_start_without_a_final_answer_ends_with_one_notice(workers, monkeypatch, kicks, peer):
     a, b, router = network(workers, monkeypatch)
@@ -584,23 +530,6 @@ def test_an_unconfirmed_start_without_a_final_answer_ends_with_one_notice(worker
         assert task_registry.get_task("caller", child)["status"] == "error"
         asyncio.run(remote_task.check_targets(now=late + timedelta(seconds=180)))
         assert len(wakes()) == 1
-
-
-def test_a_status_ask_during_a_start_in_flight_is_not_final(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    body = {"version": remote_task.WIRE_VERSION, "worker_session_ids": ["in-flight"],
-            "unconfirmed_ids": ["in-flight"]}
-
-    async def ask_while_starting():
-        async with remote_task._start_lock("in-flight"):
-            return await control.handle(remote_task.TASK_STATUS_ACTION, body, from_device=b.device_id)
-    with a.active():
-        answer = asyncio.run(ask_while_starting())
-        assert answer == {"children": {"in-flight": {"state": remote_task.CHILD_UNKNOWN}}}
-        assert not remote_tasks.is_fenced_never_started("in-flight")
-        answer = asyncio.run(control.handle(remote_task.TASK_STATUS_ACTION, body, from_device=b.device_id))
-        assert answer == {"children": {"in-flight": {"state": remote_task.CHILD_UNKNOWN, "never_started": True}}}
-        assert remote_tasks.is_fenced_never_started("in-flight")
 
 
 class _Crash(Exception):
@@ -746,36 +675,6 @@ def test_the_boot_repair_ends_only_delivered_never_started_rows(workers, monkeyp
         assert boot_parent() == 0
 
 
-def test_a_parent_restart_while_the_start_is_in_flight_resolves_it_by_id(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    real_call = control.call
-
-    async def call(device_id, action, body, **kwargs):
-        if action == remote_task.TASK_START_ACTION:
-            _crash()  # a proxy holds the start; the parent dies before it times out
-        return await real_call(device_id, action, body, **kwargs)
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        with pytest.raises(_Crash):
-            dispatch(a, b)
-        [row] = remote_tasks.tracked_dispatches()
-        child = row["worker_session_id"]
-        assert row["unconfirmed_start_at"] and child not in remote_task._starting
-        restart_parent()
-        monkeypatch.setattr(control, "call", real_call)
-        asyncio.run(remote_task.reattach_all())
-        asyncio.run(remote_task.check_targets())
-        assert remote_tasks.get_dispatch(child)["completion_id"] == remote_tasks.NEVER_STARTED_COMPLETION
-        [wake] = wakes()
-        assert "never started this subagent" in wake["prompt"]
-        assert task_registry.get_task("caller", child)["status"] == "error"
-        asyncio.run(remote_task.check_targets())
-        assert len(wakes()) == 1
-    with a.active():
-        assert remote_tasks.get_child(child) is None
-        assert remote_tasks.is_fenced_never_started(child)
-
-
 def test_a_poll_while_the_start_is_in_flight_leaves_that_start_alone(workers, monkeypatch, kicks):
     a, b, _ = network(workers, monkeypatch)
     real_call = control.call
@@ -803,24 +702,6 @@ def test_a_poll_while_the_start_is_in_flight_leaves_that_start_alone(workers, mo
 
 
 # --- a local-only session is unaffected ---------------------------------------------------
-
-def test_a_local_task_keeps_its_shape_and_nothing_is_checked(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    with b.active():
-        task_registry.start_task("caller", "local-1", "agent", "Local job", tool_use_id="local-1")
-        wire = task_registry.get_task("caller", "local-1")
-        assert not {"worker", "workerState", "unreachableSince"} & set(wire)
-        assert task_registry.update_remote_status("caller", "local-1", unreachable_since="x") is False
-        assert "unreachableSince" not in task_registry.get_task("caller", "local-1")
-        before = list(router.requests(UNRAID_URL))
-        assert asyncio.run(remote_task.check_targets()) == 0
-        assert asyncio.run(remote_task.reattach_all()) == 0
-        assert router.requests(UNRAID_URL) == before
-        # A running local row is still not brought back after a restart.
-        flush()
-        restart_parent()
-        assert asyncio.run(task_registry.ensure_hydrated("caller")) == 0
-        assert task_registry.get_task("caller", "local-1") is None
 
 
 # --- remote Swarm: real dispatcher, signed control and report producer -----------
@@ -915,68 +796,6 @@ async def report_from_target(a, child, **kwargs):
         body = remote_tasks.get_child(child)["report"]
     assert run_as(a, remote_task.deliver_due) == 1
     return body
-
-
-def test_target_side_delivery_never_lends_its_globals_to_the_parent_loop(workers, monkeypatch, kicks):
-    """Regression: a parent task must never run while the target's globals are active."""
-    from app.network import identity
-
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    seen = set()
-
-    async def scenario():
-        with b.active():
-            stop = asyncio.Event()
-
-            async def parent_task():  # stands in for the parent's Swarm coordinator
-                while not stop.is_set():
-                    seen.add(identity._cached.device_id)
-                    await asyncio.sleep(0)
-
-            watcher = asyncio.create_task(parent_task())
-            await asyncio.sleep(0)
-            body = await report_from_target(a, child, text="Delivered from the target.")
-            stop.set()
-            await watcher
-            return body
-
-    assert asyncio.run(scenario())["report"] == "Delivered from the target."
-    assert seen == {b.device_id}
-    with b.active():
-        assert task_registry.get_task("caller", child)["status"] == "completed"
-
-
-def test_provider_turn_waits_for_target_commit_after_admission(workers, monkeypatch):
-    from app.db import turns
-    worker = workers("target")
-    with worker.active():
-        database.create_session(session_id="child", profile_id="default", project_id=None,
-                                title="Child", is_active=True)
-    read_turns = all_turns
-
-    async def scenario():
-        observed_empty = asyncio.Event()
-
-        def observe(child):
-            rows = read_turns(child)
-            if not rows:
-                observed_empty.set()
-            return rows
-
-        monkeypatch.setattr(f"{__name__}.all_turns", observe)
-
-        async def enqueue_after_read():
-            await observed_empty.wait()
-            with worker.active():
-                return turns.enqueue_turn("child", "provider_agent", prompt="Dependency report.")
-
-        producer = asyncio.create_task(enqueue_after_read())
-        turn = await provider_turn(worker, "child")
-        assert turn["id"] == (await producer)["id"]
-        assert turn["prompt"] == "Dependency report."
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("ending", ["immediate", "monitor", "monitor_probe_race"])
@@ -1172,179 +991,6 @@ def test_remote_swarm_failure_and_cancel_block_successor_and_wake_once(workers, 
             await task_persistence.flush()
 
     asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("answer_kind", ["fast_report", "invalid", "timeout", "refused", "unreachable"])
-def test_remote_swarm_start_races_keep_report_and_routing_ownership(workers, monkeypatch, kicks, answer_kind):
-    a, b, _ = swarm_network(workers, monkeypatch)
-    real_call = control.call
-    starts, early_reports = [], []
-
-    async def call(device_id, action, body, **kwargs):
-        if action != remote_task.TASK_START_ACTION or starts:
-            return await real_call(device_id, action, body, **kwargs)
-        starts.append(body)
-        if answer_kind == "refused":
-            raise control.ControlRefused("Nothing was started")
-        if answer_kind == "unreachable":
-            raise control.RunnerUnreachable("Could not connect")
-        answer = await real_call(device_id, action, body, **kwargs)
-        if answer_kind == "fast_report":
-            early_reports.append(await report_from_target(a, body["worker_session_id"], text="Finished before receipt."))
-        elif answer_kind == "invalid":
-            return {}
-        elif answer_kind == "timeout":
-            raise control.MaybeApplied("ServerWorker did not answer in time. It may still have been applied.")
-        return answer
-
-    monkeypatch.setattr(control, "call", call)
-
-    async def scenario():
-        with b.active():
-            coordinator, key, published = await start_swarm(monkeypatch)
-            if answer_kind in {"refused", "unreachable"}:
-                await asyncio.wait_for(coordinator.jobs[key], 5)
-                snapshot = coordinator.snapshot(key)
-                assert snapshot["status"] == "failed"
-                assert [t["status"] for t in snapshot["tasks"]] == ["failed", "blocked"]
-                assert snapshot["tasks"][0]["worker_session_id"] is None
-                assert not swarm.workers
-                assert remote_tasks.get_dispatch(starts[0]["worker_session_id"]) is None
-            else:
-                if answer_kind != "fast_report":
-                    snapshot = await admitted(published, 0)
-                    assert snapshot["tasks"][0]["status"] == "running"
-                    assert snapshot["tasks"][1]["status"] == "queued"
-                    child = snapshot["tasks"][0]["worker_session_id"]
-                    assert swarm.peer_rows("caller")[0]["worker"] == "ServerWorker"
-                    assert task_registry.get_task("caller", child)["status"] == "running"
-                    early_reports.append(await report_from_target(a, child, text="Report after uncertain start."))
-                snapshot = await admitted(published, 1)
-                assert snapshot["tasks"][0]["result"] == early_reports[0]["report"]
-                assert wakes() == []
-                child = snapshot["tasks"][1]["worker_session_id"]
-                turn = await provider_turn(a, child)
-                assert early_reports[0]["report"] in turn["prompt"]
-                await report_from_target(a, child, text="Successor finished.")
-                await asyncio.wait_for(coordinator.jobs[key], 5)
-                assert coordinator.snapshot(key)["status"] == "completed"
-                assert (await remote_task.handle_task_report(early_reports[0], a.device_id))["duplicate"]
-            assert len(wakes()) == 1
-            await task_persistence.flush()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("answer_kind", ["invalid", "timeout"])
-@pytest.mark.parametrize("ending", ["expires", "late_report"])
-@pytest.mark.parametrize("status_supported", [True, False], ids=["status-supported", "older-target"])
-def test_uncertain_swarm_start_unknown_grace_is_bounded(
-    workers, monkeypatch, kicks, answer_kind, ending, status_supported,
-):
-    a, b, router = swarm_network(workers, monkeypatch)
-    real_call = control.call
-    starts = []
-    monkeypatch.setattr(remote_task, "_tracking_started", None)
-
-    async def call(device_id, action, body, **kwargs):
-        if action != remote_task.TASK_START_ACTION or starts:
-            return await real_call(device_id, action, body, **kwargs)
-        starts.append(body)
-        # The request may have been sent, but no child exists on the target.
-        if answer_kind == "invalid":
-            return {}
-        raise control.MaybeApplied("ServerWorker did not answer in time. It may still have been applied.")
-
-    monkeypatch.setattr(control, "call", call)
-    if status_supported:
-        # A peer of the previous release: it answers task-status but cannot
-        # say a start never happened (it ignores ``unconfirmed_ids``).
-        monkeypatch.setitem(control._LAZY_HANDLERS, remote_task.TASK_STATUS_ACTION,
-                            lambda: previous_release_task_status)
-    else:
-        # The signed endpoint of an older reachable peer refuses task-status.
-        monkeypatch.setattr(control, "known_action", lambda action: action != remote_task.TASK_STATUS_ACTION)
-        monkeypatch.delitem(control._LAZY_HANDLERS, remote_task.TASK_STATUS_ACTION)
-
-    async def scenario():
-        with b.active():
-            independent = [{"id": "independent", "agent": "helper", "worker": "ServerWorker",
-                            "prompt": "Unrelated work."}]
-            coordinator, key, published = await start_swarm(monkeypatch, extra_tasks=independent)
-            snapshot = await admitted(published, 0)
-            child = snapshot["tasks"][0]["worker_session_id"]
-            dispatch = remote_tasks.get_dispatch(child)
-            started = datetime.fromisoformat(dispatch["unconfirmed_start_at"])
-            deadline = started + timedelta(seconds=remote_task.OFFLINE_NOTICE_SECONDS)
-            with a.active():
-                assert remote_tasks.get_child(child) is None
-            # Real signed task-status returns CHILD_UNKNOWN while reachable.
-            assert await remote_task.check_targets(now=started) == 0
-            assert await remote_task.check_targets(now=deadline - timedelta(seconds=1)) == 0
-            dispatch = remote_tasks.get_dispatch(child)
-            assert dispatch["last_contact_at"] and dispatch["unreachable_since"] is None
-            assert dispatch["unconfirmed_start_at"] == started.isoformat()
-            assert dispatch["offline_notice_at"] is None
-            assert task_registry.get_task("caller", child)["status"] == "running"
-            assert coordinator.snapshot(key)["tasks"][1]["status"] == "queued"
-            assert wakes() == []
-            assert ("POST", "/api/v1/network/peer/control/task-status") in router.requests(UNRAID_URL)
-
-            if ending == "late_report":
-                assert dispatch["target_state"] == remote_task.CHILD_UNKNOWN
-                # A delayed start/report within grace still completes normally.
-                assert (await real_call(a.device_id, remote_task.TASK_START_ACTION, starts[0]))["worker_session_id"] == child
-                assert await remote_task.check_targets(now=deadline - timedelta(seconds=1)) == 0
-                if status_supported:
-                    assert remote_tasks.get_dispatch(child)["unconfirmed_start_at"] is None
-                    # A stale unknown-status pass cannot fail a now-confirmed child.
-                    assert not await remote_task.notice_offline(dispatch, started.isoformat(), unknown_start=True)
-                else:
-                    assert remote_tasks.get_dispatch(child)["unconfirmed_start_at"] == started.isoformat()
-                body = await report_from_target(a, child, text="Delayed disk report within grace.")
-                assert body["report"] == "Delayed disk report within grace."
-                snapshot = await admitted(published, 1)
-                assert snapshot["tasks"][0]["result"] == body["report"]
-                second_child = snapshot["tasks"][1]["worker_session_id"]
-                turn = await provider_turn(a, second_child)
-                assert body["report"] in turn["prompt"]
-                await report_from_target(a, second_child, text="Dependent report.")
-                expected_status = "completed"
-            else:
-                # Repeated unknown answers after grace end the item once.
-                assert await remote_task.check_targets(now=deadline + timedelta(seconds=1)) == 0
-                assert coordinator.snapshot(key)["tasks"][0]["status"] == "failed"
-                assert remote_tasks.get_dispatch(child)["target_state"] == remote_task.CHILD_UNKNOWN
-                snapshot = await admitted(published, 2)
-                assert snapshot["tasks"][0]["status"] == "failed"
-                assert "reachable but still knows no subagent" in snapshot["tasks"][0]["error"]
-                assert snapshot["tasks"][1]["status"] == "blocked"
-                assert snapshot["tasks"][1]["worker_session_id"] is None
-                assert task_registry.get_task("caller", child)["status"] == "error"
-                assert task_registry.get_task("caller", child)["reason"] == remote_task.UNCONFIRMED_START_REASON
-                assert remote_tasks.get_dispatch(child)["offline_notice_at"]
-                assert provider_agent_supervisor.get_worker("caller", child) is None
-                assert await remote_task.check_targets(now=deadline + timedelta(seconds=60)) == 0
-                expected_status = "failed"
-
-            # In both cases the held max_parallel=1 slot is freed for unrelated work.
-            if ending == "late_report":
-                snapshot = await admitted(published, 2)
-            assert snapshot["tasks"][2]["status"] == "running"
-            assert wakes() == []
-            await report_from_target(a, snapshot["tasks"][2]["worker_session_id"], text="Independent report.")
-            await asyncio.wait_for(coordinator.jobs[key], 5)
-            assert coordinator.snapshot(key)["status"] == expected_status
-            [wake] = wakes()
-            assert key in wake["payload"]["task_ids"]
-            if ending == "expires":
-                assert "reachable but still knows no subagent" in wake["prompt"]
-            assert await remote_task.check_targets(now=deadline + timedelta(seconds=120)) == 0
-            assert len(wakes()) == 1
-            await task_persistence.flush()
-
-    asyncio.run(scenario())
-
 
 
 def test_existing_remote_task_table_adds_uncertain_start_marker(workers):

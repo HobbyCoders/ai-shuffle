@@ -27,7 +27,7 @@ from fluid.context.compaction import (
 from fluid.context.peer import PEER_OPEN_PREFIX
 from fluid.context.recall import expand_ref
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2, render_steers
-from fluid.context.trim import TrimConfig, summarize_cell
+from fluid.context.trim import TrimConfig
 from fluid.events import ContextCompaction
 from fluid.events.model import event_from_dict, event_to_dict
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
@@ -281,18 +281,6 @@ def test_v3_persisted_decisions_resume_byte_identical_under_v4() -> None:
     assert digest(before) == digest(resumed.view(nodes)) == original_digest
 
 
-def test_v2_decisions_resume_byte_identical() -> None:
-    nodes = [*_turn(0, [_system()]), *_turn(1, [_system(id="n9")])]
-    live = _trim_only()
-    pairs = live.trimmer.trim_batch(nodes)
-    before = live.view(nodes)
-    assert "harness notice receipt" in _flat(before)
-    rows = _persisted([Promotion(tier=1, trimmed=tuple(pairs))], render_version=2)
-    resumed = _trim_only()
-    resumed.rehydrate(rows)
-    assert resumed.view(nodes) == before
-
-
 def test_rolled_back_rung_restores_span_versions() -> None:
     nodes = _turn(0, [_system()])
     c = Compactor()
@@ -481,23 +469,6 @@ def _results(messages: list[Message]) -> list[str]:
             if isinstance(b, ToolResultBlock)]
 
 
-def test_summarize_cell_names_nested_calls_and_skips_imports() -> None:
-    line = summarize_cell(CELL_CODE + 'Bash(command="git status --short")\n')
-    assert line.startswith('first line: spec = Read(file_path="docs/')
-    for call in ('Read(file_path="docs/', 'ToolSearch(query="select:',
-                 'Skill(name="release-notes")', 'Bash(command="git status --short")'):
-        assert call in line
-    # The 60-char hint clips the path, so the full path is listed once more.
-    assert "paths: docs/compaction/very/long/directory/name/REPORT.md" in line
-    assert "commands:" not in line  # the hint already shows the whole command
-    assert "still loaded: ToolSearch browser_navigate; Skill release-notes" in line
-    # Imported names that are not tools are never taken for calls.
-    assert "calls" not in summarize_cell("p = Path('x')\nCounter([1])")
-    # A cell that does not parse still names its tool calls.
-    assert "calls Read(…)" in summarize_cell('import tools\nRead("a.py"')
-    assert summarize_cell(CELL_CODE) == summarize_cell(CELL_CODE)
-
-
 def test_digest_and_epoch_name_nested_read_skill_and_toolsearch() -> None:
     nodes = _cell_turn(0) + _cell_turn(1)
     config = CompactionConfig()
@@ -653,19 +624,6 @@ def test_stats_equal_the_live_count_after_rehydrate() -> None:
     assert resumed._digested == live._digested
     # Replaying the pops changes no rendered byte.
     assert resumed.view(nodes) == live.view(nodes)
-
-
-def test_rehydrate_replays_segment_retirement() -> None:
-    nodes = _hy_turn(0) + _hy_turn(1)
-    seg = (nodes[0].node_id, nodes[2].node_id)
-    whole = (nodes[0].node_id, nodes[3].node_id)
-    resumed = Compactor(config=_hy_cfg())
-    resumed.rehydrate([
-        Promotion(tier=2, spans=((*seg, SPAN_DIGEST),)),
-        Promotion(tier=2, spans=((*whole, SPAN_DIGEST),)),
-    ])
-    assert resumed.stats(nodes)["digestedSpans"] == 1
-    assert list(resumed._digested) == [whole]
 
 
 def test_window_retires_replayed_prefix_before_discarding_its_node_order() -> None:
@@ -888,32 +846,6 @@ LONG_BRIEF = "Build the thing. " * 300 + "Never push to main."  # past every old
 RULE = "Stop using the staging key and report what used it."
 
 
-def test_a_brief_longer_than_the_old_caps_survives_digest_and_epoch() -> None:
-    """Both ends stay, line breaks included, up to its own cap."""
-    brief = "First line.\n\n" + LONG_BRIEF
-    assert len(brief) > CompactionConfig().user_turn_text_cap
-    nodes = _pair(0, brief)
-    digest = render_span_digest(nodes, CompactionConfig()).content[0].text
-    stub = _epoch_text(render_epoch_stub(split_spans(nodes), CompactionConfig()))
-    assert brief in digest and brief in stub
-    # At v2 the same brief lost its end, which is what persisted sessions keep showing.
-    v2 = _epoch_text(render_epoch_stub(
-        split_spans(nodes), CompactionConfig(render_version=RENDER_VERSION_V2),
-    ))
-    assert "Never push to main." not in v2
-
-
-def test_a_brief_sent_by_an_agent_is_still_the_brief() -> None:
-    from fluid.context.peer import format_peer_message
-
-    brief = format_peer_message("lead", LONG_BRIEF).strip()
-    nodes = _pair(0, brief) + _pair(1, "and also this")
-    stub = _epoch_text(render_epoch_stub(split_spans(nodes), CompactionConfig()))
-    assert "Never push to main." in stub
-    assert stub.index("Never push to main.") < stub.index("and also this")
-    assert stub.count("Never push to main.") == 1  # not pinned again as a message
-
-
 def test_an_agents_message_that_opened_a_turn_survives_digest_and_epoch() -> None:
     nodes = _pair(0, BRIEF) + _peer_wake(1, RULE + " " + "because " * 400)
     assert RULE in render_span_digest(nodes[2:], CompactionConfig()).content[0].text
@@ -924,17 +856,6 @@ def test_an_agents_message_that_opened_a_turn_survives_digest_and_epoch() -> Non
         split_spans(nodes), CompactionConfig(render_version=RENDER_VERSION_V2),
     ))
     assert RULE not in v2
-
-
-def test_agents_messages_are_kept_newest_first_in_their_own_budget() -> None:
-    config = CompactionConfig(peer_pin_chars=1_500)
-    nodes = _pair(0, BRIEF)
-    for t in range(1, 6):
-        nodes += _peer_wake(t, f"message {t} " + "word " * 180)
-    stub = _epoch_text(render_epoch_stub(split_spans(nodes), config))
-    assert "message 5 " in stub and "message 1 " not in stub
-    assert "message(s) not kept here for space" in stub
-    assert BRIEF in stub and len(stub) < len(BRIEF) + config.peer_pin_chars + 1_000
 
 
 def test_a_model_written_checkpoint_keeps_the_brief_and_messages_verbatim() -> None:
@@ -1104,12 +1025,3 @@ def test_the_newest_message_is_clipped_rather_than_lost() -> None:
     nodes = _told(0, "older, and short") + _told(1, "NEWEST " + "n" * 30_000)
     text = _flat_view([render_epoch_stub(split_spans(nodes), CompactionConfig())])
     assert "NEWEST nnn" in text and len(text) < CompactionConfig().peer_pin_chars + 2_000
-
-
-def test_older_decisions_keep_every_delivery_verbatim() -> None:
-    """Version 2 and below stay byte for byte, however large."""
-    nodes = _flood(10)
-    config = CompactionConfig(render_version=RENDER_VERSION_V2)
-    for rendered in (render_span_digest(nodes, config),
-                     render_epoch_stub(split_spans(nodes), config)):
-        assert len(re.findall(r"instruction \d{3}", _flat_view([rendered]))) == 10

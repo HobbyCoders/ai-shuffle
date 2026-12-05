@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, fs, path, test, require, verifySourceManifest, OldUpdates, A, B, C, E, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
 
 test('trusted installer at or above the durable floor repairs missing-code recovery without losing quarantine',async t=>{
  for(const delta of [-1,0,1]){
@@ -109,14 +109,6 @@ test('older launcher: a build the 0.9.6 launcher selected makes its own restore 
  assert.deepEqual(o.calls,['snapshot','discard']);await assert.rejects(fs.stat(o.journalFile),{code:'ENOENT'});
  assert.deepEqual(await o.floor(),{schemaVersion:1,revision:B,sequence:101});
  const next=new OldUpdates(o.f.options);await next.load();assert.equal((await next.select()).revision,B);
-});
-
-test('older launcher: a failure after the fence says how the old launcher finishes it, not that the previous version opens',async t=>{
- const o=await oldLauncherUpdate(t);await (await o.child()).requireRestorePoint(undefined,o.late);
- await fs.writeFile(o.journalFile,JSON.stringify({...await o.journal(),phase:'preparing'}));
- o.db.validate=async()=>{throw Error('Database restore point failed validation');};o.db.snapshot=async()=>{throw Error('Database changed while taking its restore point');};
- await assert.rejects((await o.child()).requireRestorePoint(undefined,o.late),error=>error instanceof RestorePointError &&
-  /The copy did not match your database\. Choose Try again to make a new copy\. If you close AI Shuffle instead, it will say the last update did not finish starting: choose Try Again there/.test(error.message));
 });
 
 test('restore journal: a copy cannot be discarded as a preflight rejection after selection',async t=>{

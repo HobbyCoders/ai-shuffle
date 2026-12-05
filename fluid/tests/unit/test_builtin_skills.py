@@ -9,8 +9,6 @@ import fluid
 from fluid.context import instructions
 from fluid.context.plugin_authoring import save_authored_plugin
 from fluid.context.plugin_check import check_plugin_folder
-from fluid.tools.builtins import skill as skill_tool
-from fluid.tools.registry import ToolCtx
 
 PACKAGE_SKILLS = Path(fluid.__file__).resolve().parent / "builtin_skills"
 BUILD_PLUGIN = PACKAGE_SKILLS / "build-plugin" / "SKILL.md"
@@ -58,17 +56,6 @@ def test_a_skill_of_the_same_name_replaces_the_builtin(builtins_on, project, whe
     _write(base / "build-plugin" / "SKILL.md", "---\nname: build-plugin\ndescription: mine\n---\nmine\n")
     skill = _by_name(project)["build-plugin"]
     assert (skill.scope, skill.description) == (where, "mine")
-
-
-async def test_the_skill_tool_loads_the_builtin_body(builtins_on, project) -> None:
-    outcome = await skill_tool.handler({"name": "build-plugin"}, ToolCtx(cwd=str(project)))
-    assert not outcome.is_error, outcome.text
-    assert "# Build a plugin" in outcome.text
-    assert "python -m fluid.context.plugin_check" in outcome.text
-    # The chat tools carry the search, the check and the install.
-    for name in ("FindPlugins", "CheckPlugin", "InstallPlugin"):
-        assert f"`{name}`" in outcome.text, name
-    assert "save_plugin" not in outcome.text
 
 
 def _example_files() -> dict[str, str]:

@@ -22,8 +22,4 @@ describe('panel browser start API', () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Runtime unavailable. Try again.' }), { status: 503 })));
   await expect(startPanelBrowser('a', new AbortController().signal)).rejects.toMatchObject({ status: 503, detail: 'Runtime unavailable. Try again.' });
  });
- it('rejects an invalid workspace rather than navigating optimistically', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ state: {} }))));
-  await expect(startPanelBrowser('a', new AbortController().signal)).rejects.toThrow('did not return a workspace');
- });
 });

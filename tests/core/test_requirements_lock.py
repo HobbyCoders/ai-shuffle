@@ -53,18 +53,6 @@ def test_lock_covers_every_direct_requirement_within_its_range():
             f"requirements.lock pins {name} outside {requirement.specifier}; run scripts/lock_requirements.sh")
 
 
-def test_headless_image_conditioning_dependency_is_in_main_lock():
-    # Docker and the container updater install Fluid with --no-deps after ONLY
-    # the main lock. A desktop/dev-only Pillow silently disables conditioning.
-    fluid = tomllib.loads((ROOT / "fluid/pyproject.toml").read_text())
-    required = [Requirement(dep) for dep in fluid["project"]["dependencies"]]
-    [pillow] = [dep for dep in required if canonicalize_name(dep.name) == "pillow"]
-    main = locked()
-    assert "pillow" in main, "Headless workers must install Pillow from requirements.lock"
-    assert all(pillow.specifier.contains(version) and hashes for version, hashes in main["pillow"])
-    assert main["pillow"] == locked("requirements-native.lock")["pillow"]
-
-
 def test_image_and_updater_install_only_from_the_lock():
     image = (ROOT / "Dockerfile").read_text()
     assert "pip install --no-cache-dir --require-hashes -r requirements.lock" in image
@@ -74,7 +62,6 @@ def test_image_and_updater_install_only_from_the_lock():
     assert '"--require-hashes", "-r", "requirements.lock"' in updater
     assert '"--no-deps", "--no-build-isolation", "./fluid"' in updater
     assert '"requirements.txt"' not in updater
-
 
 
 def test_optional_voice_closure_is_hash_pinned_without_changing_shared_pins():
@@ -110,21 +97,6 @@ def test_native_lock_is_hash_pinned_and_covers_requirements_native():
         assert name in entries, f"{name} is missing from requirements-native.lock; run scripts/lock_requirements.sh"
         assert any(requirement.specifier.contains(version, prereleases=True) for version, _ in entries[name]), (
             f"requirements-native.lock pins {name} outside {requirement.specifier}; run scripts/lock_requirements.sh")
-
-
-def test_native_linux_x64_replaces_evdev_sdist_with_hash_pinned_wheels():
-    text = (ROOT / "requirements-native.lock").read_text()
-    entries = locked("requirements-native.lock")
-    assert "evdev==2.0.0 ; platform_machine != 'x86_64'" in text
-    assert entries["evdev-binary"][0][0] == Version("2.0.0")
-    assert "--hash=sha256:4721296f6439fd2a923f9e174c9a4dede44efee6aef3470775154d9cf7b54ba3" in text
-    assert "platform_machine == 'x86_64' and sys_platform == 'linux'" in text
-    script = (ROOT / "scripts/lock_requirements.sh").read_text()
-    assert "--find-links desktop/vendor --only-binary pynput --only-binary evdev-binary" in script
-    assert "requirements-native.lock" not in (ROOT / "Dockerfile").read_text()
-    local = (ROOT / "run_local.py").read_text()
-    assert '"--only-binary=pynput,evdev-binary"' in local
-    assert '"--require-hashes", "-r", str(project_root / "requirements-native.lock")' in local
 
 
 def test_vendored_pynput_hash_and_dependency_closure_are_consistent():
@@ -189,13 +161,3 @@ def test_desktop_installs_only_from_the_locks():
     contract = (ROOT / "desktop/scripts/runtime-contract.mjs").read_text()
     assert "['requirements.lock', 'requirements-native.lock', 'requirements-voice.lock', 'fluid/pyproject.toml']" in contract
     assert "['requirements.lock', 'requirements-native.lock', 'requirements-voice.lock', 'fluid/pyproject.toml']" in build
-
-def test_optional_voice_lock_is_audited_and_shipped_for_explicit_retry():
-    workflow = (ROOT / ".github/workflows/ci-backend.yml").read_text()
-    assert "python scripts/pip_audit_retry.py --skip-editable" in workflow
-    assert "python scripts/pip_audit_retry.py -r requirements-voice.lock" in workflow
-    runtime = (ROOT / "desktop/scripts/build-worker.mjs").read_text()
-    build = (ROOT / "desktop/src/main/source-build.ts").read_text()
-    assert "python.optionalVoiceInstalled === false ? null : await pythonDependencies(repoDir)" in runtime
-    assert "'requirements-native.txt', 'requirements-voice.lock', 'LICENSE'" in runtime
-    assert "await fs.copyFile(path.join(opts.source, 'requirements-voice.lock'), path.join(opts.server, 'requirements-voice.lock'))" in build

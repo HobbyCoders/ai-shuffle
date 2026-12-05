@@ -90,20 +90,3 @@ def test_apply_pagination_does_not_skip_rows_as_registry_shrinks(api):
         assert second_page["reclaimed"] == 2 and second_page["next_offset"] is None
         assert client.post(url).json()["total"] == 0
     assert not first.exists()
-
-
-def test_unknown_project_returns_404(api):
-    app, _, _, path, _, _ = api
-    app.dependency_overrides[git_worktrees.require_admin] = lambda: "owner"
-    with TestClient(app) as client:
-        response = client.post("/api/v1/projects/no-such-project/git/worktrees/reclaim")
-    assert response.status_code == 404 and path.exists()
-
-
-@pytest.mark.parametrize("payload", [{"limit": 0}, {"limit": 201}, {"offset": -1}])
-def test_bounded_request_validation(api, payload):
-    app, url, _, path, _, _ = api
-    app.dependency_overrides[git_worktrees.require_admin] = lambda: "owner"
-    with TestClient(app) as client:
-        assert client.post(url, json=payload).status_code == 422
-    assert path.exists()

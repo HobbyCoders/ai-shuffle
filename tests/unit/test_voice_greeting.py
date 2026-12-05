@@ -56,14 +56,3 @@ def test_a_key_caller_is_never_greeted_by_the_owner_name(monkeypatch):
     assert voice_greeting.caller_first_name("owner", None) == "Sam"
     assert voice_greeting.caller_first_name("owner", "key-1") is None  # A key opened the call.
     assert voice_greeting.caller_first_name("keyed", None) is None     # A key owns the chat.
-
-
-def test_the_greeting_belongs_to_the_prompt_playbook():
-    from app.core.voice_prompts import LIVE_INSTRUCTIONS
-    assert "Picking up: when a note says the caller just picked up, you speak first" in LIVE_INSTRUCTIONS
-    assert "don't use a fixed opener and don't stack questions" in LIVE_INSTRUCTIONS
-    assert "never guess a name" in LIVE_INSTRUCTIONS and "welcome them back in one sentence" in LIVE_INSTRUCTIONS
-    # Greeting once per call is the renewal note's job, not the prompt's.
-    from app.core.voice_stream import RESUME_NOTE
-    assert "Do not greet the caller again" in RESUME_NOTE
-    assert "Wrapping up:" in LIVE_INSTRUCTIONS

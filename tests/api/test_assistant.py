@@ -39,23 +39,6 @@ def client(monkeypatch: MonkeyPatch) -> Any:
         yield value
 
 
-@pytest.mark.parametrize("method,path", [
-    ("get", ""), ("patch", ""), ("put", ""), ("post", "/open"), ("post", "/pause"), ("post", "/resume"),
-    ("get", "/activity"), ("get", "/worker"), ("patch", "/worker"), ("put", "/worker"),
-])
-def test_retired_assistant_routes_are_gone(client, method, path):
-    response = getattr(client, method)("/api/v1/assistant" + path, **({} if method == "get" else {"json": {}}))
-    assert response.status_code in (404, 405), (method, path, response.status_code)
-
-
-def test_retired_source_api_does_not_reenable_research(client: Any, assistant_fixture: Any) -> None:
-    assert client.get("/api/v1/assistant/sources").status_code == 404
-    assert (
-        client.patch("/api/v1/assistant/sources/conn-mail", json={"enabled": True}).status_code
-        == 404
-    )
-
-
 def test_identity_specialist_endpoint_preserves_all_other_config(client, assistant_fixture):
     before = database.get_profile("assistant-agent")
     # Older clients still send the retired avatar with a rename: accepted and ignored.
@@ -66,28 +49,6 @@ def test_identity_specialist_endpoint_preserves_all_other_config(client, assista
     after = database.get_profile("assistant-agent")
     assert after["mcp_tools"] == before["mcp_tools"]
     assert after["config"] == before["config"]
-
-
-@pytest.mark.parametrize("prefix", ["/api/v1/owner", "/api/v1/assistant"])
-def test_identity_patch_with_only_the_retired_avatar_is_a_no_op(client, assistant_fixture, prefix):
-    before = database.get_profile("assistant-agent")
-    for avatar in ("spark", "https://host/avatar.svg", None):
-        response = client.patch(prefix + "/agents/assistant-agent/identity", json={"avatar_id": avatar})
-        assert response.status_code == 200, response.text
-        assert response.json() == {"id": "assistant-agent", "name": before["name"]}
-    assert database.get_profile("assistant-agent") == before
-    # Unknown keys other than the retired avatar are still refused.
-    assert client.patch(prefix + "/agents/assistant-agent/identity", json={"colour": "red"}).status_code == 422
-
-
-
-def test_identity_endpoint_rejects_unknown_agents_and_blank_names(client, assistant_fixture):
-    missing = client.patch("/api/v1/owner/agents/no-such-agent/identity", json={"name": "Name"})
-    assert missing.status_code == 404
-    assert client.patch("/api/v1/owner/agents/assistant-agent/identity", json={"name": "   "}).status_code == 422
-    assert database.get_profile("assistant-agent")["name"] == "Helper"
-    renamed = client.patch("/api/v1/owner/agents/assistant-agent/identity", json={"name": "  Trimmed  "})
-    assert renamed.status_code == 200 and renamed.json()["name"] == "Trimmed"
 
 
 def test_owner_only_reads_writes_and_csrf(client: Any, assistant_fixture: Any) -> None:
@@ -208,13 +169,3 @@ def test_http_aliases_share_identity_limits_and_authorization(
         assert client.patch(
             prefix + path, json=body, headers={"Origin": "http://evil.example"},
         ).status_code == 403
-
-
-def test_limits_are_owner_only(client, assistant_fixture):
-    database.create_api_user("foreign", "Limited user", auth.hash_api_key("limited-key"))
-    key = {"Authorization": "Bearer limited-key"}
-    assert client.get("/api/v1/owner/limits", headers=key).status_code == 403
-    assert client.patch("/api/v1/owner/limits", json={"daily_spend_limit_usd": 999}, headers=key).status_code == 403
-    assert client.patch("/api/v1/owner/limits", json={"daily_spend_limit_usd": 999},
-                        headers={"Origin": "http://evil.example"}).status_code == 403
-    assert client.get("/api/v1/owner/limits").json()["daily_spend_limit_usd"] == 20

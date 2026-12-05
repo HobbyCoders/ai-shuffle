@@ -27,23 +27,6 @@ class StatusNoticeTest {
         assertNull(notice.message)
     }
 
-    @Test fun aLaterSuccessfulLoadClearsItAtOnce() {
-        notice.show(WorkerAssetLoader.RESTARTING_MESSAGE)
-        notice.clear()
-        assertEquals("", status.text.toString())
-        assertNull(notice.message)
-    }
-
-    @Test fun anotherFailureRestartsTheTimer() {
-        notice.show(WorkerAssetLoader.RESTARTING_MESSAGE)
-        advance(StatusNotice.DURATION_MS - 1_000)
-        notice.show(WorkerAssetLoader.RESTARTING_MESSAGE)
-        advance(StatusNotice.DURATION_MS - 1)
-        assertEquals(WorkerAssetLoader.RESTARTING_MESSAGE, status.text.toString())
-        advance(1)
-        assertEquals("", status.text.toString())
-    }
-
     @Test fun stickyNoticeWaitsForASuccessfulLoad() {
         notice.show(WorkerAssetLoader.AUTH_MESSAGE, sticky = true)
         advance(StatusNotice.DURATION_MS * 10)

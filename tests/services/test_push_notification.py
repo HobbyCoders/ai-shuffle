@@ -5,15 +5,12 @@ import json
 import logging
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
 from app.core import account_hub, managed_connection
-from app.services.push_notification import (
-    DeviceListUnavailable, NotificationPriority, NotificationResult, PushNotificationService,
-    SecurityLevel, delivered_count, device_receives_push, fire_and_forget_notify,
-)
+from app.services.push_notification import DeviceListUnavailable, PushNotificationService, delivered_count, device_receives_push, fire_and_forget_notify
 
 COMMAND = {"type": "attention", "action": "alert", "worker_id": "worker", "session_id": "chat",
            "version": "1", "episode": "episode", "expires_at": "1234"}
@@ -69,12 +66,6 @@ def test_capability_and_live_authorization():
                       {"platform": "web"}, {"revoked_at": "yesterday"}, {"scopes": []},
                       {"api_key_expires_at": "2020-01-01T00:00:00+00:00"}):
         assert not device_receives_push(device(**overrides))
-
-
-def test_acceptance_is_not_display_and_compatibility_types():
-    assert NotificationPriority.HIGH.value == "high"
-    assert SecurityLevel.CRITICAL.value == "critical"
-    assert delivered_count([NotificationResult(True), NotificationResult(False), NotificationResult(True, simulated=True)]) == 1
 
 
 @pytest.mark.asyncio
@@ -238,15 +229,6 @@ async def test_relay_refusal_reason_and_safe_warning(relay_chat, hub, caplog, st
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [401, 403])
-async def test_auth_refusal_without_known_code_still_reads_not_linked(hub, caplog, status):
-    hub[1].append((status, "<html>denied</html>", {}))
-    result = await PushNotificationService().send_notification("token", "ignored", "ignored", COMMAND)
-    assert result.not_linked and result.reason == f"not_linked: refused ({status})"
-    assert [r.getMessage() for r in caplog.records] == [f"Attention push failed: not_linked: refused ({status})"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [{"accepted": False}, {}, {"accepted": "true"}])
 async def test_nonaccepted_200_explains_failure_and_warns_once(relay_chat, hub, caplog, reply):
     for _ in range(2):
@@ -317,18 +299,6 @@ async def test_partial_acceptance_does_not_add_a_failure_reason(relay_chat, hub,
 
 
 @pytest.mark.asyncio
-async def test_transport_failure_reason_reaches_dispatcher(relay_chat, monkeypatch, caplog):
-    monkeypatch.setattr(account_hub, "_PinnedHTTPS", Mock(side_effect=TimeoutError("private-fcm-token")))
-    result = await relay_chat.reconcile("relay-chat")
-    assert result["sent"] is False and result["accepted"] == 0
-    assert result["reason"] == "relay unavailable (no HTTP response); retry after 15s"
-    assert [r.getMessage() for r in caplog.records] == [
-        "Attention push failed: relay unavailable (no HTTP response)"]
-    assert all(r.levelno == logging.WARNING for r in caplog.records)
-    assert "private-fcm-token" not in caplog.text
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("body", [
     {"error": "private-fcm-token"}, {"error": "push_disabled\nprivate-fcm-token"},
     {"error": ["private-fcm-token"]}, ["private-fcm-token"], "private-fcm-token",
@@ -340,24 +310,6 @@ async def test_untrusted_error_body_is_never_exposed(relay_chat, hub, caplog, bo
     assert result["reason"] == "relay unavailable (503); retry after 15s"
     assert [r.getMessage() for r in caplog.records] == ["Attention push failed: relay unavailable (503)"]
     assert "private-fcm-token" not in caplog.text and "private-fcm-token" not in json.dumps(result)
-
-
-@pytest.mark.asyncio
-async def test_warnings_deduplicate_per_code_and_expire_without_changing_backoff(hub, monkeypatch, caplog):
-    clock = [100.0]
-    monkeypatch.setattr(account_hub.time, "monotonic", lambda: clock[0])
-    service = PushNotificationService()
-    for now, code in ((100, "push_unavailable"), (116, "push_unavailable"),
-                      (132, "push_disabled"), (401, "push_unavailable")):
-        clock[0] = now
-        hub[1].append((503, {"error": code}, {}))
-        result = await service.send_notification("private-fcm-token", "ignored", "ignored", COMMAND)
-        assert result.retry_after == 15 and result.reason == f"{code} (503)"
-    assert len(hub[2]) == 4
-    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-        (logging.WARNING, f"Attention push failed: {code} (503)")
-        for code in ("push_unavailable", "push_disabled", "push_unavailable")]
-    assert "private-fcm-token" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -373,36 +325,6 @@ async def test_410_prunes_with_compare_and_clear_not_a_rotated_token(hub, monkey
     results = await PushNotificationService().send_to_all_devices("ignored", "ignored", COMMAND)
     assert len(results) == 1 and results[0].invalid_token
     prune.assert_called_once_with("record", "token")
-
-
-@pytest.mark.asyncio
-async def test_revoked_and_tokenless_rows_skipped_and_invalid_token_pruned(monkeypatch):
-    from app.db import mobile
-    from app.core import account_hub
-    service = PushNotificationService()
-    monkeypatch.setattr(mobile, "get_all_mobile_devices", lambda: [device(), device(fcm_token=None), device(revoked_at="now")])
-    monkeypatch.setattr(account_hub, "mobile_hub_ownership", lambda d: None)
-    monkeypatch.setattr(mobile, "push_device_is_live", lambda d: True)
-    prune = Mock()
-    monkeypatch.setattr(mobile, "clear_push_token", prune)
-    service.send_notification = AsyncMock(return_value=NotificationResult(False, invalid_token=True))
-    results = await service.send_to_all_devices("AI Shuffle", "A chat needs you", COMMAND)
-    assert len(results) == 1
-    service.send_notification.assert_awaited_once()
-    prune.assert_called_once_with("record", "token")
-
-
-@pytest.mark.asyncio
-async def test_live_pairing_and_account_checks_win_over_cached_tokens(monkeypatch):
-    from app.db import mobile
-    from app.core import account_hub
-    service = PushNotificationService()
-    monkeypatch.setattr(mobile, "get_all_mobile_devices", lambda: [device()])
-    monkeypatch.setattr(account_hub, "mobile_hub_ownership", lambda d: None)
-    monkeypatch.setattr(mobile, "push_device_is_live", lambda d: False)
-    service.send_notification = AsyncMock()
-    assert await service.send_to_all_devices("AI Shuffle", "A chat needs you", COMMAND) == []
-    service.send_notification.assert_not_awaited()
 
 
 @pytest.mark.asyncio

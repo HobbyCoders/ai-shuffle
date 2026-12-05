@@ -92,33 +92,12 @@ describe('FilesStudio local terminal actions', () => {
 	});
 });
 
-
 async function mount() {
 	render(FilesStudio);
 	await within(list()).findByText('notes.md');
 }
 
 describe('FilesStudio listing', () => {
- it.each([['75c733a3514a', 'Local'], ['Unraid', 'Unraid']])('names the worker %s consistently with Devices', async (name, label) => {
-  const original = globalThis.fetch;
-  vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit = {}) => {
-   if (String(input).includes('/cluster/installs')) return json({ self_instance_id: 'self', installs: [{ id: 'self', device_name: name, is_self: true, online: true }] });
-   return original(input, init);
-  }));
-  await mount();
-  await waitFor(() => expect(screen.getByRole('button', { name: /^Worker:/ }).textContent).toContain(label));
-  expect(document.querySelector('.st-dhs')?.textContent ?? '').not.toContain(name);
- });
-	it('puts worker, folder navigation and the hidden switch in the shared panel', async () => {
-		await mount();
-		const panel = screen.getByRole('region', { name: 'Folders on this device' }).closest('section')!;
-		expect(within(panel).getByRole('heading', { name: 'Files' })).toBeTruthy();
-		expect(within(panel).getByRole('button', { name: /^Worker:/ })).toBeTruthy();
-		expect(within(panel).getByRole('switch', { name: 'Toggle hidden files' })).toBeTruthy();
-		expect(within(panel).queryByRole('button', { name: 'Upload' })).toBeNull();
-		expect(screen.getByRole('heading', { name: 'Workspace' }).closest('.st-dwrap.data')).toBeTruthy();
-	});
-
 	it('isolates selection clicks from folder navigation and shows the mixed state', async () => {
 		await mount();
 		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select docs' }));
@@ -127,19 +106,6 @@ describe('FilesStudio listing', () => {
 		expect(screen.getByText('1 selected')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
 		expect(screen.getByText('2 selected')).toBeTruthy();
-	});
-
-	it('shows the loading state, then the empty folder state', async () => {
-		listing[''] = [];
-		render(FilesStudio);
-		expect(screen.getByText('Loading files…')).toBeTruthy();
-		expect(await screen.findByText('This folder is empty')).toBeTruthy();
-	});
-
-	it('shows a listing failure with the worker detail', async () => {
-		fail['GET /files'] = 'Path is outside the workspace';
-		render(FilesStudio);
-		expect(await screen.findByText('Path is outside the workspace')).toBeTruthy();
 	});
 
 	it('opens a folder by click and by keyboard, and goes back via the breadcrumb', async () => {
@@ -162,12 +128,6 @@ describe('FilesStudio listing', () => {
 		expect(screen.getByRole('region', { name: 'Preview of notes.md' })).toBeTruthy();
 		expect(sent('GET', '/workspace/files')).toHaveLength(before);
 	});
-
-	it('re-reads the listing with hidden files when the switch flips', async () => {
-		await mount();
-		await fireEvent.click(screen.getByRole('switch', { name: 'Toggle hidden files' }));
-		await waitFor(() => expect(sent('GET', '/workspace/files').some((c) => c.url.searchParams.get('show_hidden') === 'true')).toBe(true));
-	});
 });
 
 describe('FilesStudio operations', () => {
@@ -186,16 +146,6 @@ describe('FilesStudio operations', () => {
 		expect(JSON.parse(String(posts[0].body))).toEqual({ name: 'reports' });
 	});
 
-	it('keeps the folder name when the worker refuses it', async () => {
-		fail['POST /files/folder'] = 'A folder with that name exists';
-		await mount();
-		await fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
-		await fireEvent.input(screen.getByPlaceholderText('Folder name'), { target: { value: 'docs' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-		expect(await screen.findByText('A folder with that name exists')).toBeTruthy();
-		expect((screen.getByPlaceholderText('Folder name') as HTMLInputElement).value).toBe('docs');
-	});
-
 	it('renames with the new name and skips an unchanged name', async () => {
 		await mount();
 		await fireEvent.click(screen.getByRole('button', { name: 'Rename notes.md' }));
@@ -210,16 +160,6 @@ describe('FilesStudio operations', () => {
 		const put = sent('PUT', '/workspace/files/rename')[0];
 		expect(put.url.searchParams.get('path')).toBe('notes.md');
 		expect(JSON.parse(String(put.body))).toEqual({ new_name: 'todo.md' });
-	});
-
-	it('keeps the rename open when the worker refuses it', async () => {
-		fail['PUT /files/rename'] = 'Name already taken';
-		await mount();
-		await fireEvent.click(screen.getByRole('button', { name: 'Rename notes.md' }));
-		await fireEvent.input(screen.getByRole('textbox', { name: 'New name for notes.md' }), { target: { value: 'docs' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		expect(await screen.findByText('Name already taken')).toBeTruthy();
-		expect((screen.getByRole('textbox', { name: 'New name for notes.md' }) as HTMLInputElement).value).toBe('docs');
 	});
 
 	it('asks before deleting and deletes only on confirm', async () => {

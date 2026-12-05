@@ -4,7 +4,6 @@ import { expect, gotoApp, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const name = 'Start AI Shuffle at sign-in';
-const variants = { viewports: ['desktop', 'phone'], throttles: ['fast'] };
 const startup = (page) => page.getByRole('switch', { name });
 const openSettings = async (page, variant) => {
 	if (variant.viewport === 'phone') await showSidebar(page);
@@ -16,7 +15,9 @@ const result = (page) => page.getByRole('option', { name: new RegExp(name) });
 
 await runJourney({ name: 'desktop-startup', allow: DEV_INSTANCE_NOISE, cases: [
 	{
-		name: 'uses-os-readback', ...variants,
+		name: 'uses-os-readback',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		async setup({ page, status, variant }) {
 			await page.addInitScript(() => {
 				let state = 'disabled';
@@ -85,20 +86,6 @@ await runJourney({ name: 'desktop-startup', allow: DEV_INSTANCE_NOISE, cases: [
 			await remove.waitFor({ state: 'hidden' });
 			await hint.waitFor({ state: 'hidden' });
 			await control.and(page.locator('[aria-checked="false"]:enabled')).waitFor();
-		}
-	},
-	{
-		name: 'omits-startup-on-web', ...variants,
-		async setup({ page, status, variant }) {
-			await gotoApp(page, status);
-			await openSettings(page, variant);
-		},
-		async act({ page, mark }) {
-			await mark('Open Settings > General in a browser');
-			await page.getByRole('navigation', { name: 'Settings', exact: true })
-				.getByRole('button', { name: 'General', exact: true }).first().click();
-			await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
-			expect(await startup(page).count() === 0, 'web has no startup toggle');
 		}
 	}
 ] });

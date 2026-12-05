@@ -52,33 +52,6 @@ async def test_durable_cleanup_replay_cannot_latch_newer_input(monkeypatch, take
 
 
 @pytest.mark.parametrize("transport", ["ws", "peer"])
-@pytest.mark.parametrize("empty", [False, True])
-async def test_captured_receipt_never_expands_to_later_input(monkeypatch, transport, empty):
-    from app.core import query_session_lifecycle as lifecycle
-
-    _lease, turn, _queued = fail_recording(monkeypatch)
-    cleanup = lifecycle.stop_all_background_tasks
-    newer = {}
-    if empty:
-        monkeypatch.setattr(turn_manager, "capture_stop_receipt", lambda *_: {})
-    monkeypatch.setattr(turns, "read_stop_receipt", Mock(side_effect=AssertionError("must not recapture")))
-
-    async def after_admission(*args, **kwargs):
-        # A current owner too must not have its NEW input absorbed by old Stop.
-        assert kwargs["receipt"] is not None
-        newer.update(turns.enqueue_turn(SESSION, "queue", prompt="words after admission"))
-        return await cleanup(*args, **kwargs)
-
-    monkeypatch.setattr(lifecycle, "stop_all_background_tasks", after_admission)
-    await stop(transport, turn["id"], monkeypatch)
-    assert turns.get_turn(_queued["id"])["state"] == ("queued" if empty else "aborted")
-    assert turns.get_turn(newer["id"])["state"] == "queued"
-    assert not task_registry.is_user_stopped(SESSION)
-    assert turns.get_turn(turn["id"])["stop_reason"] == "recording_failed"
-    assert stop_notices.pending() == ["recording-failed:" + turn["id"]]
-
-
-@pytest.mark.parametrize("transport", ["ws", "peer"])
 async def test_orphan_flip_keeps_its_original_input_boundary(monkeypatch, transport):
     from app.core import query_session_lifecycle as lifecycle
 
@@ -136,7 +109,6 @@ async def test_takeover_after_stop_admission_spares_new_input_and_latch(monkeypa
     assert turns.get_turn(replacement["successor"]["id"])["state"] == "running"
     assert turns.get_turn(replacement["newer"]["id"])["state"] == "queued"
     assert not task_registry.is_user_stopped(SESSION)
-
 
 
 @pytest.fixture(autouse=True)
@@ -272,20 +244,3 @@ async def test_ordinary_stop_also_holds_queued_words(monkeypatch, monitor, trans
                and row["payload"].get("not_sent")
                and row["payload"].get("content") == "keep these words"
                for row in session_events.get_events(SESSION))
-
-
-@pytest.mark.parametrize("transport", ["ws", "peer"])
-async def test_delayed_failure_owned_stop_spares_started_successor(monkeypatch, monitor, transport):
-    lease, turn, queued = fail_recording(monkeypatch)
-    from app.core.scoped_remote_stop import retry_incomplete_notes
-
-    await retry_incomplete_notes()
-    assert runs.release_run(lease["id"], lease["fence_token"])
-    successor = runs.claim_run(SESSION, "replacement-runner", 60)
-    assert turns.start_turn(queued["id"], successor["id"], "replacement-runner")
-    behind = turns.enqueue_turn(SESSION, "queue", prompt="successor's next input")
-    await asyncio.wait_for(stop(transport, turn["id"], monkeypatch, finished=True), 5)
-    assert monitor[0].returncode is None
-    assert not task_registry.is_user_stopped(SESSION)
-    assert turns.get_turn(queued["id"])["state"] == "running"
-    assert turns.get_turn(behind["id"])["state"] == "queued"

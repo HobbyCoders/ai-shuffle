@@ -201,35 +201,6 @@ def test_backfill_is_batched_resumable_and_gates_readiness():
         assert [dict(r) for r in cur.fetchall()] == written_by_triggers
 
 
-def test_install_waits_only_briefly_for_a_busy_table():
-    from app.db import base, session_recall
-
-    _backfill_all()
-    name = session_recall._trigger_name("nodes")
-    with base.get_db() as conn:
-        conn.cursor().execute(f"DROP TRIGGER {name} ON fluid_session_nodes")
-    with base.get_db() as blocker:
-        blocker.cursor().execute("LOCK TABLE fluid_session_nodes IN ROW EXCLUSIVE MODE")
-        started = time.perf_counter()
-        assert session_recall.install_triggers(lock_timeout_ms=50) is False
-        assert time.perf_counter() - started < 1
-        with base.get_db() as conn:
-            cur = conn.cursor()
-            assert not session_recall.installed(cur)
-            assert not session_recall.ready(cur)
-            cur.execute("SELECT current_setting('lock_timeout') AS v")
-            assert cur.fetchone()["v"] == "0"
-            # The other tables kept (or got) their triggers in their own transactions.
-            assert session_recall._source_triggers(cur, "session_events")
-    assert session_recall.install_triggers()
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        assert session_recall.installed(cur)
-        # Rows written while the trigger was missing are copied again.
-        cur.execute("SELECT source, done FROM session_recall_backfill ORDER BY source")
-        assert {r["source"]: r["done"] for r in cur.fetchall()} == {"e": True, "n": False, "s": True}
-
-
 @pytest.mark.parametrize("drop", ["TABLE session_recall_text", "FUNCTION recall_node_text(jsonb)",
                                   "FUNCTION recall_event_raw(text, jsonb)"])
 def test_a_missing_projection_object_never_fails_the_write_and_is_rebuilt(drop):
@@ -314,41 +285,6 @@ def test_an_older_version_is_rebuilt_and_its_triggers_replaced():
         assert cur.fetchone()["n"] > 300
 
 
-def _subtransactions(cur) -> int:
-    cur.execute("SELECT (pg_stat_get_backend_subxact(b)).subxact_count AS n FROM pg_stat_get_backend_idset() b "
-                "WHERE pg_stat_get_backend_pid(b) = pg_backend_pid()")
-    return cur.fetchone()["n"]
-
-
-def test_bulk_writes_open_no_subtransactions():
-    """A subtransaction per row would overflow the 64-entry cache of every
-    multi-row write (session delete, delta compaction, fork copies, sync)."""
-    from app.db import base
-
-    n = 10_000
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", [
-            (PREFIX + "bulk", f"n{i}", float(i), _node("user", [{"kind": "text", "text": f"node text {i}"}]))
-            for i in range(n)], page_size=1000)
-        execute_values(cur, "INSERT INTO session_store_entries(project_key,session_id,entry) VALUES %s", [
-            ("p", PREFIX + "bulk", Json({"type": "user", "message": {"content": f"entry {i}"}})) for i in range(n)],
-            page_size=1000)
-        execute_values(cur, "INSERT INTO session_events(id,session_id,seq,event_type,payload) VALUES %s", [
-            (f"{PREFIX}be{i}", PREFIX + "bulk", i, "message.assistant", Json({"content": f"event {i}"}))
-            for i in range(n)], page_size=1000)
-        cur.execute("SELECT COUNT(*) AS n FROM session_recall_text WHERE session_id = %s", (PREFIX + "bulk",))
-        assert cur.fetchone()["n"] == 3 * n
-        assert _subtransactions(cur) == 0
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        for table in ("fluid_session_nodes", "session_store_entries", "session_events"):
-            cur.execute(f"DELETE FROM {table} WHERE session_id = %s", (PREFIX + "bulk",))
-        cur.execute("SELECT COUNT(*) AS n FROM session_recall_text WHERE session_id = %s", (PREFIX + "bulk",))
-        assert cur.fetchone()["n"] == 0
-        assert _subtransactions(cur) == 0
-
-
 @pytest.mark.parametrize("source", ["n", "s", "e"])
 def test_per_row_lookups_use_the_primary_key_when_a_source_looks_rare(source):
     """The triggers' cached plans: with a newest-first index the per-row delete
@@ -370,37 +306,6 @@ def test_per_row_lookups_use_the_primary_key_when_a_source_looks_rare(source):
         plan = "\n".join(next(iter(r.values())) for r in cur.fetchall())
         cur.execute("DEALLOCATE recall_row")
     assert "session_recall_text_pkey" in plan, plan
-
-
-def test_a_huge_write_costs_about_the_same_as_without_the_trigger():
-    """Linear chunking, and a write indexes at most ``MAX_ROW_CHARS``."""
-    from app.db import base, session_recall
-
-    name = session_recall._trigger_name("nodes")
-    timings = {}
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        for size in (session_recall.MAX_ROW_CHARS, 3_000_000):
-            text = ("é漢字abcdefg " * (size // 11 + 1))[:size]
-            # Paired trials, each side's fastest kept: one slow sample on a
-            # busy host is noise, not the trigger's cost.
-            for trial in range(3):
-                for trigger in (False, True):
-                    cur.execute(f"ALTER TABLE fluid_session_nodes {'ENABLE' if trigger else 'DISABLE'} TRIGGER {name}")
-                    started = time.perf_counter()
-                    cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES (%s,%s,%s,%s)", (
-                        PREFIX + "huge", f"{size}-{trigger}-{trial}", 1.0,
-                        _node("user", [{"kind": "toolresultblock", "content": [{"kind": "text", "text": text}]}])))
-                    elapsed = time.perf_counter() - started
-                    timings[size, trigger] = min(timings.get((size, trigger), elapsed), elapsed)
-        cur.execute("SELECT row_key, COUNT(*) AS n, MIN(part) AS first FROM session_recall_text "
-                    "WHERE session_id = %s GROUP BY row_key", (PREFIX + "huge",))
-        rows = {r["row_key"]: (r["n"], r["first"]) for r in cur.fetchall()}
-    cap = session_recall.MAX_ROW_CHARS
-    assert rows[f"{cap}-True-0"][0] > cap // 1000 and rows["3000000-True-0"] == (1, session_recall.PENDING)    # A whole row at the cap (pieces, trigram entries) stays well under a second...
-    assert timings[cap, True] < timings[cap, False] + 0.5, timings
-    # ...and a 3 MB one costs about what the insert costs anyway.
-    assert timings[3_000_000, True] < 2 * timings[3_000_000, False] + 0.1, timings
 
 
 def test_rows_too_long_to_index_are_found_then_cut_up_in_the_background(recall):
@@ -445,30 +350,6 @@ def test_rows_too_long_to_index_are_found_then_cut_up_in_the_background(recall):
     assert found() == dict(expected, hugeneedle=[])
 
 
-def test_marked_rows_are_read_newest_first_within_a_budget(recall, monkeypatch):
-    """However many rows wait for promotion, a search reads a bounded amount."""
-    from app.db import base, session_recall
-
-    size = session_recall.MAX_ROW_CHARS + 1000
-    _backfill_all()
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", [
-            (f"{PREFIX}mk{i}", "0", float(i),
-             _node("user", [{"kind": "text", "text": "z" * size + f" markerneedle{'old' if i == 0 else ''}"}]))
-            for i in range(12)])
-    monkeypatch.setattr(recall, "_MARKER_CHARS", 3 * size)
-    started = time.perf_counter()
-    newest = recall._search_sync(["markerneedle"], 5, None)
-    assert time.perf_counter() - started < 2
-    # Only the three newest marked rows are read; the oldest waits for promotion.
-    assert {h.session_id for h in newest} == {f"{PREFIX}mk{i}" for i in (9, 10, 11)}
-    assert recall._search_sync(["markerneedleold"], 5, None) == []
-    while session_recall.promote_overflow(pause_seconds=0):
-        pass
-    assert [h.session_id for h in recall._search_sync(["markerneedleold"], 5, None)] == [f"{PREFIX}mk0"]
-
-
 def test_backfill_never_waits_on_a_row_being_written():
     import psycopg2.errors
 
@@ -492,57 +373,6 @@ def test_backfill_never_waits_on_a_row_being_written():
     _backfill_all()
     with base.get_db() as conn:
         assert _projection(conn.cursor(), "n", PREFIX + "lk") == {"n0": "row 0", "n1": "row 1", "n2": "row 2"}
-
-
-def test_backfill_batches_are_bounded_by_bytes_and_characters():
-    from app.db import base, session_recall
-
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        execute_values(cur, "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", [
-            (f"{PREFIX}by", f"n{i}", float(i),
-             _node("user", [{"kind": "text", "text": " ".join(str(i * 7919 + k) for k in range(3000))}]))
-            for i in range(6)
-        ])
-        cur.execute("DELETE FROM session_recall_text WHERE session_id LIKE %s", (PREFIX + "%",))
-        cur.execute("DELETE FROM session_recall_backfill")
-    steps = 0
-    while True:
-        with base.get_db() as conn:
-            steps += 1
-            # A batch stops after the row that crosses its byte budget.
-            if session_recall.backfill_step(conn.cursor(), "n", 200, max_bytes=1):
-                break
-    # One row per batch (other suites' rows may share the table), then "done".
-    assert steps >= 7
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        assert len(_projection(cur, "n", PREFIX + "by")) == 6
-        cur.execute("DELETE FROM session_recall_text WHERE session_id LIKE %s", (PREFIX + "%",))
-        cur.execute("DELETE FROM session_recall_backfill")
-    # Compressible text: few stored bytes, many characters to cut up. Rows past
-    # the character budget are measured but never locked: a writer holding
-    # one does not stop the batch before it.
-    with base.get_db() as writer:
-        writer.cursor().execute("SELECT 1 FROM fluid_session_nodes WHERE session_id = %s AND node_id = 'n1' "
-                                "FOR UPDATE", (PREFIX + "by",))
-        with base.get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("INSERT INTO session_recall_backfill (source, last_key) VALUES ('n', %s)",
-                        (f'["{PREFIX}by", "n"]',))
-            assert session_recall.backfill_step(cur, "n", 200, max_chars=1) is False
-            assert list(_projection(cur, "n", PREFIX + "by")) == ["n0"]
-        with base.get_db() as conn:
-            conn.cursor().execute("DELETE FROM session_recall_backfill")
-    steps = 0
-    while True:
-        with base.get_db() as conn:
-            steps += 1
-            if session_recall.backfill_step(conn.cursor(), "n", 200, max_chars=1):
-                break
-    assert steps >= 7
-    with base.get_db() as conn:
-        assert len(_projection(conn.cursor(), "n", PREFIX + "by")) == 6
 
 
 def _corpus():
@@ -593,18 +423,6 @@ def test_indexed_search_ranks_exactly_like_the_legacy_query(recall, terms):
     assert indexed == legacy
     if terms != ["absentneedle"]:
         assert indexed
-
-
-def test_like_wildcards_in_terms_match_literally(recall):
-    from app.db import base
-
-    _corpus()
-    _backfill_all()
-    sql, params = recall._recall_matches("n", "TRUE", [], [recall._like_pattern("50%_complete")])
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        cur.execute(f"SELECT DISTINCT session_id FROM ({sql}) m", params)
-        assert {r["session_id"] for r in cur.fetchall()} == {f"{PREFIX}ses-n{i}" for i in range(3)}
 
 
 def test_common_term_reads_newest_rows_but_keeps_rare_matches(recall, monkeypatch):

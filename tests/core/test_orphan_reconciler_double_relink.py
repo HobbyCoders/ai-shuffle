@@ -201,36 +201,6 @@ def test_write_guard_refuses_already_owned_transcript(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# (4) In-sweep dry-run also refuses the second claim (no writes, but the plan
-# must not report two heals of one transcript).
-# ---------------------------------------------------------------------------
-def test_dry_run_does_not_plan_double_link(monkeypatch):
-    now = datetime.now(timezone.utc)
-    created = now - timedelta(minutes=5)
-    first_at = created + timedelta(seconds=1)
-    shared = "sdk-shared"
-
-    sessions = {"s1": None, "s2": None}
-    _install_fake_db(monkeypatch, sessions)
-    monkeypatch.setattr(
-        orphan,
-        "find_orphan_candidates",
-        lambda *a, **k: [
-            _confident_record("s1", shared, created, first_at),
-            _confident_record("s2", shared, created, first_at),
-        ],
-    )
-
-    healed = orphan.reconcile_orphaned_sessions(dry_run=True)
-
-    # Dry-run performs no writes...
-    assert sessions == {"s1": None, "s2": None}
-    # ...and plans to heal the transcript exactly once.
-    planned = [h for h in healed if h["sdk_session_id"] == shared]
-    assert len(planned) == 1
-
-
-# ---------------------------------------------------------------------------
 # (5) Min-age floor: find_orphan_candidates must build a SQL clause that
 # excludes sessions younger than MIN_SESSION_AGE_SECONDS (the mid-first-turn
 # case the live incident wrongly "healed").

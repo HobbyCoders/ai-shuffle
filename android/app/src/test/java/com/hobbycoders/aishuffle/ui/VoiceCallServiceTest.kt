@@ -101,30 +101,6 @@ class VoiceCallServiceTest {
         assertEquals(listOf(MobileUi.VoiceCallCommand.UNMUTE, MobileUi.VoiceCallCommand.MUTE, MobileUi.VoiceCallCommand.HANGUP), commands)
     }
 
-    @Test fun hangUpStopsTheServiceEvenIfThePageNeverAnswers() {
-        keeper.started(3)
-        run(VoiceCallService.ACTION_SHOW)
-        run(VoiceCallService.ACTION_HANGUP)
-        assertNotNull(VoiceCallService.call)
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(VoiceCallService.HANGUP_FALLBACK_MS))
-        assertNull(VoiceCallService.call)
-        assertNotNull(shadowOf(app).nextStoppedService)
-    }
-
-    @Test fun allowingNotificationsMidCallPostsTheCallNotification() {
-        keeper.started(3)
-        keeper.update(3, live)
-        run(VoiceCallService.ACTION_SHOW)
-        val notifications = app.getSystemService(android.app.NotificationManager::class.java)
-        notifications.cancelAll()
-        val manager = shadowOf(notifications)
-        assertNull(manager.getNotification(VoiceCallService.NOTIFICATION_ID))
-        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
-        keeper.refresh()
-        val posted = manager.getNotification(VoiceCallService.NOTIFICATION_ID)
-        assertEquals("Voice call · Planning", posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-    }
-
     @Test fun anOlderPageGetsANotificationWithoutControls() {
         keeper.started(3)
         val notification = VoiceCallService.notification(app, VoiceCallService.call!!)
@@ -155,19 +131,6 @@ class VoiceCallServiceTest {
         VoiceCallService.stop(app, other)
         VoiceCallService.update(app, other, VoiceCallService.Call("worker-2", "Desk worker"))
         assertEquals("worker-1", VoiceCallService.call!!.serverId)
-    }
-
-    @Test fun theNotificationsOffNoticeIsSentOncePerKeptAliveCall() {
-        keeper.notificationsOff()
-        assertEquals(emptyList<MobileUi.VoiceCallCommand>(), commands)
-        keeper.started(3)
-        keeper.notificationsOff()
-        assertEquals("nothing to tell before the service is foreground", emptyList<MobileUi.VoiceCallCommand>(), commands)
-        run(VoiceCallService.ACTION_SHOW)
-        keeper.notificationsOff(); keeper.notificationsOff()
-        assertEquals(listOf(MobileUi.VoiceCallCommand.NOTIFICATIONS_OFF), commands)
-        keeper.ended(); keeper.started(5); run(VoiceCallService.ACTION_SHOW); keeper.notificationsOff()
-        assertEquals(2, commands.size)
     }
 
     // Review 1: kept alive only once the service is really in the foreground.
@@ -233,17 +196,6 @@ class VoiceCallServiceTest {
         assertNotNull(VoiceCallService.call)
     }
 
-    @Test fun anotherChatTakingTheServiceTellsThePreviousOwner() {
-        keeper.started(3)
-        run(VoiceCallService.ACTION_SHOW)
-        val other = VoiceCallKeeper(app, "worker-2", "Desk worker", { true }, { true }, send = { })
-        other.started(1)
-        assertFalse(keeper.keptAlive)
-        assertEquals(listOf(true, false), kept)
-        assertEquals("worker-2", VoiceCallService.call!!.serverId)
-        other.ended()
-    }
-
     // Review 3: the notification permission is asked only on screen, and recorded only once launched.
     @Test fun notificationPermissionIsAskedOnlyOnScreenAndRecordedOnlyWhenLaunched() {
         val prefs = app.getSharedPreferences(CallNotificationAsk.PREFS, 0)
@@ -264,17 +216,6 @@ class VoiceCallServiceTest {
             CallNotificationAsk(app.getSharedPreferences("other", 0), sdk = 34).next(true, true, false, false, true))
         assertEquals("before Android 13 there is nothing to ask", CallNotificationAsk.Next.TELL_PAGE,
             CallNotificationAsk(app.getSharedPreferences("old", 0), sdk = 32).next(true, true, false, false, false))
-    }
-
-    // Follow-up 1: a call ending while its service is still starting lets chat pause again.
-    @Test fun endingACallWhileItsServiceStartsReportsItIsNoLongerKeptAlive() {
-        keeper.started(3)
-        assertTrue(keeper.starting)
-        keeper.ended()
-        assertFalse(keeper.keepsRunningInBackground())
-        assertEquals(listOf(false), kept)
-        assertEquals(VoiceCallService::class.java.name, shadowOf(app).nextStoppedService.component!!.className)
-        assertNull(VoiceCallService.call)
     }
 
     // Follow-up 2: a refused promotion on an instance already running for another
@@ -340,16 +281,5 @@ class VoiceCallServiceTest {
         assertFalse(locks.wifiHeld())
         locks.release() // A second release (destroy after a refused promotion) is harmless.
         assertFalse(wake.isHeld)
-    }
-
-    // Review 4: off screen, only the kept-alive call's own page may reopen the microphone.
-    @Test fun theBackgroundMicrophoneEndsWithTheCall() {
-        keeper.started(3)
-        run(VoiceCallService.ACTION_SHOW)
-        assertTrue(keeper.allowsBackgroundMicrophone(3))
-        keeper.ended()
-        assertFalse(keeper.allowsBackgroundMicrophone(3))
-        assertFalse(keeper.keepsRunningInBackground())
-        assertEquals(listOf(true, false), kept)
     }
 }

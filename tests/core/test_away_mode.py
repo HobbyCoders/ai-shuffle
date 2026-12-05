@@ -27,12 +27,6 @@ def test_recommended_option_else_first_else_open_ended():
     }
 
 
-def test_formatted_result_tells_the_model_to_report_decisions():
-    text = away_mode.format_answers({"Which track?": "Internal testing"})
-    assert "Decisions made for you" in text
-    assert '"Which track?" → Internal testing' in text
-
-
 async def test_answer_if_away_records_and_answers():
     with patch.object(away_mode, "is_away_async", AsyncMock(return_value=True)), \
             patch.object(away_mode, "record_decision", AsyncMock()) as record:

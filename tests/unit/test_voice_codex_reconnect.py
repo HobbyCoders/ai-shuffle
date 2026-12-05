@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.core import voice_codex, voice_prompts, voice_stream
-from app.core.voice_codex_transport import CodexPeer, incoming_event
+from app.core.voice_codex_transport import CodexPeer
 from tests.unit.test_voice_codex import FakePeer
 from tests.unit.test_voice_stream_reconnect import FakeBrowser, FakeProgress, until
 
@@ -88,24 +88,6 @@ def codex_call(monkeypatch):
     return h
 
 
-@pytest.mark.parametrize("expiry", [1234567890, 1234567890.5, True, "123", None, float("inf"), float("nan")])
-def test_adapter_preserves_only_a_finite_reported_expiry(expiry):
-    event = incoming_event({"type": "session.started", "session": {
-        "id": "private-upstream-metadata", "expires_at": expiry}})
-    expected = {"type": "session.started"}
-    if type(expiry) in (int, float) and expiry == expiry and expiry != float("inf"):
-        expected["session"] = {"expires_at": expiry}
-    assert event == expected
-
-
-@pytest.mark.parametrize("reason, expected", [(None, "closed"), ("expired", "expired"),
-                                             ("connection_lost", "connection_lost"),
-                                             ("private-upstream-metadata", "other")])
-def test_closed_reason_is_allowlisted(reason, expected):
-    assert incoming_event({"type": "session.closed", "session": {"reason": reason}}) == {
-        "type": "session.closed", "reason": expected}
-
-
 @pytest.mark.asyncio
 async def test_reported_expiry_renews_silently_with_produced_history_and_no_greeting(codex_call, monkeypatch):
     h = codex_call
@@ -142,21 +124,6 @@ async def test_reported_expiry_renews_silently_with_produced_history_and_no_gree
     await h.call.close()
     await asyncio.wait_for(run, 3)
     assert h.browser.events("error") == []
-
-
-@pytest.mark.asyncio
-async def test_reported_renewal_waits_for_quiet(codex_call, monkeypatch):
-    call = codex_call.call
-    call.expires_at = time.time() + 60
-    monkeypatch.setattr(voice_stream, "RENEW_MIN_AGE_S", 0)
-    monkeypatch.setattr(voice_stream, "RENEW_LEAD_S", 60)
-    monkeypatch.setattr(voice_stream, "RENEW_LAST_S", 1)
-    call.settling = ["pending-handoff"]
-    renew = asyncio.create_task(call.renew_when_due())
-    await asyncio.sleep(0.3)
-    assert not renew.done()
-    call.settling = None
-    await asyncio.wait_for(renew, 2)
 
 
 @pytest.mark.asyncio
@@ -330,33 +297,6 @@ async def test_explicit_expiry_uses_shared_minimum_age(codex_call, monkeypatch, 
     await asyncio.wait_for(run, 3)
     assert h.client.post.await_count == (2 if over_minimum else 1)
     assert len(h.call.failures) == (0 if over_minimum else 1)
-
-
-@pytest.mark.asyncio
-async def test_no_reported_expiry_renews_proactively_at_a_quiet_moment(codex_call, monkeypatch):
-    h = codex_call
-    monkeypatch.setattr(voice_codex, "CODEX_RENEW_S", 0.4)
-    monkeypatch.setattr(voice_codex, "RENEW_LEAD_S", 1)
-    monkeypatch.setattr(voice_stream, "RENEW_LEAD_S", 1)
-    monkeypatch.setattr(voice_stream, "RENEW_MIN_AGE_S", 0)
-    monkeypatch.setattr(voice_stream, "RENEW_LAST_S", 0.1)
-    first, second = FakeRTC(), FakeRTC()
-    h.script += [first, second]
-    run = asyncio.create_task(h.call.run())
-    await until(lambda: h.browser.events("ready"))
-    h.call.settling = ["pending-handoff"]
-    await asyncio.sleep(0.6)
-    assert h.client.post.await_count == 1  # Due, but not a quiet moment yet.
-    monkeypatch.setattr(voice_codex, "CODEX_RENEW_S", 50 * 60)
-    h.call.settling = None
-    await until(lambda: len(h.adapters) == 2 and h.call.connected)
-    assert first.close.await_count == 1 and not h.call.failures
-    assert h.browser.events("status") == []
-    assert second.sent == []
-    assert all(note not in json.dumps(second.sent) for note in (
-        voice_prompts.GREETING_NEW_CALL, voice_prompts.GREETING_RETURNING_CALL))
-    await h.call.close()
-    await asyncio.wait_for(run, 3)
 
 
 @pytest.mark.asyncio

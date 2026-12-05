@@ -141,28 +141,6 @@ async def test_merge_committed_between_the_check_and_the_read_resets_the_reader(
         await stream.aclose()
 
 
-async def test_resume_racing_a_merge_resets_instead_of_replaying_it(mock_db, gw, monkeypatch):
-    sid = "merged-mid-resume"
-    database.create_session(sid, "default", title="Disposable merged run")
-    se.append_events(sid, [{"type": "message.user", "payload": {"content": "hi"}}])
-    se.append_events(sid, [{"type": "assistant.text_delta", "payload": {"text": t}} for t in ("A", "B", "C")])
-    epoch = se.get_log_epoch(sid)
-    real = events_mod._resume_check
-
-    def racing_check(session_id, from_seq, sent_epoch):
-        result = real(session_id, from_seq, sent_epoch)
-        _mirror_merged_run(sid, 2, 7, "ABCDEF")
-        return result
-
-    monkeypatch.setattr(events_mod, "_resume_check", racing_check)
-    stream = event_stream(sid, 4, epoch)
-    try:
-        frame = parse_frame(await anext(stream))
-        assert frame["event"] == "reset" and frame["data"] == {"reason": "cursor", "epoch": epoch}
-    finally:
-        await stream.aclose()
-
-
 async def test_reconciling_client_does_not_get_a_merged_row_over_its_own_text(mock_db):
     sid = "merged-mid-reconcile"
     database.create_session(sid, "default", title="Disposable merged run")

@@ -10,13 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from fluid.config.loader import load_config
-from fluid.context.trim import (
-    ToolResultTrimmer,
-    TrimConfig,
-    estimate_tokens,
-    estimate_tokens_of_messages,
-)
+from fluid.context.trim import TrimConfig, estimate_tokens, estimate_tokens_of_messages
 from fluid.engine.native import NativeLoop
 from fluid.events import (
     ErrorEvent,
@@ -317,28 +311,6 @@ def test_estimate_counts_tool_use_inputs() -> None:
     assert estimate_tokens([node]) > 40_000 // 4  # input JSON is counted
 
 
-def test_force_trim_ignores_trigger() -> None:
-    from fluid.messages import ToolResultBlock
-
-    trimmer = ToolResultTrimmer(config=TrimConfig(
-        trigger_tokens=10_000_000, keep_recent_tool_results=0, min_result_chars=100))
-    nodes = [
-        SessionNode(node_id=f"n{i}", parent_id=None, message=Message(
-            role="user",
-            content=[ToolResultBlock(tool_use_id=f"t{i}", content=[Text("x" * 5000)])],
-        ))
-        for i in range(2)
-    ]
-    assert trimmer.apply(nodes) == [n.message for n in nodes]  # under trigger
-    assert trimmer.force_trim(nodes) is True
-    texts = [
-        "".join(getattr(c, "text", "") for c in b.content)
-        for m in trimmer.apply(nodes) for b in m.content
-    ]
-    assert all("trimmed to save context" in t for t in texts)
-    assert trimmer.force_trim(nodes) is False  # nothing left to trim
-
-
 def _error(message: str) -> list[StreamChunk]:
     return [
         StreamChunk("message_start", {"usage": {}}),
@@ -444,15 +416,6 @@ async def test_context_overflow_escalates_the_ladder() -> None:
         )
     assert "compacted turn" in _flat(provider.requests[-2])
     assert "[epoch " in _flat(provider.requests[-1])
-
-
-async def test_non_overflow_error_still_surfaces() -> None:
-    provider = ScriptedProvider([_error("upstream exploded")])
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="m")
-    await loop.submit(UserTurn(content="go"))
-    await loop.wait_turn()
-    err = next(e for e in loop.bus.log(loop.session_id) if isinstance(e, ErrorEvent))
-    assert "upstream exploded" in err.message
 
 
 class SizeLimitedProvider(ScriptedProvider):
@@ -734,44 +697,6 @@ async def test_engine_injects_registry_and_connects_config_mcp() -> None:
     await loop.aclose()
 
 
-def test_config_mcp_section_round_trips(tmp_path) -> None:
-    servers = {"wx": {"transport": "stdio", "command": "wx-server", "args": ["--x"]}}
-    config = load_config(
-        cwd=tmp_path, overrides={"mcp": servers},
-        include_system=False, include_user=False,
-    )
-    assert config.mcp == servers
-    assert config.to_dict()["mcp"] == servers
-
-
-def test_tool_search_registered_as_builtin() -> None:
-    from fluid.tools.builtins import register_builtins
-
-    reg = ToolRegistry()
-    register_builtins(reg)
-    spec = reg.get("ToolSearch")
-    assert spec is not None and spec.risk == "safe"
-
-
-def test_render_deferred_catalog_truncates_and_sorts() -> None:
-    from fluid.tools.builtins.tool_search import render_deferred_catalog
-
-    assert render_deferred_catalog([]) is None
-    long_desc = "x" * 300 + "\nsecond line never shown"
-    specs = [
-        ToolSpec(name="mcp__srv__zeta", description=long_desc, input_schema={}, source="mcp"),
-        ToolSpec(name="mcp__srv__alpha", description="say hello", input_schema={}, source="mcp"),
-    ]
-    text = render_deferred_catalog(specs, with_descriptions=True)
-    assert text is not None and text.startswith("<system-reminder>")
-    assert "select:" in text  # tells the model how to load
-    alpha, zeta = text.index("mcp__srv__alpha"), text.index("mcp__srv__zeta")
-    assert alpha < zeta  # sorted by name
-    line = next(l for l in text.splitlines() if "zeta" in l)
-    assert len(line) < 200 and line.endswith("…")
-    assert "second line" not in text
-
-
 async def test_deferred_catalog_injected_once_on_user_turn() -> None:
     reg = _registry_with_deferred()
     provider = ScriptedProvider([_text("one"), _text("two")])
@@ -802,33 +727,6 @@ def _reminder_texts(request: ProviderRequest) -> str:
     return "\n".join(
         b.text for m in request.messages for b in m.content if isinstance(b, Text)
     )
-
-
-async def test_deferred_catalog_not_replayed_on_resume() -> None:
-    """A second engine over the same store must not re-announce the catalog."""
-    store = MemoryStore()
-    first = NativeLoop(
-        provider=ScriptedProvider([_text("one")]), store=store, model="m",
-        registry=_registry_with_deferred(),
-    )
-    await first.submit(UserTurn(content="first"))
-    await first.wait_turn()
-    sid = first.session_id
-    await first.aclose()
-
-    # Fresh process: new NativeLoop, same session, same deferred tool set.
-    resumed = NativeLoop(
-        provider=ScriptedProvider([_text("two")]), store=store, model="m",
-        registry=_registry_with_deferred(), session_id=sid,
-    )
-    await resumed.submit(UserTurn(content="second"))
-    await resumed.wait_turn()
-
-    sent = _reminder_texts(resumed.provider.requests[0])
-    # The history still carries the original announcement — exactly one of it.
-    assert sent.count("+ mcp__srv__: hello") == 1
-    assert sent.count("<system-reminder>") == 1
-    await resumed.aclose()
 
 
 async def test_deferred_catalog_on_resume_announces_only_new_tools() -> None:

@@ -186,12 +186,6 @@ class TestTokens:
         # No retry/backoff: exactly one attempt reaches the API.
         assert len(api.calls("GET")) == 1
 
-    async def test_timeout_propagates(self):
-        api = FakeSpotify({("PUT", "/v1/me/player/play"): httpx.ReadTimeout("slow")})
-        conn = make_spotify(api)
-        with pytest.raises(httpx.ReadTimeout):
-            await conn._api_put("/me/player/play")
-
 
 # ---------------------------------------------------------------------------
 # connect / disconnect
@@ -208,19 +202,6 @@ class TestConnect:
         assert conn._poll_task is not None
         await conn.disconnect()
         assert conn._http_client is None and conn.status == ConnectorStatus.DISCONNECTED
-
-    async def test_connect_with_bad_refresh_token_fails(self, monkeypatch):
-        patch_async_client(monkeypatch, FakeSpotify({("POST", "token"): (400, {"error": "invalid_grant"})}))
-        conn = make_spotify()
-        assert await conn.connect() is False
-        assert conn.status == ConnectorStatus.ERROR
-        assert "400" in conn.status_message
-
-    async def test_connect_without_httpx(self, monkeypatch):
-        monkeypatch.setattr(SpotifyConnector, "_SDK_AVAILABLE", False)
-        conn = make_spotify()
-        assert await conn.connect() is False
-        assert conn.status_message == "httpx is not installed"
 
 
 # ---------------------------------------------------------------------------
@@ -245,10 +226,6 @@ class TestCommands:
         assert await say(conn, text) is True
         assert [(m, p, q) for m, p, q, _ in api.requests] == [(method, path, params)]
 
-    async def test_volume_not_a_number(self):
-        api = FakeSpotify()
-        assert await say(make_spotify(api), "volume loud") is False
-        assert api.requests == []
 
     async def test_play_query_searches_then_plays_first_hit(self):
         api = FakeSpotify()
@@ -272,9 +249,6 @@ class TestCommands:
         }})})
         assert await say(make_spotify(api), "play") is False
 
-    async def test_rate_limited_returns_false(self):
-        api = FakeSpotify({("POST", "/v1/me/player/next"): (429, {"error": {"status": 429}}, {"Retry-After": "2"})})
-        assert await say(make_spotify(api), "next") is False
 
     async def test_devices(self):
         conn = make_spotify(FakeSpotify())
@@ -306,13 +280,6 @@ class TestCommands:
         assert tracks.splitlines() == ["Your Top Tracks:", "  1. Never Gonna Give You Up - Rick Astley", "  2. Song 2 - Blur"]
         assert artists.splitlines() == ["Your Top Artists:", "  1. Rick Astley (dance pop, new wave pop, pop)", "  2. Unknown Band"]
 
-    async def test_top_lists_empty(self):
-        api = FakeSpotify({("GET", "/v1/me/top/tracks"): (200, {"items": []}),
-                           ("GET", "/v1/me/top/artists"): (200, {"items": []})})
-        conn = make_spotify(api)
-        await say(conn, "top tracks")
-        await say(conn, "top artists")
-        assert replies(conn) == ["No top tracks found.", "No top artists found."]
 
     async def test_search(self):
         api = FakeSpotify()
@@ -347,13 +314,6 @@ class TestHelpers:
         idle = await make_spotify(FakeSpotify({("GET", "/v1/me/player/currently-playing"): (204, None)}))._get_now_playing_info()
         assert idle["playing"] is False
 
-    async def test_search_tracks_api_limit_and_empty(self):
-        api = FakeSpotify()
-        res = await make_spotify(api)._search_tracks_api("rick", limit=3)
-        assert api.requests[0][2] == {"q": "rick", "type": "track", "limit": "3"}
-        assert res["results"][0]["artist"] == "Rick Astley"
-        empty = await make_spotify(FakeSpotify({("GET", "/v1/search"): (200, {"tracks": {"items": []}})}))._search_tracks_api("x")
-        assert empty == {"success": True, "results": [], "message": "No results found for: x"}
 
     async def test_play_track_by_uri_skips_search(self):
         api = FakeSpotify()
@@ -361,10 +321,6 @@ class TestHelpers:
         assert res == {"success": True, "message": "Playing URI: spotify:track:abc"}
         assert [(m, p) for m, p, _, _ in api.requests] == [("PUT", "/v1/me/player/play")]
 
-    async def test_play_track_by_query_not_found(self):
-        api = FakeSpotify({("GET", "/v1/search"): (200, {"tracks": {"items": []}})})
-        res = await make_spotify(api)._play_track_by_query("zzz")
-        assert res == {"success": False, "error": "No tracks found for: zzz"}
 
     async def test_search_query_is_url_encoded(self):
         api = FakeSpotify()

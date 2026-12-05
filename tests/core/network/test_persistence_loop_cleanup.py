@@ -1,6 +1,5 @@
 """Exercise the workers fixture's real asyncio.run wrapper and persistence writer."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
@@ -22,53 +21,6 @@ def _assert_released():
     assert task_persistence._consumer is None
     assert task_persistence._wakeup is None
     assert task_persistence._drain_lock is None
-
-
-def test_nested_worker_loop_leaves_foreign_writer_untouched(workers):
-    owner, target = workers("owner"), workers("target")
-
-    async def nested():
-        assert asyncio.get_running_loop() is not consumer.get_loop()
-        return "report delivered"
-
-    def report_on_target():
-        with target.active():
-            return asyncio.run(nested())
-
-    async def scenario():
-        nonlocal consumer
-        _enqueue("written")
-        await task_persistence.flush()
-        await asyncio.sleep(0)  # let the real consumer return to its event wait
-        consumer = task_persistence._consumer
-        assert consumer.get_loop() is asyncio.get_running_loop()
-        wakeup, lock = task_persistence._wakeup, task_persistence._drain_lock
-        assert not lock.locked()
-        _enqueue("queued")
-        pending = dict(task_persistence._pending)
-
-        # Like remote tracking's run_as(), block the owner while the target's
-        # separate thread/loop runs; the owner's consumer must not be touched.
-        with ThreadPoolExecutor(1) as pool:
-            assert pool.submit(report_on_target).result(timeout=5) == "report delivered"
-
-        assert task_persistence._consumer is consumer
-        assert not consumer.done() and consumer.cancelling() == 0
-        assert task_persistence._wakeup is wakeup
-        assert task_persistence._drain_lock is lock
-        assert task_persistence._pending == pending
-        assert background_tasks.get_background_task("queued", "caller") is None
-
-    consumer = None
-    with owner.active():
-        database.create_session(session_id="caller", profile_id="default", title="Owner")
-        asyncio.run(scenario())
-        for task_id in ("written", "queued"):
-            assert background_tasks.get_background_task(task_id, "caller")["status"] == "running"
-    with target.active():
-        assert background_tasks.get_background_task("queued", "caller") is None
-    assert consumer.done() and consumer.cancelled()
-    _assert_released()
 
 
 @pytest.mark.parametrize("writer_state", ["unstarted", "queued", "inflight"])

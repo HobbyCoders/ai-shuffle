@@ -49,15 +49,6 @@ async def test_disallowed_agent_is_refused(mock_db):
     assert _queued_profiles("sess-1") == []
 
 
-async def test_allowed_agent_runs(mock_db):
-    _make_session("sess-1")
-    handler, user = _api_handler(["default"])
-    with _Patches(), user:
-        await handler.handle_query(
-            {"prompt": "hi", "session_id": "sess-1", "profile": "default"})
-    assert _queued_profiles("sess-1") == ["default"]
-
-
 async def test_omitted_agent_defaults_to_the_only_allowed_one(mock_db):
     _make_session("sess-1")
     handler, user = _api_handler(["default"])

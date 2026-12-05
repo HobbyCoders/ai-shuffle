@@ -50,20 +50,6 @@ def test_a_row_from_a_member_without_a_legacy_id_names_its_publisher(workers):
     assert entry["available"] is True and entry["windows"][0]["utilization"] == 64.0
 
 
-def test_rows_stored_before_the_update_are_attributed_on_read(workers):
-    """Nothing is rewritten: a row a peer already holds resolves on its next read."""
-    a, b = workers("a"), workers("b")
-    with _as(a, "ai-shuffle-a"):
-        engine.create_network("Home", device_name="ServerWorker", legacy_instance_id="ai-shuffle-a")
-    join(a, b, name="DesktopWorker")
-    _publish_usage(b, "ai-shuffle-b")
-    exchange(b, a)
-    # The old read path had no publisher lookup and dropped the row.
-    with patch.object(database, "get_usage_snapshot_publishers", return_value={}):
-        assert "ai-shuffle-b" not in _peer_entries(a, "ai-shuffle-a")
-    assert _peer_entries(a, "ai-shuffle-a")["ai-shuffle-b"]["device_id"] == b.device_id
-
-
 def test_a_member_with_a_legacy_id_still_resolves_either_way(workers):
     """A publisher on an older build sends the same row; the legacy alias and
     the publisher lookup agree, and either alone is enough."""

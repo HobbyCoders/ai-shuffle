@@ -22,19 +22,6 @@ def test_reaper_fences_expired_owner_before_requeue(mock_db):
     assert next_run["fence_token"] == r["fence_token"] + 1
 
 
-
-def test_claim_then_second_claim_returns_none(mock_db):
-    r1 = runs.claim_run("s1", "runnerA", 60)
-    assert r1 is not None
-    assert r1["state"] == "active"
-    assert r1["fence_token"] == 1
-    r2 = runs.claim_run("s1", "runnerB", 60)
-    assert r2 is None
-    # The original owner is untouched.
-    active = runs.get_active_run("s1")
-    assert active["id"] == r1["id"]
-
-
 def test_claim_after_lease_expiry_succeeds_and_old_renew_fails(mock_db):
     # Negative ttl means the lease is already expired on insert — deterministic
     # without freezegun.

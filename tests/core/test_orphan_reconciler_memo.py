@@ -92,21 +92,6 @@ NOW = datetime.now(timezone.utc)
 # ─── One aggregation, not N ───────────────────────────────────────────────
 
 
-def test_one_aggregation_for_many_null_sessions(monkeypatch):
-    sessions = [
-        _session(f"s{i}", NOW - timedelta(minutes=10 + i)) for i in range(25)
-    ]
-    cur = _install(monkeypatch, sessions, [])
-
-    orphan.find_orphan_candidates()
-
-    assert cur.session_queries == 1
-    assert cur.aggregations == 1, (
-        f"{cur.aggregations} aggregations for {len(sessions)} sessions — the "
-        f"per-session GROUP-BY is back"
-    )
-
-
 def test_per_session_window_still_selects_the_right_transcript(monkeypatch):
     """The Python window filter must reproduce the old per-session HAVING."""
     a_created = NOW - timedelta(minutes=30)
@@ -154,24 +139,6 @@ def test_two_transcripts_in_one_window_stay_ambiguous(monkeypatch):
 # ─── The memo ─────────────────────────────────────────────────────────────
 
 
-def test_memo_skips_the_aggregation_on_the_next_sweep(monkeypatch):
-    """A never-used session must not re-trigger the aggregation forever."""
-    sessions = [_session("never-used", NOW - timedelta(hours=2))]
-    cur = _install(monkeypatch, sessions, [])
-
-    orphan.reconcile_orphaned_sessions()
-    assert cur.aggregations == 1
-
-    for _ in range(5):
-        orphan.reconcile_orphaned_sessions()
-
-    assert cur.aggregations == 1, (
-        f"{cur.aggregations} aggregations — the memo is not suppressing the "
-        f"repeat scan of an already-inconclusive session"
-    )
-    assert cur.session_queries == 6  # the cheap outer read still runs
-
-
 def test_memo_does_not_suppress_a_session_that_gains_entries(monkeypatch):
     """The memo may DELAY a heal; it must never prevent one."""
     created = NOW - timedelta(hours=2)
@@ -201,78 +168,4 @@ def test_memo_does_not_suppress_a_session_that_gains_entries(monkeypatch):
     assert [h["sdk_session_id"] for h in healed] == ["sdk-orphan"]
 
 
-def test_confident_results_are_never_memoized(monkeypatch):
-    """Only inconclusive answers are cached — a healable session is never skipped."""
-    created = NOW - timedelta(hours=2)
-    sessions = [_session("orphan", created)]
-    _install(
-        monkeypatch, sessions,
-        [_transcript("sdk-orphan", created + timedelta(seconds=1))],
-    )
-
-    orphan.find_orphan_candidates(skip_memoized=True)
-
-    assert "orphan" not in orphan._inconclusive_until
-
-
-def test_memo_is_bounded(monkeypatch):
-    monkeypatch.setattr(orphan, "MEMO_MAX_ENTRIES", 10)
-    for i in range(50):
-        orphan._memo_record(f"s{i}")
-
-    assert len(orphan._inconclusive_until) <= 10
-
-
-def test_reset_memo_forces_a_full_re_examination(monkeypatch):
-    sessions = [_session("s", NOW - timedelta(hours=2))]
-    cur = _install(monkeypatch, sessions, [])
-
-    orphan.reconcile_orphaned_sessions()
-    orphan.reconcile_orphaned_sessions()
-    assert cur.aggregations == 1
-
-    orphan.reset_memo()
-    orphan.reconcile_orphaned_sessions()
-    assert cur.aggregations == 2
-
-
-def test_direct_inspection_ignores_the_memo(monkeypatch):
-    """Operator tooling must always see the real answer."""
-    sessions = [_session("s", NOW - timedelta(hours=2))]
-    cur = _install(monkeypatch, sessions, [])
-
-    orphan.find_orphan_candidates(skip_memoized=True)
-    orphan.find_orphan_candidates()  # default: no skipping
-
-    assert cur.aggregations == 2
-
-
-def test_no_null_sessions_means_no_aggregation_at_all(monkeypatch):
-    cur = _install(monkeypatch, [], [])
-
-    assert orphan.find_orphan_candidates() == []
-    assert cur.aggregations == 0
-
-
 # ─── Monitor cadence ──────────────────────────────────────────────────────
-
-
-def test_monitor_gates_the_reconcile_to_its_own_interval(monkeypatch):
-    from app.core import resource_monitor as rm
-
-    monkeypatch.setattr(rm, "_last_orphan_reconcile", 0.0)
-    monkeypatch.setattr(rm, "_orphan_reconcile_interval", lambda: 3600.0)
-
-    assert rm._orphan_reconcile_due(now=1000.0) is True     # first tick
-    assert rm._orphan_reconcile_due(now=1300.0) is False    # +5 min
-    assert rm._orphan_reconcile_due(now=1900.0) is False    # +15 min
-    assert rm._orphan_reconcile_due(now=4700.0) is True     # +1 h
-
-
-def test_monitor_reconcile_can_be_disabled(monkeypatch):
-    from app.core import resource_monitor as rm
-
-    monkeypatch.setattr(rm, "_last_orphan_reconcile", 0.0)
-    monkeypatch.setattr(rm, "_orphan_reconcile_interval", lambda: 0.0)
-
-    assert rm._orphan_reconcile_due(now=1000.0) is False

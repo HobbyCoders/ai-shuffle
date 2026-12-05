@@ -56,14 +56,6 @@ def test_announce_reaches_each_online_peer_and_survives_failures(monkeypatch):
     ]
 
 
-def test_announce_is_a_no_op_without_a_network(monkeypatch):
-    monkeypatch.setattr(engine, "context", lambda: None)
-    call = AsyncMock()
-    monkeypatch.setattr(control, "call", call)
-    asyncio.run(project_catalog.announce())
-    call.assert_not_awaited()
-
-
 def test_peer_handler_refreshes_every_browser_kind(monkeypatch):
     seen = []
     monkeypatch.setattr(

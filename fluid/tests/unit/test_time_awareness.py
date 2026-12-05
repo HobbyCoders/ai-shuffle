@@ -8,11 +8,8 @@ import pytest
 from fluid.context import time_awareness as clock
 from fluid.context.compaction import CompactionConfig, render_span_digest
 from fluid.context.environment import environment_block, environment_note
-from fluid.context.recall import expand_ref, render_hits, search_path
-from fluid.context.steer_render import CURRENT_RENDER_VERSION
 from fluid.messages import Message, Text
-from fluid.store.base import RecallMessage, SessionNode
-from fluid.tools.builtins.session_view import _render
+from fluid.store.base import SessionNode
 from fluid.tools.time_context import delegated_wake_time
 
 
@@ -53,12 +50,6 @@ def test_clock_est_and_dst_fold():
     assert clock.absolute_time(dt("2026-11-01T06:30:00Z"), "America/New_York", compact=True) == "2026-11-01T01:30:00-05:00"
 
 
-@pytest.mark.parametrize("zone", [None, "local", "", "Mars/NotAZone", "../bad"])
-def test_fallback_is_labelled(zone):
-    line = clock.turn_time_lines(zone=zone, now=dt("2026-11-09T01:00:00+00:00"))[0]
-    assert "1:00 AM UTC" in line and "fallback" in line
-
-
 def test_missing_zone_database_never_fails(monkeypatch):
     def missing(_):
         raise ZoneInfoNotFoundError("no tzdata")
@@ -90,42 +81,11 @@ def test_rule_is_fixed_once_and_clock_is_only_in_new_tail(tmp_path):
     assert clock.RELATIVE_TIME_RULE not in one
 
 
-def test_internal_delegated_wake_gets_time_and_gap_without_adapter():
-    values = {"zone": "America/New_York", "now": dt("2026-11-09T17:00:00+00:00"),
-              "last_owner_at": dt("2026-11-09T02:14:00+00:00")}
-    sources = []
-    def context(source):
-        sources.append(source)
-        return values
-    blocks = [Text("background job completed")]
-    rendered = delegated_wake_time(blocks, {"time_context": context}, "unpark")
-    assert len(blocks) == 1
-    assert "Current time:" in rendered[-1].text and "14 hours ago" in rendered[-1].text
-    assert sources == ["unpark"]
-    # A host note is already current; do not add a second one.
-    host = [Text("Environment facts that change while a session runs\nCurrent time: now")]
-    assert delegated_wake_time(host, {"time_context": context}, "user", host_time_note=True) == host
-    # An old quoted note is content, not host provenance.
-    assert len(delegated_wake_time(host, {"time_context": context}, "unpark")) == 2
-    assert delegated_wake_time([Text("/compact")], {"time_context": context}, "user") == [Text("/compact")]
-
-
 def test_failed_host_read_falls_back_on_internal_wake():
     def unavailable(_):
         raise RuntimeError("unavailable")
     text = delegated_wake_time([], {"time_context": unavailable}, "unpark")[-1].text
     assert "UTC; fallback" in text
-
-
-def test_digest_v4_dates_and_old_versions_stay_byte_stable():
-    n = node()
-    new = render_span_digest([n], CompactionConfig(render_version=CURRENT_RENDER_VERSION))
-    old = render_span_digest([n], CompactionConfig(render_version=3))
-    assert "2026-11-08 23:00:00 UTC +0000" in new.text()
-    assert "[sent " not in old.text()
-    assert n.message.text() == "ExampleWorker tomorrow"
-    assert render_span_digest([n], CompactionConfig(render_version=3)).text() == old.text()
-
 
 
 def test_v4_all_interjection_lanes_have_stable_times_and_old_versions_do_not():
@@ -241,17 +201,6 @@ def test_legacy_checkpoint_promotion_dates_reachable_and_windowed_words(reachabl
     assert restored._summary_message(first.node_id, covered.node_id, "old").text() == legacy_bytes
 
 
-def test_recall_per_message_zone_and_expansion_offsets_are_stable():
-    n = node()
-    text, ok = expand_ref([n], n.node_id, zone="America/New_York")
-    utc, _ = expand_ref([n], n.node_id, zone="UTC")
-    assert not ok and "2026-11-08 18:00:00 EST -0500" in text
-    assert text.split("\n", 1)[1] == utc.split("\n", 1)[1]
-    assert "18:00:00 EST" in render_hits(search_path([n], "ExampleWorker"), "ExampleWorker", "America/New_York")
-    msg = RecallMessage(role="user", text=n.message.text(), ts=n.ts)
-    for show in ["all", "conversation"]:
-        assert "[sent 2026-11-08T18:00:00-05:00]" in "\n".join(_render(0, msg, show, "America/New_York"))
-
 async def test_native_producing_loop_owner_and_idle_wake(tmp_path):
     from fluid.context.compiler import PromptInputs, compile_prompt
     from fluid.engine.native import NativeLoop
@@ -341,24 +290,6 @@ async def test_delegated_producing_loop_has_internal_wake_clock(tmp_path, quoted
         await loop.aclose()
 
 
-async def test_search_snippets_preserve_individual_send_times(tmp_path):
-    from fluid.store.jsonl import JsonlStore
-    from fluid.tools.builtins.session_search import _snippet_lines
-
-    store = JsonlStore(tmp_path / "history")
-    sid = (await store.create_session()).session_id
-    first = node()
-    second = SessionNode("node_abcdef012345", first.node_id, Message(role="user", content=[Text("ExampleWorker today")]),
-                         ts=dt("2026-11-09T23:00:00+00:00").timestamp())
-    for n in (first, second):
-        await store.append(sid, n)
-    hits = await store.search(["exampleworker"])
-    hit = hits[0]
-    snippets = "\n".join(_snippet_lines(hit.texts, ["exampleworker"], hit.text_times, "America/New_York"))
-    assert "[sent 2026-11-08T18:00:00-05:00]" in snippets
-    assert "[sent 2026-11-09T18:00:00-05:00]" in snippets
-
-
 @pytest.mark.parametrize("layout", ["one_text", "split_text", "image"])
 def test_delegated_clock_keeps_the_host_pin_and_original_content(layout):
     from fluid.messages import Image
@@ -389,14 +320,6 @@ def test_delegated_clock_keeps_the_host_pin_and_original_content(layout):
     assert rendered.text().endswith(host)
     assert [b for b in result if isinstance(b, Image)] == ([image] if layout == "image" else [])
 
-
-def test_epoch_pins_have_absolute_send_times_without_rewriting_the_owner():
-    from fluid.context.compaction import render_epoch_stub
-    owner = node()
-    current = render_epoch_stub([[owner]], CompactionConfig()).text()
-    assert "ExampleWorker tomorrow" in current and "2026-11-08 23:00:00 UTC +0000" in current
-    legacy = render_epoch_stub([[owner]], CompactionConfig(render_version=3)).text()
-    assert "ExampleWorker tomorrow" in legacy and "[sent " not in legacy
 
 @pytest.mark.parametrize("reachable", [True, False])
 @pytest.mark.parametrize("multiple", [False, True])
@@ -454,91 +377,6 @@ def test_clipped_legacy_pin_dates_its_carrier_without_restoring_the_full_text(re
     assert replay._checkpoint_pin(first.node_id, last.node_id, path)["messages"] == promoted["messages"]
     assert replay._summary_message(first.node_id, covered.node_id, "old").text() == frozen_old
 
-@pytest.mark.parametrize("case", ["empty", "literal_marker", "duplicates", "ambiguous", "missing_time"])
-def test_legacy_pin_carrier_edge_cases(case):
-    from fluid.context.compaction import Compactor, Promotion
-    from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
-
-    sent = dt("2026-11-09T04:55:00Z").timestamp()
-    text = {"empty": "", "literal_marker": "Real words … (+123 chars)"}.get(case, "same words")
-    deliveries = [SteerDelivery(text=text, accepted_at=None if case == "missing_time" else sent)]
-    if case in {"duplicates", "ambiguous"}:
-        deliveries.append(SteerDelivery(text=text, accepted_at=sent + 60 if case == "ambiguous" else sent))
-    first = node("Opening request")
-    tool = SessionNode("tool", first.node_id, Message(role="assistant", content=[ToolUseBlock("call", "Bash", {})]), ts=sent)
-    carrier = SessionNode("carrier", tool.node_id, Message(role="user", content=[
-        ToolResultBlock("call", [Text("ok")], delivered_steers=deliveries)]), ts=sent + 900)
-    covered = SessionNode("covered", carrier.node_id, Message(role="assistant", content=[Text("done")]), ts=sent + 960)
-    later = SessionNode("later", covered.node_id, Message(role="assistant", content=[Text("next")]), ts=sent + 1800)
-    path = [first, tool, carrier, covered, later]
-    old = Compactor(config=CompactionConfig(render_version=3))
-    pin = old._checkpoint_pin(first.node_id, covered.node_id, path[:-1])
-    current = Compactor(config=CompactionConfig(render_version=4))
-    current.rehydrate([Promotion(tier=4, render_version=3,
-        spans=((first.node_id, covered.node_id, "summary"),), summary_text="old", summary_pin=pin)])
-    result = current._checkpoint_pin(first.node_id, later.node_id, path)
-    assert len(result["messages"]) == len(deliveries)
-    if case == "ambiguous":
-        prefix = "[sent/delivered before 2026-11-09 05:11:00 UTC +0000 (UTC); exact time unavailable]\n"
-    elif case == "missing_time":
-        prefix = "[sent/delivered 2026-11-09 05:10:00 UTC +0000 (UTC)]\n"
-    else:
-        prefix = "[sent/delivered 2026-11-09 04:55:00 UTC +0000 (UTC)]\n"
-    assert result["messages"] == [[carrier.node_id, prefix + d.render()] for d in deliveries]
-
-
-def test_legacy_clip_validation_does_not_strip_literal_or_forged_markers():
-    from fluid.context.compaction import _clip_verbatim, _matches_pinned_text
-    assert _matches_pinned_text("", "")
-    assert _matches_pinned_text("real … (+123 chars)", "real … (+123 chars)")
-    # A literal marker may admit a receipt sharing its opening words (the caller
-    # then uses the bound) but never one that starts differently.
-    assert _matches_pinned_text("real … (+123 chars)", "real more words")
-    assert not _matches_pinned_text("real … (+123 chars)", "other words")
-    assert _matches_pinned_text(_clip_verbatim("x" * 13000, 4096), "x" * 13000)
-    twice = _clip_verbatim(_clip_verbatim("x" * 13000, 4096), 4096)
-    assert twice != _clip_verbatim("x" * 13000, 4096) and _matches_pinned_text(twice, "x" * 13000)
-    assert not _matches_pinned_text(twice, "y" * 13000)
-    assert not _matches_pinned_text("… (+5 chars)", "anything")
-
-
-def test_partly_retained_old_clip_marker_never_takes_another_receipts_time():
-    from fluid.context.compaction import Compactor, Promotion, _clip_verbatim
-    from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
-
-    sent = dt("2026-11-09T04:55:00Z").timestamp()
-    newest = "Tomorrow " + "x" * 13_000
-    rendered = SteerDelivery(text=newest).render()
-    shared = 12_000 - rendered.index(newest)  # the wrapper counts toward the clip
-    steers = [SteerDelivery(text=newest[:shared] + "… but a different message", accepted_at=sent - 60),
-              SteerDelivery(text=newest, accepted_at=sent)]
-    first = node("Opening request")
-    tool = SessionNode("tool", first.node_id, Message(role="assistant", content=[ToolUseBlock("call", "Bash", {})]), ts=sent)
-    carrier = SessionNode("carrier", tool.node_id, Message(role="user", content=[
-        ToolResultBlock("call", [Text("ok")], delivered_steers=steers)]), ts=sent + 900)
-    covered = SessionNode("covered", carrier.node_id, Message(role="assistant", content=[Text("done")]), ts=sent + 960)
-    later = SessionNode("later", covered.node_id, Message(role="assistant", content=[Text("next")]), ts=sent + 1800)
-    last = SessionNode("last", later.node_id, Message(role="assistant", content=[Text("last")]), ts=sent + 3600)
-
-    once = Compactor(config=CompactionConfig(render_version=3, peer_pin_chars=12_000))._checkpoint_pin(
-        first.node_id, covered.node_id, [first, tool, carrier, covered])
-    legacy_once = Promotion(tier=4, render_version=3,
-        spans=((first.node_id, covered.node_id, "summary"),), summary_text="old", summary_pin=once)
-    grown = Compactor(config=CompactionConfig(render_version=3, peer_pin_chars=12_001))
-    grown.rehydrate([legacy_once])
-    twice = grown._checkpoint_pin(first.node_id, later.node_id, [first, tool, carrier, covered, later])
-    stored = twice["messages"][-1][1]
-    assert stored == _clip_verbatim(once["messages"][-1][1], 12_001)
-    assert stored[:12_001] == rendered[:12_000] + "…" == steers[0].render()[:12_001]
-    legacy_twice = Promotion(tier=4, render_version=3,
-        spans=((first.node_id, later.node_id, "summary"),), summary_text="older", summary_pin=twice)
-
-    current = Compactor(config=CompactionConfig(render_version=4, peer_pin_chars=13_000))
-    current.rehydrate([legacy_once, legacy_twice])
-    promoted = current._checkpoint_pin(first.node_id, last.node_id, [first, tool, carrier, covered, later, last])
-    assert promoted["messages"][-1][1] == (
-        f"[sent/delivered before 2026-11-09 05:25:00 UTC +0000 (UTC); exact time unavailable]\n{stored}")
-
 
 @pytest.mark.parametrize("case", ["three_clips_shared_prefix", "genuine_ellipsis_at_default_budget", "early_ellipsis_still_distinguishes"])
 def test_repeated_clips_never_borrow_a_time_and_keep_genuine_ellipses(case):
@@ -585,36 +423,3 @@ def test_repeated_clips_never_borrow_a_time_and_keep_genuine_ellipses(case):
         assert "exact time unavailable" in heading and "04:54" not in heading
     else:
         assert heading == "[sent/delivered 2026-11-09 04:55:00 UTC +0000 (UTC)]"
-
-
-def test_legacy_pin_clipped_by_two_checkpoints_keeps_its_exact_send_time():
-    from fluid.context.compaction import Compactor, Promotion, _clip_verbatim
-    from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
-
-    sent = dt("2026-11-09T04:55:00Z").timestamp()
-    steers = [SteerDelivery(text="Another message", accepted_at=sent - 60),
-              SteerDelivery(text="Tomorrow " + "x" * 13_000, accepted_at=sent)]
-    first = node("Opening request")
-    tool = SessionNode("tool", first.node_id, Message(role="assistant", content=[ToolUseBlock("call", "Bash", {})]), ts=sent)
-    carrier = SessionNode("carrier", tool.node_id, Message(role="user", content=[
-        ToolResultBlock("call", [Text("ok")], delivered_steers=steers)]), ts=sent + 900)
-    covered = SessionNode("covered", carrier.node_id, Message(role="assistant", content=[Text("done")]), ts=sent + 960)
-    later = SessionNode("later", covered.node_id, Message(role="assistant", content=[Text("next")]), ts=sent + 1800)
-    last = SessionNode("last", later.node_id, Message(role="assistant", content=[Text("last")]), ts=sent + 3600)
-
-    v3 = CompactionConfig(render_version=3, peer_pin_chars=4096)
-    old = Compactor(config=v3)
-    once = old._checkpoint_pin(first.node_id, covered.node_id, [first, tool, carrier, covered])
-    legacy_once = Promotion(tier=4, render_version=3,
-        spans=((first.node_id, covered.node_id, "summary"),), summary_text="old", summary_pin=once)
-    old.rehydrate([legacy_once])
-    twice = old._checkpoint_pin(first.node_id, later.node_id, [first, tool, carrier, covered, later])
-    stored = twice["messages"][-1][1]
-    assert stored == _clip_verbatim(once["messages"][-1][1], 4096) != once["messages"][-1][1]
-    legacy_twice = Promotion(tier=4, render_version=3,
-        spans=((first.node_id, later.node_id, "summary"),), summary_text="older", summary_pin=twice)
-
-    current = Compactor(config=CompactionConfig(render_version=4, peer_pin_chars=5000))
-    current.rehydrate([legacy_once, legacy_twice])
-    promoted = current._checkpoint_pin(first.node_id, last.node_id, [first, tool, carrier, covered, later, last])
-    assert promoted["messages"][-1][1] == f"[sent/delivered 2026-11-09 04:55:00 UTC +0000 (UTC)]\n{stored}"

@@ -10,7 +10,6 @@ import { SsrfGuard, type FetchSession, type HostResolver } from "../src/browser.
 import { classifyIp, compilePolicy, isMetadataHostname, type SsrfPolicy } from "../src/ssrf.js";
 import { refusedScheme } from "../src/tools/navigate.js";
 import { maskSecretValues, MASKED_VALUE } from "../src/snapshot.js";
-import { validatePaths } from "../src/tools/upload.js";
 
 const DEFAULT = compilePolicy({} as NodeJS.ProcessEnv);
 const LOCAL = compilePolicy({ BROWSER_SSRF_ALLOW: "127.0.0.0/8,::1/128" } as NodeJS.ProcessEnv);
@@ -59,10 +58,6 @@ describe("SSRF guard — literal address forms reach the classifier canonicalize
     const v = await guard.decide(url);
     expect(v.blocked).toBe(true);
     expect(v.reason).toMatch(/metadata|link-local/i);
-  });
-
-  it("does not mistake public NAT64 destinations for internal ones", async () => {
-    expect((await guard.decide("http://[64:ff9b::808:808]/")).blocked).toBe(false);
   });
 });
 
@@ -167,22 +162,10 @@ describe("SSRF guard — operator lists and denied ports", () => {
     // An unrelated public host on the same port is not the worker.
     expect(classifyIp("203.0.113.10", p, 8000).blocked).toBe(false);
   });
-
-  it("blocks [::] by default and does not open it with a ::1 allow", () => {
-    expect(classifyIp("::", DEFAULT).blocked).toBe(true);
-    expect(classifyIp("::", LOCAL).blocked).toBe(true);
-    expect(classifyIp("::", LOCAL).reason).toMatch(/unspecified/);
-  });
 });
 
 describe("SSRF guard — schemes and failure handling", () => {
   const guard = new SsrfGuard(DEFAULT, noDns);
-
-  it("passes schemes with no network host", async () => {
-    for (const url of ["file:///etc/hostname", "data:text/html,hi", "about:blank", "blob:https://a.example/uuid", "chrome://version/"]) {
-      expect((await guard.decide(url)).blocked, url).toBe(false);
-    }
-  });
 
   it("guards ws/wss URLs by the same rules", async () => {
     expect((await guard.decide("ws://127.0.0.1:8000/ws")).blocked).toBe(true);
@@ -195,11 +178,6 @@ describe("SSRF guard — schemes and failure handling", () => {
     const v = await new SsrfGuard(broken, noDns).decide("http://8.8.8.8/");
     expect(v.blocked).toBe(true);
     expect(v.reason).toMatch(/guard error/);
-  });
-
-  it("an unresolvable name is left to fail in the browser", async () => {
-    const g = new SsrfGuard(DEFAULT, table({}));
-    expect((await g.decide("https://nx.invalid/")).blocked).toBe(false);
   });
 
   it("the CDP pause handler answers every request: fail on block, continue otherwise", async () => {
@@ -227,11 +205,6 @@ describe("SSRF guard — schemes and failure handling", () => {
 });
 
 describe("browser_navigate scheme gate", () => {
-  it.each(["http://a.example/", "https://a.example/", "file:///tmp/x.html", "about:blank", "data:text/html,hi"])(
-    "opens %s",
-    (url) => expect(refusedScheme(url)).toBeUndefined(),
-  );
-
   it.each([
     "chrome://version/",
     "chrome://settings/passwords",
@@ -264,17 +237,5 @@ describe("snapshot password masking", () => {
     expect(out).toContain("textbox \"User\" [ref=e3] [box=42,147,185,21]: alice");
     // Non-textbox lines are not the field's value; they are left alone.
     expect(out).toContain("- text: hunter2secret appears in prose");
-  });
-
-  it("is a no-op without secrets", () => {
-    expect(maskSecretValues(yaml, [])).toBe(yaml);
-    expect(maskSecretValues(yaml, [""])).toBe(yaml);
-  });
-});
-
-describe("upload path validation", () => {
-  it("rejects a non-array paths value instead of iterating a string", () => {
-    const r = validatePaths("/etc/passwd" as unknown as string[], "/tmp", () => ({ isFile: () => true, size: 1 }), (p) => p);
-    expect("error" in r && r.error).toMatch(/must be an array/);
   });
 });

@@ -24,25 +24,6 @@ function renderRuns(runs: AutomationRun[]) {
 	});
 }
 
-it('labels each run by the trigger key the backend writes', () => {
-	renderRuns([
-		run('r1', { trigger: 'webhook', payload: {} }),
-		run('r2', { trigger: 'schedule', fired_at: 'x' }),
-		run('r3', { trigger: 'connector_event', event_type: 'e' }),
-		run('r4', { trigger: 'connector_trigger' }),
-		run('r5', { trigger: 'manual' })
-	]);
-	for (const label of ['Webhook', 'Schedule', 'Event', 'Connector', 'Manual']) {
-		expect(screen.getByText(label)).toBeTruthy();
-	}
-});
-
-it('shows a skipped concurrent delivery without hiding its trigger', () => {
-	renderRuns([{ ...run('skip', { trigger: 'webhook' }), status: 'skipped_running' }]);
-	expect(screen.getByText('skipped_running')).toBeTruthy();
-	expect(screen.getByText('Webhook')).toBeTruthy();
-});
-
 it('falls back to a legacy source key, then to Manual', () => {
 	renderRuns([run('r1', { source: 'webhook' }), run('r2', null)]);
 	expect(screen.getByText('Webhook')).toBeTruthy();

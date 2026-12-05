@@ -1,15 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { RefRegistry, isRefToken, STALE_REF_REMEDY } from "../src/refs.js";
+import { RefRegistry, isRefToken } from "../src/refs.js";
 
 describe("RefRegistry", () => {
-  it("advances snapshot_id monotonically", () => {
-    const r = new RefRegistry();
-    expect(r.currentSnapshotId).toBe(0);
-    expect(r.registerSnapshot(["e1"])).toBe(1);
-    expect(r.registerSnapshot(["e2"])).toBe(2);
-    expect(r.currentSnapshotId).toBe(2);
-  });
-
   it("unions a scoped snapshot's refs onto the latest full snapshot", () => {
     const r = new RefRegistry();
     r.registerSnapshot(["e1", "e2"]); // full
@@ -80,26 +72,6 @@ describe("RefRegistry", () => {
     expect(r.isKnown("e1")).toBe(false);
   });
 
-  it("keeps navigations that arrive during verification pending", () => {
-    const r = new RefRegistry();
-    r.registerSnapshot(["e1"], false, "doc-A");
-    r.noteNavigation();
-    const mark = r.navigationMark;
-    r.noteNavigation(); // lands while the identity lookup is in flight
-    r.verifyDocument("doc-A", mark);
-    expect(r.isKnown("e1")).toBe(true);
-    expect(r.needsVerification).toBe(true);
-    r.verifyDocument("doc-B", r.navigationMark);
-    expect(r.isKnown("e1")).toBe(false);
-  });
-
-  it("does nothing without a pending navigation", () => {
-    const r = new RefRegistry();
-    r.registerSnapshot(["e1"], false, "doc-A");
-    r.verifyDocument("doc-B", r.navigationMark);
-    expect(r.isKnown("e1")).toBe(true);
-  });
-
   it("a scoped snapshot of a different document drops the old full refs", () => {
     const r = new RefRegistry();
     r.registerSnapshot(["e1", "e2"], false, "doc-A");
@@ -111,16 +83,6 @@ describe("RefRegistry", () => {
     r.registerSnapshot(["e8"], true, "doc-B");
     expect(r.isKnown("e1")).toBe(true);
     expect(r.isKnown("e8")).toBe(true);
-  });
-
-  it("reports unknown refs as not known", () => {
-    const r = new RefRegistry();
-    r.registerSnapshot(["e1"]);
-    expect(r.isKnown("e99")).toBe(false);
-  });
-
-  it("builds the aria-ref selector", () => {
-    expect(RefRegistry.selectorFor("e12")).toBe("aria-ref=e12");
   });
 });
 
@@ -138,11 +100,5 @@ describe("isRefToken", () => {
     expect(isRefToken("f12e7")).toBe(true);
     expect(isRefToken("f1")).toBe(false);
     expect(isRefToken("fe1")).toBe(false);
-  });
-});
-
-describe("STALE_REF_REMEDY", () => {
-  it("names the fix", () => {
-    expect(STALE_REF_REMEDY).toContain("browser_snapshot");
   });
 });

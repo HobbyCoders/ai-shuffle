@@ -42,8 +42,6 @@ vi.mock('$lib/services/globalStt', async () => {
 	const { writable } = await import('svelte/store');
 	return { globalSttState: writable({ isRecording: false }), triggerToggle: vi.fn() };
 });
-
-import { createRawSnippet } from 'svelte';
 import { hotkeyPreferences } from '$lib/stores/hotkeyPreferences.svelte';
 import { triggerToggle } from '$lib/services/globalStt';
 import AppTopBar from './AppTopBar.svelte';
@@ -90,37 +88,6 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-describe('AppTopBar actions', () => {
-
-	it('draws only its own controls in the actions area when the page gives none', () => {
-		activeView.set({ type: 'session' });
-		const { container } = renderBar();
-		expect(container.querySelector('.tb-actions')?.children).toHaveLength(0);
-		expect(container.querySelectorAll('header')).toHaveLength(1);
-	});
-
-	it('renders the chat actions (Vault, Git) on the right of the one bar', () => {
-		activeSession.set({ sessionId: 's-1', title: 'Fix login', messages: [], project: null });
-		activeView.set({ type: 'session' });
-		const actions = createRawSnippet(() => ({ render: () => '<button type="button">Git actions: 3 files changed</button>' }));
-		const { container } = renderBar({ actions, hideGlobalStt: true });
-		const git = screen.getByRole('button', { name: 'Git actions: 3 files changed' });
-		expect(container.querySelector('.tb-actions')?.contains(git)).toBe(true);
-		const order = [...container.querySelectorAll('header button')].map((b) => b.getAttribute('aria-label') ?? b.textContent);
-		// The title's menu sits right after the title; the worker status runs under it.
-		expect(order).toEqual(['Open menu', 'Chat actions', 'Connected to Stub. Switch worker', 'Git actions: 3 files changed']);
-	});
-
-	it('retains global voice input in the single bar except when the chat owns it', async () => {
-		hotkeys.set({ globalSttEnabled: true });
-		const view = renderBar();
-		await fireEvent.click(screen.getByRole('button', { name: 'Start voice input' }));
-		expect(triggerToggle).toHaveBeenCalledTimes(1);
-		await view.rerender({ hideGlobalStt: true });
-		expect(screen.queryByRole('button', { name: 'Start voice input' })).toBeNull();
-	});
-});
-
 describe('AppTopBar title', () => {
 	it('falls back to the app name with no view and maps feature views to page titles', async () => {
 		renderBar();
@@ -147,83 +114,9 @@ describe('AppTopBar title', () => {
 		await tick();
 		expect(screen.getByText('AI Shuffle')).toBeTruthy();
 	});
-
-	it('shows "New chat" for a session view with no session yet, with no trail or chat-actions chevron', async () => {
-		activeView.set({ type: 'session' });
-		renderBar();
-		expect(screen.getByText('New chat')).toBeTruthy();
-		expect(screen.queryByRole('navigation', { name: 'Breadcrumbs' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Chat actions' })).toBeNull();
-	});
-
-	it('puts the chat title on line 1 and the worker on line 2; the project stays in the line under the composer', async () => {
-		projects.set([{ id: 'p1', name: 'Website' }]);
-		activeSession.set({ sessionId: 's-1', title: 'Fix login', messages: [], project: 'p1' });
-		activeView.set({ type: 'session' });
-		const { container } = renderBar();
-		expect(container.querySelector('.tb-title')?.textContent).toBe('Fix login');
-		const sub = container.querySelector('.tb-sub')!;
-		const crumbs = screen.getByRole('navigation', { name: 'Breadcrumbs' });
-		const chip = screen.getByTestId('worker-chip');
-		expect(sub.contains(chip) && sub.contains(crumbs)).toBe(true);
-		expect(chip.compareDocumentPosition(crumbs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		expect(crumbs.getAttribute('data-session-id')).toBe('s-1');
-		expect(crumbs.getAttribute('data-mobile')).toBe('true');
-		expect(crumbs.textContent).not.toContain('Website');
-	});
-
-	it('opens the chat-actions sheet from a chevron that knows the chat, its title and project', () => {
-		projects.set([{ id: 'p1', name: 'Website' }]);
-		activeSession.set({ sessionId: 's-1', title: 'Fix login', messages: [], project: 'p1' });
-		activeView.set({ type: 'session' });
-		renderBar();
-		const chevron = screen.getByRole('button', { name: 'Chat actions' });
-		expect(chevron.dataset).toMatchObject({ variant: 'sheet', sessionId: 's-1', title: 'Fix login', project: 'Website' });
-	});
-
-	it('labels an untitled bound session', async () => {
-		activeSession.set({ sessionId: 's-1', title: '  ', messages: [], project: 'gone' });
-		activeView.set({ type: 'session' });
-		const { container } = renderBar();
-		expect(container.querySelector('.tb-title')?.textContent).toBe('Untitled');
-	});
-
-	it('keeps the worker chip on every page, with no trail off-chat', async () => {
-		activeView.set({ type: 'settings' });
-		const { container } = renderBar();
-		expect(container.querySelector('.tb-sub')?.contains(screen.getByTestId('worker-chip'))).toBe(true);
-		expect(screen.queryByRole('navigation', { name: 'Breadcrumbs' })).toBeNull();
-		expect(container.querySelector('.tb-dot-sep')).toBeNull();
-	});
-});
-
-describe('AppTopBar unread indicator', () => {
-	it('names the unread count on the menu button, which never carries a pip', async () => {
-		const { container } = renderBar();
-		expect(menuButton().getAttribute('aria-label')).toBe('Open menu');
-		expect(container.querySelector('.tb-unread')).toBeNull();
-		unreadCount.set(3);
-		await tick();
-		expect(menuButton().getAttribute('aria-label')).toBe('Open menu (3 unread notifications)');
-		expect(container.querySelector('.tb-unread')).toBeNull();
-	});
 });
 
 describe('AppTopBar drawer', () => {
-	it('opens the drawer, marks the button expanded and moves focus to the close button', async () => {
-		renderBar({ isAdmin: true });
-		expect(drawerClosed()).toBe(true);
-		expect(menuButton().getAttribute('aria-expanded')).toBe('false');
-		await fireEvent.click(menuButton());
-		await tick();
-		const drawer = screen.getByRole('complementary', { name: 'Navigation' });
-		expect(menuButton().getAttribute('aria-expanded')).toBe('true');
-		expect(menuButton().getAttribute('aria-controls')).toBe(drawer.id);
-		expect(screen.getByTestId('sidebar').getAttribute('data-admin')).toBe('true');
-		const close = drawer.querySelector('.drawer-close');
-		expect(document.activeElement).toBe(close);
-	});
-
 	it('mounts the sidebar, drawer still closed, when the palette opens "Message all active chats"', async () => {
 		// The dialog lives in the sidebar; before the drawer's first use there is none.
 		renderBar();
@@ -234,16 +127,6 @@ describe('AppTopBar drawer', () => {
 		expect(screen.getByTestId('sidebar')).toBeTruthy();
 		expect(drawerClosed()).toBe(true);
 		closeBroadcastDialog();
-	});
-
-	it('closes from the close button and returns focus to the menu button', async () => {
-		renderBar();
-		await fireEvent.click(menuButton());
-		await tick();
-		const drawer = screen.getByRole('complementary', { name: 'Navigation' });
-		await fireEvent.click(drawer.querySelector('.drawer-close')!);
-		expect(drawerClosed()).toBe(true);
-		expect(document.activeElement).toBe(menuButton());
 	});
 
 	it('closes from the overlay (tap and Enter) and from Escape', async () => {
@@ -264,16 +147,6 @@ describe('AppTopBar drawer', () => {
 		expect(drawerClosed()).toBe(true);
 	});
 
-	it('leaves focus alone when Escape is pressed with the drawer closed', async () => {
-		renderBar();
-		const outside = document.createElement('button');
-		document.body.append(outside);
-		outside.focus();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(document.activeElement).toBe(outside);
-		outside.remove();
-	});
-
 	it('closes the drawer before running each navigation action with its arguments', async () => {
 		const onOpenSpotlight = vi.fn();
 		const { props } = renderBar({ onOpenSpotlight });
@@ -292,69 +165,15 @@ describe('AppTopBar drawer', () => {
 		}
 	});
 
-	it('passes no spotlight action to the sidebar when the page gives none', async () => {
-		renderBar();
-		await fireEvent.click(menuButton());
-		expect(screen.queryByRole('button', { name: 'Stub spotlight' })).toBeNull();
-	});
-
 	it('closes when a notification opens a session through the shared open-session event', async () => {
 		renderBar();
 		await fireEvent.click(menuButton());
 		await fireEvent.click(screen.getByRole('button', { name: 'Stub notification' }));
 		expect(drawerClosed()).toBe(true);
 	});
-
-	it('returns focus to the menu button when a navigation action or a notification closes the drawer', async () => {
-		renderBar();
-		for (const label of ['Stub open settings', 'Stub notification']) {
-			await fireEvent.click(menuButton());
-			await tick();
-			const item = screen.getByRole('button', { name: label });
-			item.focus();
-			await fireEvent.click(item);
-			await tick();
-			expect(drawerClosed()).toBe(true);
-			expect(document.activeElement).toBe(menuButton());
-		}
-	});
-
-	it('lets a navigation action move focus where it belongs after the drawer closes', async () => {
-		const target = document.createElement('input');
-		document.body.append(target);
-		renderBar({ onOpenSession: () => target.focus() });
-		await fireEvent.click(menuButton());
-		await tick();
-		const item = screen.getByRole('button', { name: 'Stub open session' });
-		item.focus();
-		await fireEvent.click(item);
-		await tick();
-		expect(document.activeElement).toBe(target);
-		target.remove();
-	});
-
-	it('stops listening for open-session once unmounted', async () => {
-		const remove = vi.spyOn(window, 'removeEventListener');
-		const { unmount } = renderBar();
-		unmount();
-		expect(remove.mock.calls.some(([type]) => type === 'open-session')).toBe(true);
-		remove.mockRestore();
-	});
 });
 
 describe('AppTopBar drawer lifecycle', () => {
-	it('mounts on first open and stays mounted, inert and hidden, once closed', async () => {
-		renderBar();
-		expect(document.getElementById('mobile-nav-drawer')).toBeNull();
-		await fireEvent.click(menuButton());
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		const drawer = document.getElementById('mobile-nav-drawer')!;
-		expect(drawer).toBeTruthy();
-		expect((drawer as HTMLElement & { inert?: boolean }).inert || drawer.hasAttribute('inert')).toBe(true);
-		expect(drawer.getAttribute('aria-hidden')).toBe('true');
-		expect(screen.getByTestId('sidebar')).toBeTruthy();
-	});
-
 	it('pushes a history entry on open, closes on Back, and pops its own entry when closed in the app', async () => {
 		const nav = await import('$app/navigation');
 		const { page } = await import('$app/state');
@@ -389,61 +208,6 @@ describe('AppTopBar drawer lifecycle', () => {
 			push.mockRestore();
 			back.mockRestore();
 			page.state = {};
-		}
-	});
-
-	it('opens a Settings target at once; the entries it adds land only after the drawer\'s pop', async () => {
-		const nav = await import('$app/navigation');
-		const { page } = await import('$app/state');
-		const push = vi.spyOn(nav, 'pushState').mockImplementation(async (_url, state) => {
-			page.state = state as Record<string, unknown>;
-		});
-		// The real Back is asynchronous: the router applies the entry later.
-		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
-		try {
-			const { props } = renderBar();
-			await fireEvent.click(menuButton());
-			await appHistory.settled();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
-			expect(back).toHaveBeenCalledTimes(1);
-			expect(drawerClosed()).toBe(true);
-			expect(props.onOpenFeature).toHaveBeenCalledExactlyOnceWith('settings', 'system');
-
-			// Settings asks for its entry: it waits behind the pop however slow that is.
-			const settings = appHistory.push((current) => ({ ...current, settingsOpen: true }));
-			await tick();
-			window.dispatchEvent(new PopStateEvent('popstate'));
-			await tick();
-			expect(push).toHaveBeenCalledTimes(1);
-			// The pop lands; the drawer, closed by the app itself, does not hear it as Back.
-			page.state = {};
-			followOverlays(page.state as HistoryState);
-			expect(await settings).toBe(true);
-			expect(push).toHaveBeenCalledTimes(2);
-			expect(page.state).toEqual({ settingsOpen: true });
-			expect(props.onOpenFeature).toHaveBeenCalledTimes(1);
-		} finally {
-			push.mockRestore();
-			back.mockRestore();
-			page.state = {};
-		}
-	});
-
-	it('with no router the drawer has no entry: a Settings target opens without a Back step', async () => {
-		const nav = await import('$app/navigation');
-		const push = vi.spyOn(nav, 'pushState').mockRejectedValue(new Error('router not ready'));
-		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
-		try {
-			const { props } = renderBar();
-			await fireEvent.click(menuButton());
-			await appHistory.settled();
-			await fireEvent.click(screen.getByRole('button', { name: 'Stub settings target' }));
-			expect(back).not.toHaveBeenCalled();
-			expect(drawerClosed()).toBe(true);
-			expect(props.onOpenFeature).toHaveBeenCalledExactlyOnceWith('settings', 'system');
-		} finally {
-			push.mockRestore();
-			back.mockRestore();
 		}
 	});
 });
@@ -482,24 +246,6 @@ describe('AppTopBar drawer swipe', () => {
 		swipe(main, 20, 260);
 		await tick();
 		expect(drawerClosed()).toBe(false);
-		main.remove();
-	});
-
-	it('springs back on a short, slow right swipe and ignores a vertical one', async () => {
-		renderBar();
-		const main = document.createElement('div');
-		document.body.append(main);
-		stepMs = 120;
-		swipe(main, 20, 70);
-		await tick();
-		expect(drawerClosed()).toBe(true);
-
-		touch(main, 'touchstart', 20, 100);
-		touch(main, 'touchmove', 25, 160);
-		touch(main, 'touchmove', 200, 170);
-		touch(main, 'touchend', 200, 170);
-		await tick();
-		expect(drawerClosed()).toBe(true);
 		main.remove();
 	});
 

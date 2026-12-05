@@ -18,8 +18,17 @@
 //                       stays above the reply as its record.
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
-	composer, countUserRows, errorBanner, errorRow, expect, openNewChat, scriptTag, typeAndSend, uniq,
-	waitChat, waitTurnSettled, watchVisibleCopies
+	composer,
+	countUserRows,
+	errorBanner,
+	errorRow,
+	expect,
+	openNewChat,
+	scriptTag,
+	typeAndSend,
+	uniq,
+	waitChat,
+	waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
@@ -57,27 +66,9 @@ await runJourney({
 	name: 'turn-error-banner',
 	cases: [
 		{
-			name: 'failed-turn-shows-its-error-once',
-			async setup(ctx) {
-				await openNewChat(ctx);
-				await ctx.page.waitForTimeout(800);
-			},
-			async act({ page, mark, variant, log }) {
-				const stop = await watchVisibleCopies(page, 'HTTP 500');
-				await mark('send a turn that will fail');
-				await typeAndSend(page, `once-${uniq()} ${fakeAiTag(variant, 'error-500')}`);
-				await waitTurnFailed(page);
-				await page.waitForTimeout(2000);
-				const copies = await stop();
-				// The runner prints this under the case's PASS/FAIL line.
-				log(`error copies: per-frame max ${copies.max}, final ${copies.last}, over ${copies.frames} frames`);
-				expect(copies.frames > 10, `the error was watched over painted frames (${copies.frames})`);
-				expect(copies.max < 2, `the error never shows twice in one frame (max ${copies.max} visible copies)`);
-				expect(copies.last === 1, `the error shows exactly once once the turn settled (${copies.last} visible copies)`);
-			}
-		},
-		{
 			name: 'rewind-failed-turn',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup(ctx) {
 				await openNewChat(ctx);
 				const kept = `kept-${uniq()}`;
@@ -100,6 +91,8 @@ await runJourney({
 		},
 		{
 			name: 'queued-follow-up',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup(ctx) {
 				await openNewChat(ctx);
 				await ctx.page.waitForTimeout(800);

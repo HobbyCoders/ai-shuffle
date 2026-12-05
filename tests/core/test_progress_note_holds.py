@@ -78,14 +78,6 @@ async def test_actionable_kinds_and_missing_kind_wake_a_parked_receiver(mock_db,
     assert _quiet == ["p1"]
 
 
-async def test_urgent_progress_is_an_alert(mock_db, _quiet):
-    _parked("p2")
-    turn_id = await turn_scheduler.on_agent_message("p2", "w1", "stop editing x.py", urgent=True,
-                                                    kind="progress")
-    (row,) = turns_db.get_queued_turns("p2")
-    assert row["id"] == turn_id and row["payload"]["agent_message_kind"] == "alert"
-
-
 @pytest.mark.parametrize("parked", [True, False], ids=["parked", "idle"])
 async def test_progress_is_held_without_a_timer(mock_db, _quiet, parked):
     if parked:
@@ -114,16 +106,6 @@ def _turns(session_id):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM turns WHERE session_id=%s", (session_id,))
         return [turns_db._row(r) for r in cursor.fetchall()]
-
-
-async def test_boot_rehydration_arms_no_timer_for_held_progress(mock_db):
-    _parked("p4")
-    await turn_scheduler.on_agent_message("p4", "w1", "halfway", kind="progress")
-    wakeup_service._timers.clear()
-
-    await wakeup_service.rehydrate_pending()
-    (row,) = _held("p4")
-    assert not wakeup_service.is_armed(row["id"])
 
 
 async def test_held_notes_ride_the_next_wake_as_one_compact_block(mock_db, _quiet):

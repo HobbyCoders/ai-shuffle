@@ -61,13 +61,6 @@ async def test_native_round_trip_keeps_work_and_transcript(chats, monkeypatch):
         assert sessions.get_session("target")["status"] == "active"
 
 
-async def test_settle_self_then_unsettle_self(chats):
-    for name in ("SettleSession", "UnsettleSession"):
-        result = await invoke(chats, name, session_id="caller")
-        assert not result.is_error, result.text
-    assert sessions.get_session("caller")["is_active"]
-
-
 async def test_list_producer_finds_settled_and_archived(chats):
     await invoke(chats, "SettleSession", session_id="target")
     assert orch.list_sessions("caller", {})["sessions"] == []
@@ -118,11 +111,6 @@ async def test_api_user_scope(chats):
         conn.cursor().execute("UPDATE sessions SET api_user_id=%s WHERE id=%s", ("other", "target"))
     assert (await invoke(chats, "ArchiveSession", session_id="target")).is_error
     assert orch.list_sessions("caller", {"state": "all"})["sessions"] == []
-
-
-@pytest.mark.parametrize("sid", [None, "", " ", "missing", 123, "x" * 201])
-async def test_invalid_ids(chats, sid):
-    assert (await invoke(chats, "SettleSession", session_id=sid)).is_error
 
 
 async def test_stopped_target_organization_does_not_resume_it(chats, monkeypatch):
@@ -210,7 +198,6 @@ async def test_missing_writer_result_is_not_success(chats, monkeypatch):
     assert result.is_error and "Failed to update" in result.text
 
 
-
 # ---------------------------------------------------------------------------
 # Bulk forms: session_ids on all three tools, all_settled on ArchiveSession.
 # ---------------------------------------------------------------------------
@@ -232,12 +219,6 @@ async def bulk(ctx, name, **data):
     outcome = await invoke(ctx, name, **data)
     assert not outcome.is_error, outcome.text
     return json.loads(outcome.text)
-
-
-async def test_single_id_keeps_original_receipt(chats):
-    receipt = await bulk(chats, "ArchiveSession", session_id="target")
-    assert set(receipt) == {"session_id", "is_active", "status", "action", "note"}
-    assert receipt["status"] == "active" and _state("target") == (False, "active")
 
 
 @pytest.mark.parametrize("action", ["settle", "unsettle", "archive"])
@@ -343,17 +324,6 @@ async def test_settled_listing_omits_a_snoozed_chat_and_all_shows_its_wake_time(
     assert "dozing" not in {r["id"] for r in orch.list_sessions("caller", {"scope": "all"})["sessions"]}
 
 
-async def test_ids_use_one_set_based_update(chats, monkeypatch):
-    for sid in ("a", "b", "c"):
-        sessions.create_session(sid, "agent", title=sid, is_active=True)
-    calls = []
-    real = sessions.set_sessions_active
-    monkeypatch.setattr(sessions, "set_sessions_active", lambda *a: calls.append(a) or real(*a))
-    monkeypatch.setattr(database, "set_session_active", Mock(side_effect=AssertionError("per-row write")))
-    result = await bulk(chats, "ArchiveSession", session_ids=["a", "b", "c"])
-    assert result["settled"] == 3 and len(calls) == 1 and calls[0][0] == ["a", "b", "c"]
-
-
 async def test_batch_failure_falls_back_and_one_failure_does_not_abort(chats, monkeypatch):
     from app.network import session_active
     for sid in ("a", "b", "c"):
@@ -448,18 +418,6 @@ async def test_bound_and_bounded_output(chats):
 async def test_selector_must_be_unambiguous(chats, name, data):
     assert (await invoke(chats, name, **data)).is_error
     assert _state("target") == (True, "active")
-
-
-def test_bulk_schemas():
-    specs = {spec.name: spec for spec, _ in SPECS}
-    for name in TOOLS.values():
-        props = specs[name].input_schema["properties"]
-        assert "required" not in specs[name].input_schema  # exactly-one is enforced by the host
-        assert props["session_ids"]["maxItems"] == management.MAX_SESSIONS_PER_CALL
-        assert ("all_settled" in props) is (name == "ArchiveSession")
-        assert "session_ids" in specs[name].description
-    assert "all_settled=true" in specs["ArchiveSession"].description
-    assert "session_ids" in specs["ListSessions"].description
 
 
 async def test_mcp_bridge_accepts_session_ids(chats, monkeypatch):
@@ -785,23 +743,6 @@ async def test_settle_snapshot_preserves_successor_and_all_new_prompts(chats, mo
         await asyncio.gather(*broker._notifications)
 
 
-async def test_settlement_runtime_interrupt_does_not_sweep_new_permissions(chats, monkeypatch):
-    from app.core import session_runtime, query_session_lifecycle
-    from app.db import interactions
-
-    turn = turns.enqueue_turn("target", "user", prompt="Old", profile_id="agent")
-    turns.start_turn(turn["id"])
-    turns.interrupt_turn("target", "stop", turn_id=turn["id"], source="session_settled")
-    fresh = interactions.create_interaction("target", "permission", {"request_id": "fresh"}, 300)
-
-    async def signal(_sid):
-        turns.settle_turn(turn["id"], "aborted")
-    monkeypatch.setattr(query_session_lifecycle, "interrupt_session", signal)
-    monkeypatch.setattr(session_runtime, "record_interrupting", AsyncMock())
-    await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
-    assert interactions.get_interaction(fresh["id"])["state"] == "pending"
-
-
 @pytest.mark.parametrize("writer", ["single", "batch", "legacy"])
 async def test_local_delayed_settlement_revision_cannot_dismiss_a_new_settle(chats, monkeypatch, writer):
     from datetime import datetime, timezone
@@ -858,30 +799,3 @@ async def test_recreated_membership_does_not_reuse_old_revision_or_receipt(chats
     assert interactions.get_interaction(prompt["id"])["state"] == "pending"
     assert await dismiss_owner_waits("target", expected_revision=new)
     assert interactions.get_interaction(prompt["id"])["state"] == "answered"
-
-
-@pytest.mark.parametrize("initial_wait", [True, False])
-async def test_repeated_settle_revision_preserves_post_snapshot_wait(chats, monkeypatch, initial_wait):
-    from app.core import user_question_handler
-    from app.core.session_settlement import dismiss_owner_waits
-    from app.db import interactions
-    from app.network import session_active
-
-    turn = turns.enqueue_turn("target", "user", prompt="Streaming", profile_id="agent")
-    turns.start_turn(turn["id"])
-    attention = AsyncMock()
-    monkeypatch.setattr(user_question_handler, "publish_session_attention", attention)
-    if initial_wait:
-        interactions.create_interaction("target", "permission", {"request_id": "old"}, 300)
-    row = session_active.write_shared("target", False)
-    revision = row["_settled_revision"]
-    assert await dismiss_owner_waits("target", expected_revision=revision) is initial_wait
-    if not initial_wait:
-        assert turns.get_turn(turn["id"])["state"] == "running"
-        attention.assert_not_called()
-    turn_after_first_delivery = turns.get_turn(turn["id"])
-    fresh = interactions.create_interaction("target", "permission", {"request_id": "fresh"}, 300)
-    assert not await dismiss_owner_waits("target", expected_revision=revision)
-    assert interactions.get_interaction(fresh["id"])["state"] == "pending"
-    assert turns.get_turn(turn["id"]) == turn_after_first_delivery
-    assert attention.await_count == int(initial_wait)

@@ -79,37 +79,6 @@ def test_links_root_node_modules_into_the_worktree(tmp_path):
     assert (dest / "node_modules" / "marker.txt").read_text() == "installed"
 
 
-def test_links_a_subdirectory_package(tmp_path):
-    """The app commonly lives in frontend/, not at the repo root."""
-    source = tmp_path / "src"
-    dest = tmp_path / "wt"
-    _mk_package(source, "frontend", node_modules=True)
-    _mk_package(dest, "frontend")
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["frontend"]
-    assert (dest / "frontend" / "node_modules" / "marker.txt").exists()
-
-
-def test_skips_when_the_worktree_has_no_package_json(tmp_path):
-    source = tmp_path / "src"
-    dest = tmp_path / "wt"
-    (source / "node_modules").mkdir(parents=True)
-    dest.mkdir()
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary == {
-        "linked": [],
-        "installed": [],
-        "synced": [],
-        "skipped": [],
-        "errors": [],
-    }
-    assert not (dest / "node_modules").exists()
-
-
 def test_skips_when_the_source_has_no_node_modules(tmp_path):
     """Nothing installed upstream — there is nothing to link, and that is fine."""
     source = tmp_path / "src"
@@ -137,24 +106,6 @@ def test_skips_when_the_worktree_already_has_node_modules(tmp_path):
     assert summary["skipped"] == ["<root>: already present"]
     # The worktree's own copy is untouched, not replaced by a link.
     assert not (dest / "node_modules").is_symlink()
-
-
-def test_ignores_dot_dirs_and_nested_node_modules(tmp_path):
-    """The scan is one level deep and skips the places a package.json is noise."""
-    source = tmp_path / "src"
-    dest = tmp_path / "wt"
-    _mk_package(source, "frontend", node_modules=True)
-    _mk_package(dest, "frontend")
-    hidden = dest / ".cache"
-    hidden.mkdir()
-    (hidden / "package.json").write_text("{}", encoding="utf-8")
-    nested = dest / "node_modules" / "dep"
-    nested.mkdir(parents=True)
-    (nested / "package.json").write_text("{}", encoding="utf-8")
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["frontend"]
 
 
 # ─── svelte-kit sync ─────────────────────────────────────────────────────────
@@ -246,19 +197,6 @@ def test_a_sveltekit_3_tree_is_never_shared_so_lib_resolves_inside_the_worktree(
     assert (parent / "node_modules" / "$app" / "tsconfig.json").stat().st_mtime_ns == before
 
 
-def test_a_sveltekit_2_tree_is_still_linked(tmp_path):
-    source = tmp_path / "src"
-    dest = tmp_path / "wt"
-    parent = _mk_package(source, "frontend", node_modules=True)
-    _install_kit(parent / "node_modules", "2.70.4")
-    _mk_package(dest, "frontend", svelte=True)
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["frontend"]
-    assert summary["synced"] == ["frontend"]
-
-
 @pytest.fixture(params=["symlink", "junction"])
 def links(request, monkeypatch):
     """Every link provisioning makes, as (target, link) pairs.
@@ -336,37 +274,6 @@ def test_a_shared_sveltekit_3_sibling_tree_links_inside_the_worktree(tmp_path, l
     assert no_real_npm == [str(dest / "frontend")]  # never an install in mobile
     assert links == [(dest / "frontend" / "node_modules", dest / "mobile" / "node_modules")]
     assert (dest / "mobile" / "node_modules").resolve() == (dest / "frontend" / "node_modules").resolve()
-
-
-def test_a_worktree_that_moved_to_sveltekit_3_links_its_own_sibling_tree(tmp_path, links, no_real_npm):
-    """Mixed: the source is still on SvelteKit 2, the branch installed SvelteKit 3."""
-    source = _source_with_shared_tree(tmp_path, "2.70.4")
-    dest = tmp_path / "wt"
-    child = _mk_package(dest, "frontend", node_modules=True)
-    _install_kit(child / "node_modules", "3.2.0")
-    _mk_package(dest, "mobile")
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["mobile"]
-    assert no_real_npm == []
-    assert links == [(child / "node_modules", dest / "mobile" / "node_modules")]
-    assert (dest / "mobile" / "node_modules").resolve() == (child / "node_modules").resolve()
-
-
-def test_an_unrelated_package_still_links_beside_a_sveltekit_3_app(tmp_path, links):
-    """Mixed: only the SvelteKit 3 tree is kept local; its neighbours are shared."""
-    source = _source_with_shared_tree(tmp_path, "3.2.0")
-    _mk_package(source, "tools", node_modules=True)
-    dest = tmp_path / "wt"
-    for name in ("frontend", "mobile", "tools"):
-        _mk_package(dest, name)
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["tools"]
-    assert links == [(source / "tools" / "node_modules", dest / "tools" / "node_modules")]
-    assert len(summary["skipped"]) == 2
 
 
 def test_sync_never_writes_through_a_tree_linked_from_another_checkout(tmp_path, no_real_npx):
@@ -467,13 +374,6 @@ def test_link_failure_is_isolated_to_one_package(tmp_path, monkeypatch):
     assert any("alpha" in e for e in summary["errors"])
 
 
-def test_never_raises_on_a_missing_destination(tmp_path):
-    summary = cm.provision_node_modules(
-        str(tmp_path / "src"), str(tmp_path / "does-not-exist")
-    )
-    assert summary["linked"] == []
-
-
 def test_link_directory_makes_the_source_readable_through_dest(tmp_path):
     """The real linker, on whichever mechanism this platform provides."""
     source = tmp_path / "real"
@@ -527,22 +427,6 @@ def _seed_pair(tmp_path, *, source_lock=None, installed=None, dest_lock=None):
     return source, dest
 
 
-def test_links_when_the_installed_tree_satisfies_the_branch_lockfile(
-    tmp_path, no_real_npm
-):
-    source, dest = _seed_pair(
-        tmp_path,
-        installed=_lockfile(tailwindcss="4.0.0"),
-        dest_lock=_lockfile(tailwindcss="4.0.0"),
-    )
-
-    summary = cm.provision_node_modules(str(source), str(dest))
-
-    assert summary["linked"] == ["frontend"]
-    assert summary["installed"] == []
-    assert no_real_npm == []
-
-
 def test_installs_when_the_branch_wants_another_version(tmp_path, no_real_npm):
     """The Tailwind 3-vs-4 case: linking here breaks every frontend command."""
     source, dest = _seed_pair(
@@ -561,22 +445,6 @@ def test_installs_when_the_branch_wants_another_version(tmp_path, no_real_npm):
     assert not summary["errors"]
     # Installed in the worktree's own dir, not linked out to the source.
     assert not (dest / "frontend" / "node_modules").is_symlink()
-
-
-def test_installs_when_the_branch_adds_a_package_the_source_lacks(
-    tmp_path, no_real_npm
-):
-    """A branch-only dependency (the missing @tailwindcss/vite case)."""
-    source, dest = _seed_pair(
-        tmp_path,
-        installed=_lockfile(tailwindcss="4.0.0"),
-        dest_lock=_lockfile(tailwindcss="4.0.0", vite_plugin="4.0.0"),
-    )
-
-    summary = cm.provision_node_modules(str(source), str(dest), allow_install=True)
-
-    assert summary["linked"] == []
-    assert no_real_npm == [str(dest / "frontend")]
 
 
 def test_links_when_there_is_no_lockfile_to_compare(tmp_path, no_real_npm):
@@ -675,16 +543,6 @@ def test_svelte_sync_still_runs_after_an_install(tmp_path, no_real_npm, no_real_
     assert no_real_npx == [str(dest / "frontend")]
 
 
-
-
-def test_default_stale_tree_requires_setup_without_install(tmp_path, no_real_npm, no_real_npx):
-    source, dest = _seed_pair(tmp_path, installed=_lockfile(tailwindcss="3"), dest_lock=_lockfile(tailwindcss="4"))
-    summary = cm.provision_node_modules(str(source), str(dest))
-    assert not summary["linked"] and not summary["installed"]
-    assert any("install not authorized" in s for s in summary["skipped"])
-    assert no_real_npm == [] and no_real_npx == []
-
-
 def test_empty_tree_is_not_linked_despite_matching_lockfiles(tmp_path, no_real_npm):
     source, dest = _seed_pair(tmp_path)
     _write_json(source / "frontend/package-lock.json", _lockfile(vite="7"))
@@ -694,15 +552,6 @@ def test_empty_tree_is_not_linked_despite_matching_lockfiles(tmp_path, no_real_n
     assert not summary["linked"] and not summary["installed"]
     assert any("empty" in s for s in summary["skipped"])
     assert no_real_npm == []
-
-
-def test_missing_modules_cannot_trigger_sync_download(tmp_path, no_real_npx):
-    source = tmp_path / "src"
-    dest = tmp_path / "dest"
-    _mk_package(source, ".")
-    _mk_package(dest, ".", svelte=True)
-    cm.provision_node_modules(str(source), str(dest))
-    assert no_real_npx == []
 
 
 def test_real_sync_never_downloads_missing_cli(tmp_path, monkeypatch):

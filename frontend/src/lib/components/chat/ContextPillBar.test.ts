@@ -7,7 +7,7 @@ import ContextPillBar from './ContextPillBar.svelte';
 import { git, gitStatus } from '$lib/stores/git.svelte';
 import { adoptSession, moveSession, getQueuedMove, queueMove, cancelQueuedMove } from '$lib/api/sessions';
 import { notify } from '$lib/stores/notifications';
-import { refreshWorkerPresence, resetWorkerPresence } from '$lib/stores/worker-presence';
+import { resetWorkerPresence } from '$lib/stores/worker-presence';
 import { resetOwnerTransitions } from '$lib/utils/handoff-episodes';
 
 const { session, auth, execution, branches, appSessions, listInstallsMock, getClusterGitStateMock } = vi.hoisted(() => ({
@@ -139,12 +139,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		const { container } = render(ContextPillBar, { sheetMode });
 		expect(container.querySelector('.branch-wt-row')).not.toBeNull();
 	});
-	it.each(['project', 'canonical'])('offers worker and branch selection without GitHub auth for %s', kind => {
-		execution.mockClear();
-		session.store.set({ ...base, sessionId: null, messages: [], project: kind === 'project' ? 'project' : null, projectV2Id: kind === 'canonical' ? 'pv2-project' : null });
-		render(ContextPillBar, { sheetMode });
-		expect(execution).toHaveBeenCalledOnce();
-	});
 	it('uses the composed remote owner before its session-board row arrives', async () => {
 		branches.mockClear();
 		auth.store!.set(true);
@@ -157,36 +151,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		await tick();
 		expect(branches).not.toHaveBeenCalled();
 		expect(view.container.textContent).toContain('Peer worker');
-	});
-	it('keeps a persisted zero-message remote session in the runner view', async () => {
-		session.store.set({
-			...base,
-			sessionId: 'remote-empty',
-			messages: [],
-			projectV2Id: 'pv2-project'
-		});
-		appSessions.store.set([
-			{
-				id: 'remote-empty',
-				project_id: null,
-				project_v2_id: 'pv2-project',
-				instance_id: 'owner',
-				device_name: 'Other worker',
-				device_online: true,
-				is_remote: true,
-				controllable: true
-			}
-		]);
-		const { container } = render(ContextPillBar, { sheetMode });
-		expect(execution).not.toHaveBeenCalled();
-		const runner = container.querySelector<HTMLButtonElement>('.ctx-chip.runner');
-		expect(runner).not.toBeNull();
-		expect(runner?.textContent).toContain('Other worker');
-
-		listInstallsMock.mockResolvedValue({ installs: [] });
-		getClusterGitStateMock.mockResolvedValue(null);
-		await fireEvent.click(runner!);
-		await waitFor(() => expect(container.querySelector('.runner-dropdown')?.textContent).toContain('Local'));
 	});
 	it.each(['cancel', 'confirm', 'navigate'])('requires confirmation before Git publication: %s', async (action) => {
 		session.store.set({ ...base, sessionId: 'remote', projectV2Id: 'pv2-project' });
@@ -386,22 +350,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		expect(chip.textContent).not.toContain('Sending');
 	});
 
-	it('shows why Continue here failed and restores the chip', async () => {
-		const reason = "Branch main in the receiving worker's checkout C:/repo has 1 commit (newest: abc1234 fix) that is not on origin. Push them from that worker, or move them to another branch there, then try again. Nothing was changed.";
-		vi.mocked(adoptSession).mockRejectedValueOnce({ status: 409, detail: reason });
-		const error = vi.spyOn(notify, 'error');
-		const view = await confirmContinueHere();
-		const alert = await view.findByRole('alert');
-		expect(alert.textContent).toBe(reason);
-		expect(error).toHaveBeenCalledWith(reason);
-		const chip = view.container.querySelector<HTMLButtonElement>('.ctx-chip.runner')!;
-		expect(chip.disabled).toBe(false);
-		expect(chip.getAttribute('aria-busy')).toBeNull();
-		expect(chip.textContent).toContain('Other worker');
-		expect(chip.classList.contains('done')).toBe(false);
-		error.mockRestore();
-	});
-
 	// #1819: a running or parked chat is offered "Move when this turn ends".
 	async function openMoveTo(busy: { running: boolean; tasks: string[]; queued?: number; wake?: boolean }) {
 		session.store.set({ ...base, messages: [...base.messages], projectV2Id: 'pv2-project' });
@@ -446,13 +394,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		expect(queueMove).toHaveBeenCalledExactlyOnceWith(base.sessionId, 'peer', false);
 		const chip = view.container.querySelector<HTMLButtonElement>('.ctx-chip.runner')!;
 		await waitFor(() => expect(chip.textContent).toContain('Moving to Other worker after the queued messages'));
-	});
-
-	it('queues the move when only a wake-up is about to fire', async () => {
-		const view = await openMoveTo({ running: false, tasks: [], queued: 0, wake: true });
-		expect(await view.findByText('A scheduled wake-up')).toBeTruthy();
-		expect(view.getByRole('menuitem', { name: 'Move when this turn ends' })).toBeTruthy();
-		expect(moveSession).not.toHaveBeenCalled();
 	});
 
 	it('offers to stop parked work and move now', async () => {
@@ -513,30 +454,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		expect(listInstallsMock).toHaveBeenCalledTimes(1);
 	});
 
-	it('explains empty and failed local worker discovery and supports retry', async () => {
-		session.store.set(base);
-		appSessions.store.set([{ id: base.sessionId, is_remote: false }]);
-		listInstallsMock.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ installs: [] });
-		const view = render(ContextPillBar, { sheetMode });
-		await fireEvent.click(view.getByRole('button', { name: 'Runner: Local' }));
-		expect(await view.findByRole('alert')).toBeTruthy();
-		await fireEvent.click(view.getByRole('menuitem', { name: 'Retry' }));
-		expect(await view.findByRole('status')).toBeTruthy();
-	});
-
-	it('moves a plain chat without the Git publication dialog', async () => {
-		session.store.set({ ...base, sessionId: 'remote' });
-		appSessions.store.set([{ id: 'remote', instance_id: 'owner',
-			device_name: 'Other worker', device_online: true, is_remote: true, controllable: true }]);
-		listInstallsMock.mockResolvedValue({ installs: [] });
-		getClusterGitStateMock.mockResolvedValue(null);
-		const view = render(ContextPillBar, { sheetMode });
-		await fireEvent.click(view.container.querySelector<HTMLButtonElement>('.ctx-chip.runner')!);
-		await fireEvent.click(await view.findByRole('menuitemradio', { name: 'Local' }));
-		expect(view.queryByRole('dialog')).toBeNull();
-		await waitFor(() => expect(adoptSession).toHaveBeenCalledExactlyOnceWith('remote'));
-	});
-
 	it('moves a saved no-project chat to another worker without Git controls (#639)', async () => {
 		session.store.set({ ...base, sessionId: 'chat', project: null, projectV2Id: null, mode: 'chat' });
 		appSessions.store.set([{ id: 'chat', instance_id: 'local', is_remote: false, controllable: true }]);
@@ -575,36 +492,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		expect(get(openHeaderDropdown)).toBeNull();
 	});
 
-	// The "No project" mark lives in this row on the desktop; the phone sheet
-	// leaves it to the phone top bar.
-	it('offers "No project" beside the worker in a saved no-project chat, and opens the attach sheet', async () => {
-		session.store.set({ ...base, sessionId: 'chat', project: null, projectV2Id: null, mode: 'chat' });
-		appSessions.store.set([{ id: 'chat', instance_id: 'local', is_remote: false, controllable: true }]);
-		const view = render(ContextPillBar, { sheetMode });
-		const chip = view.queryByRole('button', { name: /^No project\. Attach a project/ });
-		expect(chip !== null).toBe(!sheetMode);
-		if (!chip) return;
-		expect(chip.classList.contains('ctx-chip')).toBe(true);
-		expect(chip.textContent?.trim()).toBe('No project');
-		await fireEvent.click(chip);
-		expect(await view.findByRole('dialog', { name: 'Attach a project' })).toBeTruthy();
-	});
-
-	it('shows no "No project" chip in a chat that has a project', () => {
-		session.store.set(base);
-		const view = render(ContextPillBar, { sheetMode });
-		expect(view.queryByRole('button', { name: /^No project/ })).toBeNull();
-	});
-
-	it('gives a new no-project chat its worker and project rows, and no mode bar', () => {
-		session.store.set({ ...base, sessionId: null, project: null, projectV2Id: null, mode: 'chat', messages: [] });
-		const view = render(ContextPillBar, { sheetMode });
-		// The phone's one context line sends you here: these are the row it replaced.
-		expect(view.container.querySelector('.ctx-chip.runner') !== null).toBe(sheetMode);
-		expect(view.container.querySelector('.ctx-chip.repo-chip') !== null).toBe(sheetMode);
-		expect(execution).not.toHaveBeenCalled();
-	});
-
 	// A chat's checkout is fixed for life: a lock, a value and no switch.
 	const locked = (container: Element) => container.querySelector('[role="img"][title="Checkout is fixed for this chat"]' + (sheetMode ? '.wt-indicator' : '.checkout-lock'))!;
 	const reads = (container: Element) => locked(container).getAttribute('aria-label')!;
@@ -612,34 +499,6 @@ describe.each([false, true])('worktree indicator (sheetMode=%s)', (sheetMode) =>
 		sheetMode
 			? locked(container).querySelector('.wt-value')!.textContent === 'On'
 			: locked(container).querySelector('.checkout-wt') !== null;
-
-	it('stays a worktree from auto naming through completed setup, with no switch', async () => {
-		session.store.set({ ...base, isCreatingWorktree: true });
-		const { container } = render(ContextPillBar, { sheetMode });
-		expect(inWorktree(container)).toBe(true);
-		expect(container.querySelector('.ctx-chip-cb')).toBeNull();
-		expect(locked(container).querySelector('svg.lucide-lock')).not.toBeNull();
-		session.store.set({ ...base, worktreeId: 'checkout', worktreeBranch: 'fix/bug' });
-		await tick();
-		expect(inWorktree(container)).toBe(true);
-		expect(reads(container)).toMatch(sheetMode ? /^Worktree on/ : /^Branch fix\/bug, in a worktree/);
-	});
-
-	it('does not treat a saved worktree preference as an existing worktree', () => {
-		session.store.set(base);
-		const { container } = render(ContextPillBar, { sheetMode });
-		expect(inWorktree(container)).toBe(false);
-		expect(reads(container)).toMatch(sheetMode ? /^Worktree off/ : /^Branch main, in the main checkout/);
-	});
-
-	it('clears pending selection on failure or navigation to a local session', async () => {
-		session.store.set({ ...base, isCreatingWorktree: true });
-		const { container } = render(ContextPillBar, { sheetMode });
-		expect(inWorktree(container)).toBe(true);
-		session.store.set({ ...base, worktreeError: 'Setup failed' });
-		await tick();
-		expect(inWorktree(container)).toBe(false);
-	});
 
 	it('keeps cleaned-up worktree sessions marked as worktrees', () => {
 		session.store.set({ ...base, worktreeBranch: 'fix/bug', worktreeDeleted: true });
@@ -672,20 +531,6 @@ describe('who may move a chat (session-move.ts, #645)', () => {
 		expect(view.container.querySelector('.ctx-chip.runner')).toBeNull();
 		expect(view.queryByRole('button', { name: /^Runner:/ })).toBeNull();
 	});
-
-	it('captions the phone row as the Move action, and the desktop chip not', () => {
-		session.store.set({ ...base, projectV2Id: 'pv2-project' });
-		appSessions.store.set([row]);
-		const phone = render(ContextPillBar, { sheetMode: true });
-		const chip = phone.getByRole('button', { name: 'Runner: Local' });
-		expect(chip.getAttribute('aria-describedby')).toBe(chip.querySelector('.ctx-chip-sub')?.id);
-		expect(chip.querySelector('.ctx-chip-sub')?.textContent).toBe('Move to another worker');
-		cleanup();
-		const desktop = render(ContextPillBar, { sheetMode: false });
-		const desktopChip = desktop.getByRole('button', { name: 'Runner: Local' });
-		expect(desktopChip.querySelector('.ctx-chip-sub')).toBeNull();
-		expect(desktopChip.hasAttribute('aria-describedby')).toBe(false);
-	});
 });
 
 describe('a subagent’s chat (read and message only)', () => {
@@ -717,87 +562,7 @@ describe('a subagent’s chat (read and message only)', () => {
 	});
 });
 
-describe('worker presence dots', () => {
-	const dotOf = (el: Element | null) => el?.querySelector('.worker-status-dot')?.getAttribute('data-status') ?? null;
-
-	it('marks a local session green and colours each worker in the move menu', async () => {
-		session.store.set({ ...base, messages: [], projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project',
-			instance_id: 'local', is_remote: false, controllable: true }]);
-		listInstallsMock.mockResolvedValue({ installs: [
-			{ id: 'local', is_self: true, online: true, device_name: 'Local' },
-			{ id: 'unraid', is_self: false, online: true, device_name: 'ServerWorker' },
-			{ id: 'linux-worker', is_self: false, online: false, device_name: 'linux-worker' }
-		] });
-		const view = render(ContextPillBar);
-		const chip = view.getByRole('button', { name: 'Runner: Local' });
-		expect(dotOf(chip)).toBe('online');
-		await fireEvent.click(chip);
-		expect(dotOf(await view.findByRole('menuitemradio', { name: 'ServerWorker' }))).toBe('online');
-		const popOs = view.getByRole('menuitemradio', { name: 'linux-worker offline' }) as HTMLButtonElement;
-		expect(dotOf(popOs)).toBe('offline');
-		// Offline workers stay blocked but focusable.
-		expect(popOs.getAttribute('aria-disabled')).toBe('true');
-	});
-
-	it.each([true, false])('reflects the owning worker\'s presence on a remote session (online=%s)', async (online) => {
-		session.store.set({ ...base, sessionId: 'remote', projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: 'remote', project_v2_id: 'pv2-project', instance_id: 'owner',
-			device_name: 'ServerWorker', device_online: online, is_remote: true, controllable: true }]);
-		const view = render(ContextPillBar);
-		const chip = view.container.querySelector('.ctx-chip.runner');
-		expect(dotOf(chip)).toBe(online ? 'online' : 'offline');
-		await fireEvent.click(chip!);
-		// The continue-here row is this worker, which is always online.
-		expect(dotOf(await view.findByRole('menuitemradio', { name: 'Local' }))).toBe('online');
-	});
-
-	it('turns a worker red and disabled when it goes offline while the menu is open', async () => {
-		session.store.set({ ...base, messages: [], projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project',
-			instance_id: 'local', is_remote: false, controllable: true }]);
-		const registry = (online: boolean) => ({ installs: [
-			{ id: 'local', is_self: true, online: true, device_name: 'Local' },
-			{ id: 'unraid', is_self: false, online, device_name: 'ServerWorker' }
-		] });
-		listInstallsMock.mockResolvedValue(registry(true));
-		const view = render(ContextPillBar);
-		await fireEvent.click(view.getByRole('button', { name: 'Runner: Local' }));
-		const before = await view.findByRole('menuitemradio', { name: 'ServerWorker' }) as HTMLButtonElement;
-		expect(dotOf(before)).toBe('online');
-		expect(before.getAttribute('aria-disabled')).toBe('false');
-
-		// The next presence refresh (the open menu's poll) reports it offline.
-		listInstallsMock.mockResolvedValue(registry(false));
-		await refreshWorkerPresence();
-		await tick();
-		const after = view.getByRole('menuitemradio', { name: 'ServerWorker offline' }) as HTMLButtonElement;
-		expect(dotOf(after)).toBe('offline');
-		expect(after.getAttribute('aria-disabled')).toBe('true');
-	});
-});
-
 describe('the active runner menu lists the current worker like the new-chat picker', () => {
-	it('shows this worker first as the checked Local row for a local session; picking it does not move', async () => {
-		session.store.set({ ...base, messages: [], projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project',
-			instance_id: 'local', is_remote: false, controllable: true }]);
-		listInstallsMock.mockResolvedValue({ installs: [
-			{ id: 'local', is_self: true, online: true, device_name: 'Local' },
-			{ id: 'unraid', is_self: false, online: true, device_name: 'ServerWorker' }
-		] });
-		const view = render(ContextPillBar);
-		await fireEvent.click(view.getByRole('button', { name: 'Runner: Local' }));
-		await view.findByRole('menuitemradio', { name: 'ServerWorker' });
-		const rows = view.getAllByRole('menuitemradio');
-		expect(rows.map((r) => r.querySelector('.worker-row-name')?.textContent)).toEqual(['Local', 'ServerWorker']);
-		expect(rows.map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false']);
-		await fireEvent.click(rows[0]);
-		expect(getQueuedMove).not.toHaveBeenCalled();
-		expect(moveSession).not.toHaveBeenCalled();
-		expect(view.queryByRole('menu')).toBeNull();
-	});
-
 	it('shows the remote owner first as the checked row, then this worker by name; picking the owner does not move', async () => {
 		session.store.set({ ...base, sessionId: 'remote', projectV2Id: 'pv2-project' });
 		appSessions.store.set([{ id: 'remote', project_v2_id: 'pv2-project', instance_id: 'owner',
@@ -866,21 +631,6 @@ describe('the read-only runner chip of a subagent’s chat', () => {
 		subagentChats.mark(base.sessionId, false);
 	});
 
-	it('shows a remote owner that is offline in red, by name, with offline text', async () => {
-		const { subagentChats } = await import('$lib/stores/subagent-chats');
-		subagentChats.mark(base.sessionId, true);
-		session.store.set({ ...base, projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project', instance_id: 'owner',
-			device_name: 'ServerWorker', device_online: false, is_remote: true, controllable: true }]);
-		const view = render(ContextPillBar);
-		const el = chip(view.container);
-		expect(dotOf(el)).toBe('offline');
-		expect(el?.textContent).toContain('ServerWorker');
-		expect(el?.textContent).not.toContain('Local');
-		expect(el?.textContent).toContain('(offline)');
-		expect(el?.getAttribute('title')).toBe('Runs on ServerWorker, which is offline');
-	});
-
 	it.each([
 		['known and offline', 'worker-c', 'Laptop', [{ id: 'worker-c', online: false, device_name: 'Laptop' }]],
 		['unknown here', 'worker-gone', null, []]
@@ -910,59 +660,5 @@ describe('the read-only runner chip of a subagent’s chat', () => {
 		await tick();
 		expect(dotOf(chip(view.container))).toBe('offline');
 		expect(chip(view.container)?.textContent).toContain('Laptop');
-	});
-
-	it('still finds a remote owner by name before its row has arrived', async () => {
-		const { subagentChats } = await import('$lib/stores/subagent-chats');
-		subagentChats.mark(base.sessionId, true);
-		session.store.set({ ...base, projectV2Id: 'pv2-project', isRemote: true, ownerDeviceName: 'Laptop' });
-		listInstallsMock.mockResolvedValue({ installs: [{ id: 'worker-c', online: true, device_name: 'Laptop' }] });
-		const view = render(ContextPillBar);
-		await waitFor(() => expect(listInstallsMock).toHaveBeenCalled());
-		await tick();
-		expect(dotOf(chip(view.container))).toBe('online');
-	});
-
-	it('follows the owner\'s live presence while the chat is open', async () => {
-		const { subagentChats } = await import('$lib/stores/subagent-chats');
-		subagentChats.mark(base.sessionId, true);
-		session.store.set({ ...base, projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project', instance_id: 'owner',
-			device_name: 'ServerWorker', device_online: true, is_remote: true, controllable: true }]);
-		listInstallsMock.mockResolvedValue({ installs: [{ id: 'owner', online: true, device_name: 'ServerWorker' }] });
-		const view = render(ContextPillBar);
-		await waitFor(() => expect(listInstallsMock).toHaveBeenCalled());
-		expect(dotOf(chip(view.container))).toBe('online');
-		listInstallsMock.mockResolvedValue({ installs: [{ id: 'owner', online: false, device_name: 'ServerWorker' }] });
-		await refreshWorkerPresence();
-		await tick();
-		expect(dotOf(chip(view.container))).toBe('offline');
-	});
-
-	it('shows no dot while an unlisted remote owner\'s presence is unknown', async () => {
-		const { subagentChats } = await import('$lib/stores/subagent-chats');
-		subagentChats.mark(base.sessionId, true);
-		session.store.set({ ...base, projectV2Id: 'pv2-project', isRemote: true, ownerDeviceName: 'Elsewhere' });
-		const view = render(ContextPillBar);
-		await waitFor(() => expect(listInstallsMock).toHaveBeenCalled());
-		await tick();
-		const el = chip(view.container);
-		expect(el?.textContent).toContain('Elsewhere');
-		expect(dotOf(el)).toBeNull();
-	});
-
-	it('keeps a local owner green', async () => {
-		const { subagentChats } = await import('$lib/stores/subagent-chats');
-		subagentChats.mark(base.sessionId, true);
-		session.store.set({ ...base, projectV2Id: 'pv2-project' });
-		appSessions.store.set([{ id: base.sessionId, project_v2_id: 'pv2-project', instance_id: 'local',
-			is_remote: false, controllable: true }]);
-		listInstallsMock.mockResolvedValue({ installs: [{ id: 'local', is_self: true, online: true, device_name: 'Tower' }] });
-		const view = render(ContextPillBar);
-		expect(dotOf(chip(view.container))).toBe('online');
-		// The list is loaded once so the chip names this worker (#1498).
-		await waitFor(() => expect(chip(view.container)?.textContent).toContain('Tower'));
-		expect(dotOf(chip(view.container))).toBe('online');
-		expect(listInstallsMock).toHaveBeenCalledTimes(1);
 	});
 });

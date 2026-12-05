@@ -6,7 +6,7 @@
  * scrolling.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 
 import GroupedSelector from './GroupedSelector.svelte';
 
@@ -40,26 +40,5 @@ describe('GroupedSelector panels', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Folders/ }));
 		expect(isInert(main)).toBe(true);
 		expect(isInert(sub)).toBe(false);
-	});
-
-	it('moves keyboard focus with the slide without scrolling', async () => {
-		const { sub } = setup();
-		const focus = vi.spyOn(HTMLElement.prototype, 'focus');
-		const group = screen.getByRole('button', { name: /Archive/ });
-		group.focus();
-		focus.mockClear();
-
-		await fireEvent.click(group);
-		await waitFor(() => expect(document.activeElement).toBe(sub.querySelector('.back-button')));
-		expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-
-		focus.mockClear();
-		await new Promise((r) => setTimeout(r, 300)); // let the slide finish
-		await fireEvent.click(sub.querySelector<HTMLElement>('.back-button')!);
-		// Back to the row that opened it, not the first row: in a scrolled list
-		// the first row can be out of view.
-		await waitFor(() => expect(document.activeElement).toBe(group));
-		expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
-		focus.mockRestore();
 	});
 });

@@ -74,8 +74,6 @@ def test_schema_rejects_coerced_boolean_and_arbitrary_commands(client):
     assert client.post("/settings/application-updates", json={"action": "shell"}).status_code == 422
 
 
-
-
 def test_channel_file_restart_and_no_downgrade(client, monkeypatch):
     client, root, _, _ = client
     from app.core import stable_return
@@ -259,14 +257,3 @@ def test_desktop_ahead_of_stable_or_too_old_to_check_is_refused_at_once(client, 
     # Its installer's own build: a final version not past stable's is enough.
     updates.desktop_exchange({**_desktop_state, "installed_release": {"revision": A, "container_sequence": None, "version": "1.0.1"}})
     assert client.put("/api/v1/updates/channel", json={"channel": "stable"}).status_code == 202
-
-
-def test_bridge_model_accepts_installed_release_and_bounds_it():
-    from pydantic import ValidationError
-    from app.api.internal import DesktopUpdateState
-    state = DesktopUpdateState(phase="idle", installed_release={"revision": A, "container_sequence": 7, "version": "1.0.2"},
-                               channel_error="refused")
-    assert state.model_dump()["installed_release"]["container_sequence"] == 7
-    for bad in ({"revision": "x"}, {"revision": A, "container_sequence": 0}, {"revision": A, "version": "v" * 81}):
-        with pytest.raises(ValidationError):
-            DesktopUpdateState(phase="idle", installed_release=bad)

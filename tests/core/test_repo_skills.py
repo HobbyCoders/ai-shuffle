@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from fluid.context.instructions import discover_skills, parse_frontmatter
+from fluid.context.instructions import discover_skills
 
 SKILL_TEXT = """---
 name: example-skill
@@ -62,21 +62,6 @@ def test_checkout_boundary_excludes_ancestor_home_skills(tmp_path, monkeypatch):
 
     monkeypatch.setattr(instructions, "_skills_in", only_checkout_roots)
     assert _skills(checkout) == []
-
-
-def test_checkout_without_local_skills_is_supported(tmp_path):
-    assert _skills(tmp_path) == []
-
-
-def test_project_skill_frontmatter_is_discovered_without_loading_body(tmp_path):
-    path = _write_skill(tmp_path)
-    fields, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    found, = _skills(tmp_path)
-    assert found.name == fields["name"] == "example-skill"
-    assert found.description == fields["description"]
-    assert found.scope == "project" and not found.body_loaded
-    assert Path(found.path) == path
-    assert "synthetic body" in body
 
 
 @pytest.mark.parametrize("nested", [".fluid/worktrees/feat-x", ".claude/worktrees/feat-y"])

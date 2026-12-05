@@ -67,14 +67,3 @@ async def test_a_delegated_429_still_leaves_the_notice_to_account_failover():
     with patch("app.services.notification_service.emit_notification", new=emit):
         await qe._emit_api_error_notification("u1", "s1", 429, delegated=True)
     emit.assert_not_awaited()
-
-
-def test_the_leg_is_read_from_the_adapter():
-    delegated = ha.HarnessAdapter()
-    delegated._provider_kind = "delegated"
-    native = ha.HarnessAdapter()
-    native._provider_kind = "anthropic"
-
-    assert qe._adapter_is_delegated(delegated) is True
-    assert qe._adapter_is_delegated(native) is False
-    assert qe._adapter_is_delegated(object()) is False

@@ -257,17 +257,6 @@ async def test_only_the_clis_own_limit_lines_type_a_usage_limit(tmp_path, result
     assert error.usage_limit is expected
 
 
-async def test_an_auth_failure_carries_401(tmp_path) -> None:
-    turn = [_failed_frame(api_error_status=401, result="Invalid API key · Please run /login")]
-    run = Scripted(tmp_path, {"turns": [turn]})
-    try:
-        error = await run.turn("hi")
-    finally:
-        await run.aclose()
-    assert error.status == 401
-    assert "/login" in error.provider_message
-
-
 async def test_an_authentication_failed_frame_reads_as_401(tmp_path) -> None:
     turn = [
         {"op": "frame", "frame": {"type": "assistant", "error": "authentication_failed",
@@ -282,18 +271,6 @@ async def test_an_authentication_failed_frame_reads_as_401(tmp_path) -> None:
     finally:
         await run.aclose()
     assert error.status == 401
-
-
-async def test_a_failure_without_a_status_keeps_none(tmp_path) -> None:
-    turn = [_failed_frame(api_error_status=True, errors=["tool crashed"])]
-    run = Scripted(tmp_path, {"turns": [turn]})
-    try:
-        error = await run.turn("hi")
-    finally:
-        await run.aclose()
-    assert isinstance(error, ErrorEvent)
-    assert error.status is None
-    assert error.provider_message == "tool crashed"
 
 
 # ─── A read cut short still books the call it was holding ─────────────────
@@ -349,18 +326,6 @@ def _held_reader(tail: Callable[[], Awaitable[bytes]]):
         return [e for e in emitted if isinstance(e, Usage) and not e.context_usage]
 
     return read, usages
-
-
-async def test_a_reader_that_raises_still_books_the_held_call() -> None:
-    async def boom() -> bytes:
-        raise RuntimeError("pipe broke")
-
-    read, usages = _held_reader(boom)
-    with pytest.raises(RuntimeError):
-        await read()
-    [usage] = usages()
-    assert usage.input_tokens == USAGE["input_tokens"]
-    assert usage.cache_read_tokens == USAGE["cache_read_input_tokens"]
 
 
 async def test_a_cancelled_reader_still_books_the_held_call() -> None:

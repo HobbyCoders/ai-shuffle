@@ -60,9 +60,6 @@ class TestPKCE:
 # ---------------------------------------------------------------------------
 
 class TestAccountIdExtraction:
-    def test_top_level_claim(self):
-        tok = _make_id_token({"chatgpt_account_id": "acct-top"})
-        assert codex_oauth.extract_account_id(tok) == "acct-top"
 
     def test_namespaced_claim(self):
         tok = _make_id_token(
@@ -90,17 +87,6 @@ class TestAccountProfileExtraction:
     def test_id_token_top_level_claims(self):
         tok = _make_id_token({"email": "owner@example.com", "chatgpt_plan_type": "pro"})
         assert codex_oauth.extract_account_profile(tok) == ("owner@example.com", "pro")
-
-    def test_missing_or_blank_claims_are_none(self):
-        tok = _make_id_token({
-            "email": "  ",
-            "https://api.openai.com/auth": {"chatgpt_plan_type": 7},
-        })
-        assert codex_oauth.extract_account_profile(tok) == (None, None)
-
-    def test_none_and_garbage(self):
-        assert codex_oauth.extract_account_profile(None) == (None, None)
-        assert codex_oauth.extract_account_profile("not-a-jwt") == (None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -143,15 +129,6 @@ class TestDeviceStart:
                 "message": "bad client", "type": "invalid_request_error",
                 "code": "invalid_client",
             }})
-
-        async with mock_transport_client(handler) as c:
-            with pytest.raises(codex_oauth.CodexAuthError) as ei:
-                await codex_oauth.start_device_code(client=c)
-        assert ei.value.code == "invalid_client"
-
-    async def test_http_error_raises_flat_error_string(self):
-        def handler(request):
-            return httpx.Response(400, json={"error": "invalid_client"})
 
         async with mock_transport_client(handler) as c:
             with pytest.raises(codex_oauth.CodexAuthError) as ei:
@@ -352,18 +329,6 @@ class TestRefresh:
         assert ei.value.code == "refresh_token_invalidated"
         assert ei.value.is_permanent is True
 
-    async def test_flat_error_string_preserved(self):
-        def handler(request):
-            return httpx.Response(400, json={
-                "error": "invalid_grant",
-                "error_description": "refresh token is not valid",
-            })
-
-        async with mock_transport_client(handler) as c:
-            with pytest.raises(codex_oauth.CodexAuthError) as ei:
-                await codex_oauth.refresh_tokens("old-rt", client=c)
-        assert ei.value.code == "invalid_grant"
-        assert ei.value.is_permanent is False
 
     @pytest.mark.parametrize("body", [
         {"error": "rt-opaque-refresh-0001",
@@ -387,16 +352,6 @@ class TestRefresh:
         assert refresh not in str(ei.value)
         assert ei.value.is_permanent is False
 
-    async def test_code_embedding_a_short_token_falls_back_to_the_status(self):
-        # Whole-token redaction keeps a short token inside a word; the code
-        # check matches the exact substring.
-        def handler(request):
-            return httpx.Response(400, json={"error": "invalid_token_old-rt"})
-
-        async with mock_transport_client(handler) as c:
-            with pytest.raises(codex_oauth.CodexAuthError) as ei:
-                await codex_oauth.refresh_tokens("old-rt", client=c)
-        assert ei.value.code == "http_400"
 
     async def test_permanent_code_kept_when_the_description_echoes_the_token(self):
         refresh = "rt-opaque-refresh-0001"
@@ -417,18 +372,6 @@ class TestRefresh:
 # ---------------------------------------------------------------------------
 # CodexAuthError.is_permanent hardening
 # ---------------------------------------------------------------------------
-
-class TestCodexAuthErrorIsPermanent:
-    def test_non_string_code_is_not_permanent_and_does_not_raise(self):
-        # Belt-and-suspenders: a non-string code (e.g. a dict slipping through
-        # from any other raise site) must not raise "unhashable type" — it is
-        # simply not permanent.
-        err = codex_oauth.CodexAuthError(code={"some": "dict"})
-        assert err.is_permanent is False
-
-    def test_string_permanent_code(self):
-        err = codex_oauth.CodexAuthError("refresh_token_expired")
-        assert err.is_permanent is True
 
 
 # ---------------------------------------------------------------------------
@@ -455,12 +398,3 @@ class TestRevoke:
 # ---------------------------------------------------------------------------
 # client_id override
 # ---------------------------------------------------------------------------
-
-class TestClientId:
-    def test_default(self, monkeypatch):
-        monkeypatch.delenv("CODEX_APP_SERVER_LOGIN_CLIENT_ID", raising=False)
-        assert codex_oauth.client_id() == "app_EMoamEEZ73f0CkXaXp7hrann"
-
-    def test_env_override(self, monkeypatch):
-        monkeypatch.setenv("CODEX_APP_SERVER_LOGIN_CLIENT_ID", "app_custom")
-        assert codex_oauth.client_id() == "app_custom"

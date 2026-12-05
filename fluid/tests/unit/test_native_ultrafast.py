@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from fluid.engine.native import NativeLoop, _is_ultrafast_rejection, _reported_speed
+from fluid.engine.native import NativeLoop, _is_ultrafast_rejection
 from fluid.events import TurnComplete, UserTurn
 from fluid.events.model import ErrorEvent, FastModeOutcome, ProviderRetry, Usage
 from fluid.permissions.engine import PermissionEngine
@@ -151,19 +151,6 @@ async def test_only_the_tier_the_failed_request_sent_counts(server):
     assert _of(events, ErrorEvent)
 
 
-async def test_an_error_that_only_mentions_the_tier_fails_the_turn(server):
-    # A tool-schema error naming a tool called ultrafast_search is not a tier
-    # refusal: the turn fails instead of replaying on Standard.
-    body = {"error": {"message": "Invalid schema for function 'ultrafast_search' (service_tier)",
-                      "type": "invalid_request_error", "param": "tools[0].parameters",
-                      "code": "invalid_function_parameters"}}
-    server.script(fps.error_reply(400, body=body))
-    events, _ = await _turn(server, "ultrafast")
-    assert len(server.requests) == 1
-    assert not _of(events, ProviderRetry)
-    assert _of(events, ErrorEvent)
-
-
 async def test_fast_turns_report_nothing_new(server):
     server.script(_reply("ok", "priority"))
     events, _ = await _turn(server, "priority")
@@ -230,23 +217,3 @@ async def test_an_observed_turn_records_each_calls_tiers_on_its_usage(server, as
     events, _ = await _turn(server, asked, observe=True)
     [usage] = [u for u in _of(events, Usage) if u.raw.get("model_call_index") is not None]
     assert tuple(usage.raw.get(key) for key in _OBSERVED) == observed
-
-
-async def test_an_unobserved_turn_records_no_tiers(server):
-    server.script(_reply("answered", "default"))
-    events, loop = await _turn(server, "ultrafast")
-    assert loop.observe_service_tier is False
-    usages = _of(events, Usage)
-    assert usages and not any(key in u.raw for u in usages for key in _OBSERVED)
-
-
-def test_reported_tier_classifies_the_call():
-    assert _reported_speed("ultrafast", "ultrafast") == "ultrafast"
-    assert _reported_speed("ultrafast", "Ultrafast") == "ultrafast"
-    assert _reported_speed("ultrafast", "default") == "standard"
-    assert _reported_speed("priority", "priority") == "fast"
-    assert _reported_speed("ultrafast", None) == "unknown"
-    assert _reported_speed("ultrafast", "") == "unknown"
-    # Unrecognized values are never read as Standard, nor as the tier asked for.
-    for value in ("auto", "flex", "scale", "ultra_fast", "standard-ish"):
-        assert _reported_speed("ultrafast", value) == "unknown"

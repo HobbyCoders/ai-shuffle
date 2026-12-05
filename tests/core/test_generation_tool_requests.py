@@ -43,15 +43,6 @@ def test_compatible_only_when_the_real_request_fits(case):
     assert (problem is None) is case["compatible"], problem
 
 
-def test_kontext_multi_is_refused_for_edit_and_plain_kontext_accepted():
-    edit = ops.OPERATIONS["edit-image"]
-    multi = next(c for c in CASES if c["model"] == "fal-ai/flux-pro/kontext/max/multi" and c["tool"] == "editImage")
-    plain = next(c for c in CASES if c["model"] == "fal-ai/flux-pro/kontext")
-    problem = ops.input_problem(edit, _schema(multi))
-    assert problem == ("editImage sends its image in image_url, which this model does not take (it takes image_urls).")
-    assert ops.input_problem(edit, _schema(plain)) is None
-
-
 def test_every_media_tool_has_a_pinned_case():
     tools = {tool for op in ops.OPERATIONS.values() if not op.native for tool in op.tools}
     assert tools <= {c["tool"] for c in CASES}

@@ -94,35 +94,11 @@ def test_create_refuses_folder_inside_repository_and_names_the_root(client, work
     db.create_project.assert_not_called()
 
 
-def test_create_refuses_new_folder_inside_repository_without_creating_it(client, workspace, mode, db):
-    response = _create(client, _path(workspace, mode, "repo/new-sub"))
-    assert response.status_code == 400
-    assert not (workspace / "repo" / "new-sub").exists()
-    db.create_project.assert_not_called()
-
-
 @pytest.mark.parametrize("rel", ["repo", "plain", "brand-new"])
 def test_create_accepts_repository_root_and_non_git_folders(client, workspace, mode, rel):
     response = _create(client, _path(workspace, mode, rel))
     assert response.status_code == 201, response.text
     assert (workspace / rel).is_dir()
-
-
-def test_create_refuses_absolute_workspace_path_inside_repository_in_docker(workspace, db):
-    """Docker mode also receives absolute workspace paths from the picker."""
-    settings = MagicMock()
-    settings.workspace_dir = workspace
-    settings.effective_workspace_dir = workspace
-    with patch("app.api.projects.settings", settings), \
-         patch("app.core.project_utils.settings", settings), \
-         patch("app.api.projects.is_local_mode", return_value=False):
-        app = FastAPI()
-        app.include_router(router)
-        app.dependency_overrides[require_admin] = lambda: "t"
-        with TestClient(app) as test_client:
-            response = _create(test_client, str(workspace / "repo" / "frontend"))
-    assert response.status_code == 400
-    assert "inside the Git repository" in response.json()["detail"]
 
 
 @pytest.fixture

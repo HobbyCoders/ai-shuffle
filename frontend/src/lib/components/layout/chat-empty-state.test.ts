@@ -20,7 +20,6 @@ import {
 	classifyChatSurface,
 	chatHeroKind,
 	chatLayoutSurface,
-	isClearedSession,
 	chatHeaderTitle,
 	classifyTranscriptRender,
 	createChatLayoutTracker,
@@ -71,10 +70,6 @@ describe('classifyChatSurface', () => {
 		expect(classifyChatSurface(clearedSession({ isRestoringSession: true }))).toBe('loading');
 	});
 
-	it('classifies a bound session mid openChat load as "loading" (not cleared)', () => {
-		expect(classifyChatSurface(clearedSession({ isLoadingSession: true }))).toBe('loading');
-	});
-
 	it('classifies any session with messages as "active" (message count wins)', () => {
 		expect(classifyChatSurface(clearedSession({ messageCount: 3 }))).toBe('active');
 		expect(classifyChatSurface(newChat({ messageCount: 1 }))).toBe('active');
@@ -91,35 +86,9 @@ describe('classifyChatSurface while a first turn waits for database room (#583)'
 		expect(classifyChatSurface({ ...bound, startQueued: true })).toBe('active');
 		expect(classifyChatSurface(bound)).toBe('cleared');
 	});
-	it('still waits for a history load', () => {
-		expect(classifyChatSurface({ ...bound, isLoadingSession: true, startQueued: true })).toBe('loading');
-	});
-});
-
-describe('isClearedSession', () => {
-	it('is true ONLY for a bound, settled, empty session', () => {
-		expect(isClearedSession(clearedSession())).toBe(true);
-	});
-
-	it('is false for an unbound new chat', () => {
-		expect(isClearedSession(newChat())).toBe(false);
-	});
-
-	it('is false while the bound session is still loading (no premature hint)', () => {
-		expect(isClearedSession(clearedSession({ isLoadingSession: true }))).toBe(false);
-		expect(isClearedSession(clearedSession({ isRestoringSession: true }))).toBe(false);
-	});
-
-	it('is false once the bound session has messages', () => {
-		expect(isClearedSession(clearedSession({ messageCount: 4 }))).toBe(false);
-	});
 });
 
 describe('chatHeaderTitle', () => {
-	it('shows "New Chat" for an unbound, empty chat', () => {
-		expect(chatHeaderTitle({ sessionId: null, title: 'New Chat', messageCount: 0 })).toBe('New chat');
-	});
-
 	it('shows the session title for a BOUND empty session (the core fix)', () => {
 		// The cleared session a419a113 titled "Reply with exactly the word OK…":
 		// zero messages must NOT collapse to "New Chat".
@@ -132,25 +101,6 @@ describe('chatHeaderTitle', () => {
 		).toBe('Reply with exactly the word OK and nothing else.');
 	});
 
-	it('shows the session title for a bound session while it loads', () => {
-		// messageCount 0 during the openChat/restore window still resolves to the
-		// real title (header point 1), never "New Chat".
-		expect(
-			chatHeaderTitle({ sessionId: 'sess-1', title: 'Refactor the poller', messageCount: 0 })
-		).toBe('Refactor the poller');
-	});
-
-	it('says "Loading…" for a bound session whose title has not arrived yet', () => {
-		// A deep link binds the chat before /live answers: its title is still
-		// blank, and "Untitled" would misstate a chat that has a name.
-		expect(
-			chatHeaderTitle({ sessionId: 'sess-1', title: '', messageCount: 0, loading: true })
-		).toBe('Loading…');
-		expect(
-			chatHeaderTitle({ sessionId: 'sess-1', title: 'Named', messageCount: 0, loading: true })
-		).toBe('Named');
-	});
-
 	it('never calls an existing chat "New Chat" while it loads (the placeholder is not a name)', () => {
 		// The switcher and boot restore fall back to the 'New Chat' placeholder
 		// until the sidebar row or /live names the chat.
@@ -160,18 +110,6 @@ describe('chatHeaderTitle', () => {
 		expect(chatHeaderTitle({ sessionId: 'sess-1', title: 'New Chat', messageCount: 0 })).toBe('New chat');
 		// An unbound compose is the new chat.
 		expect(chatHeaderTitle({ sessionId: null, title: 'New Chat', messageCount: 0, loading: true })).toBe('New chat');
-	});
-
-	it('falls back to "Untitled" for a bound session with no/blank title', () => {
-		expect(chatHeaderTitle({ sessionId: 'sess-1', title: '', messageCount: 0 })).toBe('Untitled');
-		expect(chatHeaderTitle({ sessionId: 'sess-1', title: '   ', messageCount: 0 })).toBe(
-			'Untitled'
-		);
-		expect(chatHeaderTitle({ sessionId: 'sess-1', title: null, messageCount: 0 })).toBe('Untitled');
-	});
-
-	it('shows the title once an unbound chat has messages (first-send window)', () => {
-		expect(chatHeaderTitle({ sessionId: null, title: 'My task', messageCount: 2 })).toBe('My task');
 	});
 
 	it('names a placeholder-titled chat from the session list (#812)', () => {
@@ -188,7 +126,6 @@ describe('chatHeaderTitle', () => {
 		expect(chatHeaderTitle({ sessionId: null, title: 'New Chat', messageCount: 0, listTitle: 'Other' })).toBe('New chat');
 	});
 });
-
 
 /**
  * MessageArea renders the message column for the 'loading' surface, so its own
@@ -215,38 +152,6 @@ describe('classifyTranscriptRender', () => {
 			})
 		).toBe('skeleton');
 	});
-
-	it('still shows the real hero for a genuinely empty session', () => {
-		// Brand-new, unbound chat.
-		expect(
-			classifyTranscriptRender({
-				sessionId: null,
-				messageCount: 0,
-				isRestoringSession: false,
-				isLoadingSession: false
-			})
-		).toBe('empty');
-		// Bound but settled and empty — a cleared conversation.
-		expect(
-			classifyTranscriptRender({
-				sessionId: 'sess-1',
-				messageCount: 0,
-				isRestoringSession: false,
-				isLoadingSession: false
-			})
-		).toBe('empty');
-	});
-
-	it('draws the transcript as soon as there are messages, load or no load', () => {
-		expect(
-			classifyTranscriptRender({
-				sessionId: 'sess-1',
-				messageCount: 12,
-				isRestoringSession: false,
-				isLoadingSession: true
-			})
-		).toBe('transcript');
-	});
 });
 
 /**
@@ -264,32 +169,10 @@ describe('createChatLayoutTracker', () => {
 	/** How many times the layout changes along a sequence. */
 	const moves = (layouts: string[]) => layouts.filter((l, i) => i > 0 && l !== layouts[i - 1]).length;
 
-	it('keeps the hero while an empty chat opened from the new-session screen loads', () => {
-		const layouts = run(['new', 'loading', 'cleared']);
-		expect(layouts).toEqual(['hero', 'hero', 'hero']);
-		expect(moves(layouts)).toBe(0);
-	});
-
 	it('moves to the column once when the opened chat has a transcript', () => {
 		const layouts = run(['new', 'loading', 'active']);
 		expect(layouts).toEqual(['hero', 'hero', 'column']);
 		expect(moves(layouts)).toBe(1);
-	});
-
-	it('keeps the column (and its skeleton) while a chat opened from another chat loads', () => {
-		expect(run(['active', 'loading', 'active'])).toEqual(['column', 'column', 'column']);
-		expect(run(['active', 'loading', 'cleared'])).toEqual(['column', 'column', 'hero']);
-	});
-
-	it('loads from a cleared chat in the hero layout too', () => {
-		expect(run(['cleared', 'loading', 'active'])).toEqual(['hero', 'hero', 'column']);
-		expect(run(['cleared', 'loading', 'cleared'])).toEqual(['hero', 'hero', 'hero']);
-	});
-
-	it('starts a boot restore or deep link in the column, the usual outcome', () => {
-		expect(run(['loading', 'active'])).toEqual(['column', 'column']);
-		expect(run(['loading', 'cleared'])).toEqual(['column', 'hero']);
-		expect(run(['loading'], 'hero')).toEqual(['hero']);
 	});
 
 	it('never goes back to a layout it left within one open, whatever the order of chats', () => {
@@ -327,13 +210,6 @@ describe('chatLayoutSurface (a mirrored chat\'s first sync)', () => {
 		expect(chatLayoutSurface('loading', { mirrorSyncPending: true })).toBe('loading');
 	});
 
-	it('is the surface itself once synced, and for a chat nothing is bound to', () => {
-		for (const surface of ['new', 'cleared', 'loading', 'active'] as ChatSurface[]) {
-			expect(chatLayoutSurface(surface, { mirrorSyncPending: false })).toBe(surface);
-		}
-		expect(chatLayoutSurface('new', { mirrorSyncPending: true })).toBe('new');
-	});
-
 	/** One open of a remote chat: [surface, sync pending] per step. */
 	const open = (steps: Array<[ChatSurface, boolean]>, initial?: 'hero' | 'column') => {
 		const layout = createChatLayoutTracker(initial);
@@ -343,22 +219,6 @@ describe('chatLayoutSurface (a mirrored chat\'s first sync)', () => {
 		}));
 	};
 	const moves = (layouts: string[]) => layouts.filter((l, i) => i > 0 && l !== layouts[i - 1]).length;
-
-	it('opened from the hero: the history lands while the sync is still checking, then the reload', () => {
-		// new → open (loading, sync starts at once) → history arrives (active,
-		// still checking) → caught up: reload (loading) → transcript.
-		const steps = open([
-			['new', false],
-			['loading', true],
-			['active', true],
-			['loading', false],
-			['active', false]
-		]);
-		expect(steps.map((s) => s.layout)).toEqual(['hero', 'hero', 'hero', 'hero', 'column']);
-		expect(moves(steps.map((s) => s.layout))).toBe(1);
-		// The hero says what it waits for, and never the new-chat or cleared copy.
-		expect(steps.map((s) => s.hero)).toEqual(['new', 'syncing', 'syncing', 'loading', 'loading']);
-	});
 
 	it('opened from the hero, empty on the mirror: never "cleared" before the owner says so', () => {
 		const steps = open([

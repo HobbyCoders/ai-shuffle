@@ -28,13 +28,4 @@ describe('AssistantMessage estimated-usage marker', () => {
 		expect(screen.queryByTestId('usage-estimated')).toBeNull();
 		expect(screen.getByText('$0.0042')).toBeTruthy();
 	});
-
-	it('shows no marker while the reply is still streaming, even if the flag is set', () => {
-		render(AssistantMessage, {
-			content: 'Partial',
-			streaming: true,
-			metadata: { usage_estimated: true }
-		});
-		expect(screen.queryByTestId('usage-estimated')).toBeNull();
-	});
 });

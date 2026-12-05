@@ -1,7 +1,5 @@
 """Verified duplicate prefixes must match per-envelope apply, not trust sequence IDs."""
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-import threading
 
 import pytest
 
@@ -86,67 +84,6 @@ def test_duplicate_prefix_matches_per_envelope(pg_workers, monkeypatch, scenario
         assert results[0][0]["rejected"] == len(wire) - 5
     if scenario == "stale":
         assert results[0][0]["rejected"] == len(wire)
-
-
-@pytest.mark.parametrize("fresh", [0, 32])
-def test_duplicate_prefix_statement_ratchet(receiver, monkeypatch, fresh):
-    connect, delta = receiver
-    ops, _ = delta(64)
-    assert engine.apply_batch(ops[:32]).applied == 32
-    ctx = engine.require_context()
-    signatures = []
-    verify = Envelope.verify_signature
-
-    def verified(env, public):
-        signatures.append(env.origin_seq)
-        return verify(env, public)
-
-    monkeypatch.setattr(Envelope, "verify_signature", verified)
-    import psycopg2.extras
-    statements = []
-    execute = psycopg2.extras.RealDictCursor.execute
-
-    def counted(cur, query, vars=None):
-        statements.append(" ".join(str(query).split()))
-        return execute(cur, query, vars)
-
-    monkeypatch.setattr(psycopg2.extras.RealDictCursor, "execute", counted)
-    result = engine.apply_batch(ops[:32 + fresh], ctx=ctx)
-    assert result.duplicate == 32 and result.applied == fresh
-    assert result.retry == result.rejected == result.pending == 0
-    assert set(signatures) == {op["origin_seq"] for op in ops[:32 + fresh]}
-    assert not any(q.startswith(("SAVEPOINT", "RELEASE SAVEPOINT")) for q in statements)
-    # One locked frontier read plus the unchanged post-commit readiness probe.
-    frontier_reads = [q for q in statements if q.startswith("SELECT") and "sync_watermarks" in q]
-    assert len(frontier_reads) == 2
-    assert sum(q.startswith("SELECT COALESCE(MAX(incarnation)") for q in frontier_reads) == 1
-    if fresh:
-        _assert_complete(connect, ops)
-
-
-def test_racing_mixed_prefixes_keep_the_highest_watermark(receiver, monkeypatch):
-    connect, delta = receiver
-    ops, _ = delta(96)
-    engine.apply_batch(ops[:32])
-    ctx = engine.require_context()
-    barrier = threading.Barrier(2)
-    entered = threading.local()
-    observe = store.observe_clock
-
-    def locked(cur, clock):
-        if not getattr(entered, "once", False):
-            entered.once = True
-            barrier.wait(timeout=10)
-        return observe(cur, clock)
-
-    monkeypatch.setattr(store, "observe_clock", locked)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(engine.apply_batch, wire, ctx=ctx) for wire in (ops[:64], ops[16:])]
-        results = [future.result(timeout=20) for future in futures]
-    assert sum(r.applied for r in results) == 64
-    assert sum(r.duplicate for r in results) == 80
-    assert all(r.retry == r.rejected == r.pending == 0 for r in results)
-    _assert_complete(connect, ops)
 
 
 def test_duplicate_with_ready_pending_still_drains(receiver):

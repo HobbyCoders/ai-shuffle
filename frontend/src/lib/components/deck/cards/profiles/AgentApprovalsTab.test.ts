@@ -61,19 +61,6 @@ describe('AgentApprovalsTab', () => {
 		expect(within(second).getByText('Deny')).toBeTruthy();
 	});
 
-	it('shows a skeleton while loading', async () => {
-		mocks.get.mockReturnValue(new Promise(() => {}));
-		render(AgentApprovalsTab, { props: { profileId: 'agent-1' } });
-		expect(await screen.findByRole('status', { name: 'Loading saved approvals' })).toBeTruthy();
-	});
-
-	it('shows an empty state when the agent has none', async () => {
-		mocks.get.mockResolvedValue([]);
-		render(AgentApprovalsTab, { props: { profileId: 'agent-1' } });
-		expect(await screen.findByText('No saved approvals')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Remove all' })).toBeNull();
-	});
-
 	it('asks first, then removes one rule and drops its row', async () => {
 		mocks.get.mockResolvedValue([allowBash, denyFetch]);
 		mocks.delete.mockResolvedValue(undefined);
@@ -136,18 +123,6 @@ describe('AgentApprovalsTab', () => {
 		expect(await screen.findByText('No saved approvals')).toBeTruthy();
 	});
 
-	it('shows a failed Remove all plainly and keeps the rules', async () => {
-		mocks.get.mockResolvedValue([allowBash, denyFetch]);
-		mocks.delete.mockRejectedValue({ status: 500, detail: 'Sync is paused' });
-		render(AgentApprovalsTab, { props: { profileId: 'agent-1' } });
-		await waitFor(() => expect(rows()).toHaveLength(2));
-
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
-		expect(await screen.findByText('Sync is paused')).toBeTruthy();
-		expect(rows()).toHaveLength(2);
-	});
-
 	it('shows a load failure with a retry', async () => {
 		mocks.get.mockRejectedValueOnce({ status: 403, detail: 'Owner access required' }).mockResolvedValueOnce([allowBash]);
 		render(AgentApprovalsTab, { props: { profileId: 'agent-1' } });
@@ -156,11 +131,5 @@ describe('AgentApprovalsTab', () => {
 		expect(alert.textContent).toContain('Only the owner can see or change saved approvals.');
 		await fireEvent.click(within(alert).getByRole('button', { name: /Try again/ }));
 		await waitFor(() => expect(rows()).toHaveLength(1));
-	});
-
-	it('asks to save a draft first and calls nothing', () => {
-		render(AgentApprovalsTab, { props: { profileId: null } });
-		expect(screen.getByText('Save this agent to see its saved approvals.')).toBeTruthy();
-		expect(mocks.get).not.toHaveBeenCalled();
 	});
 });

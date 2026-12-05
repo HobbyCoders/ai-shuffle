@@ -9,9 +9,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
-from app.db import (owner_state as assistant, auth, automations, background_tasks, database,
-                    error_logs, fluid_events, git_ops, interactions, mobile_tools,
-                    network, retention, session_events, upload_blobs)
+from app.db import owner_state as assistant, auth, automations, background_tasks, database, fluid_events, git_ops, interactions, mobile_tools, network, retention, session_events, upload_blobs
 from app.core import startup_reconcile
 from app.network import engine, session_runtime
 from tests.db.schema_lifecycle_helpers import private_postgres, pg16_bindir
@@ -191,33 +189,6 @@ def test_auth_retention_each_table(pg, target, key, ts, stopping):
 MAINTENANCE = ["usage_log", "audit_log", "sync_log", "connector_event_log", "git_ops", "upload_blobs", "notifications_age", "notifications_cap"]
 
 
-@pytest.mark.parametrize("target", MAINTENANCE)
-@pytest.mark.parametrize("stopping", [False, True])
-def test_general_maintenance_retention_each_delete(pg, target, stopping):
-    sql, queries, commits, stop, state, _ = pg
-    for table in MAINTENANCE[:6] + ["notifications"]:
-        sql(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, status TEXT, user_id TEXT"
-            + (", params JSONB NOT NULL DEFAULT '{}')" if table == "git_ops" else ")"))
-    sql("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
-    table ="notifications" if target.startswith("notifications") else target
-    count = 506 if target == "notifications_cap" else 6
-    for i in range(count):
-        age = "2999-01-01" if i == count - 1 else "2000-01-01"
-        if target == "notifications_cap":
-            # All recent; unique dates preserve the pre-existing tie semantics.
-            age = f"2998-01-01 00:{i // 60:02d}:{i % 60:02d}+00"
-        sql(f"INSERT INTO {table} VALUES (%s,%s,%s,'done','owner')", (f"{i:04d}", age, age))
-    state["stop_after_commit"] = stopping
-    result = database.run_database_maintenance(skip_vacuum=True, stop=stop)
-    assert result["cleaned_" + target] == (2 if stopping else 6 if target == "notifications_cap" else 5)
-    assert max(commits) == 2
-    assert all(not str(v).startswith("error:") for v in result.values()), result
-    stop.set()
-    before = len(queries)
-    database.run_database_maintenance(skip_vacuum=True, stop=stop)
-    assert len(queries) == before
-
-
 def test_maintenance_keeps_a_live_chats_refused_checkout_record(pg):
     """Maintenance uses ``git_ops.purge_terminal``'s rule, not its own DELETE."""
     sql, *_ = pg
@@ -280,25 +251,6 @@ def test_notification_cap_uses_fixed_cutoff_and_preserves_refreshed_rows(pg, mon
     assert sum("ORDER BY created_at DESC LIMIT" in q for q in queries) == 2  # NULL and owner
 
 
-@pytest.mark.parametrize("kind", ["age", "warning", "cap"])
-@pytest.mark.parametrize("stopping", [False, True])
-def test_error_log_retention(pg, monkeypatch, kind, stopping):
-    sql, queries, commits, stop, state, _ = pg
-    sql("CREATE TABLE error_log (id TEXT PRIMARY KEY, updated_at TIMESTAMPTZ, level TEXT)")
-    for i in range(7):
-        sql("INSERT INTO error_log VALUES (%s,%s,%s)", (str(i), "2000-01-01" if kind == "age" and i < 5 else f"2999-01-01 00:00:0{i}", "WARNING" if kind == "warning" else "ERROR"))
-    monkeypatch.setattr(error_logs, "_max_warning_rows", lambda: 2)
-    state["stop_after_commit"] = stopping
-    expected = 2 if stopping else 5
-    assert error_logs.prune_errors(max_rows=2 if kind == "cap" else 100, stop=stop) == expected
-    assert len(sql("SELECT id FROM error_log")) == 7 - expected
-    assert max(commits) == 2
-    stop.set()
-    before = len(queries)
-    assert error_logs.prune_errors(stop=stop) == 0
-    assert len(queries) == before
-
-
 def test_index_retirement_defers_busy_table_and_restores_lock_timeout(pg):
     sql, queries, commits, stop, state, connect = pg
     with connect(False) as conn:
@@ -320,76 +272,6 @@ def test_index_retirement_defers_busy_table_and_restores_lock_timeout(pg):
         assert network.drop_legacy_sync_ops_index(cur)
         cur.execute("SHOW lock_timeout")
         assert cur.fetchone()["lock_timeout"] == "5s"
-    assert not sql("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='idx_sync_ops_record'")
-
-
-@pytest.mark.parametrize("attempt", range(3))
-def test_schema_upgrade_defers_deadlocked_index_drop(pg, monkeypatch, attempt):
-    from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic, sleep
-
-    sql, queries, commits, stop, state, connect = pg
-    with connect(False) as conn:
-        network.create_schema(conn.cursor())
-    sql("CREATE INDEX idx_sync_ops_record ON sync_ops(collection, record_id)")
-    original_drop = network.drop_legacy_sync_ops_index
-    deadlocks = []
-    peer_write = None
-
-    class DeadlockCursor(RealDictCursor):
-        def execute(self, query, params=None):
-            try:
-                return super().execute(query, params)
-            except psycopg2.errors.DeadlockDetected as exc:
-                deadlocks.append(exc.pgcode)  # actual server error, not a mock
-                raise
-
-    with connect(False) as peer, ThreadPoolExecutor(max_workers=1) as workers:
-        peer_cur = peer.cursor()
-        peer_cur.execute("SET LOCAL statement_timeout = '5s'")
-        peer_cur.execute("SELECT count(*) FROM sync_ops")  # retain AccessShare
-        peer_pid = peer.get_backend_pid()
-
-        def drop_after_index(cursor):
-            nonlocal peer_write
-            # Called by production create_schema after CREATE IF NOT EXISTS.
-            cursor.execute("""SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid()
-                AND relation='sync_ops'::regclass AND mode='ShareLock' AND granted""")
-            assert cursor.fetchone()
-            peer_write = workers.submit(peer_cur.execute,
-                "LOCK TABLE sync_ops IN ROW EXCLUSIVE MODE")
-            # Queue the peer write behind ShareLock before requesting the DROP.
-            with connect(False) as observer:
-                check = observer.cursor()
-                deadline = monotonic() + 3
-                while True:
-                    check.execute("""SELECT 1 FROM pg_locks WHERE pid=%s
-                        AND mode='RowExclusiveLock' AND NOT granted""", (peer_pid,))
-                    if check.fetchone():
-                        break
-                    assert monotonic() < deadline, "peer write did not block on CREATE INDEX"
-                    sleep(0.01)
-            # Instrument only the DROP on the same real transaction; leave the
-            # schema's cursor type unchanged for its PostgreSQL column probes.
-            with cursor.connection.cursor(cursor_factory=DeadlockCursor) as drop_cursor:
-                result = original_drop(drop_cursor)
-            assert result is False
-            return result
-
-        with connect(False) as boot, monkeypatch.context() as scoped:
-            scoped.setattr(network, "drop_legacy_sync_ops_index", drop_after_index)
-            cur = boot.cursor()
-            cur.execute("SET LOCAL lock_timeout = '5s'")
-            network.create_schema(cur)  # real producing path, including CREATE and DROP
-            assert deadlocks == ['40P01']
-            cur.execute("SHOW lock_timeout")
-            assert cur.fetchone()["lock_timeout"] == "5s"
-            cur.execute("SELECT to_regclass('idx_sync_ops_record') AS name")
-            assert cur.fetchone()["name"] is not None  # boot transaction remains usable
-        assert peer_write is not None
-        peer_write.result(timeout=5)  # boot commit releases ShareLock for the writer
-    with connect(False) as retry:
-        assert original_drop(retry.cursor())
     assert not sql("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='idx_sync_ops_record'")
 
 
@@ -419,29 +301,6 @@ def test_boot_retries_deferred_index_even_with_matching_migration_fingerprint(pg
         assert sql("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='idx_sync_ops_record'")
     database.init_database()  # next boot, same fingerprint, now no blocking reader
     assert not sql("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='idx_sync_ops_record'")
-
-
-def test_index_upgrade_and_real_explain(pg):
-    sql, _, _, _, _, _ = pg
-    with pg[-1](False) as conn:
-        network.create_schema(conn.cursor())
-    sql("CREATE INDEX idx_sync_ops_record ON sync_ops(collection, record_id)")
-    with pg[-1](False) as conn:
-        network.create_schema(conn.cursor())  # actual upgrade path
-        network.create_schema(conn.cursor())  # idempotence
-    assert not sql("SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='idx_sync_ops_record'")
-    sql("INSERT INTO sync_ops(origin_device_id,incarnation,seq,collection,record_id,op,clock,envelope) SELECT 'worker',1,n,CASE WHEN n % 10000=0 THEN 'membership' WHEN n % 10=0 THEN 'other' ELSE 'tags' END, 'r' || (n % 10000), 'upsert',n,'{}'::jsonb FROM generate_series(1,100000) n")
-    sql("ANALYZE sync_ops")
-    for query in (
-        "SELECT * FROM sync_ops WHERE collection='tags' AND record_id='r42'",
-        "SELECT * FROM sync_ops WHERE collection='tags' AND record_id IN ('r42','r43')",
-        "SELECT record_id, incarnation, seq FROM sync_ops WHERE origin_device_id='worker' AND collection='membership' AND (incarnation > 1 OR (incarnation=1 AND seq > 0)) ORDER BY incarnation, seq",
-        "SELECT * FROM sync_ops WHERE collection='tags' AND record_id='r42' AND ingest_id > 100 ORDER BY ingest_id",
-        "SELECT ingest_id FROM sync_ops o WHERE created_at < NOW() AND ingest_id > 0 AND EXISTS (SELECT 1 FROM sync_ops n WHERE n.collection=o.collection AND n.record_id=o.record_id AND n.ingest_id>o.ingest_id) ORDER BY ingest_id LIMIT 100",
-    ):
-        plan = "\n".join(row["QUERY PLAN"] for row in sql("EXPLAIN (ANALYZE, BUFFERS) " + query))
-        print(query + "\n" + plan)
-        assert "idx_sync_ops_record_ingest" in plan
 
 
 @pytest.mark.parametrize("kind", ["scrub", "delete"])

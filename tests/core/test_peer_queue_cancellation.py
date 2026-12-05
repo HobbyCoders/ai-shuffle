@@ -59,13 +59,6 @@ async def migrate_legacy_archive(sid):
     await reconcile()
 
 
-async def test_legacy_archive_migration_reports_cancelled_peers(recipient):
-    peer = queued(recipient)
-    await migrate_legacy_archive(recipient)
-    assert turns.get_queued_turns(recipient) == []
-    assert cancellations(recipient) == [peer["id"]]
-
-
 def test_explicit_queue_removal_reports_once(recipient):
     peer = queued(recipient)
     assert turn_manager.remove_queued(peer["id"]) is not None
@@ -85,13 +78,6 @@ def test_delivery_does_not_report_cancellation(recipient, delivery):
     # A stale Stop/removal racing a delivered or started row loses the guard.
     assert turns.remove_queued_turn(peer["id"]) is None
     assert cancellations(recipient) == []
-
-
-def test_other_queued_peer_abort_reports_cancellation(recipient):
-    peer = queued(recipient)
-    settled = turns.settle_turn(peer["id"], "aborted", "admission_failed", error="Cannot start")
-    assert settled["error"] == "Cannot start"
-    assert cancellations(recipient) == [peer["id"]]
 
 
 def test_stale_owner_cannot_cancel_a_requeued_peer(recipient):

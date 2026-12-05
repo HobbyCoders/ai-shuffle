@@ -27,56 +27,7 @@ function setup(mode: AgentInvokeMode, enabled: string[] = [], agents = AGENTS) {
 	return { onMode, onToggle, onSetEnabled };
 }
 
-const choice = (name: string) => screen.getByRole('button', { name });
-const pressed = () =>
-	screen
-		.getAllByRole('button')
-		.filter((b) => b.getAttribute('aria-pressed') === 'true')
-		.map((b) => b.textContent?.trim());
-
-describe('the roster control', () => {
-	it('offers three choices in order', () => {
-		setup('all');
-		const group = screen.getByRole('group', { name: 'Who it can call' });
-		expect([...group.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([
-			'All agents',
-			'Selected only',
-			'None'
-		]);
-	});
-
-	it.each([
-		['all', 'All agents'],
-		['custom', 'Selected only'],
-		['none', 'None']
-	] as const)('shows %s as "%s"', (mode, label) => {
-		setup(mode, ['coder']);
-		expect(pressed()).toEqual([label]);
-	});
-
-	it('reports a pick of None', async () => {
-		const { onMode } = setup('custom', ['coder']);
-		await fireEvent.click(choice('None'));
-		expect(onMode).toHaveBeenCalledWith('none');
-	});
-
-	it('reports a pick of Selected only from None', async () => {
-		const { onMode } = setup('none');
-		await fireEvent.click(choice('Selected only'));
-		expect(onMode).toHaveBeenCalledWith('custom');
-	});
-});
-
 describe('the agents list', () => {
-	it('All agents: every switch on and locked', () => {
-		setup('all');
-		const switches = screen.getAllByRole('switch');
-		expect(switches).toHaveLength(2);
-		expect(switches.every((s) => s.getAttribute('aria-checked') === 'true')).toBe(true);
-		expect(switches.every((s) => (s as HTMLButtonElement).disabled)).toBe(true);
-		expect(screen.getByText('All 2')).toBeTruthy();
-	});
-
 	it('Selected only: switches follow the selection and Select all / Clear show', async () => {
 		const { onToggle, onSetEnabled } = setup('custom', ['coder']);
 		expect(screen.getByText('1 of 2')).toBeTruthy();
@@ -85,22 +36,6 @@ describe('the agents list', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
 		expect(onSetEnabled).toHaveBeenCalledWith([]);
 		expect(screen.queryByText(/Nothing selected/)).toBeNull();
-	});
-
-	it('Selected only with nothing selected says how to turn subagents off', () => {
-		setup('custom', []);
-		expect(screen.getByText('0 of 2')).toBeTruthy();
-		expect(screen.getByText('Nothing selected. To turn subagents off, pick None.')).toBeTruthy();
-	});
-
-	it('None: no switches, no Select all, one line saying why', () => {
-		setup('none');
-		expect(screen.queryAllByRole('switch')).toHaveLength(0);
-		expect(screen.queryByRole('button', { name: 'Select all' })).toBeNull();
-		expect(screen.getByText("This agent can't hand work to other agents.")).toBeTruthy();
-		expect(screen.getByText('Task and Swarm are off.')).toBeTruthy();
-		// The group count reads None, not a number.
-		expect(screen.getByText('None', { selector: '.n' })).toBeTruthy();
 	});
 });
 

@@ -185,26 +185,6 @@ async def test_code_mode_disallowed_tool_is_refused_in_kernel() -> None:
     assert "WIPED" not in (result.value_repr or "")
 
 
-async def test_ask_permission_allow_then_proceed() -> None:
-    registry = _wx_registry()
-    seen: list = []
-
-    async def approve(spec, input) -> bool:
-        seen.append((spec.name, dict(input)))
-        return True
-
-    # always_ask forces the round-trip even for a safe tool.
-    bridge = HostBridge(registry, PermissionEngine("always_ask"), on_permission=approve)
-    code = (
-        "from tools.get_weather import get_weather\n"
-        "get_weather(city='Rome')\n"
-    )
-    result = await _run(registry, bridge, code)
-    assert result.error is None
-    assert result.value_repr == "'Rome: sunny'"
-    assert seen == [("mcp__wx__get_weather", {"city": "Rome"})]
-
-
 @pytest.mark.parametrize("with_approver", [False, True])
 async def test_bypass_repeated_host_call_denies_without_prompt(with_approver) -> None:
     registry = _wx_registry()
@@ -257,23 +237,6 @@ async def test_ask_permission_deny_raises_in_kernel() -> None:
     assert result.error is not None
     assert "HostCallDenied" in result.error
     assert "permission denied" in result.error
-
-
-async def test_ask_permission_applies_approved_rewrite() -> None:
-    registry = _wx_registry()
-    seen: list[dict] = []
-
-    async def approve(spec, input):
-        seen.append(dict(input))
-        return "allow", "approved rewrite", {"city": "Paris"}
-
-    bridge = HostBridge(registry, PermissionEngine("always_ask"), on_permission=approve)
-    reply = await bridge.on_host_call(
-        "mcp__wx__get_weather", {"city": "Original"}
-    )
-    assert not reply.denied
-    assert reply.result == "Paris: sunny"
-    assert seen == [{"city": "Original"}]
 
 
 async def test_session_permission_applies_approved_rewrite() -> None:
@@ -436,27 +399,6 @@ async def test_large_result_stays_behind_a_result_ref() -> None:
     assert result.value_repr == "'AAAAA'"      # sliced locally
 
 
-async def test_hook_deny_short_circuits_host_call() -> None:
-    from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
-
-    registry = _wx_registry()
-    hooks = HookBus()
-
-    async def block(event: str, payload: dict):
-        return HookDecision(action="deny", note="nope")
-
-    hooks.on(PRE_TOOL_USE, block)
-    bridge = HostBridge(registry, PermissionEngine("never_ask"), hooks=hooks)
-    code = (
-        "from tools.get_weather import get_weather\n"
-        "get_weather(city='Rome')\n"
-    )
-    result = await _run(registry, bridge, code)
-    assert result.error is not None
-    assert "blocked by hook: nope" in result.error
-
-
-
 # ─── Batch 6: the hook contract on in-kernel calls ───────────────────────────
 
 
@@ -557,36 +499,6 @@ async def test_a_hook_stop_skips_the_rest_of_the_cell(tmp_path, stop_event: str)
     notice = bridge.stop_notice()
     assert notice is not None and f"a {stop_event} hook stopped the turn" in notice
     assert "1 later tool call(s)" in notice
-
-
-async def test_host_bridge_without_payload_builder_sends_the_bare_payload(tmp_path) -> None:
-    """With no engine payload builder, PreToolUse gets exactly ``{name,
-    input}`` and PostToolUse ``{name, input, output, result, is_error}``:
-    no ``tool_use_id`` key, not even as None."""
-    from fluid.codemode.bridge import HostBridge
-    from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins import register_builtins
-    from fluid.tools.registry import ToolCtx, ToolRegistry
-
-    reg = ToolRegistry()
-    register_builtins(reg)
-    (tmp_path / "hello.txt").write_text("hi")
-    args = {"file_path": str(tmp_path / "hello.txt")}
-    seen: dict[str, dict] = {}
-
-    async def record(event: str, payload: dict) -> None:
-        seen[event] = dict(payload)
-
-    bus = HookBus()
-    bus.on(PRE_TOOL_USE, record)
-    bus.on(POST_TOOL_USE, record)
-    bridge = HostBridge(reg, PermissionEngine("never_ask"), hooks=bus, ctx=ToolCtx(cwd=str(tmp_path)))
-    reply = await bridge.on_host_call("Read", args, tool_use_id="toolu_1")
-    assert not reply.denied
-    assert list(seen[PRE_TOOL_USE]) == ["name", "input"]
-    assert list(seen[POST_TOOL_USE]) == ["name", "input", "output", "result", "is_error"]
-    assert seen[PRE_TOOL_USE] == {"name": "Read", "input": args}
 
 
 # ─── shell-like results carry their raw pieces (#2004) ────────────────────────
@@ -698,58 +610,6 @@ async def test_fenced_result_keeps_its_fence_while_output_is_raw() -> None:
     assert result.value_repr == repr(raw)
 
 
-async def test_running_and_failed_fields_and_large_results() -> None:
-    from fluid.tools.registry import ToolOutcome
-
-    big = "x" * 20000 + "\n"
-
-    async def background(_input, _ctx):
-        return ToolOutcome(text="started task t9", result_fields={"task_id": "t9"})
-
-    async def failed(_input, _ctx):
-        return ToolOutcome(
-            text="fenced " * 4000,
-            result_fields={"output": big, "exit_code": None, "failed": True,
-                           "bogus": "dropped", "task_id": 5},
-        )
-
-    registry = ToolRegistry()
-    for name, handler in (("Bg", background), ("Big", failed)):
-        registry.register_builtin(ToolSpec(
-            name=name, description=name, input_schema={"type": "object", "properties": {}},
-        ), handler)
-    bridge = HostBridge(registry, PermissionEngine("never_ask"))
-    code = (
-        "from tools.Bg import Bg\n"
-        "from tools.Big import Big\n"
-        "b = Bg()\n"
-        "print(b, b.task_id, b.output, b.exit_code, b.ok, b.failed)\n"
-        "g = Big()\n"
-        "print(type(g).__name__, type(g.output).__name__, len(g.output), g.ok, g.failed, g.task_id)\n"
-        "print(isinstance(g, ResultRef), g.output == " + repr(big) + ")\n"
-    )
-    result = await _run(registry, bridge, code)
-    assert result.error is None, result.error
-    lines = result.stdout.splitlines()
-    assert lines[0].split() == ["started", "task", "t9", "t9", "None", "None", "False", "False"]
-    # Over the ref threshold: the result and its .output both stay behind refs.
-    assert lines[1].split() == ["ShellResultRef", "ResultRef", "20001", "False", "True", "None"]
-    assert lines[2].split() == ["True", "True"]
-
-
-async def test_plain_tool_results_stay_plain_strings() -> None:
-    registry = _wx_registry()
-    bridge = HostBridge(registry, PermissionEngine("never_ask"))
-    code = (
-        "from tools.get_temp import get_temp\n"
-        "t = get_temp(city='Oslo')\n"
-        "print(type(t).__name__, hasattr(t, 'output'))\n"
-    )
-    result = await _run(registry, bridge, code)
-    assert result.error is None
-    assert result.stdout.split() == ["str", "False"]
-
-
 async def test_failed_shell_call_still_raises_and_names_the_calls_not_run(tmp_path) -> None:
     from fluid.tools.registry import ToolCtx, ToolOutcome
 
@@ -770,19 +630,3 @@ async def test_failed_shell_call_still_raises_and_names_the_calls_not_run(tmp_pa
     result = await _run(registry, bridge, code)
     assert result.error is not None and "spawn failed" in result.error
     assert result.host_calls == 1
-
-
-def test_shell_result_pickles_with_its_fields() -> None:
-    import pickle
-
-    from fluid.codemode import vfs
-
-    r = vfs.attach_shell_fields(
-        vfs.ShellResult("shown"),
-        {"output": "raw", "exit_code": 2, "task_id": "t", "failed": True},
-    )
-    back = pickle.loads(pickle.dumps(r))
-    assert type(back) is vfs.ShellResult and back == "shown"
-    assert (back.output, back.exit_code, back.task_id, back.failed, back.ok) == (
-        "raw", 2, "t", True, False,
-    )

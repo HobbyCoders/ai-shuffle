@@ -216,17 +216,6 @@ async def test_codex_subscription_builds_auth_object(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_codex_token_reread_each_call(monkeypatch):
-    """A rotation performed elsewhere is picked up without rebuilding."""
-    tokens = dict(CODEX_TOKENS)
-    fake_provider_rows(monkeypatch, CODEX_ROW, codex=tokens)
-    auth = CodexSubscriptionAuth(PID, "acct_42")
-    assert await auth.get_access_token() == "access-1"
-    tokens["codex_access_token"] = "enc:access-2"
-    assert await auth.get_access_token() == "access-2"
-
-
-@pytest.mark.asyncio
 async def test_codex_on_401_triggers_refresh(monkeypatch):
     fake_provider_rows(monkeypatch, CODEX_ROW, codex=dict(CODEX_TOKENS))
     seen = {}

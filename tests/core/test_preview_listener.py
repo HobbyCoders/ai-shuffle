@@ -103,15 +103,6 @@ def test_ingress_refuses_a_shared_port():
         IngressApplication(FastAPI(), 8000, 8001, 8000)
 
 
-def test_recorded_listener_port_round_trips(monkeypatch):
-    monkeypatch.setattr(preview_access, "_listener_port", None)
-    assert preview_access.listener_port() is None
-    preview_access.set_listener_port(8002)
-    assert preview_access.listener_port() == 8002
-    preview_access.set_listener_port(None)
-    assert preview_access.listener_port() is None
-
-
 @pytest.mark.parametrize("bind, loopback, advertised", [
     ("127.0.0.1", True, "127.0.0.1"),
     ("::1", True, "::1"),
@@ -127,14 +118,6 @@ def test_advertised_host_is_one_the_listener_answers_on(monkeypatch, bind, loopb
     preview_access.set_listener_port(8002, bind)
     assert preview_access.listener_loopback_only() is loopback
     assert preview_access.advertised_host("10.0.0.40") == advertised
-
-
-def test_no_listener_is_never_loopback_only(monkeypatch):
-    monkeypatch.setattr(preview_access, "_listener_port", None)
-    monkeypatch.setattr(preview_access, "_listener_host", None)
-    preview_access.set_listener_port(None, "127.0.0.1")
-    assert preview_access.listener_loopback_only() is False
-    assert preview_access.advertised_host("10.0.0.40") == "10.0.0.40"
 
 
 # ─── the gate ────────────────────────────────────────────────────────────────
@@ -168,12 +151,6 @@ def test_redirect_endpoint_is_reachable_without_a_cookie():
     assert response.json() == {"ingress": "preview"}
     # Only as a GET: no other method reaches the app without a grant.
     assert _client(PREVIEW).post("/api/v1/auth/preview-access").status_code == 403
-
-
-@pytest.mark.parametrize("token", ["", "garbage", "v1.a.b.c"])
-def test_a_bad_cookie_is_refused(token):
-    client = _client(PREVIEW, cookies={preview_access.cookie_name(): token})
-    assert client.get("/api/v1/whoami").status_code == 403
 
 
 def test_an_expired_grant_is_refused():

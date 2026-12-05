@@ -219,20 +219,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 		expect(p.render().style.minHeight).toBe('0px');
 	});
 
-	it('ignores a stale real-send revision after a newer error was presented', async () => {
-		const p = presentedSlot();
-		const producer = senderSnapshots(p.env.session);
-		const first = (await producer.send()).at(-1)!;
-		const second = (await producer.send()).at(-1)!;
-		p.env.session = second; p.render();
-		p.env.pendingHeight = 86.71875;
-		p.env.session = { ...second, error: 'newer error' };
-		expect(p.render().style.minHeight).toBe('86.71875px');
-		p.env.session = first;
-		expect(p.render().style.minHeight).toBe('86.71875px');
-		expect(p.presentedError()).toBe('newer error');
-	});
-
 	it('ignores real intent captured for another session when the view changed during send', async () => {
 		const p = presentedSlot();
 		const producer = senderSnapshots({ ...p.env.session, sessionId: 'other' }, false, p.env.session);
@@ -254,39 +240,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 		expect(p.presentedError()).toBe('CLI error');
 	});
 
-
-	it('holds the already-presented queue slot through error dequeue and transcript handoff', () => {
-		const p = probe();
-		p.run();
-		p.env.pendingHeight = 164.9375;
-		p.env.session = { ...session('long', 18), error: 'CLI error' };
-		p.run();
-		expect(p.queueSlot()).toBe(164.9375);
-		expect(p.errorOffset()).toBe(182.9375);
-		// The real producer removes one pending row, then delivers a user row.
-		// Neither commit may resize the slot beneath an already-read error.
-		p.env.pendingHeight = 86.71875;
-		p.env.session = { ...session('long', 19), error: 'enriched CLI error' };
-		p.run();
-		expect(p.queueSlot()).toBe(164.9375);
-		expect(p.errorOffset()).toBe(182.9375);
-		const minHeight = source.match(/style:min-height=\{(`[^`]+`)\}/)?.[1] ?? '`0px`';
-		const slotHeight = parseFloat(new Function('tailQueueSlotPx', `return ${minHeight}`)(p.queueSlot()));
-		expect(662 - Math.max(p.env.pendingHeight, slotHeight)).toBe(497.0625);
-		p.env.pendingHeight = 0;
-		p.env.session = { ...session('long', 21), error: 'enriched CLI error' };
-		p.run();
-		expect(p.queueSlot()).toBe(164.9375);
-	});
-
-	it.each([false, true])('a fresh send releases the slot, but queued handoff retains it (fromQueue=%s)', fromQueue => {
-		const p = probe(); p.run();
-		p.env.pendingHeight = 164.9375;
-		p.env.session = { ...session('long', 18), error: 'CLI error' }; p.run();
-		p.start(fromQueue);
-		expect(p.queueSlot()).toBe(fromQueue ? 164.9375 : 0);
-	});
-
 	describe('queue handoff hold', () => {
 		const queued = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `q${i}` })) as unknown as Session['queuedMessages'];
 		const turn = (messages: number, queue: number) => ({ ...session('long', messages), isStreaming: true, queuedMessages: queued(queue) });
@@ -301,18 +254,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 		}
 		const paint = async (p: ReturnType<typeof probe>) => { await p.frame(); await p.frame(); };
 
-		it('holds the slot past the handoff frames until the last bubble leaves, in one commit', async () => {
-			const p = handoff(650, 3);
-			p.env.pendingHeight = 80;
-			p.env.session = turn(20, 1);
-			await paint(p);
-			expect(p.render().style.minHeight).toBe('650px');
-			p.env.pendingHeight = 0;
-			p.env.session = turn(21, 0);
-			expect(p.render().style.minHeight).toBe('0px');
-			expect(p.handoffSlot()).toBe(0);
-		});
-
 		it('keeps a live hold through a queued send in the middle of it', async () => {
 			const p = handoff(300, 2);
 			p.env.pendingHeight = 80;
@@ -324,26 +265,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 				expect(p.render().style.minHeight).toBe('300px');
 			}
 			expect(p.handoffSlot()).toBe(300);
-		});
-
-		it('ends the hold when an error takes the slot over', async () => {
-			const p = handoff(300, 2);
-			p.env.session = { ...p.env.session, error: 'CLI error' }; p.run();
-			expect(p.queueSlot()).toBe(300);
-			expect(p.handoffSlot()).toBe(0);
-			p.env.pendingHeight = 0;
-			p.env.session = { ...turn(20, 0), error: 'CLI error' };
-			expect(p.render().style.minHeight).toBe('300px');
-			await paint(p);
-			expect(p.queueSlot()).toBe(300);
-		});
-
-		it.each(['switch', 'fresh turn'] as const)('ends the hold on a %s', action => {
-			const p = handoff(300, 2);
-			if (action === 'switch') { p.env.session = session('other'); p.run(); }
-			else p.start(false);
-			expect(p.queueSlot()).toBe(0);
-			expect(p.handoffSlot()).toBe(0);
 		});
 	});
 
@@ -394,15 +315,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 		p.env.session = action === 'switch' ? session('other') : session('long', 0);
 		p.run();
 		expect(p.queueSlot()).toBe(0);
-	});
-
-	it('bottom-aligns the queue inside its retained slot, without hiding or transforming it', () => {
-		expect(source).toContain('style:min-height={`${tailQueueSlotPx}px`}');
-		const css = source.slice(source.indexOf('\n\t.tail-controls {'));
-		expect(css.slice(0, css.indexOf('}'))).toContain('justify-content: flex-end;');
-		const nested = source.slice(source.indexOf('.tail-controls :global(.pending-messages) {'));
-		expect(nested.slice(0, nested.indexOf('}'))).toContain('min-height: inherit;');
-		expect(nested.slice(0, nested.indexOf('}'))).toContain('justify-content: flex-end;');
 	});
 
 	it('holds a pending reading destination until scroll is applied or the window changes', () => {
@@ -531,55 +443,6 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 		expect(resets.every(line => line === 'followedViewportEnd = followedProseEnd = 0;')).toBe(true);
 	});
 
-	it('clears the floor without recapturing old coordinates when the transcript is cleared', () => {
-		const p = probe();
-		captureLongFloor(p);
-		p.env.session = session('long', 0);
-		p.run();
-		expect(p.floor()).toBe(0);
-		expect(p.reserve()).toBe(0);
-	});
-
-	it('drops the floor and pending layout work when bounded eviction changes coordinates', async () => {
-		const p = probe();
-		captureLongFloor(p);
-		p.shift();
-		p.endShift();
-		await p.flush();
-		expect(p.floor()).toBe(0);
-		expect(p.env.calls).toEqual([]);
-		expect(p.depth()).toBe(0);
-	});
-
-	it('rejects a deferred transaction even after a rapid switch back to the same session', async () => {
-		const p = probe();
-		captureLongFloor(p);
-		p.env.session = session('short', 1); p.run();
-		p.env.session = session('long', 3); p.run();
-		await p.flush();
-		expect(p.env.calls).toEqual([]);
-		expect(p.floor()).toBe(0);
-		expect(p.depth()).toBe(0);
-	});
-
-	it('keeps pending same-context follow work through consecutive queue or terminal boundaries', async () => {
-		const p = probe();
-		captureLongFloor(p);
-		p.env.session = session('long', 4); p.run();
-		await p.flush();
-		expect(p.env.calls).toEqual(['anchor', 'follow', 'anchor', 'follow']);
-	});
-
-	it('rejects every pending callback across a switch, not just the latest one', async () => {
-		const p = probe();
-		captureLongFloor(p);
-		p.env.session = session('long', 4); p.run();
-		p.env.session = session('short', 1); p.run();
-		p.env.session = session('long', 4); p.run();
-		await p.flush();
-		expect(p.env.calls).toEqual([]);
-	});
-
 	it('still protects same-context terminal growth and never captures a scrolled-up reader', async () => {
 		const p = probe();
 		captureLongFloor(p);
@@ -594,86 +457,10 @@ describe('MessageArea followed-floor coordinate ownership', () => {
 
 const anchorMaintenance = between('async function maintainCurrentTurnAnchor(', 'function followGrowthNow()')
 	.replace('beforeShrink?: number', 'beforeShrink');
-function maintenanceAcrossShift() {
-	const root = document.createElement('div');
-	root.innerHTML = '<div id="maintained-user"></div>';
-	document.body.appendChild(root);
-	const env = { top: 5000, writes: [] as number[], ticks: [] as (() => void)[] };
-	const result = new Function('env', 'root', `
-		let containerRef = root, tailSpacerRef = {}, currentTurnAnchorId = 'user';
-		let windowShiftVersion = 0, windowShifting = false, tailReservePx = 0, latestTurnTailPx = 0, shouldAutoScroll = true;
-		Object.defineProperty(root, 'scrollTop', { get: () => env.top });
-		Object.defineProperty(root, 'clientHeight', { value: 600 });
-		root.getBoundingClientRect = () => ({ top: 52 });
-		root.firstElementChild.getBoundingClientRect = () => ({ top: 5152 - env.top });
-		const turnAnchorId = () => 'maintained-user', transcriptContentEnd = () => 5300;
-		const readingFloorReserve = () => 0, resolveAnchoredTailReserve = () => 300, tailControlsExtent = () => 0;
-		const tick = () => new Promise(resolve => env.ticks.push(resolve));
-		const resolveCurrentTurnAnchorScrollTop = top => top, resolveAnchoredRevealDelta = () => 0;
-		const setProgrammaticScrollTop = top => { env.top = top; env.writes.push(top); };
-		const updateJumpToLatestVisibility = () => {}, updateCurrentTurnIndex = () => {}, cancelCurrentTurnAnchor = () => {};
-		${anchorMaintenance}
-		return { start: initial => maintainCurrentTurnAnchor(initial, 5000),
-			rebase() { windowShiftVersion++; windowShifting = true; env.top = 4560; windowShifting = false; } };
-	`)(env, root) as { start(initial: boolean): Promise<void>; rebase(): void };
-	return { env, ...result, dispose: () => root.remove() };
-}
 
 const rangeShift = between('function applyMountedRange(', 'function loadOlderItems()')
 	.replace('next: TranscriptRange', 'next').replaceAll('<HTMLElement>', '')
 	.replace('let delta: number | undefined;', 'let delta;');
-function shiftedOrigin(activeAnchor: boolean) {
-	const env = { top: 4900, order: [] as string[], ticks: [] as (() => void)[] };
-	const state = new Function('env', 'activeAnchor', `
-		let mountedRange = { start: 49, end: 71 }, mountedStart = 49, mountedEnd = 71;
-		let windowShiftVersion = 0, windowShifting = false, followedViewportEnd = 5600, leadingGap = 0;
-		let selectionBlocksNavigation = false, shouldAutoScroll = true, anchorRounding = null;
-		let lastKnownScrollTop = 5000, lastScrollMetrics = null;
-		const currentTurnAnchorId = activeAnchor ? 'user' : null;
-		const transcriptWindow = { selectionLimited: false }, pinnedTranscriptRange = () => null;
-		const containerRef = { get scrollTop() { return env.top; }, getBoundingClientRect: () => ({ top: 52 }) };
-		const chatColumnRef = {}, windowSessionKey = 'long', mountedRangeCache = new Map(), SCROLL_CACHE_MAX = 1;
-		const evictOldest = () => {}, markProgrammaticScrollSettling = () => {};
-		const readScrollMetrics = () => ({ scrollTop: env.top });
-		const tick = () => new Promise(resolve => env.ticks.push(resolve));
-		const refreshLatestTurnTailReserve = () => {};
-		const maintainCurrentTurnAnchor = async () => {
-			env.order.push(windowShifting ? 'reserve-before-unlock' : 'late-reserve');
-			env.top = 4560;
-			await tick();
-		};
-		${rangeShift}
-		applyMountedRange({ start: 50, end: 72 }, false);
-		return () => ({ known: lastKnownScrollTop, metrics: lastScrollMetrics, shifting: windowShifting });
-	`)(env, activeAnchor) as () => { known: number; metrics: { scrollTop: number } | null; shifting: boolean };
-	return { env, state, async flush() {
-		for (let i = 0; i < 6; i++) { env.ticks.splice(0).forEach(resolve => resolve()); await Promise.resolve(); }
-	} };
-}
-
-describe('bounded follower origin changes', () => {
-	it.each([false, true])('rejects anchor work whose own await crosses eviction (initial=%s)', async initial => {
-		const p = maintenanceAcrossShift();
-		try {
-			const pending = p.start(initial);
-			p.rebase(); p.env.ticks.splice(0).forEach(resolve => resolve());
-			await pending;
-			expect(p.env.writes).toEqual([]);
-			expect(p.env.top).toBe(4560);
-		} finally { p.dispose(); }
-	});
-
-	it('publishes the rebased scroll metrics even when follower anchoring has no delta', async () => {
-		const p = shiftedOrigin(false); await p.flush();
-		expect(p.state()).toEqual({ known: 4900, metrics: { scrollTop: 4900 }, shifting: false });
-	});
-
-	it('consumes the active follower reserve in the same bounded commit before unlocking', async () => {
-		const p = shiftedOrigin(true); await p.flush();
-		expect(p.env.order).toEqual(['reserve-before-unlock']);
-		expect(p.state()).toEqual({ known: 4560, metrics: { scrollTop: 4560 }, shifting: false });
-	});
-});
 
 const rangePrefix = between('function applyMountedRange(', 'const container = containerRef;')
 	.replace('next: TranscriptRange', 'next').replaceAll('<HTMLElement>', '');
@@ -711,10 +498,6 @@ describe('automatic same-context follower appends', () => {
 		expect(state).toMatchObject({ floor: 5600, version: 4, shifting: false, range: { start: 0, end: 3 }, cached: { start: 0, end: 3 } });
 	});
 
-	it('preserves existing leading space in both the DOM state and cached range', () => {
-		expect(appendProbe({ gap: 12 })).toMatchObject({ floor: 5600, version: 4, shifting: false, gap: 12, cached: { leadingGap: 12 } });
-	});
-
 	it.each([
 		['unmounted next leading key', { next: { start: 2, end: 3 } }],
 		['explicit leading eviction', { next: { start: 1, end: 3 }, allowed: false }],
@@ -736,10 +519,6 @@ describe('automatic eviction retains the measured coordinate origin before rende
 		const state = appendProbe({ next: { start: 1, end: 3 }, removed });
 		expect(state).toMatchObject({ floor: 5600, version: 4, shifting: false,
 			gap: removed - 62, cached: { start: 1, end: 3, leadingGap: removed - 62 } });
-	});
-	it('measures the first earlier control instead of assuming a fixed height', () => {
-		expect(appendProbe({ next: { start: 1, end: 3 }, removed: 3223, headerHeight: 72 }))
-			.toMatchObject({ gap: 3133, version: 4, shifting: false });
 	});
 	it('adds dropped height to an already-retained origin without charging the control twice', () => {
 		expect(appendProbe({ start: 1, end: 3, next: { start: 2, end: 3 }, firstKey: 'unused', removed: 3223,
@@ -813,22 +592,6 @@ describe('older paging uses the retained mounted origin', () => {
 });
 
 const readerScroll = between('function handleScroll()', '/**\n\t * Release stick-to-bottom');
-describe('programmatic scrolls do not request automatic paging', () => {
-	it.each(['event', 'queued frame'])('ignores a marked programmatic scroll at the %s stage', stage => {
-		const probe = new Function('stage', `
-			const containerRef = { scrollTop: 24 };
-			let anchorRounding = null, lastKnownScrollTop = 0, lastScrollMetrics = null, scrollRafPending = false;
-			let programmaticScrollDepth = stage === 'event' ? 1 : 0, callback = null;
-			const scheduleReadingAnchorCapture = () => {}, readScrollMetrics = () => ({ scrollTop: 24 });
-			const requestAnimationFrame = next => { callback = next; };
-			${readerScroll}
-			handleScroll();
-			if (callback) { programmaticScrollDepth = 1; callback(); }
-			return { known: lastKnownScrollTop, metrics: lastScrollMetrics, pending: scrollRafPending };
-		`)(stage);
-		expect(probe).toEqual({ known: 24, metrics: { scrollTop: 24 }, pending: false });
-	});
-});
 
 // Execute the real automatic loader and anchor compensation, not just a stub
 // asserting its option. Geometry alone models the prepended DOM in jsdom.

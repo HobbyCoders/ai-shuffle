@@ -30,16 +30,6 @@ class AccountProfileTest {
                          device: String = initial.deviceId) = JSONObject().put("device_id", device)
         .put("account", JSONObject().put("id", account).put("username", name).put("profile_complete", complete))
 
-    @Test fun profileFlagsDistinguishNewExistingAndOlderStoredSessions() {
-        assertNull(AccountSession.parse(initial.hub, initial.json()).profileComplete)
-        for (complete in listOf(true, false)) {
-            val json = initial.json().apply { getJSONObject("account").put("profile_complete", complete) }
-            store.save(AccountSession.parse(initial.hub, json))
-            assertEquals(complete, store.session()!!.profileComplete)
-        }
-        val malformed = initial.json().apply { getJSONObject("account").put("profile_complete", "false") }
-        assertThrows(IllegalStateException::class.java) { AccountSession.parse(initial.hub, malformed) }
-    }
     @Test fun refreshAndRenameKeepIdentityCredentialsExpiryAndPendingWorkerLinks() = runBlocking {
         store.savePendingLink("local-worker", initial, JSONObject().put("id", "worker-one"))
         val api = AccountProfile(store) { session, method, body ->

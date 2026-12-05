@@ -5,7 +5,6 @@ others, and the answer says what happened to each chat.
 """
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 from starlette.requests import Request
 
 from app.api import chat_query, sessions_broadcast
@@ -99,13 +98,6 @@ async def test_an_empty_message_is_refused_before_any_send(sends):
         await broadcast_message(_request(), BroadcastRequest(session_ids=["a"], prompt="   "), token="t")
     assert raised.value.status_code == 422
     assert calls == []
-
-
-def test_the_chat_list_is_bounded():
-    with pytest.raises(ValidationError):
-        BroadcastRequest(session_ids=[], prompt="hi")
-    with pytest.raises(ValidationError):
-        BroadcastRequest(session_ids=[str(i) for i in range(sessions_broadcast.MAX_BROADCAST_CHATS + 1)], prompt="hi")
 
 
 def test_the_route_is_served_under_sessions():

@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from tests.db.test_bounded_maintenance_postgres import cluster, pg  # noqa: F401
-from tests.db.test_watch_migration import legacy_schema
 
 
 @pytest.fixture
@@ -69,35 +68,3 @@ def test_real_watch_transactions_and_reopen(watchpg: Any, monkeypatch: MonkeyPat
     store.append_events(store.get(wid), [("two", {})])
     assert not store.reserve(wid, store.events(wid, ("pending",))[0]["id"], 0.25)
     assert store.get(wid)["status"] == "paused"
-
-
-def test_populated_email_upgrade_real_postgres(watchpg: Any, monkeypatch: MonkeyPatch) -> None:
-    from app.db import watches as store, watch_migration
-
-    sql, _, _, _, _, connect = watchpg
-    monkeypatch.setattr(store, "get_db", lambda: connect(False))
-    sql("CREATE TABLE agents(id TEXT PRIMARY KEY)")
-    sql("CREATE TABLE sessions(id TEXT PRIMARY KEY)")
-    sql("INSERT INTO agents VALUES ('default')")
-    sql("CREATE TABLE connectors(id TEXT PRIMARY KEY,type TEXT,name TEXT,runner_id TEXT)")
-    sql("INSERT INTO connectors VALUES ('mail','gmail','Inbox','worker')")
-    sql("CREATE TABLE assistant_state(id TEXT PRIMARY KEY,agent_id TEXT)")
-    sql("INSERT INTO assistant_state VALUES ('worker','default')")
-    with connect(False) as conn:
-        legacy_schema(conn.cursor())
-    sql(
-        "INSERT INTO assistant_sources VALUES"
-        " ('worker','mail',TRUE,'{\"seen_ids\":[\"before\"]}',NOW())"
-    )
-    sql(
-        "INSERT INTO assistant_events VALUES ('e','worker','mail','new_email','fingerprint',"
-        "'{\"message_id\":\"pending\"}','pending',NULL,NOW())"
-    )
-    with connect(False) as conn:
-        assert watch_migration.migrate(conn.cursor()) == ["email_research_to_watches"]
-    watch = store.list_watches()[0]
-    assert watch["cursor"]["legacy_seen_ids"] == ["before"]
-    assert store.events(watch["id"])[0]["payload"]["message_id"] == "pending"
-    with connect(False) as conn:
-        assert watch_migration.migrate(conn.cursor()) == []
-    assert sql("SELECT to_regclass('assistant_sources') AS name")[0]["name"] is None

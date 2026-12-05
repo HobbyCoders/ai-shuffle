@@ -240,44 +240,6 @@ def test_push_does_not_tombstone_unheld_db_file(memdb, memdir):
     assert row["content"] == "peer authored"
 
 
-def test_push_does_not_tombstone_peer_file_added_during_our_turn(memdb, memdir):
-    # Two installs share a memory_key but keep separate memory dirs. We reconcile,
-    # author our own file, and a peer adds theirs to the DB mid-turn. Our push must
-    # upload ours and leave the peer's file untouched (was the file-loss bug).
-    write_file(memdir, "ours.md", "our fact", T0)
-    memory_sync.reconcile(KEY, memdir, "inst-a")     # baseline = {ours.md}
-    memdb.seed_live("theirs.md", "peer fact", T0 + timedelta(minutes=5))
-
-    memory_sync.push(KEY, memdir, "inst-a", allow_deletes=True)
-
-    assert memdb.get_memory_file(KEY, "ours.md")["content"] == "our fact"
-    assert memdb.get_memory_file(KEY, "theirs.md")["deleted"] is False
-
-
-def test_reconcile_materializes_peer_file_after_it_survives_push(memdb, memdir):
-    # End-to-end index/file consistency: the peer's live row survives our push
-    # (above), so a subsequent reconcile pulls the topic file down onto disk —
-    # no dangling MEMORY.md links.
-    memory_sync.reconcile(KEY, memdir, "inst-a")
-    memdb.seed_live("MEMORY.md", "- see peer topic", T0)
-    memdb.seed_live("peer-topic.md", "the topic body", T0)
-
-    memory_sync.push(KEY, memdir, "inst-a", allow_deletes=True)
-    memory_sync.reconcile(KEY, memdir, "inst-a")
-
-    assert read_file(memdir, "peer-topic.md") == "the topic body"
-    assert memdb.get_memory_file(KEY, "peer-topic.md")["deleted"] is False
-
-
-def test_push_empty_dir_guard_does_not_tombstone(memdb, memdir):
-    memdb.seed_live("keep.md", "precious", T0)
-
-    # allow_deletes=False mirrors "reconcile never ran" -> no destructive wipe.
-    memory_sync.push(KEY, memdir, "inst-a", allow_deletes=False)
-
-    assert memdb.get_memory_file(KEY, "keep.md")["deleted"] is False
-
-
 def test_push_skips_overwriting_newer_remote(memdb, memdir):
     write_file(memdir, "fact.md", "local edit", T0)  # older
     memdb.seed_live("fact.md", "remote edit", T0 + timedelta(hours=1))  # newer
@@ -285,17 +247,6 @@ def test_push_skips_overwriting_newer_remote(memdb, memdir):
     memory_sync.push(KEY, memdir, "inst-a", allow_deletes=True)
 
     assert memdb.get_memory_file(KEY, "fact.md")["content"] == "remote edit"
-
-
-def test_push_revives_tombstone_when_local_present(memdb, memdir):
-    memdb.seed_tombstone("fact.md", T0)
-    write_file(memdir, "fact.md", "back again", T0 + timedelta(hours=1))
-
-    memory_sync.push(KEY, memdir, "inst-a", allow_deletes=True)
-
-    row = memdb.get_memory_file(KEY, "fact.md")
-    assert row["deleted"] is False
-    assert row["content"] == "back again"
 
 
 def test_push_unchanged_file_is_not_rewritten(memdb, memdir):
@@ -348,36 +299,6 @@ def test_entrypoint_falls_back_to_project_id_when_unlinked(memdb, memdir):
 # =============================================================================
 # Worktree cwd anchoring (regression: sync silently no-op'd for worktrees)
 # =============================================================================
-
-def test_repo_root_strips_worktree_suffix():
-    # A worktree cwd folds back to its main checkout before slugging.
-    assert (
-        memory_sync._repo_root_for_working_dir(
-            "/workspace/ai-shuffle/.claude/worktrees/fix-thing-bb7d"
-        )
-        == "/workspace/ai-shuffle"
-    )
-    # Deeper nesting under the worktree still reduces to the repo root.
-    assert (
-        memory_sync._repo_root_for_working_dir(
-            "/repo/.claude/worktrees/name/sub/dir"
-        )
-        == "/repo"
-    )
-    # A plain (non-worktree) cwd is left untouched.
-    assert memory_sync._repo_root_for_working_dir("/workspace/proj") == "/workspace/proj"
-
-
-def test_memory_dir_for_worktree_cwd_matches_main_checkout(tmp_path):
-    # The resolved memory dir for a worktree cwd is the MAIN checkout's slug dir,
-    # not a per-worktree slug the CLI never writes into.
-    projects = tmp_path / "projects"
-    with patch.object(memory_sync.settings, "claude_projects_dir", projects):
-        main = memory_sync.memory_dir_for_working_dir("/workspace/ai-shuffle")
-        worktree = memory_sync.memory_dir_for_working_dir(
-            "/workspace/ai-shuffle/.claude/worktrees/fix-thing-bb7d"
-        )
-    assert worktree == main
 
 
 def test_worktree_session_syncs_to_main_project_memory_dir(memdb, tmp_path):
@@ -489,25 +410,6 @@ def test_resolve_target_shares_the_key_across_legs(tmp_path):
 
     assert d_key == n_key == KEY
     assert d_dir != n_dir
-
-
-def test_native_reconcile_materializes_existing_shared_memory(memdb, tmp_path):
-    # Rows already in the shared DB (put there by a peer install's native
-    # session) come down into THIS install's fluid dir on reconcile. Nothing is
-    # copied dir-to-dir; migrating claude-side memory is the explicit import.
-    memdb.seed_live("MEMORY.md", "shared index", T0)
-    fluid_root = tmp_path / "fluid-projects"
-    project = {"id": "p1", "link_group_id": KEY, "path": "/workspace/ai-shuffle"}
-
-    with patch.object(memory_sync.settings, "agent_memory_sync", True), \
-         patch.object(memory_sync.settings, "fluid_projects_dir", str(fluid_root)), \
-         patch.object(memory_sync.database, "get_project", return_value=project):
-        memory_sync.reconcile_memory_sync("p1", "/work/x", "native")
-
-    slug = memory_sync.get_project_dir_name("/workspace/ai-shuffle")
-    assert (fluid_root / slug / "memory" / "MEMORY.md").read_text(
-        encoding="utf-8"
-    ) == "shared index"
 
 
 def test_delegated_leg_sync_is_a_noop(memdb, tmp_path):

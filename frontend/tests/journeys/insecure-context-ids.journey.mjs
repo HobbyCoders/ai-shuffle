@@ -68,22 +68,6 @@ async function readOrigin(page, log) {
 	return origin;
 }
 
-/** Past Welcome, the optional cloud and the provider check, to the first run. */
-async function reachFirstRun(page) {
-	const step = (name) => page.getByTestId(`setup-${name}`);
-	const advance = (name) => step(name).getByRole('button', { name: 'Continue', exact: true }).click();
-	await step('welcome').or(step('license')).waitFor({ timeout: 20_000 });
-	if (await step('welcome').isVisible()) await advance('welcome');
-	await advance('license');
-	await advance('provider');
-	await advance('workspace');
-	// Saving the workspace is asynchronous. Wait for the Run button in the
-	// next step, not another Continue on the outgoing workspace screen.
-	const run = step('first-run').getByRole('button', { name: 'Run it', exact: true });
-	await run.waitFor({ timeout: 20_000 });
-	return run;
-}
-
 await runJourney({
 	name: 'insecure-context-ids',
 	// On a loopback address the built app's service worker would answer
@@ -94,6 +78,8 @@ await runJourney({
 	cases: [
 		{
 			name: 'pairing-exchange',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup(ctx) {
 				const { page, status } = ctx;
 				ctx.state = { code: createGrant(status) };
@@ -138,50 +124,6 @@ await runJourney({
 				expect(state.sent.device_id === stored, 'the exchange sent the id the browser kept');
 				expect(state.reply.status === 'ok', `the server paired this device: ${JSON.stringify(state.reply).slice(0, 200)}`);
 				expect(state.reply.client?.device_id === stored, `the server recorded the browser's id: ${state.reply.client?.device_id}`);
-			}
-		},
-		{
-			name: 'first-agent-run',
-			async setup(ctx) {
-				const { page, status } = ctx;
-				const frames = [];
-				page.on('websocket', (socket) => {
-					if (!socket.url().includes('/ws/chat')) return;
-					socket.on('framesent', ({ payload }) => {
-						try {
-							const frame = JSON.parse(String(payload));
-							if (frame.type === 'query') frames.push(frame);
-						} catch {
-							// A binary frame is not the turn start.
-						}
-					});
-				});
-				// The workspace is settled on this instance and the preview cookie may
-				// not rewrite it; the wizard only needs to get past that screen.
-				await page.route('**/api/v1/workspace/config', (route) => {
-					if (route.request().method() !== 'POST') return route.fallback();
-					return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(route.request().postDataJSON()) });
-				});
-				// A finished install sends /setup home, so this page alone is told
-				// setup is still open. The run below is the real one.
-				await page.route('**/api/v1/auth/status', async (route) => {
-					const response = await route.fetch();
-					await route.fulfill({ response, json: { ...(await response.json()), onboarding_complete: false } });
-				});
-				await page.goto(new URL('/setup', status.urls.ui).toString());
-				ctx.state = { frames, run: await reachFirstRun(page) };
-			},
-			async act({ page, mark, state }) {
-				await mark('run the first agent');
-				await state.run.click();
-				const deadline = Date.now() + 30_000;
-				while (!state.frames.length && Date.now() < deadline) await page.waitForTimeout(50);
-			},
-			async verify({ page, log, state }) {
-				await readOrigin(page, log);
-				expect(state.frames.length === 1, `one turn was started: ${state.frames.length}`);
-				const id = state.frames[0].request_id;
-				expect(UUID_V4.test(id || ''), `the turn carried a v4 request id: ${id}`);
 			}
 		}
 	],

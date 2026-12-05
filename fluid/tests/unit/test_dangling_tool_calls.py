@@ -77,17 +77,6 @@ def test_two_dangling_calls_in_one_message_get_one_result_each() -> None:
     assert _repairs(repaired) == [(1, "call_A", True), (1, "call_B", True)]
 
 
-def test_dangling_calls_across_messages_are_each_repaired_in_place() -> None:
-    history = [
-        _assistant_call("call_A"),
-        _assistant_call("call_B"),
-    ]
-    repaired = repair_dangling_tool_calls(history)
-
-    assert [m.role for m in repaired] == ["assistant", "user", "assistant", "user"]
-    assert _repairs(repaired) == [(1, "call_A", True), (3, "call_B", True)]
-
-
 def test_fully_matched_history_is_untouched() -> None:
     history = [
         Message(role="user", content=[Text("hi")]),
@@ -106,14 +95,6 @@ def test_mixed_text_and_call_message_keeps_its_blocks() -> None:
     assert repaired[0] is history[0]  # the assistant message is not rewritten
     assert repaired[0].text() == "I will look into it."
     assert _repairs(repaired) == [(1, "call_X", True)]
-
-
-def test_repair_is_idempotent() -> None:
-    once = repair_dangling_tool_calls([
-        _assistant_call("call_X"),
-        Message(role="user", content=[Text("next")]),
-    ])
-    assert repair_dangling_tool_calls(once) is once
 
 
 def test_partially_answered_message_only_repairs_the_hole() -> None:

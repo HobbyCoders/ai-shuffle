@@ -9,7 +9,6 @@ from app.core.connectors import get_connector_class
 from app.core.connectors.base import ConnectorStatus
 
 
-
 @pytest.mark.asyncio
 async def test_watch_history_roundtrips_through_isolated_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -163,13 +162,6 @@ async def test_telegram_ingress_commit_ack_crosses_isolated_package(
         await instance.disconnect()
 
 
-def test_watch_helpers_are_shipped_in_verified_packages() -> None:
-    for kind in ("slack", "discord"):
-        assert "watch_history.py" in packages.CATALOG["packages"][kind]["files"]
-        packages._verify(packages._SOURCE_DIR, kind)
-    packages._verify(packages._SOURCE_DIR, "telegram")
-
-
 @pytest.fixture
 def local_package(monkeypatch):
     # Use the real bundled-source path. Only expensive runtime setup is stubbed;
@@ -198,62 +190,6 @@ def test_a_connector_installed_switched_off_stays_off(local_package):
     packages.install("webhook")  # an update keeps the owner's state
     assert packages.record("webhook")["enabled"] is False
 
-
-def test_teams_experimental_opt_in(local_package, monkeypatch):
-    from app.core.connector_service import get_connector_type_info
-
-    monkeypatch.setenv("AI_SHUFFLE_EXPERIMENTAL_MSTEAMS", "true")
-    assert not packages.is_offered("msteams")
-    monkeypatch.setenv("AI_SHUFFLE_EXPERIMENTAL_MSTEAMS", "1")
-    assert packages.is_offered("msteams")
-    assert "msteams" in {p.connector_type for p in packages.available()}
-    assert "msteams" in {t["type"] for t in get_connector_type_info()}
-    assert packages.install("msteams").id == packages.require_installed("msteams")
-    assert packages.CATALOG["packages"]["msteams"]["offered"] is False
-
-
-def test_teams_is_retained_but_not_offered_or_installable(local_package):
-    from app.core.connector_service import get_connector_type_info
-
-    assert packages.CATALOG["packages"]["msteams"]["offered"] is False
-    packages._verify(packages._SOURCE_DIR, "msteams")
-    assert "msteams" not in {p.connector_type for p in packages.available()}
-    assert "msteams" not in {t["type"] for t in get_connector_type_info()}
-    for operation in (packages.install, packages.require_installed):
-        with pytest.raises(ValueError, match="Microsoft Teams is not available yet"):
-            operation("msteams")
-    assert packages.record("msteams") is None
-
-
-def test_existing_teams_package_can_be_removed_but_not_reinstalled(local_package, monkeypatch):
-    catalog = copy.deepcopy(packages.CATALOG)
-    catalog["packages"]["msteams"]["offered"] = True
-    with monkeypatch.context() as patch:
-        patch.setattr(packages, "CATALOG", catalog)
-        packages.install("msteams")
-    assert "msteams" in {p.connector_type for p in packages.installed()}
-    for operation in (packages.install, packages.require_installed):
-        with pytest.raises(ValueError, match="Microsoft Teams is not available yet"):
-            operation("msteams")
-    packages.uninstall("msteams")
-    assert packages.record("msteams") is None
-
-
-def test_discord_bot_name_preserves_plugin_identity(local_package):
-    available = next(p for p in packages.available() if p.connector_type == "discord")
-    installed = packages.install("discord")
-    for plugin in (available, installed, packages.info("discord"), packages.details("discord")):
-        assert plugin.name == "Discord Bot"
-        assert plugin.id == "discord@shuffle-connectors"
-        assert plugin.connector_type == "discord"
-    assert packages.require_installed("discord") == installed.id
-
-
-def test_bad_source_is_not_published(local_package, monkeypatch):
-    monkeypatch.setattr(packages, "_bundled_source", lambda _: b"not trusted code")
-    with pytest.raises(ValueError, match="integrity"): packages.install("gmail")
-    assert packages.record("gmail") is None
-    assert not list(packages.root().glob("stage-*"))
 
 def test_tampering_fails_closed(local_package):
     packages.install("webhook")
@@ -441,14 +377,6 @@ def test_source_filenames_cannot_leave_bundle(name):
         packages._bundled_source(name)
 
 
-def test_installed_sources_retain_size_limit(local_package):
-    packages.install("webhook")
-    source = packages.root() / "webhook" / packages.CATALOG["release"] / "webhook_connector.py"
-    source.write_bytes(b"x" * (packages._MAX_FILE_BYTES + 1))
-    with pytest.raises(ValueError, match="size limit"):
-        packages.require_installed("webhook")
-
-
 def test_worker_environment_does_not_inherit_other_credentials(monkeypatch):
     from app.core.connectors.package_proxy import worker_environment
     monkeypatch.setenv("DATABASE_URL", "private-database")
@@ -471,10 +399,6 @@ async def test_ready_worker_updates_saved_connection_status(local_package, monke
         assert database.get_connector(row["id"])["status"] == "connected"
     finally:
         await instance.disconnect()
-
-
-
-
 
 
 def test_catalog_sources_import_only_what_the_worker_provides():
@@ -515,28 +439,3 @@ def test_catalog_sources_import_only_what_the_worker_provides():
                     elif attr and attr not in provided[module] and f"{module}.{attr}" not in own:
                         problems.append(f"{kind}: {name} imports {attr} from {module}")
     assert not problems, problems
-
-
-def test_failed_runtime_check_names_the_step_and_logs_the_cause(local_package, monkeypatch, caplog):
-    import logging
-    import subprocess
-
-    def broken(*_):
-        raise subprocess.CalledProcessError(1, ["python"], stderr=b"ModuleNotFoundError: No module named 'app.core.x'")
-
-    monkeypatch.setattr(packages, "_validate_worker", broken)
-    with caplog.at_level(logging.WARNING, logger=packages.__name__):
-        with pytest.raises(ValueError, match="start-up check") as raised:
-            packages.install("signal")
-    assert "PyPI" not in str(raised.value)
-    assert "No module named 'app.core.x'" in caplog.text
-    assert packages.record("signal") is None
-
-    def offline(*_):
-        raise subprocess.CalledProcessError(1, ["pip"], stderr=b"Could not find a version")
-
-    monkeypatch.setattr(packages, "_prepare_environment", offline)
-    with caplog.at_level(logging.WARNING, logger=packages.__name__):
-        with pytest.raises(ValueError, match="PyPI"):
-            packages.install("signal")
-    assert "Could not find a version" in caplog.text

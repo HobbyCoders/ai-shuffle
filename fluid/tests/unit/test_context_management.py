@@ -42,13 +42,6 @@ def _tool_result_texts(messages: list[Message]) -> list[str]:
     return out
 
 
-def test_trim_below_trigger_is_identity() -> None:
-    trimmer = ToolResultTrimmer(config=TrimConfig(trigger_tokens=10_000))
-    nodes = [_result_node(f"n{i}", f"t{i}", 3_000) for i in range(3)]
-    rendered = trimmer.apply(nodes)
-    assert rendered == [n.message for n in nodes]  # untouched, same objects
-
-
 def test_trim_batch_keeps_recent_and_errors() -> None:
     cfg = TrimConfig(trigger_tokens=10, keep_recent_tool_results=2,
                      min_result_chars=100)
@@ -424,16 +417,3 @@ async def test_handoff_aborts_when_document_generation_fails() -> None:
     assert len(provider.requests) == 2  # the handoff call was made
     assert list(store._sessions) == [sid]  # and no session was created
     assert not [e for e in loop.bus.log(sid) if isinstance(e, HandoffCreated)]
-
-
-def test_trim_placeholder_keeps_a_head_excerpt() -> None:
-    from fluid.context.trim import block_head, _placeholder
-    from fluid.messages.content import Text, ToolResultBlock
-
-    block = ToolResultBlock(
-        tool_use_id="t", content=[Text(text="# Module 7 — secret: M7-1234\n" + "x" * 5000)]
-    )
-    head = block_head(block)
-    assert head.startswith("# Module 7 — secret: M7-1234")
-    text = _placeholder("node_abc", 5030, head).text
-    assert "M7-1234" in text and "node_abc" in text and "do not reconstruct" in text

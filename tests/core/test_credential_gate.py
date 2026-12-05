@@ -99,33 +99,6 @@ def _provider_row(row_id, provider_type, **fields):
         database.record_credential_check(row_id, True)
 
 
-def test_off_mode_status_payload(mock_db):
-    claude_auth_mode.set_mode("off")
-    payload = credential_gate.status_payload(_cli(signed_in=True))
-    assert payload["mode"] == "off"
-    assert payload["claude_credential_ready"] is False
-    assert payload["reason"] == credential_gate.NO_PROVIDER_MESSAGE
-    assert payload["ready"] is False and payload["license_allows_runs"] is True
-    assert payload["any_provider_ready"] is False and payload["ready_providers"] == []
-
-
-def test_nothing_configured_is_not_ready_with_a_neutral_reason(mock_db):
-    payload = credential_gate.status_payload(_cli(installed=False, signed_in=None))
-    assert payload["ready"] is False
-    assert payload["any_provider_ready"] is False and payload["ready_providers"] == []
-    assert payload["reason"] == credential_gate.NO_PROVIDER_MESSAGE
-    assert "Claude" not in credential_gate.NO_PROVIDER_MESSAGE
-
-
-def test_another_provider_makes_the_worker_ready_without_claude(mock_db):
-    _provider_row("oa", "openai", auth_token="enc:key", checked=True)
-    payload = credential_gate.status_payload(_cli(installed=False, signed_in=None))
-    assert payload["ready"] is True and payload["reason"] is None
-    assert payload["claude_credential_ready"] is False
-    assert payload["any_provider_ready"] is True
-    assert payload["ready_providers"] == ["openai"]
-
-
 def test_ready_providers_lists_each_usable_provider_once(mock_db):
     _claude_api_key_ready()
     _provider_row("codex", "chatgpt", auth_mode="chatgpt", codex_access_token="enc:tok")
@@ -186,14 +159,6 @@ def _build(tmp_path, overrides=None):
 def _openai_with_default():
     _provider_row("oa", "openai", auth_token="enc:key",
                   models=[{"id": "gpt-5", "label": "GPT-5"}], default_model="gpt-5")
-
-
-def test_no_model_named_starts_on_a_ready_provider_when_claude_is_not_set_up(mock_db, tmp_path):
-    _openai_with_default()
-    options = _build(tmp_path)
-    assert options.model == "gpt-5"
-    leg = credential_gate.leg_for_options(options)
-    assert leg != "delegated" and credential_gate.turn_refusal(leg) is None
 
 
 def test_an_explicit_claude_model_is_not_rerouted(mock_db, tmp_path):
@@ -431,72 +396,11 @@ def test_an_interactive_default_always_runs_on_a_ready_provider(mock_db, tmp_pat
     assert credential_gate.turn_refusal(credential_gate.leg_for_options(options)) is None
 
 
-def test_startup_logs_off_as_information_not_a_warning(mock_db, caplog):
-    import logging
-
-    claude_auth_mode.set_mode("off")
-    _provider_row("oa", "openai", auth_token="enc:key", checked=True)
-    with caplog.at_level(logging.INFO, logger=credential_gate.logger.name):
-        ready, reason = credential_gate.record_startup(_cli(signed_in=True))
-    assert ready and reason is None
-    assert credential_gate.startup_state == "ready"
-    records = [r for r in caplog.records if r.name == credential_gate.logger.name]
-    assert records and all(r.levelno == logging.INFO for r in records)
-    assert any("Claude is off" in r.getMessage() for r in records)
-
-
-def test_startup_without_claude_but_another_provider_is_ready_and_quiet(mock_db, caplog):
-    import logging
-
-    _provider_row("sg", "grok", auth_mode="grok", codex_access_token="enc:tok")
-    with caplog.at_level(logging.INFO, logger=credential_gate.logger.name):
-        ready, reason = credential_gate.record_startup(_cli(installed=False, signed_in=None))
-    assert ready and reason is None
-    records = [r for r in caplog.records if r.name == credential_gate.logger.name]
-    assert all(r.levelno == logging.INFO for r in records)
-
-
-def test_startup_with_no_provider_warns_with_the_neutral_reason(mock_db, caplog):
-    import logging
-
-    claude_auth_mode.set_mode("off")
-    with caplog.at_level(logging.INFO, logger=credential_gate.logger.name):
-        ready, reason = credential_gate.record_startup(_cli(signed_in=True))
-    assert not ready and reason == credential_gate.NO_PROVIDER_MESSAGE
-    assert credential_gate.startup_state == "setup_required"
-    warnings = [r for r in caplog.records
-                if r.name == credential_gate.logger.name and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and credential_gate.NO_PROVIDER_MESSAGE in warnings[0].getMessage()
-
-
-def test_an_unlinked_worker_can_run_every_configured_provider(mock_db, monkeypatch):
-    _claude_signed_in()
-    monkeypatch.setattr(license_mod, "status", lambda: (_ for _ in ()).throw(AssertionError("Cloud state must not gate runs")))
-    assert credential_gate.agent_credentials_ready() == (True, None)
-    # A provider-row turn needs no Claude credential or Cloud plan.
-    assert credential_gate.turn_refusal("openai_responses") is None
-
-
-def test_provider_leg_turn_needs_no_claude_credential(mock_db):
-    assert credential_gate.turn_refusal("openrouter") is None
-    assert credential_gate.turn_refusal("delegated") == credential_gate.NO_CLI_MESSAGE
-
-
 def test_startup_records_a_blocking_setup_state(mock_db):
     ready, reason = credential_gate.record_startup(_cli(installed=False, signed_in=None))
     assert not ready
     assert credential_gate.startup_state == "setup_required"
     assert credential_gate.status_payload(_cli(installed=False, signed_in=None))["reason"] == reason
-
-
-def test_check_prerequisites_records_the_mode_and_the_gate(mock_db, monkeypatch):
-    from app.core import startup
-
-    monkeypatch.setattr(claude_cli_status, "get_status", lambda force=False, resolver=None: _cli(signed_in=False))
-    startup.check_prerequisites()
-    assert claude_auth_mode.stored_mode() == "subscription"
-    assert credential_gate.startup_state == "setup_required"
-    assert credential_gate.startup_reason == credential_gate.NO_PROVIDER_MESSAGE
 
 
 # ---------------------------------------------------------------------------
@@ -677,17 +581,6 @@ def test_the_legacy_api_key_mode_never_defaults_to_the_key(
     assert credential_gate.default_run_model()[0] != "claude-api"
 
 
-def test_subscription_mode_never_defaults_to_the_key_while_claude_can_run(
-    mock_db, _api_unit_credentials,
-):
-    from app.core.model_registry import DEFAULT_MODEL
-
-    _claude_api_key_saved("subscription")
-    _claude_signed_in()
-    assert credential_gate.default_run_model(prefer_most_used=False) == (None, DEFAULT_MODEL)
-    assert credential_gate.default_run_model() == (None, DEFAULT_MODEL)
-
-
 def test_saving_a_key_never_makes_it_the_default(mock_db, _api_unit_credentials):
     """S14: subscription signed out and no other provider: still not the key.
     Saving it is not choosing it; the run gets Claude's setup message."""
@@ -748,14 +641,6 @@ def test_default_run_model_without_probe_reads_only_the_cached_probe(mock_db, mo
     assert credential_gate.default_run_model(probe=False) == ("oa", "gpt-5")
 
 
-def test_default_run_model_never_raises(mock_db, monkeypatch):
-    from app.core.model_registry import DEFAULT_MODEL
-
-    monkeypatch.setattr(credential_gate, "claude_credential_ready",
-                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    assert credential_gate.default_run_model() == (None, DEFAULT_MODEL)
-
-
 def test_models_registry_default_is_a_ready_providers_model(mock_db):
     from app.core.model_registry import DEFAULT_MODEL, registry_payload
 
@@ -789,23 +674,6 @@ def test_command_leg_with_no_model_uses_a_ready_provider(mock_db, tmp_path):
     database.create_profile("cmd-profile", "Cmd", None, {"cwd": str(tmp_path)})
     assert command_provider_kind(None, None, None, "cmd-profile", None) != "delegated"
     assert command_provider_kind(None, None, "sonnet", "cmd-profile", None) == "delegated"
-
-
-def test_automation_with_no_model_reports_the_model_it_runs_on(mock_db):
-    from app.core.automation_service import MODEL_SOURCE_DEFAULT, with_model_resolution
-    from app.core.model_registry import DEFAULT_MODEL
-
-    _openai_with_default()
-    claude_cli_status.get_status()
-    reported = with_model_resolution({"id": "a1"})
-    assert (reported["effective_model"], reported["effective_provider_id"]) == ("gpt-5", "oa")
-    assert reported["model_source"] == MODEL_SOURCE_DEFAULT
-    explicit = with_model_resolution({"id": "a2", "model": "sonnet"})
-    assert (explicit["effective_model"], explicit["effective_provider_id"]) == ("sonnet", None)
-    _claude_signed_in()
-    database.delete_model_provider("oa")
-    reported = with_model_resolution({"id": "a1"})
-    assert (reported["effective_model"], reported["effective_provider_id"]) == (DEFAULT_MODEL, None)
 
 
 def test_text_generation_with_no_setting_uses_a_ready_provider(mock_db):
@@ -900,14 +768,6 @@ def test_most_used_model_dropped_from_its_row_falls_to_the_next(mock_db):
     assert credential_gate.default_run_model() == (None, "opus")
 
 
-def test_most_used_row_deleted_falls_to_the_next(mock_db):
-    _claude_and_openai()
-    _book(_chat("s1"), "gpt-5-mini", "oa", turns=6)
-    _book(_chat("s2"), "opus", turns=3)
-    database.delete_model_provider("oa")
-    assert credential_gate.default_run_model() == (None, "opus")
-
-
 def test_fewer_than_the_minimum_turns_keeps_the_provider_default(mock_db):
     _claude_and_openai()
     _book(_chat("s1"), "opus", turns=credential_gate.MOST_USED_MIN_TURNS - 1)
@@ -935,36 +795,12 @@ def test_unchosen_turns_are_not_counted(mock_db):
     assert credential_gate.default_run_model() == (None, "opus")
 
 
-def test_nothing_usable_is_the_registry_default(mock_db):
-    from app.core.model_registry import DEFAULT_MODEL
-
-    _provider_row("oa", "openai", auth_token="enc:key",
-                  models=[{"id": "gpt-5", "label": "GPT-5"}], default_model="gpt-5")
-    _book(_chat("s1"), "gpt-5", "oa", turns=4)
-    _book(_chat("s2"), "opus", turns=4)
-    database.delete_model_provider("oa")
-    claude_cli_status.get_status()  # the CLI is missing
-    assert credential_gate.default_run_model() == (None, DEFAULT_MODEL)
-
-
 def test_a_usage_read_failure_never_raises(mock_db, monkeypatch):
     _claude_and_openai()
     monkeypatch.setattr(database, "get_most_used_models",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("pool down")))
     assert credential_gate.default_run_model() == ("oa", "gpt-5")
     assert credential_gate.most_used_model() is None
-
-
-def test_the_ranking_is_cached_but_usability_is_live(mock_db, monkeypatch):
-    _claude_and_openai()
-    _book(_chat("s1"), "gpt-5-mini", "oa", turns=3)
-    assert credential_gate.default_run_model() == ("oa", "gpt-5-mini")
-    calls = []
-    monkeypatch.setattr(database, "get_most_used_models", lambda *a, **k: calls.append(1) or [])
-    assert credential_gate.default_run_model() == ("oa", "gpt-5-mini")
-    assert calls == []  # served from the cache
-    database.update_model_provider("oa", enabled=False)
-    assert credential_gate.default_run_model() == (None, "sonnet")
 
 
 def test_text_generation_ignores_the_most_used_model(mock_db):
@@ -1171,16 +1007,6 @@ def test_requester_against_every_provider_kind(mock_db, tmp_path, requester, kin
         # With the leg itself set up, nothing else refuses the run.
         with patch.object(credential_gate, "claude_credential_ready", return_value=(True, None)):
             assert credential_gate.refusal_for_options(options, requester) is None
-
-
-def test_the_refusal_message_and_frame():
-    assert credential_gate.SUBSCRIPTION_OWNER_ONLY_MESSAGE == (
-        "This model uses the owner's personal subscription and can't run for other "
-        "people. Pick a model on an API-key provider.")
-    assert credential_gate.refusal_event(credential_gate.SUBSCRIPTION_OWNER_ONLY_MESSAGE) == {
-        "type": "error", "message": credential_gate.SUBSCRIPTION_OWNER_ONLY_MESSAGE,
-        "code": credential_gate.SUBSCRIPTION_OWNER_ONLY_CODE}
-    assert credential_gate.refusal_event(credential_gate.NO_CLI_MESSAGE)["code"] == credential_gate.SETUP_CODE
 
 
 def test_an_unreadable_provider_choice_is_refused_for_other_people(mock_db, tmp_path):

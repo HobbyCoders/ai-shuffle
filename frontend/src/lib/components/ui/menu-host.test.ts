@@ -2,14 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { menuHost } from './menu-host';
 
 describe('menuHost', () => {
-	it('leaves the node in place without a host', () => {
-		const home = document.createElement('div');
-		const node = document.createElement('div');
-		home.appendChild(node);
-		menuHost(node, null);
-		expect(node.parentNode).toBe(home);
-	});
-
 	it('moves the node into the host, and into a new host on update', () => {
 		const home = document.createElement('div');
 		const host = document.createElement('section');

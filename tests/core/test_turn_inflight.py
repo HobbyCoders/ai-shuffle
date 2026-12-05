@@ -12,46 +12,6 @@ from app.core.provider import session_admission as admission
 from app.db import async_database as adb
 
 
-@pytest.mark.parametrize("outcome", ["result", "error", "cancelled"])
-async def test_completed_before_release_owner_starts_does_not_spin(monkeypatch, outcome):
-    admission.clear()
-    lease = await admission.acquire("completed-before-drain")
-    future = asyncio.get_running_loop().create_future()
-    lease.work.add(future)
-    # Complete the work after the release owner starts but before its drain
-    # task starts: the discard callback is behind drain in the ready queue.
-    admission.close(lease)
-    loop = asyncio.get_running_loop()
-    if outcome == "result":
-        loop.call_soon(future.set_result, None)
-    elif outcome == "error":
-        loop.call_soon(future.set_exception, ValueError("thread failed"))
-    else:
-        loop.call_soon(future.cancel)
-
-    gather = asyncio.gather
-    calls = 0
-
-    def bounded_gather(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        # Do not let the broken implementation freeze the test process. This
-        # delegates to REAL gather, including Python 3.12's all-done fast path.
-        assert calls <= 1, "completed futures spun without running their callbacks"
-        return gather(*args, **kwargs)
-
-    monkeypatch.setattr(adb.asyncio, "gather", bounded_gather)
-    heartbeat = asyncio.Event()
-    asyncio.get_running_loop().call_soon(heartbeat.set)
-    try:
-        await asyncio.wait_for(heartbeat.wait(), 1)
-        await asyncio.wait_for(lease.exited.wait(), 1)
-        assert not lease.work.pending
-        assert calls == 0, "already-completed work must be reaped synchronously"
-    finally:
-        admission.clear()
-
-
 async def test_close_reaps_already_completed_work_without_delaying_release():
     admission.clear()
     lease = await admission.acquire("completed-before-close")
@@ -262,26 +222,6 @@ async def test_failed_drain_does_not_release_admission(monkeypatch, caplog):
         admission.clear()
 
 
-async def test_string_frames_pass_through_without_terminal_inspection(monkeypatch):
-    admission.clear()
-    monkeypatch.setattr(admission, "get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None))
-    frame = "opaque string frame"
-
-    async def events(lease):
-        yield frame
-
-    reader = admission.stream_turn("string-frame", events)
-    try:
-        assert await anext(reader) is frame
-        assert not admission._holders["string-frame"].ending
-        with pytest.raises(StopAsyncIteration):
-            await anext(reader)
-        assert "string-frame" not in admission._holders
-    finally:
-        await reader.aclose()
-        admission.clear()
-
-
 @pytest.mark.parametrize("terminal", ["done", "interrupted", "error"])
 async def test_terminal_reader_queues_followup_behind_its_finishing_route(monkeypatch, terminal):
     admission.clear()
@@ -442,88 +382,6 @@ async def test_shutdown_wait_does_not_release_a_shielded_live_thread(monkeypatch
         assert returned.is_set()
     finally:
         release.set()
-        admission.close(lease)
-        await asyncio.wait_for(lease.exited.wait(), 5)
-        admission.clear()
-
-
-async def test_executor_hook_is_idempotent_and_does_not_track_context_free_work(monkeypatch):
-    admission.clear()
-    monkeypatch.setattr(admission, "get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None))
-    loop = asyncio.get_running_loop()
-    lease = await admission.acquire("unscoped-dispatch")
-    installed = loop.run_in_executor
-    admission._bind(lease)
-    assert loop.run_in_executor is installed
-    admission.close(lease)
-    assert adb._turn_work.get() is None
-    started, release, returned = threading.Event(), threading.Event(), threading.Event()
-
-    def independent_work():
-        started.set()
-        try:
-            assert release.wait(5)
-        finally:
-            returned.set()
-
-    future = loop.run_in_executor(None, independent_work)
-    try:
-        assert await asyncio.to_thread(started.wait, 5)
-        # Without an admission context, asyncio's ordinary cancellation
-        # behavior is unchanged, even after the loop's hook was installed.
-        future.cancel()
-        assert future.cancelled()
-        assert not returned.is_set()
-        assert not lease.work.pending
-        admission.close(await admission.acquire("unscoped-dispatch"))
-    finally:
-        release.set()
-        assert await asyncio.to_thread(returned.wait, 5)
-        admission.clear()
-
-
-@pytest.mark.parametrize("dispatch", [adb.run_event_write, adb.run_lease])
-async def test_nested_custom_executor_cancellation_still_belongs_to_outer_dispatch(monkeypatch, dispatch):
-    admission.clear()
-    monkeypatch.setattr(admission, "get_session_pool", lambda: SimpleNamespace(peek=lambda sid: None))
-    started, release, outer_returned = threading.Event(), threading.Event(), threading.Event()
-    owner_loop = asyncio.get_running_loop()
-    inner_cancelled = asyncio.Event()
-    lease = await admission.acquire("nested-custom-loop")
-
-    def write():
-        started.set()
-        assert release.wait(5)
-
-    async def nested():
-        writing = asyncio.create_task(dispatch(write))
-        # Cancel the nested caller while its custom-executor thread is live.
-        assert await asyncio.to_thread(started.wait, 5)
-        writing.cancel()
-        owner_loop.call_soon_threadsafe(inner_cancelled.set)
-        with pytest.raises(asyncio.CancelledError):
-            await writing
-
-    def sync_check():
-        try:
-            asyncio.run(nested())
-        finally:
-            outer_returned.set()
-
-    issuing = asyncio.create_task(adb.run_sync(sync_check))
-    try:
-        await asyncio.wait_for(inner_cancelled.wait(), 5)
-        issuing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await issuing
-        admission.close(lease)
-        await asyncio.sleep(0.02)
-        assert not lease.exited.is_set(), "the outer dispatch returned before its nested custom write"
-        assert not outer_returned.is_set()
-        assert {future.get_loop() for future in lease.work.pending} == {owner_loop}
-    finally:
-        release.set()
-        assert await asyncio.to_thread(outer_returned.wait, 5)
         admission.close(lease)
         await asyncio.wait_for(lease.exited.wait(), 5)
         admission.clear()

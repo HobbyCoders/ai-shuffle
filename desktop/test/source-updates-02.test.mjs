@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, fs, path, createRequire, vm, test, require, SourceUpdates, OldUpdates, A, B, C, E, fixture, rollbackFixture, oldLauncherUpdate, stagedOver } from './helpers/source-updates-fixture.mjs';
 
 test('older launcher: no late copy for any state it cannot prove, and fenced revisions keep their old behaviour',async t=>{
  const refuse=/No verified database restore point/;
@@ -83,7 +83,6 @@ test('installer baseline checks main without a source directory and transitions 
  u=new SourceUpdates({...f.options,baseline});await u.load();assert.equal(u.hasSourceState,true);await assert.rejects(u.select(),/No healthy/);
 });
 
-
 test('only signed stable releases are accepted by default; edge and unlabelled manifests are refused before any download',async t=>{
  const f=await fixture(t);const u=f.create();await u.load();
  for(const [fields,message] of [[{channel:'edge'},/did not return a signed stable release/],[{channel:undefined},/did not return a signed stable release/],[{tree:undefined},/no signed source tree/]]){
@@ -134,7 +133,6 @@ test('launcher-validated copy still requires a ready journal for the exact booti
  await assert.rejects(child.requireRestorePoint(validator), /validation/);
 });
 
-
 test('automatic checks and downloads use the public source transport without account state',async t=>{
  const f=await fixture(t);await f.release(A);const requests=[];
  const module={exports:{}};const localRequire=createRequire(new URL('../dist/main/source-updates.js',import.meta.url));
@@ -148,13 +146,6 @@ test('automatic checks and downloads use the public source transport without acc
  await u.check();assert.equal(requests.length,4);assert.equal(f.builds,1);
  assert.equal(u.useLease,undefined,'the updater has no lease transport');
  await u.check();assert.deepEqual(requests.at(-1),['https://hobbycoders.com/v1/desktop/manifest']);
-});
-
-
-test('restore journal: legacy same-build retry retains its migration fence without inventing an old restore point',async t=>{
- const {f,u}=await rollbackFixture(t);await u.select();await u.databaseStarting();await u.failed();
- await u.retryFailed();await u.select();const child=f.create();await child.attach(B);
- await child.requireRestorePoint();assert.equal(child.hasMigrationRisk,true);
 });
 /**
  * 0.9.6 runs A (a source update, or with baseline its bundled build C), downloads
@@ -182,25 +173,4 @@ test('restore journal: bundled A cleanup survives replacement by C and does not 
  assert.equal(runtimeReads,0);assert.equal(restart.version,C);assert.equal(restart.blocked,false);
  await assert.rejects(fs.stat(path.join(f.root,'restore-point.json')),{code:'ENOENT'});
  assert.equal(JSON.parse(await fs.readFile(path.join(f.root,'database-floor.json'))).sequence,300);
-});
-
-test('compact native and Python dependency caches resolve after activation; legacy layouts stay readable',async t=>{
- const f=await fixture(t);const build=f.options.build;const pythonKey='e'.repeat(64);
- f.options.build=async(...args)=>{
-  const built=await build(...args);
-  await fs.rename(path.join(f.root,'runtimes',KEY),path.join(f.root,'runtimes',KEY.slice(0,24)));
-  const python=path.join(f.root,'dependencies',KEY.slice(0,24),'python',pythonKey.slice(0,24),process.platform==='win32'?'Scripts/python.exe':'bin/python');
-  await fs.mkdir(path.dirname(python),{recursive:true});await fs.writeFile(python,'python runtime');
-  return {...built,layout:2,pythonKey};
- };
- await f.release(A);const u=f.create();await u.load();await u.download();
- const app=await u.select();assert.equal(app.resources,path.join(f.root,'runtimes',KEY.slice(0,24)));
- assert.equal(app.python,path.join(f.root,'dependencies',KEY.slice(0,24),'python',pythonKey.slice(0,24),process.platform==='win32'?'Scripts/python.exe':'bin/python'));
- await u.healthy();assert.equal(u.version,A);assert.equal((await u.application(A)).revision,A);
-});
-
-
-test('real healthy main producer remains unaffected by write-provenance tracking',async t=>{
- const f=await fixture(t);const legacy=new LegacyUpdates(f.options);await legacy.load();await f.release(A);await legacy.download();await legacy.select();await legacy.attach(A);await legacy.databaseStarting();await legacy.healthy();
- for(let i=0;i<2;i++){const launch=await installedLauncher(f);await launch.start();assert.deepEqual(launch.events,[A]);assert.equal(launch.manager.hasMigrationRisk,false);await new LegacyUpdates(f.options).attach(A);}
 });

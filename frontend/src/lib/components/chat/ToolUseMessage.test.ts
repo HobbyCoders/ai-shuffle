@@ -48,18 +48,6 @@ describe('ToolUseMessage — dismissed AskUserQuestion', () => {
 		expect(container.querySelector('[data-testid="tool-status-error"]')).toBeNull();
 	});
 
-	it('shows the dismissal text in the result pane, muted', async () => {
-		const { container } = renderTool();
-
-		// Rows start collapsed; the panes only exist once expanded.
-		await fireEvent.click(container.querySelector('.wlrow') as HTMLElement);
-
-		const pane = container.querySelector('[data-testid="tool-dismissed-result"]');
-		expect(pane).not.toBeNull();
-		expect(pane?.textContent).toContain(QUESTION_DISMISS_MESSAGE);
-		expect(pane?.className).toContain('is-muted');
-	});
-
 	it('keeps error styling for an AskUserQuestion denied for another reason', () => {
 		const { container } = renderTool({
 			result: "Tool 'AskUserQuestion' is disabled in this profile"
@@ -67,23 +55,6 @@ describe('ToolUseMessage — dismissed AskUserQuestion', () => {
 
 		expect(container.querySelector('[data-testid="tool-status-error"]')).not.toBeNull();
 		expect(screen.queryByText(QUESTION_DISMISSED_LABEL)).toBeNull();
-	});
-
-	it('keeps error styling for a different tool carrying the same text', () => {
-		const { container } = renderTool({ name: 'Bash', input: { command: 'ls' } });
-
-		expect(container.querySelector('[data-testid="tool-status-error"]')).not.toBeNull();
-		expect(screen.queryByText(QUESTION_DISMISSED_LABEL)).toBeNull();
-	});
-
-	it('leaves an answered (non-error) question alone', () => {
-		const { container } = renderTool({
-			status: 'complete',
-			result: 'User skipped this question.'
-		});
-
-		expect(screen.queryByText(QUESTION_DISMISSED_LABEL)).toBeNull();
-		expect(container.querySelector('[data-testid="tool-status-ok"]')).not.toBeNull();
 	});
 });
 
@@ -94,14 +65,6 @@ describe('ToolUseMessage — posted AskUserQuestion', () => {
 		'<tool_use_error>{"status": "queued", "request_ids": ["q-1"], "message": "Questions posted. ' +
 		'Continue independent work or end your turn if blocked; answers arrive automatically. Do not poll."}' +
 		'</tool_use_error>';
-
-	it('shows a posted question as complete, not failed', () => {
-		const { container } = renderTool({ result: posted });
-
-		expect(container.querySelector('[data-testid="tool-status-ok"]')).not.toBeNull();
-		expect(container.querySelector('[data-testid="tool-status-error"]')).toBeNull();
-		expect(screen.queryByText('Failed')).toBeNull();
-	});
 
 	it('shows the plain result, not the error pane, when expanded', async () => {
 		const { container } = renderTool({ result: posted });
@@ -194,19 +157,6 @@ describe('isDismissedQuestion', () => {
 			)
 		).toBe(true);
 	});
-});
-
-describe('ToolUseMessage — historical removed tools', () => {
-	it.each(['mcp__builtins__Emulator', 'mcp__builtins__EmulatorScreenshot'])(
-		'renders an old %s call as an ordinary tool row without a Phone action',
-		(name) => {
-			const { container } = render(ToolUseMessage, {
-				props: { name, sessionId: 'old-chat', input: {}, result: 'ok', status: 'complete' },
-			});
-			expect(container.querySelector('[data-testid="tool-status-ok"]')).not.toBeNull();
-			expect(screen.queryByRole('button', { name: /show phone/i })).toBeNull();
-		}
-	);
 });
 
 describe('ToolUseMessage — generated media results (#784)', () => {

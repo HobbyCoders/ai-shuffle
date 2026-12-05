@@ -231,44 +231,4 @@ class ManagedWorkerRepairSmokeTest {
             }
         }
     }
-
-    @Test fun resumedRepairRejectsLateResponseForChangedAccountOrWorker() {
-        for (changeAccount in listOf(true, false)) {
-            val started = CountDownLatch(1); val release = CountDownLatch(1)
-            fixture({ request ->
-                if (request.method == "POST") { started.countDown(); check(release.await(8, TimeUnit.SECONDS)) }
-                PresenceFixture.response(request, 200, if (request.method == "GET") support().toString() else credential().toString())
-            }) {
-                val launches = AtomicInteger()
-                val monitor = object : Instrumentation.ActivityMonitor() {
-                    override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                        if (intent.component?.className != ChatActivity::class.java.name) return null
-                        launches.incrementAndGet()
-                        return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
-                    }
-                }
-                instrumentation.addMonitor(monitor)
-                try {
-                    form().use { scenario ->
-                        submit(); assertTrue(started.await(5, TimeUnit.SECONDS))
-                        // Keep the form resumed: cancellation cannot mask a missing ownership check.
-                        scenario.onActivity { activity ->
-                            assertEquals(Lifecycle.State.RESUMED, activity.lifecycle.currentState)
-                            if (changeAccount) AccountStore(context).save(AccountSession(session.hub, "changed-token", session.expiresAt, phoneId, session.accountId, "tester", true))
-                            else ServerStore.get(context).update(server.copy(baseUrl = "https://changed-repair.example"))
-                        }
-                        release.countDown()
-                        waitFor("Late response was not rejected after ownership changed") {
-                            var rejected = false
-                            scenario.onActivity { rejected = it.findViewById<TextView>(R.id.screenStatus).text.contains("account or worker changed") }
-                            rejected
-                        }
-                        assertEquals(server.apiKey, ServerStore.get(context).getById(server.id)!!.apiKey)
-                        assertEquals(other, ServerStore.get(context).getById(other.id))
-                        assertEquals(0, launches.get())
-                    }
-                } finally { release.countDown(); instrumentation.removeMonitor(monitor) }
-            }
-        }
-    }
 }

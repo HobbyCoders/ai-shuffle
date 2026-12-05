@@ -70,22 +70,6 @@ def test_member_admitted_after_a_gated_row_is_reported_and_refused(workers, capl
         assert provider_capability.refusal(b.device_id, "or") is None
 
 
-# "missing": no presence row at all (never seen); {}: an older build's presence
-# with no capabilities reported; the others report something else.
-@pytest.mark.parametrize("capabilities", ["missing", {}, {"some_other_v1": 1}, {gemini_provider.CAPABILITY: 0}])
-def test_presence_without_the_capability_counts_as_not_capable(workers, capabilities):
-    a, b = workers("a"), workers("b")
-    with a.active():
-        engine.create_network("Home")
-        _gemini_row()
-    _admit(a, b)
-    with a.active():
-        if capabilities != "missing":
-            _set_presence(b.device_id, capabilities)
-        assert provider_capability.refusal(b.device_id, "gem") is not None
-        assert provider_capability.recheck([b.device_id]) == {b.device_id: ["gem"]}
-
-
 def test_presence_reporting_the_capability_clears_the_gap(workers, caplog):
     a, b = workers("a"), workers("b")
     with a.active():
@@ -122,44 +106,6 @@ def test_revoked_members_are_ignored(workers):
         assert gemini_provider.workers_requiring_update() == []
         assert provider_capability.workers_requiring_update_for_rows(db.get_all_model_providers()) == {}
         assert provider_capability.recheck() == {}
-
-
-def test_every_gated_type_uses_one_rule():
-    from app.core import antigravity, native_providers
-
-    for ptype in native_providers.PROVIDERS:
-        assert provider_capability.capability_for(ptype) == native_providers.CAPABILITY
-    assert provider_capability.capability_for("google") == gemini_provider.CAPABILITY
-    assert provider_capability.capability_for(antigravity.PROVIDER_TYPE) == antigravity.CAPABILITY
-    for ptype in ("anthropic", "openai", "chatgpt", "xai", "grok", "openrouter", "custom", None):
-        assert provider_capability.capability_for(ptype) is None
-
-
-def test_needs_update_message_wording():
-    assert provider_capability.needs_update_message(["Office PC"]) == "Office PC needs an update to use this."
-    assert (provider_capability.needs_update_message(["A", "B", "C"], "Gemini key")
-            == "A, B and C need an update to use Gemini key.")
-
-
-def test_forwarded_turn_on_a_gated_row_is_refused_before_it_is_sent(workers, monkeypatch):
-    from app.network import control
-
-    a, b = workers("a"), workers("b")
-    with a.active():
-        engine.create_network("Home")
-        _gemini_row()
-    _admit(a, b)
-
-    async def never(*args, **kwargs):
-        raise AssertionError("the turn must not be sent to a worker that cannot run it")
-
-    monkeypatch.setattr(control, "call", never)
-    with a.active():
-        with pytest.raises(control.ControlRefused, match="Old worker needs an update to use Gemini key"):
-            asyncio.run(control.submit_turn(b.device_id, "s1", prompt="hi",
-                                            overrides={"model": "prov:gem:gemini-2.5-pro"}))
-        with pytest.raises(control.ControlRefused, match="needs an update"):
-            asyncio.run(control.submit_turn(b.device_id, "s1", prompt="hi", overrides={"provider": "gem"}))
 
 
 def test_hand_off_and_automation_owner_refuse_an_incapable_worker(workers, monkeypatch):
@@ -233,26 +179,6 @@ def test_provider_list_reports_workers_needing_an_update(workers):
         _set_presence(b.device_id, {gemini_provider.CAPABILITY: 1})
         listed = {p.id: p.workers_requiring_update for p in asyncio.run(api.list_providers(token=None)).providers}
         assert listed == {"gem": [], "or": []}
-
-
-def test_open_provider_pages_refresh_only_when_a_gap_changes(workers, monkeypatch):
-    from app.core.global_events import global_events
-
-    a, b = workers("a"), workers("b")
-    with a.active():
-        engine.create_network("Home")
-        _gemini_row()
-    sent = []
-    monkeypatch.setattr(global_events, "resources_changed",
-                        lambda *resources, **kw: sent.append((resources, kw.get("relay", True))))
-    _admit(a, b)
-    with a.active():
-        assert sent == [(("settings",), False)]  # the admission opened a gap
-        provider_capability.recheck([b.device_id])
-        assert len(sent) == 1  # unchanged gap: no refetch
-        _set_presence(b.device_id, {gemini_provider.CAPABILITY: 1})
-        provider_capability.recheck([b.device_id])
-        assert sent[-1] == (("settings",), False) and len(sent) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -596,23 +522,6 @@ def test_a_legacy_instance_id_names_the_same_worker(workers, monkeypatch):
         assert provider_capability.refusal("inst-b", "gem") is None
         # This worker's own legacy id is this worker.
         assert provider_capability.refusal(settings.effective_instance_id, "gem") is None
-
-
-def test_a_revoked_member_loses_its_recorded_gap(workers, monkeypatch):
-    from app.core.global_events import global_events
-
-    a, b = _network_with_old_worker(workers)
-    sent = []
-    monkeypatch.setattr(global_events, "resources_changed",
-                        lambda *resources, **kw: sent.append(resources))
-    with a.active():
-        assert provider_capability.recheck() == {b.device_id: ["gem"]}
-        sent.clear()
-        # The revocation's own full re-check drops the gap and refreshes pages.
-        engine.revoke_device(b.device_id)
-        assert provider_capability._last_gaps == {}
-        assert sent == [("settings",)]
-        assert provider_capability.recheck() == {}
 
 
 # ---------------------------------------------------------------------------

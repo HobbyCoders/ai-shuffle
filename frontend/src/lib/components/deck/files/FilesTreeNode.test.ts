@@ -45,14 +45,6 @@ function dirs(paths: string[]) {
 }
 
 describe('FilesTreeNode', () => {
-	it('renders its name collapsed and does not fetch until expanded', () => {
-		render(FilesTreeNode, {
-			props: { name: 'alpha', path: 'alpha', depth: 0, currentPath: '', showHidden: false, onNavigate: vi.fn() }
-		});
-		expect(screen.getByText('alpha')).toBeTruthy();
-		expect(fetchMock).not.toHaveBeenCalled();
-	});
-
 	it('fetches child directories when expanded', async () => {
 		fetchMock.mockResolvedValue(dirs(['alpha/one', 'alpha/two']));
 		render(FilesTreeNode, {

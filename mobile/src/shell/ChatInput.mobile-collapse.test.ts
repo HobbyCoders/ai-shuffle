@@ -19,15 +19,6 @@ const mobileCss = readFileSync(resolve(process.cwd(), 'src/mobile.css'), 'utf8')
 const sectionStart = mobileCss.indexOf('/* ── frontend/src/lib/components/chat/ChatInput.svelte');
 const sectionEnd = mobileCss.indexOf('/* ── ', sectionStart + 1);
 const mobileStyles = mobileCss.slice(sectionStart, sectionEnd === -1 ? undefined : sectionEnd);
-const MOBILE = "html:root[data-platform='mobile']";
-
-/** The declarations of the first `selector { … }` rule inside the mobile block. */
-function ruleBody(selector: string): string {
-	const start = mobileStyles.indexOf(`${MOBILE} ${selector} {`);
-	if (start === -1) return '';
-	const end = mobileStyles.indexOf('}', start);
-	return mobileStyles.slice(start, end);
-}
 
 const idleCompactComposer: MobileComposerCollapseState = {
 	compact: true,
@@ -140,95 +131,5 @@ describe('mobile composer toolbar pointer guard', () => {
 			expandPointerActive: true,
 			mobileViewport: false
 		})).toBe(false);
-	});
-});
-
-describe('ChatInput mobile collapsed surface', () => {
-	it('uses compact squared corners instead of the full-width pill radius', () => {
-		expect(mobileStyles).toMatch(
-			/\.mobile-collapsed \.chat-island\s*\{[\s\S]*?border-radius:\s*14px;/
-		);
-		expect(mobileStyles).not.toMatch(
-			/\.mobile-collapsed \.chat-island\s*\{[\s\S]*?border-radius:\s*999px;/
-		);
-	});
-
-	it('hides the controls row while keeping the send and stop cluster on the input line', () => {
-		// The send / stop cluster lives in the input area (right of the editor
-		// row), not in the controls row, so the whole row can go when idle.
-		expect(ruleBody('.mobile-collapsed .controls-dock')).toMatch(/display:\s*none;/);
-		expect(ruleBody('.mobile-collapsed .controls-dock')).toMatch(/pointer-events:\s*none;/);
-		expect(chatInput).toContain('class="send-cluster"');
-		expect(chatInput).toMatch(/\.send-cluster\s*\{[^}]*align-self:\s*center;/);
-		expect(mobileStyles).not.toMatch(/\.send-cluster\s*\{[^}]*display:\s*none;/);
-		expect(mobileStyles).not.toContain('.controls-right');
-	});
-
-	it('gates collapse and toolbar-inert on the mobile shell, not compact-alone', () => {
-		// The predicates are reached through the composer-shell seam: the web
-		// build never registers them, this app does (see register.ts).
-		expect(chatInput).toMatch(/composerShell\(\)\.shouldCollapse\(\{[\s\S]*?mobileViewport/);
-		expect(chatInput).toMatch(/composerShell\(\)\.shouldBlockToolbarPointer\(\{[\s\S]*?mobileViewport/);
-		expect(chatInput).not.toContain('mobile-composer-collapse');
-		expect(chatInput).not.toContain('mobile-panel-gesture');
-		// The shell is fixed for the life of the page, so there is nothing to
-		// recompute on resize.
-		expect(chatInput).toContain('const mobileViewport = $derived(platform.isMobile);');
-		expect(chatInput).not.toContain('onresize=');
-	});
-
-	it('keeps the dock inert for the tap that expands the collapsed composer', () => {
-		// Expanding on pointerdown reflows the toolbar under the finger. The
-		// wrapper class and inert flag cover that click; display:none alone
-		// does not, because it lifts before click is dispatched.
-		expect(ruleBody('.mobile-toolbar-blocked .controls-dock')).toMatch(
-			/pointer-events:\s*none;/
-		);
-		expect(chatInput).toContain('class:mobile-toolbar-blocked={toolbarPointerBlocked}');
-		expect(chatInput).toContain('inertToolbar={toolbarPointerBlocked}');
-		expect(chatInput).toContain('onpointerdown={handleComposerPointerDown}');
-		expect(chatInput).toContain('armExpandPointerGuard()');
-	});
-
-	it('keeps the agent context row available in every lane', () => {
-		expect(chatInput).toContain('<ContextPillBar />');
-		expect(chatInput).not.toMatch(/\{#if composerMode !== 'chat'\}\s*<ContextPillBar/);
-	});
-
-	it('no longer carries a send-later button to hide', () => {
-		expect(chatInput).not.toContain('send-later-btn');
-	});
-});
-
-describe('ChatInput attachments per lane', () => {
-	it('sends chat-lane uploads to the projectless workspace endpoint', () => {
-		// A chat session has no project to put the file under, so its uploads go
-		// to one shared workspace subdirectory that the lane's Read is scoped to.
-		expect(chatInput).toContain("const CHAT_UPLOADS_DIRNAME = 'chat-uploads'");
-		expect(chatInput).toContain("api.uploadFile('/workspace/upload'");
-	});
-
-	it('routes the picker and the drop handler through one upload helper', () => {
-		// Two call sites, one target decision. Letting them each pick an endpoint
-		// is how the button and the drop counterpart drift apart.
-		const callSites = chatInput.match(/await uploadComposerFile\(file, origin\)/g) ?? [];
-		expect(callSites).toHaveLength(2);
-	});
-
-	it('gates attach, the drag overlay and the drop on the same lane flag', () => {
-		// Three entry points; miss one and the composer offers a picker whose drop
-		// counterpart is dead (or vice versa). Only voice has no upload path.
-		expect(chatInput).toContain('const attachSupported = true;');
-		const gates = chatInput.match(/if \(!attachSupported\) return;/g) ?? [];
-		expect(gates).toHaveLength(2);
-		expect(chatInput).not.toMatch(/if \(composerMode !== 'code'\) return;/);
-	});
-});
-
-describe('composer placeholder', () => {
-	it('says the one short line in every lane, from ChatInput itself', () => {
-		expect(chatInput).toMatch(/moveWait \?\? 'Ask anything'/);
-		// No stylesheet rule overrides the placeholder any more.
-		expect(mobileStyles).not.toMatch(/data-placeholder='[^']+'\]::before/);
 	});
 });

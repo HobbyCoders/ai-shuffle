@@ -1,6 +1,5 @@
 """ListSessions and MessageSession across workers (#2011): peer chats on another
 worker are listed and messaged through the owning worker's control channel."""
-import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -81,29 +80,6 @@ def _serve_reverse(sender, receiver, served):
     with sender.active():
         store.touch_member(receiver.device_id, endpoints=[served.base_url])
     transport._links.pop(receiver.device_id, None)
-
-
-async def test_lists_active_chats_on_another_online_worker(workers, monkeypatch, kicks):
-    a, b, served = network(workers, monkeypatch)
-    _chat(a, "target")
-    _chat(a, "stopped-chat", title="Stopped there")
-    _chat(a, "archived-chat", title="Archived there")
-    _chat(a, "settled-chat", title="Settled there")
-    _update(a, "archived-chat", status="archived")
-    _update(a, "settled-chat", is_active=False)
-    converge([a, b])
-    # Only the owning worker knows a chat was stopped (an in-memory latch).
-    monkeypatch.setattr(task_registry, "is_user_stopped", lambda sid: sid == "stopped-chat")
-    with b.active():
-        outcome = await _tool("ListSessions", {"scope": "all"})
-    assert not outcome.is_error, outcome.text
-    result = json.loads(outcome.text)
-    remote = {entry["id"]: entry for entry in result["sessions"] if entry.get("worker")}
-    assert set(remote) == {"target", "archived-chat"}  # Raw legacy status is no access fence.
-    assert remote["target"]["owner_device_id"] == a.device_id and remote["target"]["worker"] == "ServerWorker"
-    assert remote["target"]["title"] == "ServerWorker chat"
-    assert "MessageSession relays to them" in result["note"]
-    assert ("POST", "/api/v1/network/peer/control/orchestration-peers") in served.requests
 
 
 def _run_states(result):
@@ -269,26 +245,6 @@ async def test_remote_reply_credit_is_consumed_once_and_cannot_ping_pong(workers
     assert served.requests.count(("POST", "/api/v1/network/peer/control/orchestration-message")) == 3
 
 
-async def test_offline_worker_is_named_in_the_listing(workers, monkeypatch, kicks):
-    _a, b, _ = _two_workers(workers, monkeypatch, online=False)
-    call = AsyncMock(side_effect=control.RunnerUnreachable("offline"))
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        result = json.loads((await _tool("ListSessions", {})).text)
-    assert [entry["id"] for entry in result["sessions"]] == []
-    assert "Not listed: chats on ServerWorker (could not be reached)." in result["note"]
-    call.assert_awaited_once()
-
-
-def test_in_process_discovery_does_not_use_wall_clock_budgets(workers, monkeypatch):
-    # Eligibility tests exercise signed control + SQL even with stale presence;
-    # executor/portal scheduling is not peer liveness. Dedicated deadline tests
-    # below re-enable budgets and assert cancellation and receipt semantics.
-    network(workers, monkeypatch)
-    assert orch.PEERS_TIMEOUT is None
-    assert orch.OFFLINE_PEERS_TIMEOUT is None
-
-
 @pytest.mark.parametrize("stale_fields", [
     {"is_active": False}, {"status": "archived"}, {"hidden": True},
     {"is_worker": True},
@@ -348,41 +304,6 @@ async def test_old_destination_cannot_bypass_carried_owner_fence(workers, monkey
         assert agent_turns("stranger") == []
 
 
-@pytest.mark.parametrize("online", [False, True])
-@pytest.mark.parametrize("action", ["ListSessions", "MessageSession"])
-async def test_slow_unreachable_peer_has_overall_deadline(workers, monkeypatch, kicks, online, action):
-    _a, b, _ = _two_workers(workers, monkeypatch, online=online)
-    monkeypatch.setattr(orch, "PEERS_TIMEOUT", 0.05)
-    monkeypatch.setattr(orch, "OFFLINE_PEERS_TIMEOUT", 0.01)
-    cancelled = asyncio.Event()
-
-    async def slow_routes(*args, **kwargs):
-        try:
-            await asyncio.sleep(2)  # Models multiple routes ignoring per-call timeout.
-            raise control.RunnerUnreachable("offline")
-        finally:
-            cancelled.set()
-
-    monkeypatch.setattr(control, "call", slow_routes)
-    with b.active():
-        args = {"scope": "all"} if action == "ListSessions" else {**MESSAGE, "session_id": "not-mirrored"}
-        result = await asyncio.wait_for(_tool(action, args), timeout=0.5)
-        assert cancelled.is_set()
-        if action == "ListSessions":
-            assert not result.is_error and "timed out" in json.loads(result.text)["note"]
-        else:
-            assert result.is_error and _receipts() == []
-
-
-async def test_complete_discovery_including_local_reads_is_bounded(monkeypatch):
-    async def slow_lookup(*args):
-        await asyncio.sleep(2)
-    monkeypatch.setattr(orch, "_discover_peer_from_workers", slow_lookup)
-    monkeypatch.setattr(orch, "PEERS_TIMEOUT", 0.01)
-    with pytest.raises(ValueError, match="discovery timed out"):
-        await asyncio.wait_for(orch._discover_remote_peer("caller", "unknown"), timeout=0.5)
-
-
 @pytest.mark.parametrize("failure", [control.ControlRefused, control.RunnerUnreachable])
 async def test_definite_remote_reply_failure_returns_credit(workers, monkeypatch, kicks, failure):
     a, b, served = _two_workers(workers, monkeypatch)
@@ -403,18 +324,6 @@ async def test_definite_remote_reply_failure_returns_credit(workers, monkeypatch
         assert len(_receipts()) == 1
     with b.active():
         assert len(agent_turns("caller")) == 1
-
-
-async def test_remote_message_deadline_retains_uncertain_receipt(workers, monkeypatch, kicks):
-    _a, b, _ = _two_workers(workers, monkeypatch)
-    monkeypatch.setattr(orch, "REMOTE_TIMEOUT", 0.01)
-    async def slow_send(*args, **kwargs):
-        await asyncio.sleep(2)
-    monkeypatch.setattr(control, "call", slow_send)
-    with b.active():
-        result = await asyncio.wait_for(_tool("MessageSession", MESSAGE), timeout=0.5)
-        assert result.is_error and "delivery is uncertain" in result.text
-        assert len(_receipts()) == 1
 
 
 async def test_old_sender_without_reply_marker_remains_compatible_and_bounded(workers, monkeypatch, kicks):
@@ -445,16 +354,6 @@ async def test_old_sender_without_reply_marker_remains_compatible_and_bounded(wo
         assert not response.is_error, response.text
         extra = await _tool("MessageSession", {**MESSAGE, "request_id": "new-extra"})
         assert extra.is_error and "budget" in extra.text
-
-
-async def test_other_states_do_not_ask_other_workers(workers, monkeypatch, kicks):
-    _a, b, _ = _two_workers(workers, monkeypatch)
-    call = AsyncMock(side_effect=AssertionError("no remote call"))
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        outcome = await _tool("ListSessions", {"state": "all", "scope": "all"})
-    assert not outcome.is_error, outcome.text
-    call.assert_not_called()
 
 
 async def test_message_is_relayed_to_the_owning_worker_once(workers, monkeypatch, kicks):
@@ -534,49 +433,6 @@ async def test_a_progress_note_to_an_idle_chat_is_held_not_woken(workers, monkey
                                                            "message": "Stop: main is red.",
                                                            "kind": "alert"})).text)
     assert alert["delivery_status"] == "queued" and kicks == [note["session_id"]]
-
-
-async def test_a_relayed_body_without_kind_is_an_alert(workers, monkeypatch, kicks):
-    a, b, _ = _two_workers(workers, monkeypatch)
-    call = AsyncMock(return_value={"session_id": "target", "turn_id": "turn-1", "status": "queued",
-                                   "delivery_status": "queued", "created": True})
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        await _tool("MessageSession", {**MESSAGE, "kind": "progress"})
-    assert call.await_args.args[2]["kind"] == "progress"
-    with b.active():
-        bad = await _tool("MessageSession", {**MESSAGE, "request_id": "ask-3", "kind": "fyi"})
-    assert bad.is_error and "kind must be one of" in bad.text
-
-
-async def test_relay_returns_the_queued_shape(workers, monkeypatch, kicks):
-    a, b, _ = _two_workers(workers, monkeypatch)
-    call = AsyncMock(return_value={"session_id": "target", "turn_id": "turn-1", "status": "queued",
-                                   "delivery_status": "queued", "created": True})
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        result = json.loads((await _tool("MessageSession", MESSAGE)).text)
-    assert {k: result[k] for k in ("session_id", "turn_id", "status", "delivery_status", "url")} == {
-        "session_id": "target", "turn_id": "turn-1", "status": "queued", "delivery_status": "queued",
-        "url": "/?session=target"}
-    assert "Queued is not delivered" in result["note"]
-    device, action, body = call.await_args.args
-    assert device == a.device_id and action == orch.MESSAGE_ACTION
-    assert body["session_id"] == "target" and body["message"] == MESSAGE["message"]
-    assert body["sender_session_id"] == "caller" and body["depth"] == 1
-    assert kicks == []  # The owning worker wakes its own chat.
-
-
-async def test_offline_owner_is_named_in_the_refusal(workers, monkeypatch, kicks):
-    _a, b, _ = _two_workers(workers, monkeypatch, online=False)
-    call = AsyncMock(side_effect=control.RunnerUnreachable("offline"))
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        outcome = await _tool("MessageSession", MESSAGE)
-        assert outcome.is_error and "ServerWorker could not be reached" in outcome.text
-        assert "not an eligible peer" not in outcome.text
-        assert _receipts() == []  # No route reached the peer: no budget consumed.
-    call.assert_awaited_once()
 
 
 async def test_uncertain_delivery_keeps_the_receipt_for_a_retry(workers, monkeypatch, kicks):

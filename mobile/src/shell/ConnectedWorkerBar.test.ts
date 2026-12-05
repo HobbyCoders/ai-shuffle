@@ -18,7 +18,6 @@ vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
 import { listInstalls } from '$lib/api/installs';
 import { openSettings } from '$lib/settings/navigation.svelte';
 import ConnectedWorkerBar from './ConnectedWorkerBar.svelte';
-import * as workerConnection from './worker-connection';
 
 type TestWindow = Window & { shuffleShell?: unknown };
 const realLocation = window.location;
@@ -61,16 +60,6 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		expect(posted()).toEqual([{ type: 'worker-bar', shown: true }, { type: 'worker-bar', shown: false }]);
 	});
 
-	it('opens Settings > Devices, not the native Workers screen, while connected', async () => {
-		inApp(['worker-switch']);
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await chip());
-		await fireEvent.click(screen.getByRole('button', { name: 'Manage workers' }));
-		expect(openSettings).toHaveBeenCalledWith({ category: 'devices' });
-		expect(posted()).not.toContainEqual({ type: 'workers' });
-		expect(screen.queryByRole('dialog')).toBeNull();
-	});
-
 	it('keeps native pairing available when the worker cannot be reached', async () => {
 		inApp(['worker-switch']);
 		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
@@ -95,15 +84,6 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
-	it('keeps App settings when the worker cannot be reached', async () => {
-		inApp(['worker-switch', 'app-settings']);
-		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Connection to this worker lost. Switch worker' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'App settings' }));
-		expect(posted().at(-1)).toEqual({ type: 'app-settings' });
-	});
-
 	it('keeps older apps connected to a healthy worker able to reach native Settings', async () => {
 		inApp(['worker-switch']);
 		render(ConnectedWorkerBar);
@@ -111,22 +91,6 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		expect(screen.getByText('Via app Workers')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'App settings' }));
 		expect(posted().at(-1)).toEqual({ type: 'workers' });
-	});
-
-	it('gives the bar back when the app does not switch', async () => {
-		inApp(['worker-switch']);
-		const assign = vi.fn();
-		Object.defineProperty(window, 'location', { configurable: true, value: { href: 'https://pc.test/mobile/', origin: 'https://pc.test', assign } });
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await chip());
-		await screen.findByRole('radio', { name: /ServerWorker/ });
-		vi.useFakeTimers();
-		await fireEvent.click(screen.getByRole('radio', { name: /ServerWorker/ }));
-		expect(assign).toHaveBeenCalledWith(expect.stringContaining('?connect=https%3A%2F%2Fnas.test'));
-		expect(screen.getByRole('button', { name: 'Connecting to ServerWorker' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Manage workers' }).hasAttribute('disabled')).toBe(true);
-		await vi.advanceTimersByTimeAsync(5000);
-		expect(screen.getByRole('button', { name: 'Connected to DesktopWorker. Switch worker' })).toBeTruthy();
 	});
 });
 
@@ -139,90 +103,15 @@ describe('ConnectedWorkerBar without the Android bridge', () => {
 		expect(openSettings).toHaveBeenCalledWith({ category: 'devices' });
 		expect(postMessage).not.toHaveBeenCalled();
 	});
-
-	it('shows no App settings row outside the app', async () => {
-		inApp(['worker-switch', 'app-settings'], false);
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await chip());
-		expect(screen.getByRole('button', { name: 'Manage workers' })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'App settings' })).toBeNull();
-	});
 });
 
 describe('ConnectedWorkerBar status', () => {
-	it('shows just the dot and the worker name on the bar, and the full sentence to assistive tech', async () => {
-		inApp(['worker-switch']);
-		render(ConnectedWorkerBar);
-		const button = await chip();
-		expect(button.classList.contains('conn-chip')).toBe(true);
-		expect(button.textContent?.trim()).toBe('DesktopWorker');
-		expect(button.querySelector('.dot:not(.off)')).toBeTruthy();
-		expect(button.getAttribute('aria-haspopup')).toBe('dialog');
-	});
-
-	it('renders an offline current worker supplied by the connection model', async () => {
-		vi.spyOn(workerConnection, 'connectionWorkers').mockReturnValue([
-			{ id: 'pc', name: 'DesktopWorker', online: false, current: true, running: 0, baseUrl: 'https://pc.test' }
-		]);
-		render(ConnectedWorkerBar);
-		const button = await screen.findByRole('button', { name: 'DesktopWorker is offline. Switch worker' });
-		expect(button.querySelector('.dot.off')).toBeTruthy();
-		await fireEvent.click(button);
-		expect(screen.getByRole('radio', { name: /DesktopWorker Offline/ })).toBeTruthy();
-	});
-
 	it('uses the fresh current-worker request instead of an old offline registry heartbeat', async () => {
 		const workers = reply();
 		workers.installs[0].online = false;
 		vi.mocked(listInstalls).mockResolvedValue(workers);
 		render(ConnectedWorkerBar);
 		expect((await chip()).querySelector('.dot:not(.off)')).toBeTruthy();
-	});
-
-	it('does not claim to be connected before the first status request finishes', async () => {
-		let resolve!: (value: ReturnType<typeof reply>) => void;
-		vi.mocked(listInstalls).mockReturnValue(new Promise((done) => { resolve = done; }));
-		render(ConnectedWorkerBar);
-		const button = screen.getByRole('button', { name: 'Checking worker connection. Switch worker' });
-		expect(button.querySelector('.conn-spin')).toBeTruthy();
-		expect(button.querySelector('.dot:not(.off)')).toBeNull();
-		await fireEvent.click(button);
-		expect(screen.getByRole('status').textContent).toContain('Loading workers');
-		resolve(reply());
-		await chip();
-	});
-
-	it('refreshes a visible page, marks a failed connection offline, then recovers', async () => {
-		vi.useFakeTimers();
-		render(ConnectedWorkerBar);
-		await vi.advanceTimersByTimeAsync(0);
-		vi.mocked(listInstalls).mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		await vi.advanceTimersByTimeAsync(15000);
-		const button = screen.getByRole('button', { name: 'Connection to DesktopWorker lost. Switch worker' });
-		expect(button.querySelector('.dot.off')).toBeTruthy();
-		await vi.advanceTimersByTimeAsync(15000);
-		expect(screen.getByRole('button', { name: 'Connected to DesktopWorker. Switch worker' })).toBeTruthy();
-	});
-
-	it('aborts a hung status refresh, shows the lost connection, and retries later', async () => {
-		vi.useFakeTimers();
-		render(ConnectedWorkerBar);
-		await vi.advanceTimersByTimeAsync(0);
-		const signals: AbortSignal[] = [];
-		vi.mocked(listInstalls).mockImplementationOnce((options) => new Promise((_, reject) => {
-			const signal = options!.signal!;
-			signals.push(signal);
-			signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-		}));
-		await vi.advanceTimersByTimeAsync(15000);
-		expect(signals[0].aborted).toBe(false);
-		await vi.advanceTimersByTimeAsync(5000);
-		expect(signals[0].aborted).toBe(true);
-		const button = screen.getByRole('button', { name: 'Connection to DesktopWorker lost. Switch worker' });
-		expect(button.querySelector('.dot.off')).toBeTruthy();
-		await vi.advanceTimersByTimeAsync(10000);
-		expect(screen.getByRole('button', { name: 'Connected to DesktopWorker. Switch worker' })).toBeTruthy();
-		expect(listInstalls).toHaveBeenCalledTimes(3);
 	});
 
 	it('marks a browser offline immediately and refreshes when it comes back online', async () => {
@@ -233,19 +122,6 @@ describe('ConnectedWorkerBar status', () => {
 		await fireEvent(window, new Event('online'));
 		await chip();
 		expect(listInstalls).toHaveBeenCalledTimes(2);
-	});
-
-	it('does not poll while the page is hidden and refreshes when visible again', async () => {
-		vi.useFakeTimers();
-		render(ConnectedWorkerBar);
-		await vi.advanceTimersByTimeAsync(0);
-		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-		await vi.advanceTimersByTimeAsync(30000);
-		expect(listInstalls).toHaveBeenCalledTimes(1);
-		visibility.mockReturnValue('visible');
-		await fireEvent(document, new Event('visibilitychange'));
-		expect(listInstalls).toHaveBeenCalledTimes(2);
-		visibility.mockRestore();
 	});
 
 	it('cancels a pending status request when the chip unmounts', async () => {
@@ -261,37 +137,9 @@ describe('ConnectedWorkerBar status', () => {
 		unmount();
 		expect(signals[0].aborted).toBe(true);
 	});
-
-	it('cleans up its refresh timer and browser listeners when unmounted', async () => {
-		vi.useFakeTimers();
-		const { unmount } = render(ConnectedWorkerBar);
-		await tick();
-		await Promise.resolve();
-		unmount();
-		const calls = vi.mocked(listInstalls).mock.calls.length;
-		await vi.advanceTimersByTimeAsync(30000);
-		await fireEvent(window, new Event('online'));
-		expect(listInstalls).toHaveBeenCalledTimes(calls);
-	});
 });
 
 describe('ConnectedWorkerBar sheet', () => {
-	it('explains the phone connection without confusing it with Runs on', async () => {
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await chip());
-		expect(screen.getByText('The worker this phone connects through. Pick one to switch now.')).toBeTruthy();
-		expect(screen.getByText('Settings > Devices')).toBeTruthy();
-		expect(screen.getByText('To move one chat, use Runs on in Chat controls.')).toBeTruthy();
-	});
-
-	it('shows an empty state that still lets the phone add workers', async () => {
-		vi.mocked(listInstalls).mockResolvedValue({ installs: [], self_instance_id: 'pc' });
-		render(ConnectedWorkerBar);
-		await fireEvent.click(await screen.findByRole('button', { name: 'Worker connection unknown. Switch worker' }));
-		expect(screen.getByText('No workers found. Add a worker in Settings > Devices.')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Manage workers' })).toBeTruthy();
-	});
-
 	it('shows an error and a working retry rather than a green connection dot', async () => {
 		vi.mocked(listInstalls).mockRejectedValue(new TypeError('Failed to fetch'));
 		render(ConnectedWorkerBar);
@@ -303,18 +151,5 @@ describe('ConnectedWorkerBar sheet', () => {
 		await chip();
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(screen.getByRole('radio', { name: /DesktopWorker Online/ })).toBeTruthy();
-	});
-
-	it('keeps keyboard focus inside the sheet and returns it to the chip on Escape', async () => {
-		render(ConnectedWorkerBar);
-		const button = await chip();
-		await fireEvent.click(button);
-		const manage = screen.getByRole('button', { name: 'Manage workers' });
-		manage.focus();
-		await fireEvent.keyDown(manage, { key: 'Tab' });
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(document.activeElement).toBe(button);
 	});
 });

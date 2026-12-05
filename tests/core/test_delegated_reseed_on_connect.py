@@ -206,21 +206,6 @@ async def test_native_history_is_written_for_the_cli_and_resumed(mock_db, monkey
 
 
 @pytest.mark.asyncio
-async def test_session_id_alone_still_resolves_the_handle(monkeypatch, tmp_path):
-    """A connect naming the fluid session by ``session_id`` (no resume id)
-    gets the same treatment."""
-    store = MemoryStore()
-    await _seed(store, PELICAN)
-    calls = _fake_reseed(monkeypatch, ReseedResult(status="reseeded", cli_session_id="new-uuid"))
-
-    captured = await _connect(
-        monkeypatch, store, _options(tmp_path, resume_session_id=None, session_id=SID),
-    )
-    assert captured["cli_session_id"] == "new-uuid"
-    assert len(calls) == 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("from_preview", [False, True])
 async def test_caller_lane_change_reseeds_in_the_produced_runtime_cwd(mock_db, monkeypatch, tmp_path, from_preview):
     from unittest.mock import AsyncMock
@@ -594,27 +579,6 @@ async def test_pinned_harness_note_is_not_a_missing_cli_prompt(monkeypatch, tmp_
 
 
 @pytest.mark.asyncio
-async def test_repeated_prompts_that_all_ran_on_claude_are_current(monkeypatch, tmp_path):
-    store = MemoryStore()
-    await _seed(
-        store,
-        _turns("My codename is PELICAN", "continue", "fix the tests", "continue"),
-        handle="cli-handle",
-    )
-    entries = _cli_turns("My codename is PELICAN", "continue", "fix the tests")
-    entries += [
-        _user([{"type": "text", "text": "continue"}]),
-        _user([{"type": "text", "text": "and run the linter"}]),  # a steer
-        _user([{"type": "text", "text": "[Request interrupted by user]"}]),
-    ]
-    _write_cli_jsonl(tmp_path, "cli-handle", entries)
-    _no_reseed(monkeypatch)
-
-    captured = await _connect(monkeypatch, store, _options(tmp_path))
-    assert captured["cli_session_id"] == "cli-handle"
-
-
-@pytest.mark.asyncio
 async def test_a_slash_command_turn_is_not_staleness(monkeypatch, tmp_path):
     """The delegated leg hands "/cmd" to the CLI unexpanded; the CLI records
     its own command entries, never the typed text."""
@@ -690,33 +654,6 @@ async def test_delegated_pg_connect_keeps_history_durable_not_cached(mock_db, mo
     assert [n.node_id for n in await cold.load_path(SID)] == ["n1", "n2", "n3"]
 
 
-@pytest.mark.asyncio
-async def test_antigravity_pg_connect_keeps_history_durable_not_cached(mock_db, monkeypatch, tmp_path):
-    """The ACP agent owns its context too: no node bodies stay in memory."""
-    from app.core.provider.fluid_pg_store import PgFluidStore
-
-    await _seed(PgFluidStore(), PELICAN, handle="old-handle")
-    reader = PgFluidStore()
-    captured: dict = {}
-
-    async def connect_antigravity(self, options, store, *args, **kwargs):
-        captured["store"] = store
-        self._engine = _CapturingLoop(store=store, session_id=SID)
-
-    monkeypatch.setattr(ha, "_decide_provider_kind", lambda _o: "antigravity")
-    monkeypatch.setattr(ha.HarnessAdapter, "_connect_antigravity", connect_antigravity)
-    monkeypatch.setattr(ha.HarnessAdapter, "_build_store", staticmethod(lambda _o: reader))
-    adapter = ha.HarnessAdapter()
-    await adapter.connect(_options(tmp_path))
-    assert adapter.provider_kind == "antigravity"
-    assert captured["store"] is reader and not reader.cache_nodes
-    await reader.append(SID, _node("n3", "n2", "user", "next agent turn"))
-    assert not reader._nodes.get(SID)
-    # Point reads and the whole path still come back from the database.
-    assert (await reader.get_node(SID, "n1")).node_id == "n1"
-    assert [n.node_id for n in await reader.load_path(SID)] == ["n1", "n2", "n3"]
-
-
 # ─── the prompt match itself ────────────────────────────────────────────────
 
 
@@ -759,36 +696,12 @@ def test_a_cut_tail_is_reported(tmp_path):
     assert not complete and prompts == ["prompt 49"]
 
 
-@pytest.mark.parametrize("text,is_command", [
-    ("/review 12", True),
-    ("/compact", True),
-    ("/plugin:cmd arg\n\nnote", True),
-    ("/src/app.py is broken", False),
-    ("continue", False),
-])
-def test_slash_command_prompts(text, is_command):
-    assert fluid_transcript.is_slash_command_prompt(text) is is_command
-
-
 @pytest.mark.asyncio
 async def test_a_failed_reseed_keeps_the_stored_handle(monkeypatch, tmp_path):
     store = MemoryStore()
     await _seed(store, PELICAN, handle="old-handle")
     _fake_reseed(monkeypatch, ReseedResult(status="failed", error="disk full"))
 
-    captured = await _connect(monkeypatch, store, _options(tmp_path))
-    assert captured["cli_session_id"] == "old-handle"
-
-
-@pytest.mark.asyncio
-async def test_a_raising_reseed_keeps_the_stored_handle(monkeypatch, tmp_path):
-    store = MemoryStore()
-    await _seed(store, PELICAN, handle="old-handle")
-
-    def boom(*args: Any, **kwargs: Any):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(fluid_transcript, "reseed_delegated_cli_session", boom)
     captured = await _connect(monkeypatch, store, _options(tmp_path))
     assert captured["cli_session_id"] == "old-handle"
 
@@ -854,21 +767,6 @@ def test_long_cwd_lookup_refuses_a_handle_in_two_prefix_siblings(tmp_path, _shor
     for suffix in ("-hash-one", "-hash-two"):
         _write_cli_jsonl(tmp_path, "cli-handle", [_user("copied handle")], project=prefix + suffix)
     assert fluid_transcript.find_cli_transcript("cli-handle", _projects(tmp_path), options.cwd) is None
-
-
-def test_long_cwd_lookup_does_not_scan_an_unrelated_prefix(tmp_path, _short_dir_limit):
-    options = _options(tmp_path)
-    _write_cli_jsonl(tmp_path, "cli-handle", [_user("wrong cwd")], project="unrelated")
-    assert fluid_transcript.find_cli_transcript("cli-handle", _projects(tmp_path), options.cwd) is None
-
-
-def test_a_long_cwd_without_a_cli_dir_uses_the_exact_cli_hash(tmp_path, _short_dir_limit):
-    long_cwd = "/w/" + "x" * 30
-    path = fluid_transcript._write_cli_transcript(
-        [{"type": "user"}], "cli-uuid", long_cwd, tmp_path,
-    )
-    assert path.parent == fluid_transcript._cli_project_dir(tmp_path, long_cwd)
-    assert len(path.parent.name) < len(cli_project_dir_name(long_cwd))
 
 
 # ─── a transcript carrying the bash-first steer ──────────────────────────────

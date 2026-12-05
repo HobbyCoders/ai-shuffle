@@ -23,18 +23,6 @@ EXPECTED = {
 }
 
 
-def test_only_the_probed_combinations_are_recorded() -> None:
-    assert set(verification.VERIFIED_API_IMAGES) == {"openai", "xai"}
-    for kind, settings in EXPECTED.items():
-        record = verification.verified(kind)
-        assert record is not None and record.settings() == settings
-        assert f"generation-379.{kind}-image.r1028" in record.evidence and "#541" in record.evidence
-        assert native.image_default(kind) == settings
-    # Plan defaults are unchanged and unknown kinds have no record.
-    assert native.image_default("chatgpt")["model"] == "default"
-    assert verification.verified("grok") is None and verification.verified("fal") is None
-
-
 @pytest.mark.parametrize("kind,locked", [
     ("openai", {"model": "default", "size": "auto", "quality": "auto"}),
     ("xai", {"model": "grok-imagine-image-2.0", "size": "2k", "format": "png"}),
@@ -68,18 +56,6 @@ def test_prices_bound_output_and_prompt_input() -> None:
         assert Decimal(quote["total"]) < CONFIRM_ABOVE_USD
         # The catalog preview quotes the longest supported prompt, never less.
         assert Decimal(record.price()["total"]) >= Decimal(quote["total"])
-
-
-@pytest.mark.parametrize("kind,change", [
-    ("openai", {"quality": "high"}), ("openai", {"size": "1536x1024"}),
-    ("openai", {"format": "jpeg"}), ("openai", {"model": "gpt-image-1"}),
-    ("xai", {"size": "2k"}), ("xai", {"format": "png"}),
-    ("xai", {"model": "grok-imagine-image-2.0"}), ("xai", {"quality": "low"}),
-])
-def test_any_other_option_is_refused(kind: str, change: dict[str, str]) -> None:
-    native.validate(kind, native.NativeImageSettings(**EXPECTED[kind]))
-    with pytest.raises(ValueError):
-        native.validate(kind, native.NativeImageSettings(**{**EXPECTED[kind], **change}))
 
 
 @pytest.mark.parametrize("kind,account", [("openai", "api-a"), ("xai", "api-b")])

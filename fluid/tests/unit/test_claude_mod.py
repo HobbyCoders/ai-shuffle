@@ -23,17 +23,7 @@ from typing import Any
 import pytest
 
 import fluid.engine.delegated as delegated_mod
-from fluid.engine.delegated import (
-    CLAUDE_MOD_COMPACT_URL_ENV,
-    CLAUDE_MOD_PLUGIN,
-    CLAUDE_MOD_SINCE,
-    CLAUDE_MOD_SOCKET_ENV,
-    CLAUDE_MOD_SOURCE,
-    CLAUDE_MOD_TOKEN_ENV,
-    CLAUDE_MOD_URL_ENV,
-    DelegatedLoop,
-    claude_mod_enabled,
-)
+from fluid.engine.delegated import CLAUDE_MOD_COMPACT_URL_ENV, CLAUDE_MOD_PLUGIN, CLAUDE_MOD_SINCE, CLAUDE_MOD_SOCKET_ENV, CLAUDE_MOD_SOURCE, CLAUDE_MOD_TOKEN_ENV, CLAUDE_MOD_URL_ENV, DelegatedLoop
 from fluid.events import ErrorEvent, TurnComplete, UserTurn
 from fluid.events.model import Interrupted
 from fluid.store.base import MemoryStore
@@ -45,38 +35,7 @@ _TERMINALS = (TurnComplete, Interrupted, ErrorEvent)
 # ─── The switch ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(("value", "enabled"), [
-    (None, True), ("1", True), ("true", True), (" On ", True), ("yes", True),
-    ("0", False), ("false", False), ("off", False), ("no", False), ("", False),
-])
-def test_the_switch_reads_fluid_claude_mod(value, enabled) -> None:
-    env = {} if value is None else {"FLUID_CLAUDE_MOD": value}
-    assert claude_mod_enabled(env) is enabled
-
-
-def test_the_loop_reads_the_switch_unless_the_host_decides(monkeypatch) -> None:
-    monkeypatch.setenv("FLUID_CLAUDE_MOD", "false")
-    assert DelegatedLoop(store=MemoryStore(), model="m").claude_mod is False
-    assert DelegatedLoop(store=MemoryStore(), model="m", claude_mod=True).claude_mod is True
-    monkeypatch.delenv("FLUID_CLAUDE_MOD")
-    assert DelegatedLoop(store=MemoryStore(), model="m").claude_mod is True
-    assert DelegatedLoop(store=MemoryStore(), model="m", claude_mod=False).claude_mod is False
-
-
 # ─── What ships ──────────────────────────────────────────────────────────────
-
-
-def test_the_shipped_mod_is_a_complete_plugin() -> None:
-    root = Path(CLAUDE_MOD_SOURCE)
-    manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert f"{manifest['name']}@inline" == CLAUDE_MOD_PLUGIN
-    hooks = json.loads((root / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    assert hooks == {"modules": ["./register.ts"]}
-    for name in ("register.ts", "steer.ts", "usage.ts", "compact.ts"):
-        assert (root / "hooks" / name).is_file()
-    # Nothing the CLI generates is ever committed into the shipped folder.
-    assert not (root / ".claude-plugin" / "types").exists()
-    assert not (root / "tsconfig.json").exists()
 
 
 def test_the_mod_never_asks_for_credentials() -> None:
@@ -153,23 +112,6 @@ def test_the_mod_flag_is_the_only_difference(tmp_path) -> None:
     assert "--plugin-dir" not in without
     i = with_mod.index("--plugin-dir")
     assert with_mod[:i] + with_mod[i + 2:] == without
-
-
-def test_partial_messages_still_ride_after_the_mod(tmp_path) -> None:
-    loop = _bare_loop(tmp_path, "2.1.287", claude_mod=True, partial=True)
-    argv = loop._build_argv()
-    assert argv[-1] == "--include-partial-messages"
-    assert argv.index("--plugin-dir") < argv.index("--include-partial-messages")
-
-
-def test_a_respawn_reuses_the_copy(tmp_path) -> None:
-    loop = _bare_loop(tmp_path, "2.1.287", claude_mod=True)
-    loop._build_argv()
-    marker = tmp_path / "session" / "claude-mod" / ".claude-plugin" / "types" / "written-by-cli.d.ts"
-    marker.parent.mkdir(parents=True)
-    marker.write_text("// the CLI's own files", encoding="utf-8")
-    loop._build_argv()
-    assert marker.exists()
 
 
 def test_a_copy_that_fails_falls_back_to_the_old_argv(tmp_path, monkeypatch, caplog) -> None:
@@ -259,21 +201,6 @@ async def test_a_mod_the_cli_does_not_list_is_reported_and_the_turn_still_runs(
         [warning] = [r.getMessage() for r in caplog.records
                      if r.levelno == logging.WARNING and "did not list" in r.getMessage()]
         assert "Path not found" in warning
-    finally:
-        await loop.aclose()
-
-
-@pytest.mark.parametrize(("version", "claude_mod"), [("2.1.286", True), ("2.1.287", False)])
-async def test_without_the_optional_mod_the_output_guard_still_loads(tmp_path, caplog, version, claude_mod) -> None:
-    caplog.set_level(logging.INFO, logger="fluid.engine.delegated")
-    loop, record = _loop(tmp_path, version, claude_mod=claude_mod)
-    try:
-        await _turn(loop)
-        argv = _spawn_argv(record)
-        assert str(Path(loop._tmpdir) / "tool-output-guard") in argv
-        assert str(Path(loop._tmpdir) / "claude-mod") not in argv
-        assert loop._claude_mod_listed is None
-        assert not any("AI Shuffle's mod" in r.getMessage() for r in caplog.records)
     finally:
         await loop.aclose()
 

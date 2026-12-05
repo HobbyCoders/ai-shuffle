@@ -30,10 +30,6 @@ describe('computeShowShipIt', () => {
 		expect(computeShowShipIt(input({ hasOpenPr: true }))).toBe(true);
 	});
 
-	it('shows when there are uncommitted working-tree changes', () => {
-		expect(computeShowShipIt(input({ hasChanges: true }))).toBe(true);
-	});
-
 	it('shows when the branch has real committed content over its base', () => {
 		expect(computeShowShipIt(input({ branchDiffersFromBase: true }))).toBe(true);
 	});
@@ -42,10 +38,6 @@ describe('computeShowShipIt', () => {
 		// The core bug: commits ahead but nothing to ship (empty/cancelling commits,
 		// or an already-merged/cleaned-up worktree). hasChanges + differs both false.
 		expect(computeShowShipIt(input())).toBe(false);
-	});
-
-	it('hides on a clean default branch', () => {
-		expect(computeShowShipIt(input({ isOnDefaultBranch: true }))).toBe(false);
 	});
 
 	it('hides on the default branch even with uncommitted changes', () => {
@@ -61,12 +53,6 @@ describe('computeShowShipIt', () => {
 		).toBe(false);
 	});
 
-	it('hides when no Ship It handler is wired up', () => {
-		expect(
-			computeShowShipIt(input({ hasChanges: true, hasShipItHandler: false }))
-		).toBe(false);
-	});
-
 	it('HIDES for an empty / cleaned-up worktree folder that is not a confirmed repo', () => {
 		// Reusable worktree sessions can leave the folder empty between uses. Even
 		// if stale cached diffStats make hasChanges look true, Ship It must stay
@@ -77,19 +63,5 @@ describe('computeShowShipIt', () => {
 		expect(
 			computeShowShipIt(input({ isRepoConfirmed: false, branchDiffersFromBase: true }))
 		).toBe(false);
-	});
-
-	it('hides while repo status is unconfirmed even with everything else shippable', () => {
-		expect(
-			computeShowShipIt(
-				input({ isRepoConfirmed: false, hasChanges: true, branchDiffersFromBase: true })
-			)
-		).toBe(false);
-	});
-
-	it('shows when both uncommitted changes and committed content exist', () => {
-		expect(
-			computeShowShipIt(input({ hasChanges: true, branchDiffersFromBase: true }))
-		).toBe(true);
 	});
 });

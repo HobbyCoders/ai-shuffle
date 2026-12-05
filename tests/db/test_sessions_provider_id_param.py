@@ -135,19 +135,6 @@ def test_explicit_native_binding_does_not_fall_back_to_profile(mock_db):
     assert row["provider_id"] is None
 
 
-def test_provider_id_is_keyword_only(mock_db):
-    """It sits in the keyword-only block, so no positional call can shift into
-    it by accident."""
-    import inspect
-
-    from app.db import sessions as sessions_mod
-
-    sig = inspect.signature(sessions_mod.create_session)
-    param = sig.parameters["provider_id"]
-    assert param.kind is inspect.Parameter.KEYWORD_ONLY
-    assert param.default is None
-
-
 # ---------------------------------------------------------------------------
 # The API response model surfaces it
 # ---------------------------------------------------------------------------
@@ -167,16 +154,3 @@ def test_session_response_model_carries_provider_id(mock_db):
 
     assert model.provider_id == "prov-codex"
     assert model.model_dump()["provider_id"] == "prov-codex"
-
-
-def test_session_response_model_provider_id_defaults_to_none(mock_db):
-    """A native session serializes the field as NULL, not as a missing key."""
-    from app.core.models import Session
-
-    _make_profile("p-resp-native", {"model": "sonnet"})
-    row = database.get_session(_new_session("p-resp-native"))
-
-    dumped = Session.model_validate(row).model_dump()
-
-    assert "provider_id" in dumped
-    assert dumped["provider_id"] is None

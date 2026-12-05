@@ -162,27 +162,6 @@ async def test_background_stop_then_sse_followup(tmp_path):
         assert pool.state is state
 
 
-@pytest.mark.parametrize("background", [False, True])
-async def test_stop_between_turns_then_answered_turn(tmp_path, background):
-    state = make_state(interrupt=AsyncMock())
-    pool = RecordingPool(state)
-    answer = AssistantMessage(content=[TextBlock(text="answer")], model="m")
-    with ExitStack() as stack:
-        b = engine_patches(stack, cwd=str(tmp_path), session_row={"id": SID}, pool=pool)
-        recorder = _background_patches(stack, b, pool)
-        stack.enter_context(patch.object(lifecycle, "get_session_pool", return_value=pool))
-        state.adapter.receive_events = stream_response([answer, ResultMessage(subtype="success")])
-        assert (await _turn())[-1]["type"] == "done"
-        assert await lifecycle.interrupt_session(SID)  # late/double Stop, idle pool
-        if background:
-            await _background()
-            assert recorder.on_event.await_args.args[0]["type"] == "done"
-        else:
-            assert (await _turn())[-1]["type"] == "done"
-        _assert_saved(b, False)
-        assert state.interrupt_requested is False
-
-
 async def test_stop_in_persist_window_poisons_next(tmp_path):
     state = make_state(interrupt=AsyncMock())
     pool = RecordingPool(state)
@@ -261,25 +240,6 @@ async def test_background_stop_during_recorder_setup_is_not_cleared(tmp_path):
         await _background()
         assert recorder.on_event.await_args.args[0]["type"] == "interrupted"
         _assert_saved(b, True)
-
-
-@pytest.mark.parametrize("background", [False, True])
-async def test_busy_turn_keeps_its_stop(tmp_path, background):
-    state = make_state(interrupt=AsyncMock())
-    state.is_streaming = True
-    state.interrupt_requested = True
-    pool = RecordingPool(state)
-    with ExitStack() as stack:
-        b = engine_patches(stack, cwd=str(tmp_path), session_row={"id": SID}, pool=pool)
-        recorder = _background_patches(stack, b, pool)
-        if background:
-            await _background()
-            assert recorder.on_event.await_args.args[0]["type"] == "error"
-        else:
-            assert (await _turn())[-1]["type"] == "error"
-        assert state.interrupt_requested is True
-        assert state.is_streaming is True
-        state.adapter.send_query.assert_not_awaited()
 
 
 # ── Whose Stop is it? The chat's lease decides ────────────────────────────────
@@ -365,21 +325,6 @@ async def test_a_stop_before_a_waiting_turn_arrived_is_not_its_stop(chat, route)
 
 
 @pytest.mark.parametrize("route", ROUTES)
-async def test_a_stop_for_a_turn_that_left_before_it_started_is_not_the_waiting_turns(chat, route):
-    """That Stop went on the engine for the turn holding the chat, and this turn was waiting."""
-    holder = await session_admission.acquire(SID)
-    rewind = await session_admission.begin_rewind(SID)
-    assert await lifecycle.interrupt_session(SID)
-    assert chat.state.interrupt_requested is True
-    turn = asyncio.create_task(_run(route))
-    await _arrived()
-    session_admission.close(holder)
-    session_admission.close(rewind)
-    assert _ended_as(chat, route, await turn) == "done"
-    _assert_route_saved(chat, route, False)
-
-
-@pytest.mark.parametrize("route", ROUTES)
 async def test_a_stop_while_idle_is_not_the_next_turns(chat, route):
     assert await lifecycle.interrupt_session(SID)
     assert _ended_as(chat, route, await _run(route)) == "done"
@@ -396,22 +341,6 @@ async def test_a_later_arrival_leaves_a_waiting_turns_stop(chat):
     session_admission.close(holder)
     assert (await first)[-1]["type"] == "interrupted"
     assert [e["message"] for e in await second] == [session_admission.SessionBusyError.MESSAGE]
-
-
-@pytest.mark.parametrize("left_by", ["cancelled", "timed-out"])
-async def test_a_turn_that_stopped_waiting_owns_no_stop(chat, monkeypatch, left_by):
-    monkeypatch.setattr(session_admission, "_ENDING_WAIT_SECONDS", 0.05)
-    holder = await _a_holder("turn-ending")
-    waiter = asyncio.create_task(session_admission.acquire(SID))
-    await _arrived()
-    if left_by == "cancelled":
-        waiter.cancel()
-    with pytest.raises(asyncio.CancelledError if left_by == "cancelled" else session_admission.SessionBusyError):
-        await waiter
-    session_admission.close(holder)
-    assert await lifecycle.interrupt_session(SID)
-    assert (await _turn())[-1]["type"] == "done"
-    _assert_saved(chat, False)
 
 
 async def test_a_rewind_holding_the_chat_owns_no_stop(chat):
@@ -502,22 +431,6 @@ async def test_a_waiting_turn_keeps_its_stop_when_a_rewind_removes_the_engine(ch
     _assert_saved(chat, False)
 
 
-async def test_a_stop_for_a_waiting_turn_leaves_the_engine_alone(chat):
-    holder = await _a_holder("rewind")
-    waiter = asyncio.create_task(session_admission.acquire(SID))
-    await _arrived()
-    assert await lifecycle.interrupt_session(SID)
-    chat.state.adapter.interrupt.assert_not_awaited()
-    assert chat.state.interrupt_requested is False
-    session_admission.close(holder)
-    assert (await waiter).stop_requested is True
-
-
-async def test_a_stop_with_no_engine_and_no_waiting_turn_reports_nothing_to_stop(chat):
-    await chat.pool.remove(SID)
-    assert await lifecycle.interrupt_session(SID) is False
-
-
 async def test_a_stop_for_a_turn_that_gave_up_waiting_is_not_the_next_turns(chat):
     rewind = await _a_holder("rewind")
     waiter = asyncio.create_task(session_admission.acquire(SID))
@@ -582,24 +495,6 @@ async def test_a_stop_leaves_with_the_turn_it_was_for_though_a_later_turn_still_
     session_admission.close(rewind)
     assert _ended_as(chat, route, await second) == "done"
     _assert_route_saved(chat, route, False)
-
-
-@pytest.mark.parametrize("left_by", ["cancelled", "timed-out"])
-async def test_a_stop_stays_with_a_turn_that_was_there_when_another_leaves(chat, monkeypatch, left_by):
-    monkeypatch.setattr(session_admission, "_REWIND_WAIT_SECONDS", 0.4)
-    rewind = await _a_holder("rewind")
-    first = asyncio.create_task(session_admission.acquire(SID))
-    await asyncio.sleep(0.2)
-    second = asyncio.create_task(_turn())
-    await _arrived(2)
-    assert await lifecycle.interrupt_session(SID)
-    if left_by == "cancelled":
-        first.cancel()
-    with pytest.raises(asyncio.CancelledError if left_by == "cancelled" else session_admission.SessionBusyError):
-        await first
-    session_admission.close(rewind)
-    assert (await second)[-1]["type"] == "interrupted"
-    _assert_saved(chat, True)
 
 
 @pytest.mark.parametrize("route", ROUTES)

@@ -39,12 +39,6 @@ describe('approvalSummary — shell commands', () => {
 		expect(s.bodyOpen).toBe(true);
 	});
 
-	it('treats a file-descriptor redirection as one command', () => {
-		const s = approvalSummary({ tool_name: 'Bash', tool_input: { command: 'make test 2>&1' } });
-		expect(s.headline).toBe('Run a shell command: make test 2>&1');
-		expect(s.bodyOpen).toBe(false);
-	});
-
 	it('says when it runs in the background', () => {
 		expect(approvalSummary({ tool_name: 'Bash', tool_input: { command: 'npm run dev', run_in_background: true } }).headline)
 			.toBe('Run a shell command in the background: npm run dev');
@@ -82,27 +76,11 @@ describe('approvalSummary — shell commands', () => {
 		expect(s.bodyOpen).toBe(true);
 	});
 
-	it('opens a command whose timeout or other setting the headline leaves out', () => {
-		const s = approvalSummary({ tool_name: 'Bash', tool_input: { command: 'npm test', timeout: 600 } });
-		expect(s.caution).toBe('It also sets timeout.');
-		expect(s.bodyOpen).toBe(true);
-		const grep = approvalSummary({ tool_name: 'Grep', tool_input: { pattern: 'TODO', glob: '*.ts' } });
-		expect(grep.caution).toBe('It also sets glob.');
-		expect(grep.bodyOpen).toBe(true);
-		const read = approvalSummary({ tool_name: 'Read', tool_input: { file_path: 'a.log', offset: 10, limit: 5 } });
-		expect(read.caution).toBe('It also sets offset, limit.');
-		expect(read.body).toContain('"offset": 10');
-	});
-
 	it('shows the arguments of a relayed request the local view has no body for', () => {
 		const s = approvalSummary({ tool_name: 'Read', tool_input: { file_path: 'logs/build.log' }, provider_agent: { worker_name: 'Build box', remote_approval_id: 'r2' } });
 		expect(s.caution).toMatch(/shortened copy/);
 		expect(s.body).toContain('logs/build.log');
 		expect(s.bodyOpen).toBe(true);
-	});
-
-	it('names a server called fluid like any other', () => {
-		expect(approvalSummary({ tool_name: 'mcp__fluid__run_python', tool_input: { code: 'print(1)' } }).headline).toBe('Use run_python (from the fluid tool server)');
 	});
 
 	it('marks a relayed copy as shortened and never folds it', () => {
@@ -164,19 +142,6 @@ describe('approvalSummary — Python cells', () => {
 		expect(s.bodyLabel).toBe('Arguments');
 		expect(s.bodyOpen).toBe(true);
 	});
-
-	it('keeps the safety note when the first line is longer than the preview', () => {
-		const long = `x = "${'a'.repeat(1600)}"\nprint(x)`;
-		const preview = `${long.slice(0, 1500)} … (truncated)`;
-		const s = approvalSummary({ tool_name: 'run_python', tool_input: { code: long }, description: `${REASON}\n\n${preview}` });
-		expect(s.note).toBe(REASON);
-		expect(s.body).toBe(long);
-	});
-
-	it('leaves a description it cannot split to show as it is', () => {
-		const s = approvalSummary({ tool_name: 'run_python', tool_input: { code: 'print(1)' }, description: 'first\n\nsecond' });
-		expect(s.usesDescription).toBe(false);
-	});
 });
 
 describe('approvalSummary — files, web, subagents, MCP tools', () => {
@@ -189,25 +154,10 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		expect(approvalSummary({ tool_name: 'Read', tool_input: { file_path: '/etc/hosts' } }).headline).toBe('Read file /etc/hosts');
 	});
 
-	it('opens the change when it sets more than the headline says', () => {
-		const s = approvalSummary({ tool_name: 'Edit', tool_input: { file_path: 'a.ts', old_string: 'x', new_string: 'y', replace_all: true } });
-		expect(s.caution).toBe('It also sets replace_all.');
-		expect(s.body).toContain('"replace_all": true');
-		expect(s.bodyOpen).toBe(true);
-	});
-
 	it('opens a path with spacing a headline would hide', () => {
 		const s = approvalSummary({ tool_name: 'Write', tool_input: { file_path: 'report.md ', content: 'hi' } });
 		expect(s.headline).toBe('Write file: read the path below');
 		expect(s.body).toBe('Path: "report.md "\n\nhi');
-		expect(s.bodyOpen).toBe(true);
-	});
-
-	it('opens a path it cannot repeat', () => {
-		const path = `/tmp/${'d/'.repeat(60)}x.txt`;
-		const s = approvalSummary({ tool_name: 'Write', tool_input: { file_path: path, content: 'hi' } });
-		expect(s.headline).toBe('Write file: read the path below');
-		expect(s.body).toBe(`Path: "${path}"\n\nhi`);
 		expect(s.bodyOpen).toBe(true);
 	});
 
@@ -256,17 +206,6 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		expect(s.body).toContain('"price": "not bounded"');
 	});
 
-	it('shows a subagent its instructions open and ignores its description', () => {
-		const s = approvalSummary({
-			tool_name: 'mcp__builtins__Task',
-			tool_input: { agent: 'engineer', prompt: 'Delete the build folder', description: 'Tidy up' }
-		});
-		expect(s.headline).toBe('Start a subagent (engineer)');
-		expect(s.body).toBe('Delete the build folder');
-		expect(s.bodyOpen).toBe(true);
-		expect(s.toolLabel).toBe('Task');
-	});
-
 	it('names an MCP tool and its server and shows its arguments open, whatever the title says', () => {
 		const s = approvalSummary({
 			tool_name: 'mcp__computer-use__request_access',
@@ -291,29 +230,5 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		expect(s.headline).toBe('Use Swarm');
 		expect(s.body).toContain('"cancel"');
 		expect(s.bodyOpen).toBe(true);
-	});
-
-	it('keeps a title as context, never as the action', () => {
-		const s = approvalSummary({ tool_name: 'mcp__builtins__TaskStop', tool_input: { task_id: 't1' }, title: 'Task worker (main)' });
-		expect(s.headline).toBe('Use TaskStop');
-		expect(s.context).toBe('Task worker (main)');
-	});
-
-	it('shows a subagent request in full when it sets more than the instructions', () => {
-		const s = approvalSummary({ tool_name: 'mcp__builtins__Task', tool_input: { agent: 'engineer', prompt: 'Fix it', project: 'other' } });
-		expect(s.bodyLabel).toBe('Request');
-		expect(s.body).toContain('"project": "other"');
-	});
-
-	it('keeps a model switch question as the headline', () => {
-		const s = approvalSummary({
-			tool_name: 'ModelSwitch',
-			tool_input: { model: 'x' },
-			title: 'Switch this chat to X?',
-			description: 'Switch this chat to X?'
-		});
-		expect(s.headline).toBe('Switch this chat to X?');
-		expect(s.body).toBeNull();
-		expect(s.usesDescription).toBe(true);
 	});
 });

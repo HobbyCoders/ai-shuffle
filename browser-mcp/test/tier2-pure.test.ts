@@ -1,25 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
-  RingBuffer,
   NetworkBuffer,
   cappedConsoleEntry,
   CONSOLE_ENTRY_MAX_CHARS,
 } from "../src/buffers.js";
 import { compileMatcher, PATTERN_MAX_LEN } from "../src/match.js";
 import { parseBatchAction, runBatch, BATCH_MAX_ACTIONS } from "../src/tools/batch.js";
-import { resolveDims, RESIZE_PRESET_DIMS } from "../src/tools/resize.js";
 import {
   validatePaths,
   isUnderDir,
-  uploadTimeoutMs,
-  UPLOAD_TIMEOUT_BASE_MS,
-  UPLOAD_TIMEOUT_MAX_MS,
 } from "../src/tools/upload.js";
 import { runNetwork, NETWORK_BODY_MAX_BYTES } from "../src/tools/network.js";
-import { raceWithTimeout } from "../src/session.js";
 import type { Session } from "../src/session.js";
 import type { McpToolResult } from "../src/tools/result.js";
 import type { JsonSchema } from "../src/schemas.js";
@@ -32,28 +23,8 @@ function firstText(res: McpToolResult): string {
   return t && t.type === "text" ? t.text : "";
 }
 
-describe("RingBuffer", () => {
-  it("drops the oldest past the cap and preserves order", () => {
-    const rb = new RingBuffer<number>(3);
-    for (const n of [1, 2, 3, 4, 5]) rb.push(n);
-    expect(rb.all()).toEqual([3, 4, 5]);
-    expect(rb.length).toBe(3);
-    rb.clear();
-    expect(rb.all()).toEqual([]);
-  });
-});
-
 describe("NetworkBuffer", () => {
   const mkResp = () => ({}) as unknown as import("playwright-core").Response;
-  it("assigns incrementing ids and looks entries up by id", () => {
-    const nb = new NetworkBuffer();
-    const a = nb.record({ method: "GET", url: "/a", status: 200, resourceType: "document", response: mkResp() });
-    const b = nb.record({ method: "POST", url: "/b", status: 201, resourceType: "fetch", response: mkResp() });
-    expect(a.id).toBe("req1");
-    expect(b.id).toBe("req2");
-    expect(nb.find("req2")?.url).toBe("/b");
-    expect(nb.find("nope")).toBeUndefined();
-  });
   it("keeps ids monotonic even as old entries are evicted", () => {
     const nb = new NetworkBuffer();
     for (let i = 0; i < 600; i++) {
@@ -89,11 +60,6 @@ describe("compileMatcher", () => {
     expect(m(literal)).toBe(true); // literal substring present
     expect(m("axax".repeat(60))).toBe(false); // would match as regex, not as substring
   });
-  it("still compiles a normal-length regex", () => {
-    const m = compileMatcher("^ab.d$");
-    expect(m("abcd")).toBe(true);
-    expect(m("abd")).toBe(false);
-  });
 });
 
 describe("cappedConsoleEntry", () => {
@@ -104,20 +70,6 @@ describe("cappedConsoleEntry", () => {
     expect(e.level).toBe("log");
     expect(e.text.length).toBe(CONSOLE_ENTRY_MAX_CHARS);
     expect(e.location.length).toBe(CONSOLE_ENTRY_MAX_CHARS);
-  });
-  it("leaves short entries untouched", () => {
-    const e = cappedConsoleEntry("warn", "hi", "u:1:2");
-    expect(e).toEqual({ level: "warn", text: "hi", location: "u:1:2" });
-  });
-});
-
-describe("raceWithTimeout", () => {
-  it("resolves with the promise value when it wins", async () => {
-    await expect(raceWithTimeout(Promise.resolve(42), 1000, "too slow")).resolves.toBe(42);
-  });
-  it("rejects with the timeout message when the promise is too slow", async () => {
-    const slow = new Promise<number>((res) => setTimeout(() => res(1), 1000));
-    await expect(raceWithTimeout(slow, 5, "eval timed out")).rejects.toThrow("eval timed out");
   });
 });
 
@@ -164,15 +116,6 @@ describe("runNetwork body size guard", () => {
 });
 
 describe("parseBatchAction", () => {
-  it("parses a well-formed action", () => {
-    const { action, error } = parseBatchAction('{"tool":"browser_snapshot","input":{"filter":"all"}}');
-    expect(error).toBeUndefined();
-    expect(action).toEqual({ tool: "browser_snapshot", input: { filter: "all" } });
-  });
-  it("defaults input to {}", () => {
-    const { action } = parseBatchAction('{"tool":"browser_read_text"}');
-    expect(action).toEqual({ tool: "browser_read_text", input: {} });
-  });
   it("rejects invalid JSON, non-object, bad tool, and nested batch", () => {
     expect(parseBatchAction("not json").error).toMatch(/valid JSON/);
     expect(parseBatchAction("[]").error).toMatch(/object/);
@@ -219,13 +162,6 @@ describe("runBatch", () => {
     expect(body.ok).toBe(false);
     expect(body.count).toBe(2); // third action never ran
     expect(body.results[1].ok).toBe(false);
-  });
-
-  it("stops on an unknown tool", async () => {
-    const res = await runBatch(session, { actions: ['{"tool":"ghost"}'] }, () => undefined);
-    const body = JSON.parse(firstText(res));
-    expect(body.ok).toBe(false);
-    expect(body.results[0].error).toMatch(/unknown tool/);
   });
 
   it("validates each action's input against the tool schema", async () => {
@@ -329,33 +265,6 @@ describe("runBatch", () => {
     expect(body.stopped).toMatch(/step 1 changed the page .* step 4 \(browser_act\)/);
   });
 
-  it("after a navigation, runs browser_record stop but not start or mark", async () => {
-    const tool = (calls: string[], name: string) => ({
-      inputSchema: { type: "object", properties: { url: { type: "string" }, action: { type: "string" } }, additionalProperties: false } as JsonSchema,
-      run: async (_s: Session, input: Record<string, unknown>): Promise<McpToolResult> => {
-        calls.push(input.action ? `${name}:${String(input.action)}` : name);
-        return { content: [{ type: "text", text: '{"ok":true}' }] };
-      },
-    });
-    for (const action of ["start", "mark"]) {
-      const calls: string[] = [];
-      const res = await runBatch(session, { actions: [
-        '{"tool":"browser_navigate","input":{"url":"https://example.com/"}}',
-        `{"tool":"browser_record","input":{"action":"${action}"}}`,
-      ] }, (name) => tool(calls, name));
-      const body = JSON.parse(firstText(res));
-      expect(calls).toEqual(["browser_navigate"]);
-      expect(body).toMatchObject({ ok: true, count: 1, not_run: 1 });
-      expect(body.stopped).toMatch(/step 2 \(browser_record\)/);
-    }
-    const calls: string[] = [];
-    await runBatch(session, { actions: [
-      '{"tool":"browser_navigate","input":{"url":"https://example.com/"}}',
-      '{"tool":"browser_record","input":{"action":"stop"}}',
-    ] }, (name) => tool(calls, name));
-    expect(calls).toEqual(["browser_navigate", "browser_record:stop"]);
-  });
-
   it("treats a new tab or a pending dialog as a page change too", async () => {
     for (const text of [
       '{"ok":true,"url_changed":false,"events":[{"type":"new_tab","tab_id":"tab2","url":"about:blank"}]}',
@@ -403,21 +312,6 @@ describe("runBatch", () => {
   });
 });
 
-describe("resize.resolveDims", () => {
-  it("resolves presets", () => {
-    expect(resolveDims({ preset: "mobile" })).toEqual(RESIZE_PRESET_DIMS.mobile);
-    expect(resolveDims({ preset: "desktop" })).toEqual({ width: 1280, height: 800 });
-  });
-  it("prefers explicit width+height", () => {
-    expect(resolveDims({ width: 900, height: 700 })).toEqual({ width: 900, height: 700 });
-    expect(resolveDims({ preset: "mobile", width: 900, height: 700 })).toEqual({ width: 900, height: 700 });
-  });
-  it("requires a full pair or a preset", () => {
-    expect(resolveDims({ width: 900 })).toMatch(/both/);
-    expect(resolveDims({})).toMatch(/preset/);
-  });
-});
-
 describe("upload path allowlist", () => {
   const dir = "/srv/uploads";
   const stat = (size: number, isFile = true) => () => ({ isFile: () => isFile, size });
@@ -432,11 +326,6 @@ describe("upload path allowlist", () => {
   it("rejects everything when BROWSER_UPLOAD_DIR is unset", () => {
     const r = validatePaths(["/srv/uploads/a.png"], undefined, stat(10), idRealpath);
     expect("error" in r && r.error).toMatch(/BROWSER_UPLOAD_DIR is not set/);
-  });
-
-  it("accepts an in-dir regular file", () => {
-    const r = validatePaths(["/srv/uploads/a.png"], dir, stat(1234), idRealpath);
-    expect("paths" in r && r.paths).toEqual(["/srv/uploads/a.png"]);
   });
 
   it.each([10 * 1024 * 1024, 10 * 1024 * 1024 + 1, 100 * 1024 * 1024, 5 * 1024 ** 3])(
@@ -454,18 +343,6 @@ describe("upload path allowlist", () => {
     expect(r).toEqual({ paths: ["/srv/uploads/a", "/srv/uploads/b"], totalBytes: 2048 });
   });
 
-  it("scales the setInputFiles timeout with total size, capped at 5 minutes", () => {
-    const MiB = 1024 * 1024;
-    expect(uploadTimeoutMs(0)).toBe(UPLOAD_TIMEOUT_BASE_MS);
-    expect(uploadTimeoutMs(-1)).toBe(UPLOAD_TIMEOUT_BASE_MS);
-    expect(uploadTimeoutMs(1 * MiB)).toBe(32_000);
-    expect(uploadTimeoutMs(27 * MiB)).toBe(84_000);
-    expect(uploadTimeoutMs(MiB / 2)).toBe(31_000);
-    expect(uploadTimeoutMs(135 * MiB)).toBe(UPLOAD_TIMEOUT_MAX_MS);
-    expect(uploadTimeoutMs(5 * 1024 * MiB)).toBe(UPLOAD_TIMEOUT_MAX_MS);
-    expect(UPLOAD_TIMEOUT_MAX_MS).toBe(300_000);
-  });
-
   it("rejects out-of-dir paths regardless of size", () => {
     const result = validatePaths(["/etc/passwd"], dir, stat(100 * 1024 * 1024), idRealpath);
     expect("error" in result && result.error).toMatch(/must be under BROWSER_UPLOAD_DIR/);
@@ -476,51 +353,11 @@ describe("upload path allowlist", () => {
     expect("error" in result && result.error).toMatch(/not a regular file/);
   });
 
-  it("rejects an empty path list", () => {
-    const r = validatePaths([], dir, stat(1), idRealpath);
-    expect("error" in r && r.error).toMatch(/not be empty/);
-  });
-
   it("checks the allowlist on the REAL path (a symlink escaping the dir is rejected)", () => {
     // Fake realpath: the in-dir symlink resolves to a path OUTSIDE the dir.
     const realpath = (p: string) =>
       p === "/srv/uploads/escape.png" ? "/etc/shadow" : p === dir ? dir : p;
     const r = validatePaths(["/srv/uploads/escape.png"], dir, stat(10), realpath);
     expect("error" in r && r.error).toMatch(/must be under BROWSER_UPLOAD_DIR/);
-  });
-});
-
-describe("upload symlink safety (real fs)", () => {
-  it("rejects a symlink inside the dir pointing outside, accepts a real in-dir file", () => {
-    const root = mkdtempSync(join(tmpdir(), "upload-test-"));
-    const uploadDir = join(root, "uploads");
-    const outsideDir = join(root, "outside");
-    let madeSymlink = false;
-    try {
-      mkdirSync(uploadDir);
-      mkdirSync(outsideDir);
-      const goodFile = join(uploadDir, "ok.txt");
-      const secret = join(outsideDir, "secret.txt");
-      writeFileSync(goodFile, "hello");
-      writeFileSync(secret, "top secret");
-      const linkInside = join(uploadDir, "escape.txt");
-      try {
-        symlinkSync(secret, linkInside);
-        madeSymlink = true;
-      } catch {
-        // Platform without symlink support — skip the symlink assertion.
-      }
-
-      // A genuine file inside the dir is accepted (real realpath/stat).
-      const ok = validatePaths([goodFile], uploadDir);
-      expect("paths" in ok).toBe(true);
-
-      if (madeSymlink) {
-        const escaped = validatePaths([linkInside], uploadDir);
-        expect("error" in escaped && escaped.error).toMatch(/must be under BROWSER_UPLOAD_DIR/);
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });

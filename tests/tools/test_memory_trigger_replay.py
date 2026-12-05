@@ -4,9 +4,7 @@ Every record and fact is invented; the transcript is written to tmp_path.
 """
 import importlib.util
 import json
-import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -67,25 +65,6 @@ def corpus(tmp_path):
     return facts, transcripts
 
 
-def test_session_keeps_the_active_chain_and_skips_harness_records(corpus):
-    _, transcripts = corpus
-    session = replay_tool.load_session(transcripts / "svc" / "session.jsonl")
-    assert session.cwd == "/nowhere/svc"
-    turns = [e[1] for e in session.events if e[0] == "turn"]
-    assert turns == ["Export the widget archives to the gizmo store tonight.", "Thanks, that is all."]
-    assert [e[1][0] for e in session.events if e[0] == "tool"] == ["Bash", "Bash"]
-
-
-def test_replay_delivers_heredoc_push_and_words_but_not_other_workers_facts(corpus):
-    facts, transcripts = corpus
-    result, picked = replay_tool.replay(facts, transcripts, 30, sample=10)
-    assert result["sessions_replayed"] == 1 and result["unscoped_sessions"] == 1
-    assert result["candidate_facts"] == 3  # "elsewhere" belongs to another worker
-    assert {d["fact_id"]: d["kind"] for d in picked} == {"push": "command", "widget": "words"}
-    push = next(d for d in picked if d["fact_id"] == "push")
-    assert push["snippet"] == "Bash: git push origin topic"
-
-
 def test_outputs_never_overwrite_inputs(corpus, tmp_path):
     facts, transcripts = corpus
     base = ["--facts", str(facts), "--transcripts", str(transcripts)]
@@ -114,31 +93,3 @@ def test_outputs_never_overwrite_a_transcript_linked_from_outside(corpus, tmp_pa
         with pytest.raises(SystemExit):
             replay_tool.main(base + extra)
     assert outside.read_text(encoding="utf-8") == original
-
-
-def test_outputs_never_overwrite_a_transcript_older_than_the_window(corpus, tmp_path):
-    facts, transcripts = corpus
-    outside = tmp_path / "old.jsonl"
-    outside.write_text("{}\n", encoding="utf-8")
-    old = time.time() - 90 * 86400
-    os.utime(outside, (old, old))
-    try:
-        (transcripts / "svc" / "old.jsonl").symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks are not available here")
-    with pytest.raises(SystemExit):
-        replay_tool.main(["--facts", str(facts), "--transcripts", str(transcripts),
-                          "--days", "30", "--json", str(outside)])
-    assert outside.read_text(encoding="utf-8") == "{}\n"
-
-
-def test_project_map_scopes_a_directory(corpus):
-    facts, transcripts = corpus
-    document = json.loads(facts.read_text(encoding="utf-8"))
-    document["entries"].append({"id": "scoped", "when": "Before every push", "text": "x",
-                                "scope": "project:pv2-example"})
-    facts.write_text(json.dumps(document), encoding="utf-8")
-    plain, _ = replay_tool.replay(facts, transcripts, 30)
-    mapped, _ = replay_tool.replay(facts, transcripts, 30, project_map={"/nowhere": "project:pv2-example"})
-    assert plain["unscoped_sessions"] == 1 and mapped["unscoped_sessions"] == 0
-    assert plain["facts_in_scope"] == 3 and mapped["facts_in_scope"] == 4

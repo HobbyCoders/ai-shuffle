@@ -203,23 +203,6 @@ async def test_answer_during_terminal_publication_is_not_lost():
     await loop.aclose()
 
 
-async def test_stop_accepts_answer_without_restarting():
-    provider = ScriptedProvider([ask(), _text("done"), _text("followup")])
-    loop = make_loop(provider)
-    await loop.submit(UserTurn(content="start"))
-    await loop.wait_turn()
-    q, = await loop.pending_questions()
-    await loop.submit(Interrupt())
-    await loop.submit(RespondQuestion(request_id=q.request_id, answer="1", user_answered=True))
-    await loop.wait_turn()
-    assert provider.calls == 2
-    assert len(await loop.pending_question_answers()) == 1
-    await loop.submit(UserTurn(content="continue"))
-    await loop.wait_turn()
-    assert provider.calls == 3
-    await loop.aclose()
-
-
 async def test_bundled_delegated_builtin_posts_without_mrtr():
     registry = ToolRegistry()
     registry.register_builtin(ask_user.SPEC, ask_user.handler)

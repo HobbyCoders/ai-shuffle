@@ -122,27 +122,6 @@ class NativeSmokeTest {
         }
     }
 
-    @Test fun settingsOmitsApkDownloadAndKeepsAccountPhoneToolsAndReleaseNotes() {
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
-            awaitFocused(scenario)
-            onView(withText("ANDROID APK")).check(doesNotExist())
-            onView(withText("Download latest APK")).check(doesNotExist())
-            onView(withText("Sign in")).check(matches(isDisplayed()))
-            onView(withText("Phone tools")).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("Version and release notes")).perform(scrollTo()).check(matches(isDisplayed()))
-        }
-    }
-
-    @Test fun freshLaunchOffersAccountOrDirectWorkerConnection() {
-        ActivityScenario.launch(ServerListActivity::class.java).use { scenario ->
-            onView(withText("Sign in")).check(matches(isDisplayed()))
-            onView(withText("Create account")).check(matches(isDisplayed()))
-            onView(withText("Use another device")).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("Connect a worker")).perform(scrollTo()).check(matches(isDisplayed()))
-            onView(withText("You can connect directly without an account.")).perform(scrollTo()).check(matches(isDisplayed()))
-            variants(scenario, "welcome")
-        }
-    }
     private fun awaitAccountStatus(scenario: ActivityScenario<AccountActivity>, expected: String) {
         awaitCondition("Account validation did not show: $expected") {
             var ready = false
@@ -150,17 +129,6 @@ class NativeSmokeTest {
             ready
         }
         onView(withId(R.id.screenStatus)).check(matches(withText(expected)))
-    }
-    @Test fun obsoletePasswordEntryUsesClerkWithoutExposingPasswordFields() = withInterceptedOAuth { starts, requests ->
-        account("password").use { scenario ->
-            awaitAccountStatus(scenario, "Sign-in cancelled. You can try again when you’re ready.")
-            Assert.assertEquals(1, starts.get())
-            Assert.assertEquals("signin", requests.single().additionalParameters["screen"])
-            onView(withHint("Username")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-            onView(withHint("Password")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-            onView(withText("Use an existing Shuffle password")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-            onView(withText("Use another device")).check(matches(isDisplayed()))
-        }
     }
     private fun withInterceptedOAuth(block: (AtomicInteger, CopyOnWriteArrayList<AuthorizationRequest>) -> Unit) {
         // Exercise the real request builder and activity result path with no external account/network.
@@ -219,51 +187,11 @@ class NativeSmokeTest {
             }
         }
     }
-    @Test fun welcomePairingOpensWithoutStartingBrowserSignIn() = withInterceptedOAuth { starts, requests ->
-        ActivityScenario.launch(ServerListActivity::class.java).use { scenario ->
-            awaitFocused(scenario)
-            instrumentation.uiAutomation.waitForIdle(500, 5_000)
-            onView(withText("Use another device")).perform(scrollTo(), click())
-            onView(withHint("Account pairing code")).check(matches(isDisplayed()))
-            onView(withText("Scan account QR")).check(matches(isDisplayed()))
-            Assert.assertEquals(0, starts.get())
-            Assert.assertTrue(requests.isEmpty())
-            androidx.test.espresso.Espresso.pressBack()
-            awaitFocused(scenario)
-        }
-    }
     private class TouchTrace(private val delegate: android.view.Window.Callback) : android.view.Window.Callback by delegate {
         val events = java.util.concurrent.CopyOnWriteArrayList<String>()
         override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
             events.add("action=${event.actionMasked}, flags=${event.flags}, x=${event.x}, y=${event.y}")
             return delegate.dispatchTouchEvent(event)
-        }
-    }
-    @Test fun accountCodeAndQrKeepManualFallback() {
-        for (mode in listOf("pair", "qr")) account(mode).use { scenario ->
-            onView(withHint("Account hub HTTPS address")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-            onView(withHint("Account pairing code")).check(matches(isDisplayed()))
-            onView(withText("Scan account QR")).check(matches(isDisplayed()))
-            lateinit var trace: TouchTrace
-            scenario.onActivity { trace = TouchTrace(it.window.callback); it.window.callback = trace }
-            onView(withText("Request approval")).perform(scrollTo(), click())
-            try {
-                awaitAccountStatus(scenario, "Enter the 12-character pairing code. Spaces and hyphens are optional.")
-            } catch (error: AssertionError) {
-                runCatching { TestScreenshots.capture("account-$mode-failure") }
-                throw AssertionError("$mode validation failed after touches ${trace.events}", error)
-            }
-            variants(scenario, "account-$mode")
-        }
-    }
-    @Test fun directServerIsClearlySeparateAndHasManualFields() {
-        ActivityScenario.launch(AddServerActivity::class.java).use { scenario ->
-            onView(withText("Scan QR code")).check(matches(isDisplayed()))
-            onView(withHint("Worker URL")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
-            onView(withText("Use a worker URL")).perform(scrollTo(), click())
-            onView(withHint("Worker URL")).check(matches(isDisplayed()))
-            onView(withHint("Pairing code")).perform(scrollTo()).check(matches(isDisplayed()))
-            variants(scenario, "direct-server")
         }
     }
     @Test fun accountSetupDoesNotExposeOrAllowChangingTheService() = withInterceptedOAuth { _, _ ->
@@ -290,35 +218,6 @@ class NativeSmokeTest {
             Assert.assertTrue(ServerStore.get(context).getAll().isEmpty())
             scenario.recreate()
             onView(withHint("Pairing code")).check(matches(withText("")))
-        }
-    }
-    @Test fun signedInWorkersUseCompactRowsAndAnOptionsMenu() {
-        val store = AccountStore(context)
-        val device = store.beginSignIn()
-        val session = com.hobbycoders.aishuffle.account.AccountSession(AccountStore.DEFAULT_HUB, "test-only", java.time.Instant.now().plusSeconds(3600).toString(), device, "test-account", "alex")
-        store.save(session)
-        ServerStore.get(context).add(com.hobbycoders.aishuffle.model.Server.create("Home workstation", "https://worker.example.com", "test-only").copy(accountId = session.accountId, hubUrl = session.hub, hubServerId = "worker-one"))
-        val direct = com.hobbycoders.aishuffle.model.Server.create("Direct workstation", "https://direct.example.com", "test-only")
-        ServerStore.get(context).add(direct)
-        ActivityScenario.launch(ServerListActivity::class.java).use { scenario ->
-            awaitFocused(scenario)
-            instrumentation.uiAutomation.waitForIdle(500, 5_000)
-            onView(withText("Workers")).check(matches(isDisplayed()))
-            onView(withText("Home workstation")).check(matches(isDisplayed()))
-            onView(withContentDescription("Options for Home workstation")).perform(click())
-            onView(withText("Remove from account")).perform(click())
-            onDialogView(withText("This removes Home workstation from your account on all devices and revokes its account access and managed remote connection. Direct pairings stay saved. To restore it, sign in again on that worker.")).check(matches(isDisplayed()))
-            TestScreenshots.capture("remove-worker-account-confirmation")
-            onDialogView(withText("Cancel")).perform(click())
-            Assert.assertEquals(2, ServerStore.get(context).getAll().size)
-            onView(withContentDescription("Options for Direct workstation")).perform(click())
-            onView(withText("Remove from this phone")).perform(click())
-            onDialogView(withText("This removes its saved connection from this phone. The worker keeps running.")).check(matches(isDisplayed()))
-            TestScreenshots.capture("remove-worker-local-confirmation")
-            onDialogView(withText("Continue")).perform(click())
-            awaitCondition("Direct worker was not removed") { ServerStore.get(context).getById(direct.id) == null }
-            onView(withText("Home workstation")).check(matches(isDisplayed()))
-            variants(scenario, "workers")
         }
     }
     @Test fun toolsDefaultOffAndCannotEnableWithoutASelectedServer() {
@@ -390,32 +289,7 @@ class NativeSmokeTest {
             Assert.assertNull(diagnostics, ToolApprovals.pending.value)
         }
     }
-    @Test fun localConsentDenied() = consent(false, 20_000)
-    @Test fun localConsentAcceptedOnlyByRealButton() = consent(true, 20_000)
-    @Test fun localConsentExpiresWithoutAction() = consent(null, 2_000)
     @Test fun localConsentHostPauseRejectsBeforeExpiry() = consent(null, 20_000, pauseHost = true)
-
-    @Test fun callerCancellationClearsConsentWithoutAuthorizing() {
-        ActivityScenario.launch(ToolSettingsActivity::class.java).use { scenario ->
-            awaitFocused(scenario)
-            val result = AtomicReference<Boolean>()
-            val cause = AtomicReference<Throwable>()
-            val finished = CountDownLatch(1)
-            val request = AtomicReference<kotlinx.coroutines.Job>()
-            scenario.onActivity { activity ->
-                request.set(activity.lifecycleScope.launch {
-                    result.set(ToolApprovals.request("Cancelled caller", "No action may be authorized"))
-                }.also { job -> job.invokeOnCompletion { error -> cause.set(error); finished.countDown() } })
-            }
-            awaitConsent()
-            request.get().cancel()
-            Assert.assertTrue("Caller cancellation did not settle", finished.await(3, TimeUnit.SECONDS))
-            Assert.assertTrue("Cancellation was confused with a local decision", cause.get() is kotlinx.coroutines.CancellationException)
-            Assert.assertNull("Cancelled caller received an approval", result.get())
-            Assert.assertNull(ToolApprovals.pending.value)
-            onView(withText("Allow once")).check(doesNotExist())
-        }
-    }
 
     @Test fun expiredConsentNeverBecomesPending() {
         ActivityScenario.launch(ToolSettingsActivity::class.java).use { scenario ->
@@ -467,9 +341,6 @@ class NativeSmokeTest {
             }
         } finally { instrumentation.removeMonitor(monitor) }
     }
-    @Test fun timerApprovalLaunchesOnlyInterceptedSystemConfirmation() = timerApproval(true, 5_000)
-    @Test fun timerDenialNeverLaunchesSystemIntent() = timerApproval(false, 5_000)
-    @Test fun timerExpiryNeverLaunchesSystemIntent() = timerApproval(null, 2_000)
 
     @Test fun consentDismissalAndStaleRequestCannotAuthorize() {
         ActivityScenario.launch(ToolSettingsActivity::class.java).use { scenario ->

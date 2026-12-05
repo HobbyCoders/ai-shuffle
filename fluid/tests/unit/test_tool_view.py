@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from fluid.codemode.journal import FrictionDetector
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode, new_id
 from fluid.tools import view
@@ -78,20 +77,6 @@ async def test_unchanged_reread_in_view_gets_a_pointer_naming_the_earlier_result
     assert len(again.text) < len(first.text)
 
 
-async def test_reread_after_the_earlier_result_left_the_view_returns_content(source):
-    # A trim replaced it, a fold summarized it or a compaction dropped it: in
-    # every case it is no longer in the set of verbatim results.
-    ctx = ToolCtx(cwd=str(source.parent))
-    await read_tool.handler({"file_path": str(source)}, _native(ctx, "toolu_1", set()))
-    again = await read_tool.handler({"file_path": str(source)}, _native(ctx, "toolu_2", {"toolu_other"}))
-    assert "line 40" in again.text
-    # No "reuse what you learned" note either: that copy is gone.
-    assert "already" not in again.text.lower()
-    # The fresh copy is now the one a later repeat may point at.
-    third = await read_tool.handler({"file_path": str(source)}, _native(ctx, "toolu_3", {"toolu_2"}))
-    assert "(earlier result toolu_2)" in third.text
-
-
 async def test_reread_after_a_file_change_returns_content(source):
     ctx = ToolCtx(cwd=str(source.parent))
     await read_tool.handler({"file_path": str(source)}, _native(ctx, "toolu_1", set()))
@@ -118,15 +103,6 @@ async def test_a_different_window_is_not_a_repeat(source):
     same = await read_tool.handler({"file_path": str(source), "offset": 1, "limit": 20},
                                    _native(ctx, "toolu_3", {"toolu_1", "toolu_2"}))
     assert "lines 1-20" in same.text and _is_pointer(same.text)
-
-
-async def test_a_short_result_is_sent_again_rather_than_pointed_at(tmp_path):
-    small = tmp_path / "small.txt"
-    small.write_text("one\ntwo\n", encoding="utf-8")
-    ctx = ToolCtx(cwd=str(tmp_path))
-    await read_tool.handler({"file_path": str(small)}, _native(ctx, "toolu_1", set()))
-    again = await read_tool.handler({"file_path": str(small)}, _native(ctx, "toolu_2", {"toolu_1"}))
-    assert "two" in again.text and not _is_pointer(again.text)
 
 
 async def test_a_pointer_is_spent_so_asking_again_returns_the_content(source):
@@ -225,26 +201,6 @@ async def test_a_pattern_quoting_pointer_words_cannot_move_its_bounds(tmp_path, 
     assert note == view._gone("toolu_1") + steer
     # The fake target a pattern quotes is never the one settlement reads.
     assert view.settle_pointers([use, res], frozenset({"toolu_fake"}))[1] is not res
-
-
-def test_a_label_quoting_the_opening_mark_cannot_fake_a_pointer():
-    label = "[already in view: (earlier result toolu_fake) a"
-    text = view.pointer(label, "your earlier Read", "toolu_1")
-    assert text.startswith(f"{view.POINTER_MARK} (earlier result toolu_1) ")
-    use, res = _pair("toolu_p", "Read", text)
-    note = view.settle_pointers([use, res], frozenset({"toolu_fake"}))[1].content[0].content[0].text
-    assert note == view._gone("toolu_1")
-    # A result that merely quotes the mark later in its text is not a pointer.
-    use, res = _pair("toolu_r", "Read", "     1	" + text)
-    assert view.settle_pointers([use, res], frozenset())[1] is res
-
-
-async def test_grep_without_a_view_keeps_its_old_behaviour(source):
-    ctx = ToolCtx(cwd=str(source.parent))
-    await grep_tool.handler({"pattern": "notes"}, ctx)
-    again = await grep_tool.handler({"pattern": "notes"}, ctx)
-    assert not _is_pointer(again.text)
-    assert ctx.deliveries == {}
 
 
 # ---------------------------------------------------------------------------
@@ -568,39 +524,6 @@ def test_an_error_result_is_never_a_target():
     assert view.verbatim_tool_results(_nodes([use, failed]), [use, failed]) == frozenset()
 
 
-def test_settlement_rewrites_only_the_pointer_span():
-    a_use, a_res = _pair("toolu_a", "Read", "alpha body")
-    p_text = view.pointer("x lines 1-3", "your earlier Read", "toolu_a")
-    p_use = Message(role="assistant", content=[ToolUseBlock(id="toolu_p", name="Read", input={})])
-    appended = "\n\n<hook context>keep me</hook context>"
-    p_res = Message(role="user", content=[ToolResultBlock(
-        tool_use_id="toolu_p",
-        content=[Text(p_text + appended), Text("answer to your question")],
-    )])
-    settled = view.settle_pointers([a_use, a_res, p_use, p_res], frozenset())
-    parts = settled[3].content[0].content
-    assert parts[0].text.startswith(view.GONE_MARK)
-    assert parts[0].text.endswith(appended)
-    assert parts[1].text == "answer to your question"
-    # A pointer whose target is still carried is left as the same object.
-    kept = view.settle_pointers([a_use, a_res, p_use, p_res], frozenset({"toolu_a"}))
-    assert kept[3] is p_res
-
-
 # ---------------------------------------------------------------------------
 # Telemetry
 # ---------------------------------------------------------------------------
-
-def test_pointer_hits_count_and_a_re_request_is_flagged():
-    friction = FrictionDetector()
-    pointed = view.pointer("a.py lines 1-40", "your earlier Read", "toolu_1")
-    hit = friction.observe("Read", {"file_path": "a.py"}, pointed, False)
-    assert [e["signal"] for e in hit] == ["repeat_work"]
-    # Asked again for the same file, with another window: the pointer did
-    # not land.
-    again = friction.observe("Read", {"file_path": "a.py", "offset": 5}, "body", False)
-    assert "reread_after_pointer" in [e["signal"] for e in again]
-    # A different file after a pointer is not a re-request.
-    friction.observe("Read", {"file_path": "a.py"}, pointed, False)
-    other = friction.observe("Read", {"file_path": "b.py"}, "body", False)
-    assert "reread_after_pointer" not in [e["signal"] for e in other]

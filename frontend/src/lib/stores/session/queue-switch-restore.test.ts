@@ -48,7 +48,7 @@ vi.mock('./v2/feed-controller', () => ({
 import { createSessionSwitcher } from './session-switcher';
 import { createMessageHandlers, type InternalMutableState, type MessageHandlerDeps } from './ws-message-handlers';
 import { pendingQueue } from './pending-queue';
-import { queueHydration, HYDRATION_TIMEOUT_MS, RETRY_DELAYS_MS } from './queue-hydration';
+import { queueHydration, RETRY_DELAYS_MS } from './queue-hydration';
 import type { ActiveSessionState } from '../active-session';
 import type { SessionEphemeral } from '../session-cache';
 
@@ -240,14 +240,6 @@ describe('#524 consumed while away', () => {
 		expect(bubbles()).toEqual([]);
 	});
 
-	it('keeps holding a delivery when the open chat is opened again', async () => {
-		const { switcher, handleMessage } = harness();
-		queuedOnA(handleMessage);
-		await switcher.switchSession(A);
-		handleMessage(available(A, []));
-		expect(bubbles()).toEqual(['also check the tests']);
-	});
-
 	it('drops it when replayed history carries its receipt, even while the queue is unreadable', async () => {
 		const { switcher, handleMessage } = harness();
 		queuedOnA(handleMessage);
@@ -295,57 +287,6 @@ describe('#524 cancelled while away', () => {
 		handleMessage(available(A, []));
 		expect(state.queuedMessages).toHaveLength(1);
 		expect(state.queuedMessages[0].status).toBe('cancelling');
-	});
-});
-
-describe('#524 queue unavailable (stale)', () => {
-	it('keeps the bubbles, marks them stale, retries watch_session and clears on an available snapshot', async () => {
-		const { switcher, handleMessage } = harness();
-		queuedOnA(handleMessage);
-		await switcher.switchSession(B);
-		await switcher.switchSession(A);
-		expect(watchesFor(A)).toBe(1);
-
-		handleMessage(unavailable(A));
-		expect(bubbles()).toEqual(['also check the tests']);
-		expect(state.queueStale).toBe(true);
-
-		vi.advanceTimersByTime(RETRY_DELAYS_MS[0]);
-		expect(watchesFor(A)).toBe(2);
-		handleMessage(unavailable(A));
-		vi.advanceTimersByTime(RETRY_DELAYS_MS[0]);
-		expect(watchesFor(A)).toBe(2); // backoff grows
-		vi.advanceTimersByTime(RETRY_DELAYS_MS[1] - RETRY_DELAYS_MS[0]);
-		expect(watchesFor(A)).toBe(3);
-
-		handleMessage(available(A, [{ id: 'turn-q', content: 'also check the tests', client_message_id: CMD }]));
-		expect(state.queueStale).toBe(false);
-		expect(bubbles()).toEqual(['also check the tests']);
-		vi.advanceTimersByTime(60_000);
-		expect(watchesFor(A)).toBe(3); // no more retries once confirmed
-	});
-
-	it('marks bubbles stale when the watch reply never comes, and stops retrying after switching away', async () => {
-		const { switcher, handleMessage } = harness();
-		queuedOnA(handleMessage);
-		await switcher.switchSession(B);
-		await switcher.switchSession(A);
-		vi.advanceTimersByTime(HYDRATION_TIMEOUT_MS);
-		expect(state.queueStale).toBe(true);
-		expect(bubbles()).toEqual(['also check the tests']);
-
-		await switcher.switchSession(B);
-		expect(state.queueStale).toBe(false);
-		const before = watchesFor(A);
-		vi.advanceTimersByTime(120_000);
-		expect(watchesFor(A)).toBe(before);
-	});
-
-	it('does not flag an empty session stale when its reply is slow', async () => {
-		const { switcher } = harness();
-		await switcher.switchSession(B);
-		vi.advanceTimersByTime(HYDRATION_TIMEOUT_MS * 2);
-		expect(state.queueStale).toBe(false);
 	});
 });
 

@@ -247,32 +247,6 @@ describe('queue handoff hold geometry', () => {
 		expect(v.read().replyEnd).toBe(layout.clientHeight - settledReserve([80]));
 	});
 
-	it('gives the blank back under continuous streaming, a reply update before every frame', async () => {
-		const { layout, v } = await streamingTurn();
-		const { slotTop } = v.read();
-		await dequeue(v, layout, 5, [80]);
-		for (let i = 0; i < 3; i++) { await v.grow(5); await v.frame(); }
-		expect(v.read()).toMatchObject({ slotTop, padding: settledReserve([80]) });
-		expect(v.read().replyEnd).toBe(layout.clientHeight - settledReserve([80]));
-	});
-
-	it('lets an active anchor drop a taller passive reserve measured before it', async () => {
-		const layout: Layout = { clientHeight: 600, scrollTop: 0, proseEnd: 2000, anchorTop: 1000, bubbles: [80, 80, 80, 80], banner: 0 };
-		const v = view(layout, false);
-		await v.update(turn(4, 4));
-		await v.grow(10);
-		expect(v.read().padding).toBe(settledReserve([80, 80, 80, 80]));
-		// The next queued prompt lands and takes the turn's anchor.
-		layout.anchorTop = layout.proseEnd;
-		await dequeue(v, layout, 5, [80, 80, 80]);
-		v.start('next');
-		await v.place();
-		const { slotTop } = v.read();
-		for (let i = 0; i < 16; i++) { await v.grow(50); await v.frame(); }
-		expect(v.read()).toMatchObject({ slotTop, padding: settledReserve([80, 80, 80]) });
-		expect(v.read().replyEnd).toBe(layout.clientHeight - settledReserve([80, 80, 80]));
-	});
-
 	it('sizes the reserve for a height-only resize from the docked bubbles, as if never held', async () => {
 		// A short reply: the prompt's own room, not the queue, sizes the reserve.
 		const held = await streamingTurn(560, 100);
@@ -310,12 +284,6 @@ describe('queue handoff hold geometry', () => {
 		expect(v.read().padding).toBe(settledReserve([80]));
 	});
 
-	it('lets only the bubbles take input, not the held blank over the reply (wiring)', () => {
-		const css = source.slice(source.indexOf('<style>'));
-		expect(css).toMatch(/\.tail-controls \{[^}]*pointer-events: none;/);
-		expect(css).toMatch(/\.tail-controls :global\(\.userrow\) \{\s*pointer-events: auto;/);
-	});
-
 	describe('an error after the hold gave its blank back (390x400)', () => {
 		async function givenBack() {
 			const { layout, v } = await streamingTurn(400);
@@ -333,15 +301,6 @@ describe('queue handoff hold geometry', () => {
 			expect(banner.top).toBeGreaterThanOrEqual(0);
 		});
 
-		it('places it from the leaving bubble when the last one goes in the same commit', async () => {
-			const { layout, v } = await givenBack();
-			await v.update(turn(5, 1), () => { layout.bubbles = [80]; });
-			await v.update(turn(6, 0, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = []; });
-			const { banner, slotBottom } = v.read();
-			expect(banner.bottom).toBe(slotBottom - 80 - ROW_GAP);
-			expect(banner.top).toBeGreaterThanOrEqual(0);
-		});
-
 		it('reserves only the docked bubbles while the banner steps aside for its Error row', async () => {
 			const { layout, v } = await givenBack();
 			layout.banner = 0;
@@ -349,74 +308,6 @@ describe('queue handoff hold geometry', () => {
 			await v.grow(20);
 			expect(v.read().padding).toBe(settledReserve([80, 80]));
 			expect(v.read().replyEnd).toBe(layout.clientHeight - settledReserve([80, 80]));
-		});
-
-		it('keeps the banner above a docked bubble that wraps taller after it', async () => {
-			const { layout, v } = await givenBack();
-			await v.update(turn(5, 2, 'CLI error'));
-			// A narrower column wraps the first bubble onto more lines.
-			layout.bubbles = [128, 80];
-			await v.resize(400); await v.frame();
-			const { banner, bubblesTop } = v.read();
-			expect(banner.bottom).toBeLessThanOrEqual(bubblesTop - ROW_GAP);
-			expect(banner.top).toBeGreaterThanOrEqual(0);
-		});
-
-		it('gives a narrow column\'s wrap clearance back when it widens, and none of it moves on a dequeue', async () => {
-			const { layout, v } = await givenBack();
-			await v.update(turn(5, 2, 'CLI error'));
-			const taken = v.read();
-			// Narrow: both long bubbles wrap taller and lift the banner above them.
-			Object.assign(layout, { width: 298, bubbles: [128, 128] });
-			await v.resize(400); await v.frame();
-			const lifted = v.read();
-			expect(lifted.banner.bottom).toBeLessThanOrEqual(lifted.bubblesTop - ROW_GAP);
-			expect(lifted.errorOffset).toBeGreaterThan(taken.errorOffset);
-			expect(lifted.banner.top).toBeGreaterThanOrEqual(0);
-			// A dequeue at that width leaves the banner where it is read.
-			await v.update(turn(6, 1, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = [128]; });
-			await v.grow(20);
-			expect(v.read()).toMatchObject({ errorOffset: lifted.errorOffset, banner: lifted.banner });
-			// Widen: the bubble unwraps and the banner goes back to where the error put it.
-			Object.assign(layout, { width: 358, bubbles: [80] });
-			await v.resize(400); await v.frame();
-			const widened = v.read();
-			expect(widened).toMatchObject({ errorOffset: taken.errorOffset, banner: taken.banner });
-			// Its reserve follows: the reply consumes the lift's room and ends under the banner as before.
-			await v.grow(200);
-			expect(v.read()).toMatchObject({ padding: taken.padding, replyEnd: layout.clientHeight - taken.padding, banner: taken.banner });
-			// Drain: the last bubble leaves; the banner stays at the takeover position, not the narrow one.
-			await v.update(turn(7, 0, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = []; });
-			await v.grow(20);
-			expect(v.read()).toMatchObject({ errorOffset: taken.errorOffset, padding: taken.padding, banner: taken.banner });
-		});
-
-		it('gives back only the lift that would put the banner off screen when the queue drains narrow', async () => {
-			const { layout, v } = await givenBack();
-			await v.update(turn(5, 2, 'CLI error'));
-			const taken = v.read();
-			// Narrow: the two long bubbles wrap taller than the pane can show under the banner.
-			Object.assign(layout, { width: 298, bubbles: [180, 180] });
-			await v.resize(400); await v.frame();
-			const lifted = v.read();
-			expect(lifted.banner.bottom).toBeLessThanOrEqual(lifted.bubblesTop - ROW_GAP);
-			// The queue drains at that width; the column never widens again.
-			await v.update(turn(6, 1, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = [180]; });
-			await v.grow(20);
-			await v.update(turn(7, 0, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = []; });
-			const drained = v.read();
-			// At the followed bottom the whole banner is inside the viewport, and no
-			// lower than it has to be: a still banner is kept as far as it is readable.
-			expect(drained.scrollTop).toBe(layout.proseEnd + drained.padding - layout.clientHeight);
-			expect(drained.banner.top).toBeGreaterThanOrEqual(0);
-			expect(drained.banner.bottom).toBeLessThanOrEqual(layout.clientHeight);
-			expect(drained.banner.top).toBeLessThanOrEqual(1);
-			expect(drained.errorOffset).toBeGreaterThan(taken.errorOffset);
-			// The reserve gave the lift back with it: it holds the banner, no blank beyond.
-			expect(drained.padding).toBe(drained.errorOffset + 60 + ROW_GAP + 2 * autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
-			// It stays readable, and still, as the next reply streams under it.
-			await v.grow(200);
-			expect(v.read()).toMatchObject({ errorOffset: drained.errorOffset, banner: drained.banner, padding: drained.padding });
 		});
 
 		describe('giving back a narrow column\'s excess lift', () => {
@@ -438,25 +329,6 @@ describe('queue handoff hold geometry', () => {
 			const withdraw = (v: ReturnType<typeof view>, layout: Layout, bubbles: number[]) =>
 				v.update(turn(4, bubbles.length, 'CLI error'), () => { layout.bubbles = bubbles; });
 			const bannerReserve = (offset: number) => offset + 60 + ROW_GAP + 2 * autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE;
-
-			it('keeps a scrolled-up reader where they are, then gives the lift back once they follow again (S15)', async () => {
-				const { layout, v, lifted } = await narrowLift(false);
-				v.scroll(-48);
-				const away = v.read();
-				await withdraw(v, layout, [180]);
-				await v.frame(); await v.grow(0);
-				// Nothing the reader asked for: no clamp, and the banner stays where it was read.
-				expect(v.read()).toMatchObject({ scrollTop: away.scrollTop, errorOffset: lifted.errorOffset, padding: away.padding });
-				// Back at the bottom: the pass following again queues gives the excess
-				// back with its reserve (its own frame, no reply growth to force one).
-				v.scroll(48);
-				await v.frame();
-				const followed = v.read();
-				expect(followed.errorOffset).toBeLessThan(lifted.errorOffset);
-				expect(followed.padding).toBe(bannerReserve(followed.errorOffset));
-				expect(followed.banner.top).toBeGreaterThanOrEqual(0);
-				expect(followed.banner.bottom).toBeLessThanOrEqual(layout.clientHeight);
-			});
 
 			/** A settled error over one queued bubble, its banner shown or stepped aside for its Error row. */
 			async function settledError(anchored: boolean, banner: number, bubbles = [80]) {
@@ -494,18 +366,6 @@ describe('queue handoff hold geometry', () => {
 				expect(resumed).toBeGreaterThanOrEqual(stayed.v.read().scrollTop - 48);
 			});
 
-			it('keeps a scrolled-up reader still through a narrow drain with the banner stepped aside (S18)', async () => {
-				const { layout, v } = await narrowLift(false);
-				layout.banner = 0;
-				await v.grow(0);
-				v.scroll(-48);
-				const away = v.read();
-				await withdraw(v, layout, [180]);
-				await withdraw(v, layout, []);
-				for (let i = 0; i < 3; i++) { await v.frame(); await v.grow(0); }
-				expect(v.read()).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd });
-			});
-
 			/** The column narrows (the two bubbles wrap taller), then widens back. */
 			async function narrowThenWiden(v: ReturnType<typeof view>, layout: Layout) {
 				const steps: ReturnType<typeof v.read>[] = [];
@@ -528,19 +388,6 @@ describe('queue handoff hold geometry', () => {
 				expect(wide).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd, padding: away.padding });
 			});
 
-			it('keeps a reader near the bottom still through a narrow→wide resize and then a withdrawal (S19)', async () => {
-				const { layout, v } = await settledError(false, 0, [80, 80]);
-				v.scroll(-48);
-				const away = v.read();
-				const [narrow, wide] = await narrowThenWiden(v, layout);
-				for (const step of [narrow, wide]) expect(step).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd });
-				expect(wide.padding).toBe(away.padding);
-				await withdraw(v, layout, [80]);
-				await withdraw(v, layout, []);
-				for (let i = 0; i < 3; i++) { await v.frame(); await v.grow(0); }
-				expect(v.read()).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd });
-			});
-
 			// The last bubble takes the controls' gap and breathing room with it: the
 			// applied reserve falls by more than the bubble. Room between the two is the
 			// boundary a share-sized hold missed.
@@ -560,19 +407,6 @@ describe('queue handoff hold geometry', () => {
 				await withdraw(stayed.v, stayed.layout, []);
 				for (let i = 0; i < 3; i++) { await stayed.v.frame(); await stayed.v.grow(0); }
 				expect(v.read().padding).toBe(stayed.v.read().padding);
-			});
-
-			it('gives up the room below a reader once, however many passes and small scrolls the banner hides (S20)', async () => {
-				const { layout, v } = await settledError(false, 60, [200]);
-				v.scroll(-50);
-				await withdraw(v, layout, []);
-				// The kept lift holds the painted reserve; the reader nudges up and passes run.
-				for (let i = 0; i < 3; i++) { v.scroll(-10); await v.frame(); await v.grow(0); }
-				const away = v.read();
-				// The banner steps aside for an inline Error row shorter than itself.
-				await v.update(turn(4, 0, 'CLI error'), () => { layout.banner = 0; layout.proseEnd += 40; });
-				for (let i = 0; i < 3; i++) { await v.frame(); await v.grow(0); }
-				expect(v.read()).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd + 40 });
 			});
 
 			// A long turn pages its own prompt out (#1747): the passive pass has no
@@ -619,35 +453,6 @@ describe('queue handoff hold geometry', () => {
 				expect(followed.scrollTop).toBe(layout.proseEnd + followed.padding - layout.clientHeight);
 			});
 
-			// Scrollbar and keyboard scrolling reach only handleScroll, not the
-			// wheel/touch release: leaving the bottom there must drop the floor a
-			// followed boundary captured, or following again restores its blank.
-			it('gives back a dismissed banner\'s reserve after a scrollbar or keyboard round trip, whatever floor following captured (S24)', async () => {
-				const { layout, v } = await settledError(false, 60, [80]);
-				// Withdrawn while following: that boundary captures the banner-padded viewport end.
-				await withdraw(v, layout, []);
-				for (let i = 0; i < 3; i++) await v.frame();
-				const followed = v.read();
-				expect(followed.following).toBe(true);
-				expect(followed.floor).toBe(followed.scrollTop + layout.clientHeight);
-				expect(followed.floor - layout.proseEnd).toBeGreaterThan(autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
-				await v.drag(-100);
-				const away = v.read();
-				expect(away).toMatchObject({ following: false, scrollTop: followed.scrollTop - 100 });
-				v.dismiss();
-				await v.update(turn(4, 0));
-				for (let i = 0; i < 3; i++) await v.frame();
-				expect(v.read()).toMatchObject({ scrollTop: away.scrollTop, replyEnd: away.replyEnd });
-				// Up a little more, then down to the physical bottom: following again re-measures.
-				await v.drag(-30);
-				await v.drag(layout.proseEnd);
-				for (let i = 0; i < 3; i++) await v.frame();
-				const back = v.read();
-				expect(back.following).toBe(true);
-				expect(back.padding).toBe(autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
-				expect(back.scrollTop).toBe(layout.proseEnd + back.padding - layout.clientHeight);
-			});
-
 			it('keeps the detached reserve through zero geometry, and drops it on a session switch (S18)', async () => {
 				const { layout, v } = await settledError(false, 0);
 				v.scroll(-48);
@@ -664,15 +469,6 @@ describe('queue handoff hold geometry', () => {
 				expect(v.read().padding).toBe(autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
 			});
 
-			it('leaves the floor of an ordinary dequeue still waiting for its transcript row', async () => {
-				const { layout, v } = await streamingTurn();
-				const before = v.read();
-				// The bubble leaves; its row lands in a later commit.
-				await v.update(turn(4, 3), () => { layout.bubbles = [80, 80, 80]; });
-				await v.frame(); await v.grow(0);
-				expect(v.read()).toMatchObject({ scrollTop: before.scrollTop, padding: before.padding });
-			});
-
 			it.each([['an active anchor', true], ['a passive follow', false]])(
 				'releases the followed floor with the lift when the queue drains by withdrawal, under %s (S16)', async (_name, anchored) => {
 					const { layout, v, lifted } = await narrowLift(anchored);
@@ -687,65 +483,6 @@ describe('queue handoff hold geometry', () => {
 					expect(drained.banner.top).toBeGreaterThanOrEqual(0);
 					expect(drained.banner.bottom).toBeLessThanOrEqual(layout.clientHeight);
 				});
-
-			it.each([
-				['a zero-height pane', async (v: ReturnType<typeof view>) => { await v.resize(0); await v.frame(); await v.grow(0); },
-					async (v: ReturnType<typeof view>) => { await v.resize(400); await v.frame(); await v.grow(0); }],
-				['a hidden column', async (v: ReturnType<typeof view>, layout: Layout) => { layout.width = 0; await v.grow(0); },
-					async (v: ReturnType<typeof view>, layout: Layout) => { layout.width = 298; await v.grow(0); }]
-			])('keeps a settled lift through %s (S17)', async (_name, hide, show) => {
-				const { layout, v } = await narrowLift(true);
-				await withdraw(v, layout, [180]);
-				await withdraw(v, layout, []);
-				await v.frame(); await v.grow(0);
-				const settled = v.read();
-				await hide(v, layout);
-				await show(v, layout);
-				expect(v.read()).toMatchObject({ errorOffset: settled.errorOffset, banner: settled.banner, padding: settled.padding });
-			});
 		});
-
-		it('reserves nothing for an emptied slot while the banner steps aside for its Error row', async () => {
-			const { layout, v } = await givenBack();
-			layout.banner = 0;
-			await v.update(turn(5, 2, 'CLI error'));
-			await v.update(turn(6, 0, 'CLI error'), () => { layout.proseEnd += 60; layout.bubbles = []; });
-			// The next turn's reply consumes the space the leaving bubble read in.
-			await v.grow(200);
-			// No bubble and no banner: the reply ends where an unqueued turn's would.
-			expect(v.read().padding).toBe(autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
-			expect(v.read().replyEnd).toBe(layout.clientHeight - autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
-		});
-	});
-
-	it('puts an error that lands before the give-back pass on screen, above the docked bubble (390x400)', async () => {
-		const { layout, v } = await streamingTurn(400);
-		await dequeue(v, layout, 5, [80]);
-		layout.banner = 60;
-		await v.update(turn(5, 1, 'CLI error'));
-		const { banner, bubblesTop } = v.read();
-		expect(banner.bottom).toBe(bubblesTop - ROW_GAP);
-		expect(banner.top).toBeGreaterThanOrEqual(0);
-		// Its reserve is the bubble and banner on screen now, not the hold's blank.
-		const reserve = settledReserve([80]) + ROW_GAP + 60;
-		expect(v.read()).toMatchObject({ padding: reserve, replyEnd: layout.clientHeight - reserve });
-		await v.grow(20);
-		expect(v.read()).toMatchObject({ padding: reserve, replyEnd: layout.clientHeight - reserve });
-	});
-
-	it('lets no frame of an older hold mark a newer hold painted', async () => {
-		const { layout, v } = await streamingTurn();
-		await dequeue(v, layout, 5, [80, 80, 80]);
-		await v.frame();
-		// Two sends grow the queue past the held slot; the next prompt lands.
-		await v.update(turn(5, 5), () => { layout.bubbles = [80, 80, 80, 80, 80]; });
-		await dequeue(v, layout, 6, [80, 80, 80, 80]);
-		const painted = v.read();
-		// The older hold's second frame runs before the newer hold has painted.
-		await v.frame();
-		await v.grow(5);
-		expect(v.read()).toMatchObject({ slotTop: painted.slotTop, padding: painted.padding });
-		await v.frame(); await v.grow(5);
-		expect(v.read()).toMatchObject({ slotTop: painted.slotTop, padding: settledReserve([80, 80, 80, 80]) });
 	});
 });

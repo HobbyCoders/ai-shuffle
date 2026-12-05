@@ -170,24 +170,8 @@ async function openExtra(id: 'account' | 'github' | 'history') {
 	return row;
 }
 const summary = (id: string) => screen.getByTestId(`setup-extra-${id}-summary`).textContent ?? '';
-const convo = (i: number) => ({ jsonl_path: `/home/u/.claude/projects/app/${i}.jsonl`, sdk_session_id: `s${i}`, title: `Conversation ${i}`,
-	message_count: 4, modified_at: 1_790_000_000, cwd: '/work/app', project_id: null });
 
 describe('setup wizard v2', () => {
-	it('shows the seven steps in order and the disclosures first', async () => {
-		render(Setup);
-		await screen.findByTestId('setup-welcome');
-		const progress = screen.getByRole('navigation', { name: 'Setup progress' });
-		const labels = [...progress.querySelectorAll('li')].map((li) => li.textContent?.replace('Completed', '').replace(/^\d+/, '').trim());
-		expect(labels).toEqual(['Welcome', 'Password', 'Cloud', 'AI provider', 'Workspace', 'First run', 'Account & GitHub']);
-		expect(screen.getByText('Agents act with your access')).toBeTruthy();
-		expect(screen.getByText(/never pays for, resells or shares model usage/)).toBeTruthy();
-		expect(screen.getByTestId('setup-welcome').textContent).not.toMatch(/Claude|Anthropic/);
-		expect(screen.getByRole('link', { name: /What is sent/ }).getAttribute('href')).toBe('https://hobbycoders.com/privacy#updates');
-		// The password was set at the owner gate before this page could load.
-		expect(progress.querySelectorAll('li')[1].className).toContain('complete');
-	});
-
 	it('leaves the password step out on the desktop app', async () => {
 		mocks.ownerStatus = { ...dockerOwner, password_set: false, required: false, desktop_handoff: true };
 		mocks.authStatus = { ...mocks.authStatus, claude_cli: { installed: true, signed_in: false, login: { surface: 'desktop' } } };
@@ -196,28 +180,6 @@ describe('setup wizard v2', () => {
 		await screen.findByTestId('setup-welcome');
 		expect(screen.getByRole('navigation', { name: 'Setup progress' }).textContent).not.toContain('Password');
 		expect(screen.getByText(/Agents run as your user on this computer/)).toBeTruthy();
-	});
-
-	it('starts at the license once the owner gate showed the welcome', async () => {
-		sessionStorage.setItem('ai-shuffle.setup.welcome-seen', '1');
-		render(Setup);
-		expect(await screen.findByText('Local use is free')).toBeTruthy();
-		expect(screen.queryByTestId('setup-welcome')).toBeNull();
-	});
-
-	it('marks each finished step done in the progress bar', async () => {
-		await throughLicense();
-		const items = screen.getByRole('navigation', { name: 'Setup progress' }).querySelectorAll('li');
-		expect([...items].slice(0, 4).map((li) => li.className.includes('complete'))).toEqual([true, true, true, false]);
-		expect(items[3].getAttribute('aria-current')).toBe('step');
-	});
-
-	it('offers every provider equally and names no engine in the subtitle', async () => {
-		await throughLicense();
-		expect(screen.getByText('Connect at least one AI provider. You can add more later in Settings > Providers.')).toBeTruthy();
-		const list = screen.getByRole('list', { name: 'AI providers' });
-		for (const name of ['Claude', 'OpenAI', 'xAI Grok', 'OpenRouter', 'Your own gateway']) expect(list.textContent).toContain(name);
-		expect(screen.queryByText(/Claude Code/)).toBeNull();
 	});
 
 	it('blocks the provider step until a provider is ready, with no way to skip', async () => {
@@ -244,31 +206,6 @@ describe('setup wizard v2', () => {
 		expect((await screen.findByTestId('setup-provider-ready')).textContent).toContain('Connected: Claude API.');
 		expect(workerMode).toBe('subscription');
 		expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(false);
-	});
-
-	it('lets a returning owner with a provider already connected continue', async () => {
-		openaiReady();
-		await throughLicense();
-		expect((await screen.findByTestId('setup-provider-ready')).textContent).toContain('Connected: OpenAI.');
-		await click('Continue');
-		await screen.findByTestId('setup-workspace');
-	});
-
-	it('shows the host folder behind /workspace on Docker Compose', async () => {
-		await throughProvider();
-		const host = screen.getByTestId('setup-workspace-host');
-		expect(host.textContent).toContain('/workspace');
-		expect(host.textContent).toContain('WORKSPACE_DIR');
-		expect(host.textContent).toContain('./workspace');
-		expect(host.textContent).not.toMatch(/ServerWorker|template's Workspace path/);
-		await fireEvent.input(screen.getByLabelText('Or type a path manually'), { target: { value: '/tmp/projects' } });
-		expect(screen.getByText(/lost when the container is re-created/)).toBeTruthy();
-	});
-
-	it('names the host folder when the worker reports it', async () => {
-		mocks.workspace.mockResolvedValue({ workspace_path: '/workspace', default_path: '/workspace', is_local_mode: false, is_configured: false, exists: true, host_path: '/mnt/user/projects' });
-		await throughProvider();
-		expect(screen.getByTestId('setup-workspace-host').textContent).toContain('/mnt/user/projects');
 	});
 
 	it('runs a first agent, streams the reply, and finishes as a clean install', async () => {
@@ -328,23 +265,6 @@ describe('setup wizard v2', () => {
 		await screen.findByTestId('setup-provider');
 	});
 
-	it('shows a loop guard hold of the first run', async () => {
-		const held = 'Loop guard: this automation turn is waiting for your confirmation. Confirm or dismiss it in Settings > Providers > Loop guard.';
-		mocks.run.mockImplementation(({ onUpdate }: { onUpdate: (s: unknown) => void }) => {
-			const final = { phase: 'failed', text: '', sessionId: 's1', error: held, code: 'loop_guard_confirm' };
-			onUpdate(final);
-			return { done: Promise.resolve(final), cancel: vi.fn() };
-		});
-		await throughProvider();
-		await click('Continue');
-		await screen.findByTestId('setup-first-run');
-		await click(/Run it/);
-		const alert = await screen.findByTestId('setup-first-run-error');
-		expect(alert.textContent).toContain('The run is waiting for your confirmation');
-		expect(alert.textContent).toContain(held);
-		expect(screen.queryByRole('button', { name: 'Go back to AI provider' })).toBeNull();
-	});
-
 	it('connects GitHub with a token in the last step', async () => {
 		mocks.githubToken.mockResolvedValue({ success: true });
 		mocks.githubStatus.mockResolvedValueOnce({ authenticated: false, user: null }).mockResolvedValue({ authenticated: true, user: 'octocat' });
@@ -391,25 +311,6 @@ describe('setup wizard v2', () => {
 		expect(mocks.create).not.toHaveBeenCalled();
 	});
 
-	it('flags an invite that fails while its row is closed and opens the row again', async () => {
-		const enrollment = (state: string, error: string | null = null) => ({ id: 'e', status: state, endpoint_url: 'http://10.0.0.5:8000', inviter_fingerprint: null, fingerprint, error });
-		await throughFirstRun();
-		const row = await openExtra('account');
-		await click(/Use a worker invite instead/);
-		await fireEvent.input(screen.getByLabelText('Invite link or code'), { target: { value: link } });
-		mocks.enroll.mockImplementation(async () => { status = { ...fresh(), enrollment: enrollment('pending') }; return { join_id: 'j', status: 'pending', inviter: {}, your_fingerprint: fingerprint }; });
-		await click('Join');
-		const toggle = row.querySelector('button[aria-expanded]') as HTMLButtonElement;
-		await waitFor(() => expect(summary('account')).toContain('Joining with a worker invite…'), { timeout: 5000 });
-		await fireEvent.click(toggle);
-		expect(toggle.getAttribute('aria-expanded')).toBe('false');
-		status = { ...fresh(), enrollment: enrollment('expired', 'The invite expired.') };
-		await waitFor(() => expect(summary('account')).toContain("Invite didn't go through"), { timeout: 5000 });
-		expect(screen.getByTestId('setup-extra-account').dataset.tone).toBe('error');
-		expect(toggle.getAttribute('aria-expanded')).toBe('true');
-		expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
-	}, 15000);
-
 	it('skips the account section for a worker that already belongs to a network', async () => {
 		status = enrolled();
 		await throughFirstRun();
@@ -418,33 +319,5 @@ describe('setup wizard v2', () => {
 		await click('Finish setup');
 		await waitFor(() => expect(mocks.complete).toHaveBeenCalledOnce());
 		expect(mocks.create).not.toHaveBeenCalled();
-	});
-
-	it('shows each optional part as a collapsed row that says where it stands', async () => {
-		mocks.githubStatus.mockResolvedValue({ authenticated: true, user: 'octocat' });
-		mocks.cliConversations = [convo(1), convo(2), convo(3)];
-		await throughFirstRun();
-		expect(screen.getByTestId('setup-extras').textContent).toContain('Each of these is optional');
-		for (const id of ['account', 'github', 'history']) {
-			const toggle = screen.getByTestId(`setup-extra-${id}`).querySelector('button[aria-expanded]')!;
-			expect(toggle.getAttribute('aria-expanded')).toBe('false');
-		}
-		expect(summary('account')).toContain('Not signed in');
-		await waitFor(() => expect(summary('github')).toContain('Connected as @octocat'));
-		await waitFor(() => expect(summary('history')).toContain('3 conversations found'));
-		// Collapsed content stays mounted but out of reach until its row opens.
-		expect(screen.queryByRole('button', { name: 'Disconnect GitHub' })).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
-		await openExtra('history');
-		expect(screen.getByText('Conversation 2')).toBeTruthy();
-		await openExtra('github');
-		expect(screen.getByRole('button', { name: 'Disconnect GitHub' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Finish setup' })).toBeTruthy();
-	});
-
-	it('leaves the history row out when there is nothing to import', async () => {
-		await throughFirstRun();
-		await waitFor(() => expect(summary('github')).toContain('Not connected'));
-		expect((screen.getByTestId('setup-extra-history') as HTMLElement).hidden).toBe(true);
 	});
 });

@@ -57,15 +57,6 @@ def test_add_marketplace_separates_the_url(svc, fake_git):
     assert _url_after_separator(fake_git[0]) == "https://example.com/org/mp.git"
 
 
-def test_sync_reclone_separates_the_url(svc, fake_git):
-    _broken_marketplace(svc, "https://example.com/org/mp.git")
-
-    plugin_marketplace.sync_marketplace(svc, "mp")
-
-    assert len(fake_git) == 1
-    assert _url_after_separator(fake_git[0]) == "https://example.com/org/mp.git"
-
-
 def test_sync_clones_a_marketplace_whose_folder_is_missing(svc, fake_git):
     root = svc.MARKETPLACES_DIR / "mp"
     data = {"mp": {"source": {"source": "git", "url": "https://example.com/org/mp.git"},

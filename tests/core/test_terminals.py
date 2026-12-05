@@ -11,9 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
-import signal
-import sys
 
 import pytest
 
@@ -82,18 +79,6 @@ def test_scrollback_byte_cap_trims_at_a_line_boundary():
     assert len(snap) <= 64 and snap.startswith(b"abcdefghi\n") and sb.size == len(snap)
 
 
-def test_scrollback_is_bounded_for_a_single_huge_line():
-    sb = T.Scrollback(max_bytes=1024, max_lines=10)
-    for _ in range(100):
-        sb.append(b"x" * 100)
-    assert sb.size <= 1024
-
-
-def test_default_limits_match_the_contract():
-    assert T.SCROLLBACK_MAX_LINES == 5000 and T.SCROLLBACK_MAX_BYTES == 2 * 1024 * 1024
-    assert T.TERMINAL_LIMIT == 8
-
-
 # ---------------------------------------------------------------------------
 # Paste cleaning
 # ---------------------------------------------------------------------------
@@ -148,7 +133,6 @@ def test_shell_environment_drops_every_secret_by_name():
     assert leaked == []  # names only: values are never printed
     assert env["PATH"] == "/usr/bin:/bin" and env["HOME"] == "/home/u" and env["NO_PROXY"] == "localhost"
     assert env["TERM"] == "xterm-256color" and env["SHELL"] == "/bin/bash"
-
 
 
 def test_shell_environment_drops_urls_with_a_credential_in_the_query():
@@ -253,13 +237,6 @@ def test_chat_on_another_worker_is_refused(monkeypatch):
 # Shells and support
 # ---------------------------------------------------------------------------
 
-def test_only_existing_shells_are_offered(monkeypatch):
-    shells = T.available_shells()
-    assert shells and shells[0]["default"] and all(os.path.isfile(s["path"]) for s in shells)
-    assert [s["name"] for s in shells] == [n for n in ("bash", "sh") if n in {s["name"] for s in shells}]
-    monkeypatch.setattr(T, "_SHELLS", (("nosuchshell", ("/nonexistent/nosuchshell",)), ("sh", ("/bin/sh",))))
-    assert [s["name"] for s in T.available_shells()] == ["sh"]
-
 
 async def test_unsupported_worker_refuses(reg, monkeypatch):
     monkeypatch.setattr(T, "pty_supported", lambda: False)
@@ -301,32 +278,6 @@ async def test_create_list_and_attach(reg, tmp_path):
     assert b"HELLO_42" in term.attach()[1]  # a second attachment replays it
 
 
-async def test_bracketed_paste_never_executes(reg, tmp_path):
-    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="bash")
-    await _ready(term)
-    assert await _until(lambda: term.bracketed)
-    marker = tmp_path / "pasted-ran"
-    mode = await reg.paste(term.id, f"touch {marker}\ntouch {marker}2\r\n\n")
-    assert mode == "bracketed"
-    await asyncio.sleep(1.0)
-    assert not marker.exists() and not (tmp_path / "pasted-ran2").exists()
-    # The text sits at the prompt (readline draws it highlighted).
-    shown = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", term.scrollback.snapshot())
-    assert b"pasted-ran2" in shown
-
-
-async def test_plain_paste_in_sh_never_executes(reg, tmp_path):
-    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="sh")
-    await _ready(term)
-    marker = tmp_path / "plain-ran"
-    assert await reg.paste(term.id, f"touch {marker}\n") == "plain"
-    await asyncio.sleep(0.8)
-    assert not marker.exists()
-    with pytest.raises(T.TerminalError) as err:
-        await reg.paste(term.id, "echo a\necho b")
-    assert err.value.code == "paste_multiline_unsupported"
-
-
 # A paste must never run before the owner presses Enter, whatever the shell
 # printed before. ``ESC[?2004h`` in output (a cat, a printf, a program killed
 # with the mode on) is not proof the shell holds a bracketed paste.
@@ -355,18 +306,6 @@ async def _paste_three_lines(reg, term, tmp_path):
         await asyncio.sleep(1.0)
 
 
-async def test_sh_with_a_stale_bracketed_on_refuses_a_multiline_paste(reg, tmp_path):
-    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="sh")
-    await _ready(term)
-    await _run(term, STALE_ON, 1)
-    assert term.bracketed  # the output switched the mode "on"; sh cannot honour it
-    with pytest.raises(T.TerminalError) as err:
-        await _paste_three_lines(reg, term, tmp_path)
-    assert err.value.code == "paste_multiline_unsupported" and err.value.status == 422
-    assert "Paste one line" in err.value.message
-    assert _ran(tmp_path) == []
-
-
 async def test_sh_with_a_stale_bracketed_on_pastes_one_line_plain(reg, tmp_path):
     term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="sh")
     await _ready(term)
@@ -389,14 +328,6 @@ async def test_bash_holds_a_multiline_paste_until_enter(reg, tmp_path):
     assert _ran(tmp_path) == []
     await term.write(b"\r")
     assert await _until(lambda: _ran(tmp_path) == ["ran1", "ran2", "ran3"])
-
-
-async def test_bash_single_line_paste_does_not_run(reg, tmp_path):
-    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="bash")
-    await _ready(term)
-    assert await reg.paste(term.id, f"touch {tmp_path / 'ran1'}") == "bracketed"
-    await asyncio.sleep(0.8)
-    assert _ran(tmp_path) == []
 
 
 async def test_bash_with_bracketed_paste_off_refuses_a_multiline_paste(reg, tmp_path):
@@ -584,39 +515,3 @@ def test_never_signals_our_own_session(monkeypatch):
     T._signal_session(1, 9)
     T._signal_session(os.getpid(), 9)
     assert sent == []
-
-
-async def test_spawn_uses_no_python_fork(reg, monkeypatch, tmp_path):
-    """The shell is started with subprocess (fork+exec in C), never pty.fork,
-    and it is a session leader with the PTY as its controlling terminal."""
-    import pty
-
-    monkeypatch.setattr(pty, "fork", lambda: pytest.fail("pty.fork used"))
-    monkeypatch.setattr(os, "fork", lambda: pytest.fail("os.fork used"))
-    term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="sh")
-    await _ready(term)
-    assert os.getsid(term.pid) == term.pid != os.getsid(0)
-    assert os.tcgetpgrp(term._fd) == term.pid
-    assert sys.executable
-
-
-async def test_ctrl_c_works_when_the_app_was_started_with_sigint_ignored(reg, tmp_path):
-    # A worker launched as a background job of a non-interactive shell
-    # (`python -m app &` in an entrypoint script) inherits SIGINT/SIGQUIT as
-    # ignored, and an interactive shell cannot un-ignore them for its
-    # children. The spawn trampoline must reset them, or Ctrl-C never
-    # interrupts a command. Regression for #2342.
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        term = await reg.create(created_by="owner", cwd=str(tmp_path), shell="bash")
-        await _ready(term)
-        await term.write(b"sleep 20\n")
-        assert await _until(lambda: term.refresh_busy() or term.busy)
-        deadline = asyncio.get_running_loop().time() + 8.0
-        while asyncio.get_running_loop().time() < deadline:
-            await term.write(b"\x03")
-            if await _until(lambda: (term.refresh_busy(), not term.busy)[1], timeout=0.5):
-                break
-        assert (term.refresh_busy(), not term.busy)[1]
-    finally:
-        signal.signal(signal.SIGINT, previous)

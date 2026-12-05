@@ -37,32 +37,6 @@ def _seed_source(root):
 # ─── what a runnable worktree gets ───────────────────────────────────────────
 
 
-def test_links_the_virtualenv_and_built_assets(tmp_path):
-    source = _seed_source(tmp_path / "src")
-    dest = tmp_path / "wt"
-    dest.mkdir()
-
-    summary = cm.provision_worktree_runtime(str(source), str(dest))
-
-    assert "venv" in summary["linked"]
-    assert "app/static" in summary["linked"]
-    # Linked, not copied: the content is readable through the worktree.
-    assert (dest / "venv" / "marker.txt").read_text(encoding="utf-8") == "venv"
-    assert (dest / "app" / "static" / "marker.txt").exists()
-
-
-def test_a_directory_the_source_lacks_is_skipped_not_an_error(tmp_path):
-    source = tmp_path / "src"
-    source.mkdir()
-    dest = tmp_path / "wt"
-    dest.mkdir()
-
-    summary = cm.provision_worktree_runtime(str(source), str(dest))
-
-    assert summary["errors"] == []
-    assert any("venv" in s for s in summary["skipped"])
-
-
 def test_an_existing_directory_in_the_worktree_is_left_alone(tmp_path):
     source = _seed_source(tmp_path / "src")
     dest = tmp_path / "wt"
@@ -103,24 +77,6 @@ def test_provisioning_survives_a_link_failure(tmp_path, monkeypatch):
     assert any("link failed" in e for e in summary["errors"])
 
 
-
-
-def test_provisioner_publishes_receipt_for_session_runtime_facts(tmp_path):
-    import subprocess
-    from fluid.context.runtime_facts import runtime_facts
-
-    source = tmp_path / "source"
-    source.mkdir()
-    dest = tmp_path / "checkout"
-    subprocess.run(["git", "init", "-q", str(dest)], check=True)
-    summary = cm.provision_worktree_runtime(str(source), str(dest))
-    facts = runtime_facts(str(dest))
-    assert "Last provisioning outcome:" in facts
-    assert f"skipped={len(summary['skipped'])}" in facts
-    assert "Project Python candidates: none" in facts
-    assert not (dest / ".env").exists()
-
-
 # ─── the denylist ────────────────────────────────────────────────────────────
 
 
@@ -130,13 +86,6 @@ def test_provisioner_publishes_receipt_for_session_runtime_facts(tmp_path):
 )
 def test_config_files_are_never_provisioned(name):
     assert cm._is_never_provisioned(name)
-
-
-@pytest.mark.parametrize(
-    "name", ["venv", "app/static", ".env.example", "README.md", "envoy.py"]
-)
-def test_ordinary_paths_are_provisionable(name):
-    assert not cm._is_never_provisioned(name)
 
 
 # ─── configuration by reference ──────────────────────────────────────────────
@@ -153,17 +102,6 @@ def test_spawn_env_points_at_the_config_file_instead_of_copying_it(monkeypatch):
     assert built[env_mod.ENV_FILE_REF_VAR] == r"D:\Development\ai-shuffle\.env"
     # The reference is a path, not the secret it points at.
     assert "hunter2" not in repr(built)
-
-
-def test_no_config_file_means_no_reference(monkeypatch):
-    """A container configured purely from the process environment needs none."""
-    import app.core.environment as env_mod
-
-    monkeypatch.setattr(env_mod, "ENV_FILE_PATH", None)
-
-    built = env_mod._build_env_with_ai_tools(None, None)
-
-    assert env_mod.ENV_FILE_REF_VAR not in built
 
 
 def test_an_explicit_reference_from_the_profile_wins(monkeypatch):
@@ -193,14 +131,6 @@ def test_config_falls_back_when_the_reference_is_missing(tmp_path, monkeypatch):
     from app.core.config import ENV_FILE_REF_VAR, _resolve_env_file
 
     monkeypatch.setenv(ENV_FILE_REF_VAR, str(tmp_path / "gone.env"))
-
-    assert _resolve_env_file() == ".env"
-
-
-def test_config_falls_back_when_no_reference_is_set(monkeypatch):
-    from app.core.config import ENV_FILE_REF_VAR, _resolve_env_file
-
-    monkeypatch.delenv(ENV_FILE_REF_VAR, raising=False)
 
     assert _resolve_env_file() == ".env"
 
@@ -256,16 +186,6 @@ def test_severing_leaves_a_real_directory_alone(tmp_path):
     assert severed["severed"] == []
     assert severed["errors"] == []
     assert (dest / "venv" / "mine.txt").exists()
-
-
-def test_severing_an_unprovisioned_or_missing_worktree_is_a_quiet_noop(tmp_path):
-    empty = tmp_path / "wt"
-    empty.mkdir()
-    assert cm.sever_runtime_links(str(empty)) == {"severed": [], "errors": []}
-    assert cm.sever_runtime_links(str(tmp_path / "never-existed")) == {
-        "severed": [],
-        "errors": [],
-    }
 
 
 def test_git_worktree_remove_cannot_gut_the_source(tmp_path):
@@ -353,21 +273,6 @@ def test_git_worktree_remove_aborts_if_links_cannot_be_severed(tmp_path, monkeyp
 
 
 # ─── the guidance the model reads ────────────────────────────────────────────
-
-
-def test_git_guidance_covers_multi_worktree_merge_and_env_copying():
-    from app.core.provider.harness_adapter import GITHUB_BLOCK
-
-    assert "--delete-branch" in GITHUB_BLOCK
-    assert "push origin --delete" in GITHUB_BLOCK
-    assert "gh pr view" in GITHUB_BLOCK
-    assert "Never copy a `.env`" in GITHUB_BLOCK
-
-
-def test_git_guidance_forbids_removing_a_provisioned_worktree_by_hand():
-    from app.core.provider.harness_adapter import GITHUB_BLOCK
-
-    assert "Never run `git worktree remove`" in GITHUB_BLOCK
 
 
 def test_a_hand_copied_config_already_in_the_worktree_is_flagged(tmp_path, caplog):

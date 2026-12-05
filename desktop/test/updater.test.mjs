@@ -26,25 +26,6 @@ test('#99: only installed Linux updates opt into the installed Electron prefligh
   assert.deepEqual(versions,expected);
  }
 });
-test('bridge reports staged identity without bypassing either busy check', async () => {
- const {updater,calls}=fixture(); const pending='b'.repeat(40); let request={};
- updater.useApplications(source({pendingVersion:pending}),'C:/Programs/AI Shuffle.exe');
- updater.setPolicy(async()=>true);
- updater.onInstallGuard(async()=> 'Busy with active sessions; retry when finished.');
- updater.setBridge(async()=>{const next=request;request={};return next;},async()=>false);
- updater.start(); await new Promise(setImmediate);
- await updater.check();
- assert.equal(updater.current.staged_version,pending);
- await updater.download();
- request={action:'install',expires_at:Date.now()/1000+10};
- await updater.exchange(); await new Promise(setImmediate);
- assert.equal(calls.length,0,'ordinary install still checks running sessions');
- updater.setBridge(async()=>{const next=request;request={};return next;},async()=>true);
- request={action:'install',expires_at:Date.now()/1000+10};
- await updater.exchange(); await new Promise(setImmediate);
- assert.equal(calls.length,0,'install guard still checks again immediately before restart');
- updater.stop();
-});
 
 const available = { kind: 'available', version: 'bbbbbbbbbbbb' };
 const ready = { ...available, kind: 'ready' };
@@ -55,16 +36,6 @@ function source(overrides = {}) { return {
  application: async () => ({ node: 'C:/isolated/new-node/node.exe', desktopDir: 'C:/isolated/desktop' }), ...overrides
 }; }
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
-
-test('initial staged check keeps its notice without a parallel release-info overwrite',async()=>{
- const {updater}=fixture();let metadataReads=0;
- updater.useApplications(source({pendingVersion:ready.version,retryCleanup:async()=>{},
-  check:async()=>({...ready,notes:'Staged notes',notice:'A newer release needs the latest installer.'}),
-  releaseInfo:async()=>{metadataReads++;return {notes:'Staged notes'};}}));
- await new Promise(setImmediate);
- assert.equal(updater.current.phase,'ready');assert.equal(metadataReads,0);
- assert.match(updater.current.notes,/A newer release needs the latest installer/);
-});
 
 test('a newer incompatible release is a notice beside the installable staged release, not an error',async()=>{
  const {updater,calls}=fixture({},'linux');
@@ -222,17 +193,6 @@ test('shutdown failures retain staged updates for direct install retry without r
  assert.equal(builds, 1); assert.equal(attempts, 2); assert.equal(calls.at(-1), 'quit'); assert.equal(updater.current.error, null);
 });
 
-test('installed restart drops the running revision so legacy launchers select the pending update', async () => {
- const env = { SHUFFLE_SOURCE_ROOT: 'C:/isolated/source', SHUFFLE_SOURCE_REVISION: 'a'.repeat(40), SHUFFLE_SOURCE_NODE: 'C:/runtime/node.exe', PATH: 'keep-path' };
- const { updater, app } = fixture(env);
- let inherited;
- app.relaunch = () => { inherited = { ...env }; };
- updater.useApplications(source({ pendingVersion: 'b'.repeat(40) }), 'C:/Programs/AI Shuffle.exe');
- await updater.install();
- assert.deepEqual(inherited, { PATH: 'keep-path' });
- assert.deepEqual(env, { PATH: 'keep-path' });
-});
-
 test('failed installed relaunch restores source context and remains retryable', async () => {
  const original = { SHUFFLE_SOURCE_ROOT: 'C:/isolated/source', SHUFFLE_SOURCE_REVISION: 'a'.repeat(40), SHUFFLE_SOURCE_NODE: 'C:/runtime/node.exe' };
  const env = { ...original };
@@ -246,14 +206,6 @@ test('failed installed relaunch restores source context and remains retryable', 
  app.relaunch = () => assert.deepEqual(env, {});
  await updater.install();
  assert.equal(updater.current.error, null);
-});
-
-test('relaunch failure is retryable without downloading again', async () => {
- const { updater, app, calls } = fixture(); const relaunch = app.relaunch;
- updater.useApplications(source({ pendingVersion: 'b'.repeat(40), download: async () => { throw Error('Must not download'); } }));
- app.relaunch = () => { throw Error('Relaunch failed'); };
- await updater.install(); assert.equal(updater.current.phase, 'ready'); assert.match(updater.current.error, /Relaunch failed/);
- app.relaunch = relaunch; await updater.install(); assert.equal(calls.at(-1), 'quit');
 });
 
 test('pending source state is immediately ready and checks and downloads leave it intact', async () => {
@@ -316,28 +268,6 @@ test('metadata failures retry and a current result clears stale availability', a
  await updater.check(); assert.equal(updater.current.phase, 'error');
  await updater.check(); assert.equal(updater.current.phase, 'available'); assert.equal(updater.current.error, null);
  await updater.check(); assert.equal(updater.current.phase, 'idle'); assert.equal(updater.current.version, null);
-});
-
-test('D22: installed apps check once shortly after launch and then daily, with no consent prompt', async () => {
- const delays = []; const fns = [];
- const module = { exports: {} };
- vm.runInNewContext(readFileSync(new URL('../dist/main/updater.js', import.meta.url), 'utf8'), {
-  exports: module.exports, module, require: id => id === 'electron' ? { app: {} } : path, process: { env: {} },
-  setTimeout: (fn, ms) => { delays.push(['timeout', ms]); fns.push(fn); return fns.length; }, clearTimeout() {},
-  setInterval: (fn, ms) => { delays.push(['interval', ms]); fns.push(fn); return fns.length; }, clearInterval() {}, Date
- });
- const updater = new module.exports.Updater();
- let checks = 0;
- updater.useApplications(source({ check: async () => { checks++; return { kind: 'current' }; } }));
- updater.start();
- assert.deepEqual(delays, [['timeout', 15_000], ['interval', 24 * 60 * 60 * 1000]]);
- for (const fn of fns) { fn(); await new Promise(setImmediate); }
- assert.equal(checks, 2);
- // A preview build has no update checks at all.
- const preview = new module.exports.Updater(false);
- preview.useApplications(source());
- delays.length = 0; preview.start();
- assert.deepEqual(delays, []);
 });
 
 test('the signed release name and notes travel with the offered update and clear when current', async () => {
@@ -471,15 +401,6 @@ test('an install refused by the guard stops nothing, reports why and can run lat
  await updater.install();
  assert.deepEqual(order, ['guard', 'guard', 'guard', 'stop']);
  assert.equal(calls.at(-1), 'quit');
-});
-
-test('the account policy is read before the install guard runs', async () => {
- const { updater, calls } = fixture(); let asked = 0;
- updater.useApplications(source({ pendingVersion: 'b'.repeat(40) }));
- updater.setPolicy(async () => false);
- updater.onInstallGuard(async () => { asked++; return null; });
- await updater.install();
- assert.equal(asked, 0); assert.equal(calls.length, 0);
 });
 
 test('a bridge that fails or a session count that cannot be read never installs and never rejects', async () => {

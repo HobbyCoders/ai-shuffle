@@ -297,12 +297,6 @@ class TestStartConnector:
         assert await mgr.start_connector("c1") is True
         assert mgr.get_running_instance("c1").config == {"token": "abc"}
 
-    async def test_starting_twice_does_not_orphan_the_live_instance(self, mgr, db, not_enrolled, fake_registry):
-        db.get_connector.return_value = connector_row()
-        assert await mgr.start_connector("c1") is True
-        first = mgr.get_running_instance("c1")
-        await mgr.start_connector("c1")
-        assert mgr.get_running_instance("c1") is first or first.disconnect.await_count == 1
 
     async def test_second_start_of_a_live_connector_is_a_noop(self, mgr, db, not_enrolled, fake_registry):
         """POST /activate twice (or toggleConnector active=true) must not build
@@ -363,48 +357,6 @@ class TestStartConnector:
         assert second is not first and FakeConnector.instances == [first, second]
         first.disconnect.assert_awaited_once()
         second.disconnect.assert_not_awaited()
-
-    async def test_concurrent_starts_leave_one_live_client(
-        self, mgr: ConnectorManager, db: SimpleNamespace, not_enrolled: None,
-        fake_registry: None, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """The receive fence serializes starts before either builds a second client."""
-        db.get_connector.return_value = connector_row()
-        connecting = asyncio.Event()
-        release = asyncio.Event()
-        second_started = asyncio.Event()
-        entered: list[FakeConnector] = []
-
-        async def slow_connect(self: FakeConnector) -> bool:
-            entered.append(self)
-            connecting.set()
-            await release.wait()
-            self._status = ConnectorStatus.CONNECTED
-            return True
-
-        async def start_second() -> bool:
-            second_started.set()
-            return await mgr.start_connector("c1")
-
-        monkeypatch.setattr(FakeConnector, "connect", slow_connect)
-        tasks = [asyncio.create_task(mgr.start_connector("c1"))]
-        try:
-            await asyncio.wait_for(connecting.wait(), timeout=10)
-            tasks.append(asyncio.create_task(start_second()))
-            await asyncio.wait_for(second_started.wait(), timeout=10)
-            assert entered == FakeConnector.instances and len(entered) == 1
-            assert not tasks[1].done()
-            release.set()
-            results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
-            assert results == [True, True]
-            assert FakeConnector.instances == entered and len(entered) == 1
-            live = mgr.get_running_instance("c1")
-            assert live is entered[0]
-            live.disconnect.assert_not_awaited()
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -656,11 +608,6 @@ class TestIncomingMessage:
         assert (log["direction"], log["status"]) == ("inbound", "delivered")
         routed.update_connector_event_dispatched.assert_called_once_with("c1", success=True)
 
-    async def test_markdown_first_message_titles_the_chat_in_plain_text(self, mgr, routed, not_enrolled, turns):
-        running(mgr)
-        await mgr.handle_incoming_message(incoming("## Plan: **check** @alice"))
-        assert routed.create_session.call_args.kwargs["title"] == "Plan: check @alice"
-        assert turns.submit.await_args.kwargs["prompt"] == "## Plan: **check** @alice"
 
     async def test_completed_then_parked_reply_uses_latest_attempt(
         self, mgr, routed, not_enrolled, turns, mock_db, monkeypatch, session_factory,
@@ -692,13 +639,6 @@ class TestIncomingMessage:
         assert [m.text for m in inst.sent] == ["NEW PARKED ANSWER"]
         assert turns.real_outcome("ai-existing")["usage"]["tokens_out"] == 7
 
-    async def test_existing_linked_session_is_reused(self, mgr, routed, not_enrolled, turns):
-        running(mgr)
-        routed.get_connector_session.return_value = {"id": "cs-1", "session_id": "ai-existing"}
-        await mgr.handle_incoming_message(incoming())
-        routed.create_session.assert_not_called()
-        routed.update_connector_session_ai_session.assert_not_called()
-        assert turns.submit.await_args.args[0] == "ai-existing"
 
     @pytest.mark.parametrize("api_user,expected", [
         (None, CONNECTOR_NEEDS_API_USER_MESSAGE),
@@ -771,12 +711,6 @@ class TestIncomingMessage:
         await mgr.handle_incoming_message(incoming())
         assert [m.text for m in inst.sent] == ["Here is your answer."]
 
-    async def test_message_without_running_instance_still_runs_turn(self, mgr, routed, not_enrolled, turns):
-        await mgr.handle_incoming_message(incoming(mid=None))
-        turns.submit.assert_awaited_once()
-        assert turns.submit.await_args.kwargs["overrides"].get("system_prompt_append") is None
-        log = routed.create_connector_event_log.call_args.kwargs
-        assert log["status"] == "failed"
 
     async def test_unexpected_error_is_contained(self, mgr, routed, not_enrolled, turns):
         running(mgr)

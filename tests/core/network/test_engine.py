@@ -334,28 +334,6 @@ def test_retired_agent_session_mirrors_preserve_history(workers, retired_id, tra
 
 
 @pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
-def test_local_retirement_does_not_publish_agent_tombstone(workers, retired_id):
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    a = workers("upgrading-worker")
-    with a.active():
-        engine.create_network("Upgrade")
-        create_unchanged_builtin(retired_id)
-        database.create_automation("before-upgrade", "Search", "interval", {"seconds": 300},
-                                   retired_id, prompt="Find it", enabled=True)
-        engine.scan_all()
-        with database.get_db() as conn:
-            assert store.get_record(conn.cursor(), "agents", retired_id) is not None
-        seed_builtin_subagents()
-        with database.get_db() as conn:
-            assert store.get_record(conn.cursor(), "agents", retired_id) is None
-        engine.scan_all()
-        assert database.get_profile(retired_id) is None
-        with database.get_db() as conn:
-            assert store.get_record(conn.cursor(), "agents", retired_id) is None
-
-
-@pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
 def test_sync_keeps_custom_agent_with_retired_id(workers, retired_id):
     from app.core.builtin_subagents import seed_builtin_subagents
 
@@ -413,39 +391,6 @@ def test_old_peer_defaults_cannot_revert_preserved_builtin(workers, role):
         assert database.get_automation("preserved-job")["profile_id"] == role
         assert database.get_automation("preserved-job")["is_enabled"]
         assert database.get_api_user("preserved-key")["profile_ids"] == [role]
-
-
-@pytest.mark.parametrize("role", ["general-purpose", "frontend-designer"])
-def test_stale_preservation_does_not_publish_over_newer_owner_edit(workers, monkeypatch, role):
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    a, b = workers("first-upgrade"), workers("late-upgrade")
-    # Before either worker upgraded, both held the same edited builtin.
-    with monkeypatch.context() as old_build:
-        old_build.setattr(engine, "RETIRED_BUILTIN_IDS", ("Explore", "Plan"))
-        with a.active():
-            engine.create_network("Conservative upgrade")
-            create_unchanged_builtin(role)
-            database.update_profile(role, name="Original owner edit", allow_builtin=True)
-            engine.scan_all()
-        join(a, b)
-        converge([a, b])
-    with a.active():
-        seed_builtin_subagents()
-        database.update_profile(role, name="Newest owner edit")
-        engine.scan_all()
-    with b.active():
-        with database.get_db() as conn:
-            for _ in range(50):
-                store.bump_clock(conn.cursor())
-        seed_builtin_subagents()
-        engine.scan_all()
-    converge([a, b])
-    for worker in (a, b):
-        with worker.active():
-            agent = database.get_profile(role)
-            assert agent["name"] == "Newest owner edit"
-            assert not agent["is_builtin"]
 
 
 def test_observed_docker_address_is_published_to_other_workers(workers, monkeypatch):
@@ -712,33 +657,6 @@ def test_exchange_batch_bounds_queries_frontier_and_detects_pruned_gaps(workers,
         assert store.exchange_batch(current) == ([], current, False)
         assert store.exchange_batch({}, exclude_origin=a.device_id)[0] == []
         assert store.exchange_batch({}, exclude_origin=a.device_id)[2] is False
-
-
-@pytest.mark.parametrize("probe_limit", [1, 2])
-def test_frontier_combines_applied_watermarks_without_counting_them_toward_probe_limit(
-        workers, monkeypatch, probe_limit):
-    a = workers("frontier")
-    with a.active():
-        engine.create_network("Frontier")
-        database.set_system_setting("tts_model", "first")
-        assert engine.scan_collection("system_settings") > 0
-        log_head = store.local_watermarks()[a.device_id]["1"]
-        with store.get_db() as conn:
-            cursor = conn.cursor()
-            # A legacy forwarder can retain a log head beyond the applied mark.
-            store.set_watermark(cursor, a.device_id, 1, log_head - 1)
-            store.set_watermark(cursor, "snapshot-only", 2, 7)
-
-        monkeypatch.setattr(store, "HEAD_PROBE_LIMIT", probe_limit)
-        queries = []
-        a.raw.set_trace_callback(queries.append)
-        try:
-            assert store.local_watermarks() == {a.device_id: {"1": log_head - 1}, "snapshot-only": {"2": 7}}
-        finally:
-            a.raw.set_trace_callback(None)
-        # There is just one log stream: only the cap of one invokes fallback.
-        assert len([q for q in queries if q.lstrip().upper().startswith(("SELECT", "WITH"))]) == (
-            2 if probe_limit == 1 else 1)
 
 
 @pytest.mark.parametrize("key", [

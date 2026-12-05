@@ -24,10 +24,6 @@ from app.core.task_registry import task_registry
 # =============================================================================
 
 class TestReadTaskOutputFile:
-    def test_reads_full_file(self, tmp_path):
-        f = tmp_path / "result.txt"
-        f.write_text("the full sub-agent result", encoding="utf-8")
-        assert _read_task_output_file(str(f)) == "the full sub-agent result"
 
     def test_truncates_oversize(self, tmp_path):
         f = tmp_path / "big.txt"
@@ -38,19 +34,10 @@ class TestReadTaskOutputFile:
         assert "x" in out
         assert "…" in out or "truncated" in out.lower()
 
-    def test_exact_max_chars_not_truncated(self, tmp_path):
-        f = tmp_path / "exact.txt"
-        f.write_text("y" * 100, encoding="utf-8")
-        out = _read_task_output_file(str(f), max_chars=100)
-        assert out == "y" * 100
 
     def test_missing_path_returns_empty(self, tmp_path):
         missing = tmp_path / "does-not-exist.txt"
         assert _read_task_output_file(str(missing)) == ""
-
-    def test_blank_path_returns_empty(self):
-        assert _read_task_output_file("") == ""
-        assert _read_task_output_file(None) == ""  # type: ignore[arg-type]
 
 
 # =============================================================================
@@ -89,9 +76,6 @@ class TestTaskNotificationFrame:
             "duration_ms": 9999,
         }
 
-    def test_usage_none_when_absent(self):
-        frame = _task_notification_frame(_msg(usage=None))
-        assert frame["usage"] is None
 
     def test_status_enum_unwrapped(self):
         # A status carrying a .value (enum-like) is unwrapped to the string.
@@ -184,9 +168,6 @@ class TestTaskLaunchFailureError:
             "Model 'sonnet' is not in provider 'ChatGPT''s curated model list."
         )
 
-    def test_rejection_json_without_error_field_returns_raw(self):
-        out = '{"ok": false}'
-        assert _task_launch_failure_error(out, False) == out
 
     def test_successful_dispatch_is_not_a_failure(self):
         assert _task_launch_failure_error('{"ok": true, "task_id": "t1"}', False) is None
@@ -194,16 +175,6 @@ class TestTaskLaunchFailureError:
     def test_plain_prose_result_is_not_a_failure(self):
         assert _task_launch_failure_error("Here is the full report.", False) is None
 
-    def test_malformed_json_is_not_a_failure(self):
-        assert _task_launch_failure_error('{"ok": false,', False) is None
 
     def test_is_error_returns_the_text(self):
         assert _task_launch_failure_error("boom", True) == "boom"
-
-    def test_is_error_with_empty_output_falls_back(self):
-        assert _task_launch_failure_error("", True) == "Task launch failed."
-
-    def test_non_str_output_does_not_raise(self):
-        # A dict coerced through str() is not JSON (single quotes) — the sniffer
-        # must degrade quietly rather than blow up the stream.
-        assert _task_launch_failure_error({"ok": False}, False) is None

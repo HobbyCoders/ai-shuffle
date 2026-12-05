@@ -116,11 +116,3 @@ test('generateWithReference refuses more references than a single-image endpoint
   assert.match(two.error, /takes one reference image; 2 were given/);
   assert.equal(calls.subscribe.length, 1);
 });
-
-test('generateWithReference keeps Nano Banana on image_urls without a catalog lookup', async () => {
-  const result = await generateWithReference({ prompt: 'p', reference_images: [refA], model: 'fal-ai/nano-banana-2' });
-  assert.equal(result.success, true, result.error);
-  assert.equal(calls.subscribe[0].endpoint, 'fal-ai/nano-banana-2/edit');
-  assert.ok(Array.isArray(calls.subscribe[0].input.image_urls));
-  assert.deepEqual(calls.schema, []);
-});

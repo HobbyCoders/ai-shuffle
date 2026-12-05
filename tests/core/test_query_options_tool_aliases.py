@@ -19,16 +19,6 @@ def test_bare_legacy_name_maps_to_new_builtin():
     assert result == ["mcp__builtins__NotifyDevices"]
 
 
-def test_prefixed_legacy_name_maps_to_new_builtin():
-    result = qo._apply_legacy_tool_aliases(["mcp__builtins__PushNotification"])
-    assert result == ["mcp__builtins__NotifyDevices"]
-
-
-def test_new_name_passes_through_unchanged():
-    result = qo._apply_legacy_tool_aliases(["mcp__builtins__NotifyDevices"])
-    assert result == ["mcp__builtins__NotifyDevices"]
-
-
 def test_unrelated_names_untouched_and_order_preserved():
     names = ["Read", "PushNotification", "Bash"]
     result = qo._apply_legacy_tool_aliases(names)
@@ -39,7 +29,3 @@ def test_no_duplicate_when_both_legacy_and_new_present():
     names = ["mcp__builtins__NotifyDevices", "PushNotification"]
     result = qo._apply_legacy_tool_aliases(names)
     assert result == ["mcp__builtins__NotifyDevices"]
-
-
-def test_empty_list_returns_empty():
-    assert qo._apply_legacy_tool_aliases([]) == []

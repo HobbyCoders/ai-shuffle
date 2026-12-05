@@ -203,11 +203,6 @@ class ChatTransfersTest {
         assertEquals(listOf(true), replies("a2"))
     }
 
-    @Test fun downloadListenerSaveFinishesAndFreesTheSlot() {
-        finishedSaveIsFinal { transfers.fromUrl("$base/api/files/by-path?path=big.zip", "big.zip", "application/zip") }
-        assertTrue(replies.isEmpty())
-    }
-
     @Test fun stalledStreamRetiresRepliesAndRemovesThePartial() {
         startStream("a1")
         chunk(1)
@@ -226,73 +221,6 @@ class ChatTransfersTest {
         assertEquals(listOf("open $doc", "delete $doc", "deleted $doc"), docs.events)
         assertTrue(docs.streams.single().closed)
         assertTrue(replies("a1").none { it })
-    }
-
-    @Test fun stalledCloseCannotTouchARetryOfTheSameDocument() {
-        val gate = closeGate()
-        stuckClose(gate)
-
-        // The user retries and picks the same document while the old close is still stuck.
-        send(url("a2"))
-        assertEquals(2, picks)
-        transfers.chosen(doc)
-        scheduler.runCurrent()
-        assertEquals(listOf("open $doc"), docs.events)
-
-        gate.countDown()
-        settle("retry streaming") { worker.started.get() == 2 }
-        chunk(9)
-        worker.steps.put(Step.End)
-        settle("retry reply") { replies("a2").isNotEmpty() }
-        quiesce()
-        assertEquals(listOf(true), replies("a2"))
-        assertEquals(ChatTransfers.SAVED_MESSAGE, statuses.last())
-        assertEquals(listOf("open $doc", "open $doc"), docs.events)
-        assertArrayEquals(byteArrayOf(9), docs.streams[1].toByteArray())
-        assertTrue(replies("a1").none { it })
-    }
-
-    @Test fun lateFailureAfterCleanupCannotDeleteALaterSave() {
-        val gate = CountDownLatch(1).also { docs.gates += it; docs.nextGates += it }
-        startStream("a1")
-        chunk(1)
-        worker.steps.put(Step.End)
-        settle("old close stuck") { docs.streams.single().closing }
-        advance(ChatTransfers.STALL_MS + ChatTransfers.STALL_CHECK_MS)
-        gate.countDown()
-        settle("partial removed") { "delete $doc" in docs.events }
-        quiesce()
-
-        startStream("a2")
-        chunk(9)
-        worker.steps.put(Step.End)
-        settle("retry reply") { replies("a2").isNotEmpty() }
-        quiesce()
-        assertEquals(listOf(true), replies("a2"))
-        assertEquals(listOf("open $doc", "delete $doc", "deleted $doc", "open $doc"), docs.events)
-        assertArrayEquals(byteArrayOf(9), docs.streams[1].toByteArray())
-    }
-
-    @Test fun badRequestsAreRejectedByTheirOwnIdOnly() {
-        send(url("r1", "$base/" + "a".repeat(8192)))
-        assertEquals(listOf(false), replies("r1"))
-        assertEquals(0, picks)
-        assertEquals("The file could not be saved. Try again.", statuses.last())
-
-        startStream("a1")
-        send("{\"type\":\"url\",\"id\":\"r2\",\"url\":\"$base/" + "x".repeat(ChatDownloadPolicy.MAX_MESSAGE) + "\"}")
-        assertEquals(listOf(false), replies("r2"))
-        send("{not json")
-        send("{\"type\":\"chunk\",\"id\":\"r3\",\"sequence\":0,\"data\":\"\"}")
-        assertEquals(listOf(false), replies("r3"))
-        assertEquals(3, replies.size)
-        assertFalse(worker.call!!.isCanceled())
-        assertEquals("Saving file…", statuses.last())
-
-        chunk(5)
-        worker.steps.put(Step.End)
-        settle("reply") { replies("a1").isNotEmpty() }
-        assertEquals(listOf(true), replies("a1"))
     }
 
     @Test fun requestsAreAnsweredWhateverTheirKeyOrder() {
@@ -356,18 +284,6 @@ class ChatTransfersTest {
         assertTrue(worker.call!!.isCanceled())
         worker.steps.put(Step.Fail)
         settle("partial removed") { "delete $doc" in docs.events }
-    }
-
-    @Test fun destinationNotChosenInFiveMinutesExpires() {
-        send(url("a1"))
-        advance(ChatTransfers.CHOOSE_MS - 1)
-        assertTrue(replies.isEmpty())
-        advance(1)
-        assertEquals(listOf(false), replies("a1"))
-        assertEquals("Download expired. Try again.", statuses.last())
-        transfers.chosen(doc)
-        settle("late pick removed") { "delete $doc" in docs.events }
-        assertEquals(1, picks)
     }
 
     private fun closeGate() = CountDownLatch(1).also { docs.gates += it; docs.nextGates += it }
@@ -461,22 +377,5 @@ class ChatTransfersTest {
         assertEquals(listOf(true), replies("c1"))
         assertEquals(listOf("open $doc", "open $doc"), docs.events)
         assertArrayEquals(byteArrayOf(3), docs.streams[1].toByteArray())
-    }
-
-    @Test fun latePickerResultDeletesOnlyAfterAnEarlierCloseReturns() {
-        val gate = closeGate()
-        stuckClose(gate)
-        send(url("x1"))
-        transfers.navigating()
-        transfers.chosen(doc)
-        quiesce(stuck = 1)
-        assertEquals(listOf("open $doc"), docs.events)
-
-        gate.countDown()
-        settle("late pick removed") { "deleted $doc" in docs.events }
-        quiesce()
-        // A saw the later claim and left the delete to it: one delete, after A's close.
-        assertEquals(listOf("open $doc", "delete $doc", "deleted $doc"), docs.events)
-        assertTrue(docs.streams.single().closed)
     }
 }

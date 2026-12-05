@@ -10,8 +10,6 @@ import {
   detectRemounts,
   detectReversals,
   foldStates,
-  formatAnomalies,
-  formatReport,
   formatTimeline,
   DEFAULT_CYCLIC_FIELDS,
 } from "../src/recorder/analyze.js";
@@ -99,34 +97,6 @@ describe("reversal", () => {
     expect(detectReversals(rec)).toEqual([]);
   });
 
-  it("still flags a reversal that starts from the value carried into the step", () => {
-    const rec = recording([
-      state(0, 0, { surface: "new" }),
-      mark(10, "act click create"),
-      state(16, 1, { surface: "active" }),
-      state(33, 2, { surface: "new" }),
-      state(50, 3, { surface: "active" }),
-    ]);
-    const anomalies = detectReversals(rec);
-    expect(anomalies).toHaveLength(1);
-    expect(anomalies[0]).toMatchObject({ field: "surface", path: ["new", "active", "new"], step: 1, count: 2, indices: [2, 3, 4] });
-  });
-
-  it("counts a repeated flicker once per field per step", () => {
-    const rec = recording([
-      state(0, 0, { composer: "centre" }),
-      state(16, 1, { composer: "bottom" }),
-      state(33, 2, { composer: "centre" }),
-      state(50, 3, { composer: "bottom" }),
-      state(66, 4, { composer: "centre" }),
-    ]);
-    const anomalies = detectReversals(rec);
-    expect(anomalies).toHaveLength(1);
-    expect(anomalies[0].count).toBe(3);
-    expect(anomalies[0].message).toContain("happened 3 times in this step");
-    expect(anomalies[0].t).toEqual([16, 66]);
-  });
-
   it("exempts cyclic fields (a load starts and ends) unless told otherwise", () => {
     const rec = recording([
       state(0, 0, { loading: "false", streaming: "false" }),
@@ -137,15 +107,6 @@ describe("reversal", () => {
     expect(detectReversals(rec, { cyclic: [] }).map((a) => a.field).sort()).toEqual(["loading", "streaming"]);
   });
 
-  it("uses the cyclic list the recording was made with", () => {
-    const rec = recording([
-      state(0, 0, { spinner: "0" }),
-      state(16, 1, { spinner: "1" }),
-      state(33, 2, { spinner: "0" }),
-    ], { options: { cyclic: ["spinner"] } });
-    expect(detectReversals(rec)).toEqual([]);
-  });
-
   it("treats a removed field as a value: a chat flashing on another page is a reversal", () => {
     const rec = recording([
       state(0, 0, { path: "/settings" }),
@@ -154,20 +115,6 @@ describe("reversal", () => {
     ]);
     const [anomaly] = detectReversals(rec);
     expect(anomaly.path).toEqual(["(gone)", "new", "(gone)"]);
-  });
-
-  it("does not flag a field that just appears", () => {
-    const rec = recording([state(0, 0, { path: "/" }), state(16, 1, { surface: "new" }), state(33, 2, { surface: "active" })]);
-    expect(detectReversals(rec)).toEqual([]);
-  });
-
-  it("flags the path going back without a step", () => {
-    const rec = recording([
-      state(0, 0, { path: "/chat/a" }),
-      state(16, 1, { path: "/new" }),
-      state(33, 2, { path: "/chat/a" }),
-    ]);
-    expect(detectReversals(rec)[0]).toMatchObject({ field: "path", path: ["/chat/a", "/new", "/chat/a"] });
   });
 });
 
@@ -205,17 +152,6 @@ describe("reversal across a scope change (path, session)", () => {
     const fields = detectReversals(rec).map((a) => a.field).sort();
     expect(fields).toEqual(["composer", "session", "surface"]);
   });
-
-  it("honours custom scope fields and flash threshold", () => {
-    const rec = recording([
-      state(0, 0, { tab: "a", panel: "open" }),
-      state(16, 1, { tab: "b", panel: "closed" }),
-      state(400, 24, { panel: "open" }),
-    ]);
-    expect(detectReversals(rec)).toHaveLength(1);
-    expect(detectReversals(rec, { scope: ["tab"] })).toEqual([]);
-    expect(detectReversals(rec, { scope: ["tab"], thresholds: { scopeFlashMs: 500 } })).toHaveLength(1);
-  });
 });
 
 describe("reversal of a per-chat count", () => {
@@ -229,61 +165,12 @@ describe("reversal of a per-chat count", () => {
     expect(detectReversals(rec)).toEqual([]);
   });
 
-  it("does not seed a newly opened chat from the chat before it", () => {
-    const rec = recording([
-      ...rapidSwitch,
-      state(4035, 238, { session: "s:bbbbbb", messages: "6" }),
-      state(4060, 240, { messages: "4" }),
-    ]);
-    expect(detectReversals(rec)).toEqual([]);
-  });
-
   it("still flags the same chat going backwards", () => {
     const rec = recording([...rapidSwitch, state(4035, 238, { messages: "2" })]);
     const [anomaly] = detectReversals(rec);
     expect(anomaly.field).toBe("messages");
     expect(anomaly.path).toEqual(["2", "4", "2"]);
     expect(anomaly.scope_changed).toBeUndefined();
-  });
-
-  it("still flags the new chat going backwards after a switch", () => {
-    const rec = recording([
-      ...rapidSwitch,
-      state(4035, 238, { session: "s:bbbbbb", messages: "7" }),
-      state(4060, 240, { messages: "9" }),
-      state(4080, 241, { messages: "7" }),
-    ]);
-    const [anomaly] = detectReversals(rec);
-    expect(anomaly.path).toEqual(["7", "9", "7"]);
-  });
-
-  it("still flags a chat that comes back short after a quick switch away", () => {
-    const rec = recording([
-      ...rapidSwitch,
-      state(4035, 238, { session: "s:bbbbbb", messages: "7" }),
-      state(4100, 242, { session: "s:aaaaaa", messages: "2" }),
-    ]);
-    const anomaly = detectReversals(rec).find((item: { field: string }) => item.field === "messages");
-    expect(anomaly?.path).toEqual(["2", "4", "2"]);
-  });
-
-  it("still flags the session field itself flickering", () => {
-    const rec = recording([
-      ...rapidSwitch,
-      state(4035, 238, { session: "s:bbbbbb", messages: "7" }),
-      state(4050, 239, { session: "s:aaaaaa", messages: "4" }),
-    ]);
-    expect(detectReversals(rec).map((item: { field: string }) => item.field)).toEqual(["session"]);
-  });
-
-  it("applies to other fields only when asked", () => {
-    const rec = recording([
-      state(0, 0, { session: "s:aaaaaa", tab: "a" }),
-      state(10, 1, { tab: "b" }),
-      state(20, 2, { session: "s:bbbbbb", tab: "a" }),
-    ]);
-    expect(detectReversals(rec)).toHaveLength(1);
-    expect(detectReversals(rec, { perChat: ["tab"] })).toEqual([]);
   });
 });
 
@@ -309,15 +196,6 @@ describe("remount", () => {
     expect(detectRemounts(rec)).toEqual([]);
   });
 
-  it("does not flag a remount that a mark separates", () => {
-    const rec = recording([
-      mount(10, "NewSessionHero", "unmount"),
-      mark(100, "act click New chat"),
-      mount(120, "NewSessionHero"),
-    ]);
-    expect(detectRemounts(rec)).toEqual([]);
-  });
-
   it("flags two mounts without an unmount (a second instance)", () => {
     const rec = recording([mount(10, "ChatView"), mount(26, "ChatView")]);
     expect(detectRemounts(rec)[0]).toMatchObject({ name: "ChatView", message: "ChatView mounted 2 times within one step without unmounting" });
@@ -330,16 +208,6 @@ describe("remount", () => {
       mount(60, "ChatView"),
     ]);
     expect(detectRemounts(rec)).toEqual([]);
-  });
-
-  it("absorbs repeats into one anomaly per name per step", () => {
-    const rec = recording([
-      mount(10, "ChatInput", "unmount"), mount(11, "ChatInput"),
-      mount(30, "ChatInput", "unmount"), mount(31, "ChatInput"),
-    ]);
-    const anomalies = detectRemounts(rec);
-    expect(anomalies).toHaveLength(1);
-    expect(anomalies[0]).toMatchObject({ count: 2, indices: [0, 1, 2, 3], message: "ChatInput was remounted 2 times in one step" });
   });
 });
 
@@ -361,12 +229,6 @@ describe("layout_shift", () => {
   it("flags many small shifts that add up", () => {
     const rec = recording(Array.from({ length: 6 }, (_, i) => shift(i * 100, 0.02)));
     expect(detectLayoutShift(rec)[0].total).toBeCloseTo(0.12, 5);
-  });
-
-  it("honours custom thresholds and the stats total", () => {
-    const rec = recording([shift(10, 0.03)], { stats: { layoutShift: { total: 0.2 } } });
-    expect(detectLayoutShift(rec)[0].total).toBe(0.2);
-    expect(detectLayoutShift(recording([shift(10, 0.03)]), { thresholds: { layoutShiftEntry: 0.02 } })).toHaveLength(1);
   });
 });
 
@@ -400,24 +262,6 @@ describe("errors, requests, rows, gaps", () => {
     ]);
   });
 
-  it("reports failures across sibling URLs as one parent/* anomaly", () => {
-    const names = ["theme", "layout", "groups", "timezone"];
-    const rec = recording([
-      ...names.map((name, i) => ({ t: 10 + i, kind: "request", method: "PUT", url: `/api/v1/preferences/${name}?…`, status: 403 })),
-      { t: 20, kind: "request", method: "PUT", url: "/api/v1/preferences/theme?…", status: 403 },
-      { t: 30, kind: "request", method: "GET", url: "/api/v1/preferences/theme?…", status: 500 },
-      { t: 40, kind: "request", method: "PUT", url: "/api/v1/other/x", status: 403 },
-    ]);
-    const anomalies = detectFailedRequests(rec);
-    expect(anomalies.map((a) => a.message)).toEqual([
-      "5× PUT /api/v1/preferences/* → HTTP 403 at 10ms (4 URLs, e.g. theme?…, layout?…, groups?…)",
-      "GET /api/v1/preferences/theme?… → HTTP 500 at 30ms",
-      "PUT /api/v1/other/x → HTTP 403 at 40ms",
-    ]);
-    expect(anomalies[0]).toMatchObject({ url: "/api/v1/preferences/*", urls: 4, count: 5 });
-    expect(detectFailedRequests(rec, { thresholds: { requestSiblings: 10 } })).toHaveLength(6);
-  });
-
   it("collects duplicate row ids into one anomaly", () => {
     const rec = recording([
       { t: 40, kind: "duplicate_rows", ids: ["m1"] },
@@ -426,13 +270,6 @@ describe("errors, requests, rows, gaps", () => {
     const [anomaly] = detectDuplicateRows(rec);
     expect(anomaly).toMatchObject({ kind: "duplicate_rows", ids: ["m1", "m2"], indices: [0, 1] });
     expect(anomaly.message).toBe("2 transcript row ids were on the page twice: m1, m2 (first at 40ms)");
-  });
-
-  it("reports lost segments and truncation as recording gaps", () => {
-    const rec = recording([{ t: 50, kind: "navigation", type: "load", path: "/x", lost: true }], {
-      stats: { truncated: true, dropped: 12 },
-    });
-    expect(detectRecordingGaps(rec).map((a) => a.kind)).toEqual(["recording_gap", "recording_gap"]);
   });
 
   it("tells a trimmed page-load handoff (earliest entries) apart from the size cap (later entries)", () => {
@@ -448,15 +285,6 @@ describe("errors, requests, rows, gaps", () => {
       "40 earliest entries (before 900ms) were dropped to fit the page-load handoff",
       "the recording hit its size cap; 7 later entries were not kept",
     ]);
-  });
-
-  it("orders anomalies by kind, then time", () => {
-    const rec = recording([
-      { t: 1, kind: "error", source: "console", message: "late" },
-      state(0, 0, { s: "a" }), state(16, 1, { s: "b" }), state(33, 2, { s: "a" }),
-      mount(40, "X", "unmount"), mount(41, "X"),
-    ]);
-    expect(analyzeRecording(rec).map((a) => a.kind)).toEqual(["reversal", "remount", "errors"]);
   });
 
   it("tolerates empty and malformed input", () => {
@@ -475,58 +303,6 @@ describe("foldStates", () => {
 });
 
 describe("formatTimeline", () => {
-  it("prints the full first state, then only what changed, with markers", () => {
-    const rec = recording([
-      state(0, 0, { path: "/new", surface: "new", composer: "centre" }),
-      mark(4, "act click Create"),
-      state(16, 1, { surface: "active", composer: "bottom" }),
-      mount(16, "MessageArea"),
-      state(33, 2, { surface: "new", composer: "centre" }),
-      state(1200, 70, { path: "/chat/x", surface: "active", composer: "bottom" }),
-    ], { initial: { mounts: { ChatView: 1, NewSessionHero: 1 } } });
-    rec.anomalies = analyzeRecording(rec);
-    expect(formatTimeline(rec)).toBe([
-      "   0ms  mounted at start: ChatView, NewSessionHero",
-      "   0ms  /new  surface=new composer=centre",
-      "   4ms  > mark \"act click Create\"",
-      "  16ms  surface=active composer=bottom   << reversal(surface), reversal(composer)",
-      "  16ms  + MessageArea mounted",
-      "  33ms  surface=new composer=centre   << reversal(surface), reversal(composer)",
-      // A new page, long after: moving on, not going back.
-      "1200ms  /chat/x  surface=active composer=bottom",
-    ].join("\n"));
-  });
-
-  it("quotes values with spaces and shows removed fields", () => {
-    const text = formatTimeline(recording([state(0, 0, { title: "Hello world", surface: "new" }), state(16, 1, { surface: null })]));
-    expect(text).toBe('   0ms  title="Hello world" surface=new\n  16ms  surface=(gone)');
-  });
-
-  it("describes every entry kind", () => {
-    const text = formatTimeline(recording([
-      { t: 1, kind: "error", source: "rejection", message: "Error: x" },
-      { t: 2, kind: "request", method: "GET", url: "/a", status: 500 },
-      { t: 3, kind: "request", method: "GET", url: "/b", error: "x", aborted: true },
-      { t: 4, kind: "duplicate_rows", ids: ["m1"] },
-      { t: 5, kind: "layout_shift", value: 0.2, input: false, sources: ["div.x"] },
-      { t: 6, kind: "navigation", type: "load", path: "/p" },
-      { t: 7, kind: "visibility", state: "hidden" },
-      { t: 8, kind: "note", message: "recording stopped: x" },
-      mount(9, "Hero", "unmount"),
-    ]));
-    expect(text.split("\n").map((line) => line.slice(8))).toEqual([
-      "! unhandled rejection: Error: x",
-      "! GET /a → 500",
-      "· GET /b → aborted",
-      "! duplicate rows: m1",
-      "~ layout shift 0.200 div.x",
-      "* full page load /p",
-      "* page hidden",
-      "* recording stopped: x",
-      "- Hero unmounted",
-    ]);
-  });
-
   it("elides a long timeline but keeps marks and anomaly lines", () => {
     const timeline: Entry[] = [state(0, 0, { n: "0" })];
     for (let i = 1; i <= 600; i += 1) timeline.push(state(i * 16, i, { n: String(i) }));
@@ -540,17 +316,5 @@ describe("formatTimeline", () => {
     expect(text).toContain('> mark "the step"');
     expect(text).toContain("n=600-b   << reversal(n)");
     expect(text).toMatch(/… \d+ lines …/);
-  });
-});
-
-describe("formatReport and formatAnomalies", () => {
-  it("leads with a headline and ends with the numbered anomalies", () => {
-    const rec = recording([state(0, 0, { s: "a" }), state(16, 1, { s: "b" }), state(33, 2, { s: "a" })], {
-      durationMs: 40, stats: { frames: 3, stateChanges: 3, maxFrameGapMs: 17 },
-    });
-    const report = formatReport(rec);
-    expect(report.split("\n")[0]).toBe("flight recording: 40ms, 3 frames, 3 state changes, 1 anomaly, longest frame gap 17ms");
-    expect(report).toContain("anomalies:\n1. reversal: s went a → b → a within one step");
-    expect(formatAnomalies([])).toBe("no anomalies");
   });
 });

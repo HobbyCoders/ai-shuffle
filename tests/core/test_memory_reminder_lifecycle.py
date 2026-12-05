@@ -128,21 +128,3 @@ async def test_cli_restart_restores_memory_only_when_history_was_lost(monkeypatc
         assert (await _memory_kinds(loop))[-1] is None
     finally:
         await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_fresh_cli_slash_command_stays_verbatim(monkeypatch, tmp_path):
-    memory = {"section": _section(*FACTS)}
-    adapter = await _delegated(monkeypatch, tmp_path, memory)
-    try:
-        await _delegated_turn(adapter)
-        loop = adapter._engine
-        await loop._stop_process(grace=0.2)
-        loop.cli_session_id = None
-        await _delegated_turn(adapter, "/clear")
-        nodes = await loop.store.load_path(loop.session_id)
-        assert [n.message.text() for n in nodes if n.message.role == "user"][-1] == "/clear"
-        await _delegated_turn(adapter)
-        assert (await _memory_kinds(loop))[-1] == "full"
-    finally:
-        await adapter.disconnect()

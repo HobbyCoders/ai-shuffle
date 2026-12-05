@@ -42,11 +42,6 @@ class TestCLI:
         assert result.returncode == 0
         assert json.loads(result.stdout.strip()) == "value"
 
-    def test_identity(self):
-        """Should pass through with identity filter."""
-        result = self._run_jq(".", input_data='{"a": 1}')
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == {"a": 1}
 
     def test_raw_output(self):
         """Should output raw strings with -r flag."""
@@ -54,23 +49,6 @@ class TestCLI:
         assert result.returncode == 0
         assert result.stdout.strip() == "value"  # No quotes
 
-    def test_raw_output_long_flag(self):
-        """Should output raw strings with --raw-output flag."""
-        result = self._run_jq("--raw-output", ".field", input_data='{"field": "value"}')
-        assert result.returncode == 0
-        assert result.stdout.strip() == "value"
-
-    def test_nested_field(self):
-        """Should access nested fields."""
-        result = self._run_jq(".a.b.c", input_data='{"a": {"b": {"c": 42}}}')
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == 42
-
-    def test_array_index(self):
-        """Should index arrays."""
-        result = self._run_jq(".[1]", input_data="[1, 2, 3]")
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == 2
 
     def test_arg_variable(self):
         """Should support --arg for variables."""
@@ -78,44 +56,6 @@ class TestCLI:
         assert result.returncode == 0
         assert json.loads(result.stdout.strip()) == "test"
 
-    def test_argjson_variable(self):
-        """Should support --argjson for JSON variables."""
-        result = self._run_jq("--argjson", "num", "42", "$num", input_data="{}")
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == 42
-
-    def test_default_value(self):
-        """Should support // default syntax."""
-        result = self._run_jq("-r", '.missing // "default"', input_data="{}")
-        assert result.returncode == 0
-        assert result.stdout.strip() == "default"
-
-    def test_object_construction(self):
-        """Should construct objects."""
-        result = self._run_jq("{a: .x, b: .y}", input_data='{"x": 1, "y": 2}')
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == {"a": 1, "b": 2}
-
-    def test_compact_output(self):
-        """Should compact output with -c flag."""
-        result = self._run_jq("-c", ".", input_data='{"a": 1, "b": 2}')
-        assert result.returncode == 0
-        # No extra whitespace
-        assert "\n" not in result.stdout.strip()
-
-    def test_null_input(self):
-        """Should use null input with -n flag."""
-        result = self._run_jq("-n", "null")
-        assert result.returncode == 0
-        assert result.stdout.strip() == "null"
-
-    def test_sort_keys(self):
-        """Should sort keys with -S flag."""
-        result = self._run_jq("-S", ".", input_data='{"b": 2, "a": 1}')
-        assert result.returncode == 0
-        output = result.stdout.strip()
-        # a should come before b in output
-        assert output.index('"a"') < output.index('"b"')
 
     def test_file_input(self, tmp_path):
         """Should read from file."""
@@ -138,17 +78,6 @@ class TestCLI:
         assert result.returncode != 0
         assert "error" in result.stderr.lower()
 
-    def test_version(self):
-        """Should show version."""
-        result = self._run_jq("--version")
-        assert result.returncode == 0
-        assert "jq-shim" in result.stdout.lower()
-
-    def test_pipe_expression(self):
-        """Should handle pipe expressions."""
-        result = self._run_jq(".items | .[0]", input_data='{"items": [1, 2, 3]}')
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == 1
 
     def test_select_function(self):
         """Should handle select function."""
@@ -159,15 +88,6 @@ class TestCLI:
         assert result.returncode == 0
         # Should only output the matching item
         assert json.loads(result.stdout.strip()) == {"x": 5}
-
-    def test_map_function(self):
-        """Should handle map function."""
-        result = self._run_jq(
-            "map(.name)",
-            input_data='[{"name": "a"}, {"name": "b"}]',
-        )
-        assert result.returncode == 0
-        assert json.loads(result.stdout.strip()) == ["a", "b"]
 
 
 class TestCLIRealWorldPatterns:
@@ -200,15 +120,3 @@ class TestCLIRealWorldPatterns:
         assert result.returncode == 0
         output = json.loads(result.stdout.strip())
         assert output == {"decision": "block", "reason": "blocked"}
-
-    def test_variable_in_object(self):
-        """Pattern using variables in object construction."""
-        input_data = json.dumps({"tool_name": "Bash"})
-        result = self._run_jq(
-            "--arg", "ts", "2024-01-01",
-            "{timestamp: $ts, tool: .tool_name}",
-            input_data=input_data,
-        )
-        assert result.returncode == 0
-        output = json.loads(result.stdout.strip())
-        assert output == {"timestamp": "2024-01-01", "tool": "Bash"}

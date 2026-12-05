@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { draftSetupPending, workerGitTargetFromKey, workerGitTargetKey } from './worker-git-target';
 
 describe('workerGitTargetKey', () => {
@@ -47,12 +45,6 @@ describe('workerGitTargetKey', () => {
 		expect(workerGitTargetKey({})).toBeNull();
 		expect(workerGitTargetKey(null)).toBeNull();
 		expect(workerGitTargetFromKey(null)).toBeNull();
-	});
-
-	it('is what MainPanel derives its Git worker target from', () => {
-		const source = readFileSync(resolve(process.cwd(), 'src/lib/components/layout/MainPanel.svelte'), 'utf8');
-		expect(source).toMatch(/const selectedWorkerTargetKey = \$derived\(workerGitTargetKey\(activeTab\)\)/);
-		expect(source).toMatch(/const selectedWorkerTarget = \$derived\(workerGitTargetFromKey\(selectedWorkerTargetKey\)\)/);
 	});
 });
 

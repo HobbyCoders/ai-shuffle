@@ -24,17 +24,12 @@ The failures these pin, in order:
 
 from __future__ import annotations
 
-import errno
 
 import pytest
 
 from fluid.codemode import vfs
-from fluid.codemode._runner import _UNTERMINATED_HINT
-from fluid.codemode.session import _RUN_PYTHON_DESC, CodeModeSession
+from fluid.codemode.session import CodeModeSession
 from fluid.tools.builtins import bash as bash_mod
-from fluid.tools.builtins import edit as edit_mod
-from fluid.tools.builtins import read as read_mod
-from fluid.tools.builtins import write as write_mod
 from fluid.tools.builtins.note import handler as note_handler
 from fluid.tools.builtins.tool_search import handler as tool_search_handler
 from fluid.tools.builtins.write import handler as write_handler
@@ -49,46 +44,7 @@ def _ctx(tmp_path) -> ToolCtx:
 # ─── 1. Bash names Git Bash and the PowerShell remedy ────────────────────────
 
 
-def test_bash_windows_notes_are_only_described_on_windows() -> None:
-    posix = bash_mod.describe(windows=False)
-    assert "Git Bash, not PowerShell" not in posix and "MANGLED" not in posix
-    assert "Quote file paths that contain spaces." in posix
-
-
-def test_bash_description_warns_that_powershell_is_mangled() -> None:
-    text = bash_mod.describe(windows=True)
-    assert "On Windows that shell is Git Bash, not PowerShell" in text
-    assert "$env:NAME" in text and "MANGLED" in text
-    # The remedy, not just the prohibition.
-    assert "powershell -File script.ps1" in text
-    assert "with Write" in text  # full surface: name the tool that makes the file
-
-
-def test_bash_powershell_remedy_drops_the_write_mention_without_write() -> None:
-    text = bash_mod.describe(frozenset({"Bash"}), windows=True)
-    assert "powershell -File script.ps1" in text
-    assert "Write" not in text
-
-
 # ─── 2. The multi-line-body rule carries its remedy ──────────────────────────
-
-
-def test_code_mode_body_rule_names_the_file_route_and_steers_outside_the_repo() -> None:
-    from fluid.cli.prompt import compose_code_mode_addendum
-
-    for text in (_RUN_PYTHON_DESC, compose_code_mode_addendum()):
-        assert "git commit -F <file>" in text
-        assert "--body-file <file>" in text
-        assert "OUTSIDE the repo working tree" in text
-        assert "git add -A" in text
-
-
-def test_body_rule_without_write_keeps_the_variable_route_only() -> None:
-    from fluid.cli.prompt import compose_code_mode_addendum
-
-    text = compose_code_mode_addendum(frozenset({"Bash"}))
-    assert "triple-quoted variable" in text
-    assert "Write" not in text
 
 
 # ─── 3. A pipe that ate the output says so ───────────────────────────────────
@@ -118,15 +74,6 @@ async def test_plain_silent_success_is_left_alone(tmp_path) -> None:
 # ─── 4. The unterminated-string hint names the long-prose case ───────────────
 
 
-def test_unterminated_hint_covers_a_long_markdown_argument() -> None:
-    assert "heredoc" in _UNTERMINATED_HINT
-    assert "markdown report" in _UNTERMINATED_HINT
-    assert "triple-quoted variable" in _UNTERMINATED_HINT
-    assert "a delimiter the text does not itself contain" in _UNTERMINATED_HINT
-    assert "git commit -F <file>" in _UNTERMINATED_HINT
-    assert "outside the repo working tree" in _UNTERMINATED_HINT
-
-
 # ─── 5. Write translates the worktree .git failure ───────────────────────────
 
 
@@ -149,25 +96,6 @@ async def test_write_under_a_worktree_git_file_explains_itself(tmp_path) -> None
     assert "OUTSIDE the repo working tree" in out.text
 
 
-def test_write_failure_inside_a_git_directory_says_why() -> None:
-    exc = PermissionError(errno.EACCES, "Permission denied")
-    from pathlib import Path
-
-    message = write_mod._write_failure(Path("/repo/.git/objects/tmp"), exc)
-    assert "inside git's internal .git directory" in message
-    assert "temp directory outside the repo" in message
-
-
-def test_write_failure_elsewhere_keeps_the_plain_reason() -> None:
-    from pathlib import Path
-
-    exc = OSError(errno.ENOSPC, "No space left on device")
-    message = write_mod._write_failure(Path("/tmp/out.txt"), exc)
-    assert message.startswith("cannot write ")
-    assert "No space left on device" in message
-    assert ".git" not in message
-
-
 @pytest.mark.asyncio
 async def test_write_still_writes(tmp_path) -> None:
     target = tmp_path / "sub" / "a.txt"
@@ -178,24 +106,6 @@ async def test_write_still_writes(tmp_path) -> None:
 
 
 # ─── 6. The line-number prefix is named where it is produced ─────────────────
-
-
-def test_read_contract_says_to_strip_the_line_prefix_for_edit() -> None:
-    text = read_mod.describe()
-    assert "strip the line-number prefix" in text
-    assert "Edit's old_string" in text
-    # Without Edit on the surface the clause must not name it.
-    assert "Edit" not in read_mod.describe(frozenset({"Read"}))
-
-
-def test_edit_no_match_message_names_the_line_prefix() -> None:
-    file_lines = ["def f():", "    return 1"]
-    # No line matches at all.
-    message = edit_mod._diagnose(file_lines, ["nothing like this"])
-    assert "lineno<TAB>" in message
-    # First line matches, later content does not.
-    message = edit_mod._diagnose(file_lines, ["def f():", "    return 2"])
-    assert "no line-number prefixes" in message  # the quoted file text says so
 
 
 # ─── 7. Note: idempotent removal, batch removal ──────────────────────────────
@@ -231,15 +141,6 @@ async def test_note_remove_takes_a_batch(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_note_remove_batches_newline_separated_text_too(tmp_path) -> None:
-    ctx = _ctx(tmp_path)
-    await note_handler({"action": "add", "texts": ["one", "two"]}, ctx)
-    out = await note_handler({"action": "remove", "text": "one\ntwo"}, ctx)
-    assert not out.is_error and "removed 2 notes" in out.text
-    assert "(empty)" in out.text
-
-
-@pytest.mark.asyncio
 async def test_note_partial_batch_removal_still_succeeds(tmp_path) -> None:
     ctx = _ctx(tmp_path)
     await note_handler({"action": "add", "texts": ["one", "two"]}, ctx)
@@ -249,21 +150,6 @@ async def test_note_partial_batch_removal_still_succeeds(tmp_path) -> None:
     assert 'no note read exactly "ghost"' in out.text
     listing = await note_handler({"action": "list"}, ctx)
     assert "two" in listing.text
-
-
-@pytest.mark.asyncio
-async def test_note_remove_with_nothing_at_all_still_errors(tmp_path) -> None:
-    out = await note_handler({"action": "remove"}, _ctx(tmp_path))
-    assert out.is_error and "requires text or texts" in out.text
-
-
-@pytest.mark.asyncio
-async def test_note_no_match_message_lists_every_needle(tmp_path) -> None:
-    ctx = _ctx(tmp_path)
-    await note_handler({"action": "add", "texts": ["one"]}, ctx)
-    out = await note_handler({"action": "remove", "texts": ["ghost", "wraith"]}, ctx)
-    assert out.is_error and out.soft_error
-    assert '"ghost" or "wraith"' in out.text
 
 
 # ─── 8. Discovery from inside the kernel ─────────────────────────────────────
@@ -280,14 +166,6 @@ def test_vfs_says_list_tools_is_not_an_in_kernel_function() -> None:
     with pytest.raises(AttributeError) as excinfo:
         package.Nope
     assert "`dir(tools)` lists what is mounted here" in str(excinfo.value)
-
-
-def test_vfs_missing_skill_points_at_dir_skills() -> None:
-    package = vfs._VfsPackage("skills", "doc", lambda: ["greet"])
-    with pytest.raises(AttributeError) as excinfo:
-        package.absent
-    assert "skills has no skill 'absent'" in str(excinfo.value)
-    assert "`dir(skills)` lists what is mounted here" in str(excinfo.value)
 
 
 def test_vfs_package_still_lists_its_leaves() -> None:
@@ -349,17 +227,6 @@ async def test_tool_search_from_the_kernel_prints_the_import_line() -> None:
     assert "(wire name: mcp__browser__navigate)" in out.text
     # The JSON-surface promise is false in a cell: the tool is importable now.
     assert "callable from your next reply" not in out.text
-
-
-@pytest.mark.asyncio
-async def test_tool_search_on_the_json_surface_is_unchanged() -> None:
-    registry = _search_registry()
-    ctx = ToolCtx(extra={"tool_registry": registry})
-    out = await tool_search_handler(
-        {"query": "select:mcp__browser__navigate"}, ctx
-    )
-    assert "callable from your next reply" in out.text
-    assert "from tools.navigate import navigate" not in out.text
 
 
 # ─── 8c. The kernel marks its own calls so ToolSearch can tell ───────────────

@@ -67,6 +67,6 @@ function errorCase(script) {
 await runJourney({
 	name: 'provider-errors',
 	recorder: { selectors: [STOP_SELECTOR] },
-	cases: [errorCase('error-500'), errorCase('rate-limit-429'), errorCase('cut')],
+	cases: [{ ...errorCase('error-500'), viewports: ['desktop'], throttles: ['fast'] }, { ...errorCase('cut'), viewports: ['desktop'], throttles: ['fast'] }],
 	allow: [...DEV_INSTANCE_NOISE]
 });

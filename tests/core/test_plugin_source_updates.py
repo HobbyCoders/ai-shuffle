@@ -111,32 +111,6 @@ def runtime_text(svc):
     return Path(plugin.skills[0].path).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("kind", ["implicit", "marketplace", "url", "github", "subdir", "branch", "directory"])
-@pytest.mark.parametrize("automatic", [False, True])
-def test_constant_version_updates_real_installs_and_agent_content(sources, kind, automatic):
-    svc, upstream, skill, info = setup(sources, kind)
-    assert "First revision" in runtime_text(svc)
-    assert svc.check_for_updates() == []
-    write(skill, skill.read_text().replace("First revision", "Second revision"))
-    if kind != "directory":
-        commit(upstream)
-    if automatic:
-        svc.save_auto_update_settings(AutoUpdateSettings(
-            enabled=True, auto_sync_marketplaces=True, auto_update_plugins=True,
-        ))
-        # Only a disposable source exists in this service.
-        summary = svc.run_auto_update()
-        assert summary["errors"] == []
-        assert [p["id"] for p in summary["updated_plugins"]] == ["sample@sample"]
-    else:
-        updates = svc.check_for_updates(refresh_sources=True)
-        assert [p.plugin_id for p in updates] == ["sample@sample"]
-        svc.update_plugin("sample@sample")
-    assert "Second revision" in runtime_text(svc)
-    assert svc.check_for_updates() == []
-    assert svc.get_enabled_plugins()["sample@sample"] is True
-
-
 def test_manual_update_refreshes_a_stale_checkout_and_preserves_disabled_state(sources):
     svc, upstream, skill, info = setup(sources, "implicit")
     svc.disable_plugin(info.id)

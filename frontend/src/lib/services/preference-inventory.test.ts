@@ -65,10 +65,4 @@ describe('persistent semantic preference inventory', () => {
   expect(layout.current.sidebarCollapsed).toBe(false); expect(save).not.toHaveBeenCalled();
   layout.setSidebarOverlay(false); expect(layout.current.sidebarCollapsed).toBe(true); expect(save).not.toHaveBeenCalled();
  });
- it('following an existing session lane does not alter the shared default', async () => {
-  const all=await stores(), mode=all[10].appMode;
-  mode.set('voice'); mode.set('chat',false); save.mockClear();
-  bindings.get('session_mode')!.apply('code'); expect(mode.current).toBe('chat');
-  expect(bindings.get('session_mode')!.read()).toBe('code'); expect(save).not.toHaveBeenCalled();
- });
 });

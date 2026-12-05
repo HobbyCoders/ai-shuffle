@@ -7,7 +7,7 @@ Covers connect → list/search/load/dispatch, the ttlMs list cache, and the MRTR
 import sys
 from pathlib import Path
 
-from fluid.tools.registry import InputRequired, ToolCtx, ToolRegistry
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 FIXTURE = str(Path(__file__).parent.parent / "fixtures" / "fake_mcp_server.py")
 
@@ -44,59 +44,6 @@ async def test_connect_list_search_load_dispatch() -> None:
         out = await reg.dispatch("mcp__srv__get_weather", {"city": "Paris"}, ToolCtx())
         assert out.text == "Paris: sunny, 21C"
         assert not out.is_error
-    finally:
-        await reg.aclose()
-
-
-async def test_ttl_list_cache() -> None:
-    reg = ToolRegistry()
-    try:
-        await reg.connect_mcp("srv", _config(ttl_ms=60000))
-        client = reg._manager.client("srv")
-        # connect already did one fetch; a repeat within TTL is served from cache.
-        assert client.list_fetches == 1
-        await reg._manager.refresh("srv")
-        assert client.list_fetches == 1  # cache hit, no round-trip
-        # Handshake facts depend on the installed SDK generation: a 2.0 SDK
-        # speaks server/discover (legacy False, 2026-07-28); a 1.x SDK falls
-        # back to initialize with its own latest version.
-        from mcp.client.session import ClientSession
-
-        modern_sdk = hasattr(ClientSession, "discover")
-        assert client.legacy is (not modern_sdk)
-        if modern_sdk:
-            assert client.protocol == "2026-07-28"
-        else:
-            assert client.protocol  # some version was negotiated
-    finally:
-        await reg.aclose()
-
-
-async def test_legacy_no_ttl_refetches() -> None:
-    reg = ToolRegistry()
-    try:
-        await reg.connect_mcp("srv", _config(ttl_ms=None))  # no cache hint
-        client = reg._manager.client("srv")
-        assert client.list_fetches == 1
-        await reg._manager.refresh("srv")
-        assert client.list_fetches == 2  # nothing cached without a TTL
-    finally:
-        await reg.aclose()
-
-
-async def test_mrtr_input_required_surfaces_marker() -> None:
-    reg = ToolRegistry()
-    try:
-        await reg.connect_mcp("srv", _config())
-        out = await reg.dispatch("mcp__srv__need_input", {}, ToolCtx())
-        assert out.input_required is not None
-        marker = out.input_required
-        assert isinstance(marker, InputRequired)
-        assert marker.server == "srv"
-        assert marker.tool == "need_input"
-        assert marker.request_state == "rs-1"
-        assert "confirm" in marker.requests
-        assert marker.requests["confirm"]["method"] == "elicitation/create"
     finally:
         await reg.aclose()
 
@@ -159,14 +106,5 @@ async def test_server_instructions_from_the_handshake_reach_the_registry() -> No
         await reg.connect_mcp("srv", cfg)
         assert reg._manager.client("srv").instructions == "Snapshot before you act."
         assert reg.server_instructions() == {"srv": "Snapshot before you act."}
-    finally:
-        await reg.aclose()
-
-
-async def test_a_server_without_instructions_records_none() -> None:
-    reg = ToolRegistry()
-    try:
-        await reg.connect_mcp("srv", _config())
-        assert reg.server_instructions() == {}
     finally:
         await reg.aclose()

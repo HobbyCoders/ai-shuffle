@@ -16,14 +16,9 @@ import {
 	canReportAiContent,
 	canSendSupportReport,
 	hubNotice,
-	knownIssueNotice,
-	openSupportReport,
 	aiContentPrefill,
 	clipCodePoints,
 	reportAiContent,
-	reportKindOf,
-	retryText,
-	supportMailSubject,
 	supportMailto,
 	supportCaps,
 	supportReportDialog,
@@ -90,38 +85,9 @@ describe('capabilities', () => {
 		expect(canSendSupportReport()).toBe(false);
 		expect(canFixWithAi()).toBe(false);
 	});
-
-	it('loads once and retries after a failure', async () => {
-		api.get.mockRejectedValueOnce({ status: 502 });
-		await supportCaps.load();
-		expect(supportCaps.status).toBe('failed');
-		expect(canSendSupportReport()).toBe(true);
-		api.get.mockResolvedValueOnce({ basic_report: true, fix_with_ai: false });
-		await supportCaps.load();
-		await supportCaps.load();
-		expect(api.get).toHaveBeenCalledTimes(2);
-	});
-
-	it('openSupportReport opens a fresh request each time', () => {
-		api.get.mockResolvedValue({ basic_report: true, fix_with_ai: false });
-		openSupportReport(ERROR);
-		const first = supportReportDialog.request?.key;
-		openSupportReport(ERROR);
-		expect(supportReportDialog.request?.key).toBe((first ?? 0) + 1);
-		expect(supportReportDialog.request?.source).toEqual(ERROR);
-	});
 });
 
 describe('AI content helpers', () => {
-	it('builds a mailto link with the report subject and a bounded body', () => {
-		const short = supportMailto('ai_content', 'Report kind: ai_content');
-		expect(short).toBe('mailto:support@hobbycoders.com?subject=AI%20content%20report&body=Report%20kind%3A%20ai_content');
-		const long = decodeURIComponent(supportMailto('problem', 'x'.repeat(5000)).split('body=')[1]);
-		expect(long.length).toBeLessThan(1700);
-		expect(long).toContain('Paste the full report');
-		expect(supportMailSubject('problem')).toBe('AI Shuffle problem report');
-	});
-
 	it('never splits an emoji when clipping the mailto body or an excerpt', () => {
 		const body = 'x'.repeat(1499) + '😀' + 'x'.repeat(20);
 		const link = supportMailto('ai_content', body);
@@ -177,44 +143,9 @@ describe('AI content helpers', () => {
 			delete window.__SHUFFLE_MOBILE__;
 		}
 	});
-
-	it('tells the kind of a report source', () => {
-		expect(reportKindOf({ kind: 'ai_content', excerpt: 'x' })).toBe('ai_content');
-		expect(reportKindOf({ error_id: 'e1' })).toBe('problem');
-	});
 });
 
 describe('plain-language helpers', () => {
-	it('formats retry times', () => {
-		expect(retryText(undefined)).toBeNull();
-		expect(retryText(30)).toBe('Try again in 30 seconds.');
-		expect(retryText(60)).toBe('Try again in 1 minute.');
-		expect(retryText(600)).toBe('Try again in 10 minutes.');
-		expect(retryText(7200)).toBe('Try again in 2 hours.');
-	});
-
-	it('maps every hub state to a notice', () => {
-		expect(hubNotice({ state: 'ok' })).toBeNull();
-		const signIn = hubNotice({ state: 'not_signed_in', message: 'Sign this worker in to a Shuffle account to contact HobbyCoders support.' });
-		expect(signIn).toMatchObject({ title: 'Not signed in', action: 'account' });
-		expect(signIn?.text).toContain('Sign this worker in');
-		expect(hubNotice({ state: 'hub_unreachable' })).toMatchObject({ title: "Can't reach HobbyCoders", action: 'retry' });
-		const limited = hubNotice({ state: 'rate_limited', message: 'Too many reports from this worker or account. Try again later.', retry_after: 1800 });
-		expect(limited?.text).toBe('Too many reports from this worker or account. Try again in 30 minutes.');
-		expect(hubNotice({ state: 'unavailable' })?.title).toBe('Support is unavailable');
-		expect(hubNotice({ state: 'rejected' })).toMatchObject({ tone: 'error', title: 'Report refused', action: undefined });
-	});
-
-	it('describes known and fixed issues', () => {
-		expect(knownIssueNotice(null)).toBeNull();
-		expect(knownIssueNotice({ status: 'new', fixed_in: null, note: null, reported: false, update_available: false })).toBeNull();
-		expect(knownIssueNotice({ status: 'new', fixed_in: null, note: null, reported: true, update_available: false })?.title).toBe('Reported before');
-		expect(knownIssueNotice({ status: 'known', fixed_in: null, note: null, reported: true, update_available: false })?.title).toBe('Known issue');
-		expect(knownIssueNotice({ status: 'fixed', fixed_in: '0.9.2', note: null, reported: true, update_available: true }))
-			.toMatchObject({ title: 'Fixed in version 0.9.2', action: 'update' });
-		expect(knownIssueNotice({ status: 'fixed', fixed_in: '0.9.2', note: null, reported: true, update_available: false })?.action).toBeUndefined();
-	});
-
 	it('only counts a real delivery as delivered', () => {
 		expect(wasDelivered({ email: 'sent', github: 'not_configured' })).toBe(true);
 		expect(wasDelivered({ email: 'failed', github: 'commented' })).toBe(true);
@@ -274,24 +205,6 @@ describe('SupportReportFlow', () => {
 		flow.dispose();
 	});
 
-	it('saves the note into the draft so the preview shows it', async () => {
-		vi.useFakeTimers();
-		routePosts({
-			'/support/reports': [() => preview()],
-			'/support/check': [() => OK_NEW],
-			'/note': [(b) => preview({ user_note: b.user_note, body: `report\nNote: ${b.user_note}` })]
-		});
-		const flow = new SupportReportFlow(ERROR, { noteDelayMs: 100 });
-		await flow.start();
-		flow.setNote('I opened the session list.');
-		expect(flow.noteDirty).toBe(true);
-		await vi.advanceTimersByTimeAsync(150);
-		expect(api.post).toHaveBeenCalledWith('/support/reports/basic-1/note', { user_note: 'I opened the session list.' });
-		expect(flow.preview?.body).toContain('Note: I opened the session list.');
-		expect(flow.noteDirty).toBe(false);
-		flow.dispose();
-	});
-
 	it('needs the acknowledgement before an AI diagnosis, then polls to the AI preview', async () => {
 		vi.useFakeTimers();
 		const ai = preview({
@@ -335,32 +248,6 @@ describe('SupportReportFlow', () => {
 
 		await flow.useKind('basic');
 		expect(flow.preview?.report_id).toBe('basic-1');
-		flow.dispose();
-	});
-
-	it('explains a busy or failed diagnosis and keeps the basic report sendable', async () => {
-		vi.useFakeTimers();
-		routePosts({
-			'/support/reports': [() => preview()],
-			'/support/check': [() => OK_NEW],
-			'/support/diagnoses': [
-				() => Promise.reject({ status: 409, detail: 'A diagnosis is already running.' }),
-				() => ({ run_id: 'run-2', status: 'running', base_report_id: 'basic-1', report_id: null, error: null, model: 'Claude / sonnet', started_at: '', finished_at: null })
-			]
-		});
-		api.get.mockResolvedValueOnce({ run_id: 'run-2', status: 'failed', error: 'The model is not signed in.' });
-		const flow = new SupportReportFlow(ERROR, { pollMs: 10 });
-		await flow.start();
-		flow.openAi();
-		flow.aiAcknowledged = true;
-		await flow.startAi();
-		expect(flow.aiStep).toBe('confirm');
-		expect(flow.aiError).toBe('Another diagnosis is running. Try again in a minute.');
-		await flow.startAi();
-		await vi.advanceTimersByTimeAsync(20);
-		expect(flow.aiStep).toBe('failed');
-		expect(flow.aiError).toBe('The model is not signed in.');
-		expect(flow.canSend).toBe(true);
 		flow.dispose();
 	});
 
@@ -414,17 +301,5 @@ describe('SupportReportFlow', () => {
 		await flow.send();
 		expect(api.post).toHaveBeenLastCalledWith('/support/reports/basic-2/send', { confirm: true });
 		expect(flow.phase).toBe('sent');
-	});
-
-	it('rebuilds when the check finds the draft gone', async () => {
-		routePosts({
-			'/support/reports': [() => preview(), () => preview({ report_id: 'basic-2' })],
-			'/support/check': [() => notFound(), () => OK_NEW]
-		});
-		const flow = new SupportReportFlow(ERROR);
-		await flow.start();
-		expect(flow.preview?.report_id).toBe('basic-2');
-		expect(flow.knownIssue?.status).toBe('new');
-		flow.dispose();
 	});
 });

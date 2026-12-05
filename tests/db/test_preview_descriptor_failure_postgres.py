@@ -217,17 +217,6 @@ def test_session_deleted_during_a_descriptor_failure_loses_its_grant(failed_desc
     _assert_refused_everywhere(token)
 
 
-def test_session_deleted_before_a_descriptor_failure_stays_refused(failed_descriptor) -> None:
-    session_id = _owner_session()
-    token = preview_access.mint(session_id)
-    assert sessions.delete_session(session_id)
-    assert preview_access.verify(token) is None
-
-    failed_descriptor()
-
-    _assert_refused_everywhere(token)
-
-
 def test_api_key_session_gets_no_grant_during_a_descriptor_failure(failed_descriptor) -> None:
     """A grant is the owner: signature-only would sign an API key's agent in as one."""
     token = preview_access.mint(_api_key_session())

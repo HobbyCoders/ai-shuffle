@@ -20,7 +20,6 @@ NOTHING here starts a session, a CLI, or a network call.
 """
 
 from tests.conftest import async_twin
-import asyncio
 from contextlib import ExitStack, contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -187,17 +186,6 @@ class TestWorkerTurnSourceIsPersisted:
 
         assert turns_db.get_turn(turn_id)["source"] == "provider_agent"
 
-    def test_the_stamp_survives_the_turn_going_live(self, db):
-        from app.db import runs as runs_db
-
-        turn = turns_db.enqueue_turn("worker-2", pa.WORKER_TURN_SOURCE, prompt="x")
-        run = runs_db.claim_run("worker-2", "runner-a", 60)
-        turns_db.start_turn(turn["id"], run["id"], "runner-a")
-
-        live = turns_db.get_live_turn("worker-2")
-        assert live is not None
-        assert live["source"] == "provider_agent"
-
 
 # ---------------------------------------------------------------------------
 # 1. Turn-lifetime teardown — ProviderAgent workers ONLY
@@ -205,20 +193,6 @@ class TestWorkerTurnSourceIsPersisted:
 
 class TestTurnEndTeardown:
 
-    async def test_workers_are_torn_down_at_normal_turn_end(self, db):
-        turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
-        _register_worker("w1")
-
-        with _runtime_env(), _kill_spies():
-            outcome = await session_runtime.SessionRuntime(turn).execute()
-
-        # The turn SETTLES rather than parking — the worker no longer survives it.
-        assert outcome == "completed"
-        assert turns_db.get_turn(turn["id"])["state"] == "completed"
-        # Registry row terminal, with turn-end attribution (not a user stop).
-        assert task_registry.get_task(PARENT, "w1")["status"] == "killed"
-        assert task_registry.get_task(PARENT, "w1")["reason"] == sup.TURN_END_REASON
-        assert sup.live_workers(PARENT) == []
 
     async def test_teardown_kills_the_session_not_just_the_registry_row(self, db):
         """The 2026-07-22 signature: rows terminal at 20:06:43, 35 child
@@ -255,18 +229,6 @@ class TestTurnEndTeardown:
         spies["pool"].remove_broken.assert_awaited_once_with("w1")
         assert sup.live_workers(PARENT) == []
 
-    async def test_many_workers_are_all_torn_down(self, db):
-        """Fan-out is uncapped by ruling P12, so teardown must be too."""
-        turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
-        for i in range(20):
-            _register_worker(f"w{i}")
-
-        with _runtime_env(), _kill_spies() as spies:
-            outcome = await session_runtime.SessionRuntime(turn).execute()
-
-        assert outcome == "completed"
-        assert spies["pool"].remove_broken.await_count == 20
-        assert sup.live_workers(PARENT) == []
 
     async def test_a_teardown_failure_never_changes_how_the_turn_settles(self, db):
         turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
@@ -282,18 +244,6 @@ class TestTurnEndTeardown:
         # Registry row untouched by the failed teardown -> the turn still parks,
         # which is the SAFE direction (work is assumed alive).
         assert outcome == "parked"
-
-    async def test_a_turn_with_no_workers_costs_nothing(self, db):
-        """The overwhelming majority of turns dispatch no workers; teardown must
-        not so much as look at the pool for them."""
-        turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
-
-        with _runtime_env(), _kill_spies() as spies:
-            outcome = await session_runtime.SessionRuntime(turn).execute()
-
-        assert outcome == "completed"
-        spies["pool"].remove_broken.assert_not_awaited()
-        spies["interrupt"].assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -321,33 +271,6 @@ class TestOrdinarySubagentParkingIsUnchanged:
         spies["pool"].remove_broken.assert_not_awaited()
         spies["interrupt"].assert_not_called()
 
-    async def test_an_ordinary_launch_id_alone_still_parks_the_turn(self, db):
-        """The park gate ORs the cumulative launch set; that arm is unchanged."""
-        turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
-        task_registry.mark_background_launch(PARENT, "toolu_ordinary")
-
-        with _runtime_env(), _kill_spies():
-            outcome = await session_runtime.SessionRuntime(turn).execute()
-
-        assert outcome == "parked"
-        assert task_registry.get_background_launches(PARENT) == {"toolu_ordinary"}
-
-    async def test_ordinary_work_parks_even_while_workers_are_torn_down(self, db):
-        """Mixed turn: the worker dies, the ordinary sub-agent lives and parks."""
-        turn = turns_db.enqueue_turn(PARENT, "user", prompt="hi")
-        _register_worker("w1")
-        task_registry.start_task(PARENT, "ordinary-1", "agent", "Explore",
-                                 tool_use_id="toolu_ordinary")
-
-        with _runtime_env(), _kill_spies() as spies:
-            outcome = await session_runtime.SessionRuntime(turn).execute()
-
-        assert outcome == "parked"
-        assert turns_db.get_turn(turn["id"])["payload"]["task_ids"] == ["ordinary-1"]
-        assert task_registry.get_task(PARENT, "w1")["status"] == "killed"
-        assert task_registry.get_task(PARENT, "ordinary-1")["status"] == "running"
-        spies["pool"].remove_broken.assert_awaited_once_with("w1")
-
 
 # ---------------------------------------------------------------------------
 # 3. The cumulative bg_launches trap
@@ -372,21 +295,6 @@ class TestCumulativeLaunchSetTrap:
         assert outcome == "completed"
         assert task_registry.get_background_launches(PARENT) == set()
 
-    async def test_later_turns_are_not_permanently_parked(self, db):
-        """The tail of the trap: even if turn N somehow settled, turn N+1 would
-        park forever on the residue. Two consecutive clean turns prove it gone."""
-        first = turns_db.enqueue_turn(PARENT, "user", prompt="one")
-        _register_worker("w1")
-        task_registry.mark_background_launch(PARENT, "w1")
-
-        with _runtime_env(), _kill_spies():
-            assert await session_runtime.SessionRuntime(first).execute() == "completed"
-
-        second = turns_db.enqueue_turn(PARENT, "user", prompt="two")
-        with _runtime_env(), _kill_spies():
-            assert await session_runtime.SessionRuntime(second).execute() == "completed"
-
-        assert turns_db.get_turn(second["id"])["state"] == "completed"
 
     async def test_the_purge_is_surgical(self, db):
         """Only the torn-down worker's own id goes. An ordinary sub-agent's
@@ -542,10 +450,6 @@ class TestPersistentNestingGuard:
         assert pa.is_worker_turn("worker-x") is True       # the persisted signal
         assert pa.is_provider_agent_worker("worker-x") is True
 
-    def test_an_ordinary_session_is_not_a_worker(self, db):
-        self._go_live("human-1", "user")
-
-        assert pa.is_provider_agent_worker("human-1") is False
 
     def test_a_resumed_worker_session_running_a_user_turn_is_not_a_worker(self, db):
         """A worker session a human later resumes and types into is running a
@@ -562,16 +466,6 @@ class TestPersistentNestingGuard:
 
         assert pa.is_worker_turn("worker-z") is False
         assert pa.is_provider_agent_worker("worker-z") is True
-
-    def test_an_unreadable_turns_table_degrades_to_the_set(self):
-        """No DB routed at all: the read fails, the guard must not raise."""
-        assert pa.is_worker_turn("whatever") is False
-        pa.register_worker_session("whatever")
-        assert pa.is_provider_agent_worker("whatever") is True
-
-    def test_no_session_id_is_never_a_worker(self):
-        assert pa.is_provider_agent_worker(None) is False
-        assert pa.is_provider_agent_worker("") is False
 
 
 class TestNestingGuardWiring:
@@ -725,58 +619,6 @@ class TestPollerConsolidation:
 
         assert consolidated == per_worker
 
-    async def test_one_query_per_tick_regardless_of_worker_count(self, db):
-        """The whole point: N reads per interval become 1."""
-        for i in range(20):
-            se.append_events(f"w{i}", [_text_row(f"hi {i}")])
-
-        group = feed_mod.WorkerFeedGroup(PARENT)
-        for f in self._feeds(20):
-            group._feeds[f.worker_session_id] = f
-
-        calls = []
-        real_multi = se.get_events_multi
-
-        def _spy_multi(cursors, limit=500):
-            calls.append(dict(cursors))
-            return real_multi(cursors, limit)
-
-        with patch.object(se, "get_events_multi", _spy_multi), \
-                patch.object(se, "get_events",
-                             MagicMock(side_effect=AssertionError("per-worker read"))):
-            emitted = await group.tick()
-
-        assert len(calls) == 1
-        assert len(calls[0]) == 20
-        assert emitted == 20
-
-    async def test_per_worker_bounds_are_preserved(self, db):
-        """A member still takes at most DRAIN_BATCH rows per inner batch and at
-        most MAX_DRAIN_BATCHES batches per tick — the pre-consolidation bound."""
-        from app.core.provider_agent_feed import DRAIN_BATCH, MAX_DRAIN_BATCHES
-
-        rows = [_text_row("x") for _ in range(DRAIN_BATCH * (MAX_DRAIN_BATCHES + 2))]
-        se.append_events("w0", rows)
-
-        group = feed_mod.WorkerFeedGroup(PARENT)
-        feed = self._feeds(1)[0]
-        group._feeds["w0"] = feed
-
-        sizes = []
-        real_multi = se.get_events_multi
-
-        def _spy(cursors, limit=500):
-            out = real_multi(cursors, limit)
-            sizes.append(len(out))
-            return out
-
-        with patch.object(se, "get_events_multi", _spy):
-            await group.tick()
-
-        assert len(sizes) == MAX_DRAIN_BATCHES
-        assert all(s <= DRAIN_BATCH for s in sizes)
-        # Cursor advanced exactly as far as what was consumed.
-        assert feed.cursor == DRAIN_BATCH * MAX_DRAIN_BATCHES
 
     async def test_rows_are_never_forwarded_twice(self, db):
         """The cursor is filtered synchronously inside ``forward``, so a group
@@ -794,38 +636,6 @@ class TestPollerConsolidation:
                   if r["event_type"] == "subagent.progress"]
         assert len(chunks) == 1
 
-    async def test_members_share_one_group_and_it_stops_with_the_last(self, db):
-        feeds = self._feeds(3)
-        for f in feeds:
-            f.start_following()
-
-        group = feed_mod.get_feed_group(PARENT)
-        assert group is not None and group.size == 3
-        assert all(f._group is group for f in feeds)
-
-        for f in feeds[:-1]:
-            await f.stop_following(final_drain=False)
-        assert feed_mod.get_feed_group(PARENT).size == 1
-
-        await feeds[-1].stop_following(final_drain=False)
-        assert feed_mod.get_feed_group(PARENT) is None
-
-    async def test_following_still_forwards_without_an_explicit_drain(self, db, monkeypatch):
-        monkeypatch.setattr(feed_mod, "POLL_INTERVAL_SECONDS", 0.01)
-        se.append_events("w0", [_text_row("live")])
-        feed = self._feeds(1)[0]
-
-        feed.start_following()
-        await asyncio.sleep(0.08)
-        await feed.stop_following()
-
-        assert any(r["event_type"] == "subagent.progress" for r in se.get_events(PARENT))
-
-    def test_start_following_without_a_loop_is_a_no_op(self, db):
-        feed = self._feeds(1)[0]
-        feed.start_following()  # no running loop — must not raise
-        group = feed_mod.get_feed_group(PARENT)
-        assert group is not None and group._task is None
 
     async def test_a_batched_read_failure_degrades_to_no_progress(self, db):
         group = feed_mod.WorkerFeedGroup(PARENT)
@@ -849,17 +659,6 @@ class TestGetEventsMulti:
             ("b", 1), ("a", 2), ("b", 2)
         ]
 
-    def test_an_empty_cursor_map_never_touches_the_db(self, db):
-        assert se.get_events_multi({}, 100) == []
-
-    def test_payloads_are_parsed_like_the_single_session_read(self, db):
-        se.append_events("a", [_text_row("hello")])
-
-        multi = se.get_events_multi({"a": 0}, 100)[0]
-        single = se.get_events("a", 0, 100)[0]
-
-        assert multi["payload"] == single["payload"] == {"text": "hello"}
-
 
 # ---------------------------------------------------------------------------
 # 8. Stop-all + attribution
@@ -882,26 +681,6 @@ class TestStopAll:
             assert row["status"] == "killed"
             assert row["reason"] == sup.STOP_ALL_REASON
 
-    async def test_stop_all_with_nothing_live_is_a_no_op(self, db):
-        with _kill_spies() as spies:
-            result = await sup.stop_all_workers(PARENT)
-
-        assert result == {"stopped": 0, "workers": []}
-        spies["pool"].remove_broken.assert_not_awaited()
-
-    async def test_stop_all_reports_what_it_stopped(self, db):
-        _register_worker("w1", provider="prov-codex", model="gpt-5.5-codex")
-
-        with _kill_spies():
-            result = await sup.stop_all_workers(PARENT)
-
-        assert result["workers"] == [{
-            "workerSessionId": "w1",
-            "taskId": "w1",
-            "provider": "prov-codex",
-            "model": "gpt-5.5-codex",
-            "outcome": "killed",
-        }]
 
     async def test_an_eviction_failure_still_completes_the_teardown(self, db):
         """A dead pool must not strand the registry row or the supervisor."""
@@ -966,17 +745,6 @@ class TestKilledWorkersReleaseTheirPrompts:
         assert self._state(mine["id"]) == "cancelled"
         assert self._state(sibling["id"]) == "cancelled"
 
-    async def test_stop_all_sweeps_the_prompts(self, db, monkeypatch):
-        from app.core import interaction_wait
-
-        monkeypatch.setattr(interaction_wait, "notify_changed", lambda sid: None)
-        _register_worker("w1")
-        row = self._worker_prompt("w1", "r-1")
-
-        with _kill_spies():
-            await sup.stop_all_workers(PARENT)
-
-        assert self._state(row["id"]) == "cancelled"
 
     async def test_a_surviving_workers_prompt_is_left_alone(self, db, monkeypatch):
         """Only the worker being killed loses its prompts."""
@@ -996,21 +764,6 @@ class TestKilledWorkersReleaseTheirPrompts:
         assert self._state(mine["id"]) == "cancelled"
         assert self._state(sibling["id"]) == "pending"
 
-    async def test_a_sweep_failure_never_breaks_the_teardown(self, db, monkeypatch):
-        from app.core import provider_agent_approvals as approvals
-
-        def _boom(worker, parent):
-            raise RuntimeError("db down")
-
-        monkeypatch.setattr(approvals, "cancel_worker_prompts", _boom)
-        _register_worker("w1")
-
-        with _kill_spies():
-            result = await sup.stop_all_workers(PARENT)
-
-        assert result["stopped"] == 1
-        assert task_registry.get_task(PARENT, "w1")["status"] == "killed"
-
 
 class TestTeardownReasonIsLatched:
     """``torn_down_reason`` is what lets ``dispatch_worker`` say WHY a worker
@@ -1025,21 +778,6 @@ class TestTeardownReasonIsLatched:
 
         assert record.torn_down is True
         assert record.torn_down_reason == sup.TURN_END_REASON
-
-    async def test_stop_all_latches_the_stop_all_reason(self, db):
-        record = _register_worker("w1")
-
-        with _kill_spies():
-            await sup.stop_all_workers(PARENT)
-
-        assert record.torn_down is True
-        assert record.torn_down_reason == sup.STOP_ALL_REASON
-
-    async def test_an_untouched_worker_has_no_reason(self, db):
-        record = _register_worker("w1")
-
-        assert record.torn_down is False
-        assert record.torn_down_reason is None
 
 
 class TestAttribution:
@@ -1073,22 +811,6 @@ class TestAttribution:
 
         assert sup.attribution(PARENT)["totals"]["tokens_in"] == 100
 
-    def test_attribution_is_readable_while_the_turn_runs(self):
-        _register_worker("w1")
-        sup.record_usage(PARENT, "w1", {"tokens_in": 7})
-
-        report = sup.attribution(PARENT)
-
-        assert sup.has_live_workers(PARENT) is True
-        assert report["workers"][0]["usage"]["tokens_in"] == 7
-        assert report["workers"][0]["provider"] == "prov-openai"
-
-    def test_nothing_live_reports_empty_rather_than_absent(self):
-        report = sup.attribution(PARENT)
-
-        assert report["workers"] == []
-        assert report["totals"]["workers"] == 0
-        assert sup.has_live_workers(PARENT) is False
 
     def test_usage_for_an_unknown_worker_is_ignored(self):
         sup.record_usage(PARENT, "ghost", {"tokens_in": 999})

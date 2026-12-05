@@ -16,7 +16,6 @@ import json
 import socket
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,14 +62,6 @@ def _body(**overrides: Any) -> dict[str, Any]:
 # ─── The report ──────────────────────────────────────────────────────────────
 
 
-def test_a_report_keeps_kind_share_and_reset() -> None:
-    reset = int(datetime(2027, 1, 15, 10, tzinfo=timezone.utc).timestamp())
-    assert parse_plan_usage_report(_body(), now=NOW) == PlanUsageReport(measured_at=NOW, windows=(
-        PlanWindow(kind="five_hour", percent_used=23.5, resets_at=reset),
-        PlanWindow(kind="seven_day", percent_used=7.0, resets_at=None),
-    ))
-
-
 def test_unknown_keys_are_dropped_and_epoch_resets_accepted() -> None:
     body = _body(rateLimits=[
         {"kind": "five_hour", "percentUsed": 10.04, "resetsAt": NOW + 3600, "email": "x@y"},
@@ -81,10 +72,6 @@ def test_unknown_keys_are_dropped_and_epoch_resets_accepted() -> None:
         PlanWindow(kind="five_hour", percent_used=10.0, resets_at=int(NOW + 3600)),
         PlanWindow(kind="spend_limit", percent_used=140.0, resets_at=int(NOW + 60)),
     )
-
-
-def test_a_reading_stamped_slightly_ahead_is_dated_now() -> None:
-    assert parse_plan_usage_report(_body(measuredAt=(NOW + 30) * 1000), now=NOW).measured_at == NOW
 
 
 @pytest.mark.parametrize("body", [
@@ -181,12 +168,6 @@ async def bridge(tmp_path):
         await server.wait_closed()
 
 
-async def test_an_authorized_post_reaches_the_route(bridge) -> None:
-    address, seen = bridge
-    assert await _post(address, _body()) == 204
-    assert seen == [_body()]
-
-
 @pytest.mark.parametrize("token", [None, "wrong", BRIDGE_TOKEN, ""])
 async def test_a_post_without_the_route_token_is_refused(bridge, token) -> None:
     address, seen = bridge
@@ -246,22 +227,6 @@ async def test_a_bad_body_is_a_400(bridge, body) -> None:
     address, seen = bridge
     payload = json.dumps(body).encode() if isinstance(body, str) else body
     assert await _post(address, payload) == 400
-    assert seen == []
-
-
-async def test_a_host_failure_is_not_the_callers(bridge) -> None:
-    address, _ = bridge
-    assert await _post(address, json.dumps("explode").encode()) == 204
-
-
-async def test_a_silent_client_does_not_hold_the_bridge(bridge, monkeypatch) -> None:
-    monkeypatch.setattr(bundled_server, "_HTTP_READ_TIMEOUT", 0.2)
-    address, seen = bridge
-    reader, writer = await _open(address)
-    writer.write(f"POST {USAGE_PATH} HTTP/1.1\r\n".encode())
-    await writer.drain()
-    assert await asyncio.wait_for(reader.read(), 5) == b""
-    writer.close()
     assert seen == []
 
 

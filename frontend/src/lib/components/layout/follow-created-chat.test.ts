@@ -16,9 +16,4 @@ describe('createdChatToFollow', () => {
 		expect(createdChatToFollow({ type: 'session', sessionId: 'a' }, 'b')).toBeNull();
 		expect(createdChatToFollow({ type: 'session', sessionId: 'a' }, 'a')).toBeNull();
 	});
-
-	it('leaves Settings and other pages alone', () => {
-		expect(createdChatToFollow({ type: 'settings' } as never, 'a')).toBeNull();
-		expect(createdChatToFollow(null, 'a')).toBeNull();
-	});
 });

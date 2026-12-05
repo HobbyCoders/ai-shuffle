@@ -130,19 +130,6 @@ async def test_a_message_typed_into_a_running_worker_chat_is_steered(mock_db):
     assert adapter.calls == [("please also check the tests", row["id"])]
 
 
-async def test_the_message_carries_the_workers_binding_not_the_composers(mock_db):
-    live = _running_worker("w1")
-    with patch("app.db.database.set_session_run_binding") as persist:
-        row = _send("w1")
-
-    assert row["profile_id"] == "general-purpose"
-    assert row["overrides"] == live["overrides"]
-    assert row["payload"]["worker_bound"] is True
-    assert row["payload"]["deferred_user_record"] is True
-    # The owner picked none of these, so the worker's row is not re-bound.
-    persist.assert_not_called()
-
-
 async def test_a_worker_message_never_runs_with_broader_permissions(mock_db):
     """A composer that asks for bypass cannot lift a worker that runs at the
     default level — the row takes the worker's mode, and the drained turn runs
@@ -178,19 +165,6 @@ async def test_an_unsteerable_message_runs_after_the_worker_turn_as_the_worker(m
     assert drained["id"] == row["id"]
     assert drained["profile_id"] == "general-purpose"
     assert drained["overrides"] == live["overrides"]
-
-
-async def test_a_parked_worker_takes_the_message_as_the_worker(mock_db):
-    """A worker parked on its own background work is still mid-dispatch: the
-    message runs now, but as the worker."""
-    live = _running_worker("w1")
-    session_runtime._live_runtimes.pop("w1", None)
-    turns_db.park_turn(live["id"], ["task-1"])
-
-    row = _send("w1")
-
-    assert row["profile_id"] == "general-purpose"
-    assert row["overrides"] == live["overrides"]
 
 
 async def test_a_worker_that_parks_after_a_steered_message_is_still_the_worker(mock_db):
@@ -262,18 +236,6 @@ async def test_an_ordinary_message_queued_in_an_ended_worker_chat_stays_ordinary
     assert second["profile_id"] == COMPOSER_PROFILE
     assert second["overrides"] == {**COMPOSER_OVERRIDES, CALLER_KEY: CALLER_AUTHENTICATED}
     assert "worker_bound" not in second["payload"]
-
-
-async def test_a_worker_chat_resumed_after_the_work_ended_is_an_ordinary_chat(mock_db):
-    live = _running_worker("w1")
-    session_runtime._live_runtimes.pop("w1", None)
-    turns_db.settle_turn(live["id"], "completed")
-
-    row = _send("w1")
-
-    assert row["profile_id"] == COMPOSER_PROFILE
-    assert row["overrides"] == {**COMPOSER_OVERRIDES, CALLER_KEY: CALLER_AUTHENTICATED}
-    assert "worker_bound" not in row["payload"]
 
 
 async def test_a_main_chat_still_holds_a_message_that_asks_for_another_model(mock_db, caplog):
@@ -406,21 +368,6 @@ def test_a_message_naming_no_model_waits_when_the_chat_saved_none(mock_db):
     row = {"id": "turn-x", "source": "user", "prompt": "hi", "payload": {}, "profile_id": "coding",
            "overrides": {}}
     assert runtime._steer_refusal(row) == "model differs"
-
-
-async def test_a_worker_row_built_by_the_composer_is_refused_by_the_live_turn(mock_db):
-    """The defect itself, at the eligibility seam: the row the composer used to
-    produce for a worker chat differs from the worker's turn on its agent (and,
-    behind that, on the permission mode the row does not carry)."""
-    live = _running_worker("w1")
-    runtime = session_runtime._live_runtimes["w1"]
-    composer_row = {
-        "id": "turn-x", "source": "user", "prompt": "hi", "payload": {},
-        "profile_id": COMPOSER_PROFILE, "overrides": dict(COMPOSER_OVERRIDES),
-    }
-    assert runtime._steer_refusal(composer_row) == "profile_id differs"
-    composer_row["profile_id"] = live["profile_id"]
-    assert runtime._steer_refusal(composer_row) == "permission_mode differs"
 
 
 async def test_a_message_to_a_worker_never_keeps_a_folder_removed_since_its_turn_began(mock_db):

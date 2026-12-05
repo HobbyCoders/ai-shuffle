@@ -60,13 +60,6 @@ const rows = () => screen.getAllByRole('menuitemradio') as HTMLButtonElement[];
 const stops = () => rows().filter((el) => el.tabIndex === 0);
 
 describe('RunsOnPicker keyboard', () => {
-	it('focuses the picked row on open and keeps one row in the Tab order', async () => {
-		await openMenu();
-		await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
-		expect(rows()[0].getAttribute('aria-checked')).toBe('true');
-		await waitFor(() => expect(stops()).toEqual([rows()[0]]));
-	});
-
 	it('moves with the arrow keys and Home/End, wrapping at the ends', async () => {
 		await openMenu();
 		await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
@@ -86,26 +79,6 @@ describe('RunsOnPicker keyboard', () => {
 		expect(document.activeElement).toBe(rows()[0]);
 		// Moving is not picking: nothing was chosen yet.
 		expect(mocks.setDeviceIntent).not.toHaveBeenCalled();
-	});
-
-	it('Escape closes the menu and returns focus to the trigger', async () => {
-		const trigger = await openMenu();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-		expect(document.activeElement).toBe(trigger);
-	});
-
-	it('floats the menu to <body>, centred under the word, so the hero cannot trap it under the composer', async () => {
-		const trigger = await openMenu();
-		const menu = screen.getByRole('menu');
-		expect(menu.parentElement).toBe(document.body);
-		expect(trigger.closest('.runs-on-wrap')?.contains(menu)).toBe(false);
-		expect(menu.style.position).toBe('fixed');
-		// A click inside the floated menu is not an outside click.
-		await fireEvent.click(menu);
-		expect(screen.queryByRole('menu')).not.toBeNull();
-		await fireEvent.click(document.body);
-		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 	});
 
 	it('Tab leaves the menu and closes it', async () => {

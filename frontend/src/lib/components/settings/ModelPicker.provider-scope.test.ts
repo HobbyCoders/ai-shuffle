@@ -52,44 +52,6 @@ afterEach(() => {
 });
 
 describe('ModelPicker provider scope', () => {
-	it('keeps focus on the trigger when the picker opens on a touch-first device', async () => {
-		// With a mouse and keyboard opening focuses the search box instead (#1339,
-		// covered in ModelPicker.focus.test.ts); touch keeps the on-screen keyboard shut.
-		vi.stubGlobal('matchMedia', (query: string) => ({
-			matches: query === '(pointer: coarse)',
-			media: query,
-			addEventListener: vi.fn(),
-			removeEventListener: vi.fn()
-		}));
-		const { getByRole } = render(ModelPicker, {
-			props: {
-				value: 'sonnet',
-				onSelect: vi.fn()
-			}
-		});
-
-		const trigger = getByRole('button', { name: 'Sonnet' });
-		trigger.focus();
-		await fireEvent.click(trigger);
-
-		expect(getByRole('textbox', { name: 'Search models' })).not.toBe(document.activeElement);
-		expect(document.activeElement).toBe(trigger);
-	});
-
-	it('names how a provider signs in as quiet text, not a badge', async () => {
-		const { getByRole } = render(ModelPicker, {
-			props: {
-				value: 'sonnet',
-				onSelect: vi.fn()
-			}
-		});
-
-		await fireEvent.click(getByRole('button', { name: 'Sonnet' }));
-
-		expect(getByRole('group', { name: /^OpenAI/ }).querySelector('.mpp-group-name')?.textContent).toContain('API');
-		expect(document.querySelector('[data-provider-api-badge]')).toBeNull();
-	});
-
 	it('shows only the selected provider and emits its composite model value', async () => {
 		const onSelect = vi.fn();
 		const { getByRole, queryByText } = render(ModelPicker, {

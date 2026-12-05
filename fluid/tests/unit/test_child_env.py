@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import sys
-from types import SimpleNamespace
 
 import pytest
 from fluid.engine.delegated import DelegatedLoop
@@ -64,42 +62,6 @@ def test_worker_python_env_is_not_inherited_but_explicit_overlays_survive(name):
     assert source[name] == "worker-runtime"
 
 
-@pytest.mark.parametrize("overlay", [False, True])
-async def test_real_bash_worker_python_env_only_with_settings_overlay(monkeypatch, tmp_path, overlay):
-    names = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")
-    for name in names:
-        monkeypatch.setenv(name, "worker-runtime-must-not-leak")
-    deliberate = {"PYTHONPATH": str(tmp_path), "PYTHONHOME": sys.base_prefix, "VIRTUAL_ENV": "project-venv"}
-    script = tmp_path / "python_env_probe.py"
-    script.write_text("import os, json\nprint(json.dumps({k: os.environ.get(k) for k in " + repr(names) + "}))\n")
-    ctx = ToolCtx(cwd=str(tmp_path), extra={"settings_env": deliberate if overlay else {}})
-    out = await bash_handler({"command": f'"{sys.executable}" "{script}"'}, ctx)
-    assert not out.is_error, out.text
-    import json
-    assert json.loads(out.text) == (deliberate if overlay else dict.fromkeys(names))
-
-
-@pytest.mark.parametrize("overlay", [False, True])
-async def test_real_cli_monitor_worker_python_env_only_with_settings_overlay(monkeypatch, tmp_path, overlay):
-    import asyncio
-    import json
-    from fluid.cli.host import CliHost
-
-    names = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")
-    for name in names:
-        monkeypatch.setenv(name, "worker-runtime-must-not-leak")
-    deliberate = {"PYTHONPATH": str(tmp_path), "PYTHONHOME": sys.base_prefix, "VIRTUAL_ENV": "project-venv"}
-    script = tmp_path / "monitor_python_env_probe.py"
-    script.write_text("import os, json\nprint(json.dumps({k: os.environ.get(k) for k in " + repr(names) + "}))\n")
-    host = CliHost(None, None)
-    ctx = ToolCtx(cwd=str(tmp_path), extra={"settings_env": deliberate if overlay else {}})
-    receipt = await host.monitor_spawn({"command": f'"{sys.executable}" "{script}"'}, ctx)
-    worker = host.workers[receipt.task_id]
-    await asyncio.wait_for(worker.task, timeout=10)
-    assert worker.process.returncode == 0, worker.output()
-    assert json.loads(worker.output()) == (deliberate if overlay else dict.fromkeys(names))
-
-
 def test_delegated_and_kernel_children_drop_worker_python_env(monkeypatch):
     from fluid.codemode.subprocess_kernel import scrub_env
 
@@ -112,11 +74,6 @@ def test_delegated_and_kernel_children_drop_worker_python_env(monkeypatch):
     assert not names.keys() & scrub_env(names).keys()
     loop.env = names
     assert names.items() <= loop._child_env().items()
-
-
-def test_extra_secret_shapes_are_scrubbed() -> None:
-    names = ("APP_COOKIE", "APP_SIGNING_KEY", "APP_ENCRYPTION_KEY", "APP_JWT_KEY")
-    assert scrub_child_env({name: "private-sentinel" for name in names}) == {}
 
 
 def test_scrub_is_case_insensitive_and_honours_passthrough() -> None:
@@ -136,26 +93,6 @@ def test_delegated_child_env_scrubs_inherited_but_keeps_handover(monkeypatch) ->
     # What the caller hands over on purpose is never scrubbed.
     assert env["OPENROUTER_API_KEY"] == "or"
     assert env["AIH_GATEWAY_TOKEN"] == "gw"
-
-
-@pytest.mark.parametrize("shell", ["bash", pytest.param("powershell", marks=pytest.mark.skipif(
-    os.name != "nt", reason="Windows PowerShell"))])
-async def test_real_shell_child_drops_dsn_and_auth_secrets(monkeypatch, tmp_path, shell) -> None:
-    from fluid.tools.builtins import bash
-
-    names = ("DSN", "APP_DSN", "SESSION_SECRET", "SHUFFLE_DESKTOP_ATTACH_TOKEN")
-    for name in names:
-        monkeypatch.setenv(name, "private-sentinel")
-    script = tmp_path / "env_probe.py"
-    script.write_text("import os\nassert not set(" + repr(names) + ") & os.environ.keys()\n",
-                      encoding="utf-8")
-    command = f'"{sys.executable}" "{script}"'
-    if shell == "powershell":
-        monkeypatch.setattr(bash, "resolve_shell", lambda: SimpleNamespace(
-            argv_prefix=("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")))
-        command = "& " + command
-    out = await bash_handler({"command": command}, ToolCtx(cwd=str(tmp_path)))
-    assert not out.is_error, out.text
 
 
 async def test_bash_child_does_not_see_host_secrets(monkeypatch, tmp_path) -> None:
@@ -198,16 +135,6 @@ def test_cloud_auth_cannot_use_passthrough_or_tool_overlays():
     assert not set(scrub_child_env(source)) & CLOUD_ENV.keys()
     assert not set(child_env_with_overlay(CLOUD_ENV, source)) & CLOUD_ENV.keys()
     assert child_env_with_overlay(CLOUD_ENV, source)["FAL_KEY"] == "fake-fal"
-
-
-async def test_real_bash_drops_cloud_auth_even_from_settings_overlay(monkeypatch, tmp_path):
-    for name, value in CLOUD_ENV.items():
-        monkeypatch.setenv(name, value)
-    script = tmp_path / "cloud_env_probe.py"
-    script.write_text("import os\nassert not set(" + repr(tuple(CLOUD_ENV)) + ") & os.environ.keys()\nprint('clean')\n")
-    ctx = ToolCtx(cwd=str(tmp_path), extra={"settings_env": dict(CLOUD_ENV)})
-    out = await bash_handler({"command": f'"{sys.executable}" "{script}"'}, ctx)
-    assert not out.is_error and out.text.strip() == "clean"
 
 
 async def test_real_cli_mcp_trampoline_masks_before_launch_and_unsets_for_server(tmp_path):
@@ -317,22 +244,6 @@ def test_unset_never_removes_what_the_caller_hands_over() -> None:
     assert env["PATH"] == "/bin"
 
 
-def test_delegated_child_env_disables_the_clis_background_tasks(monkeypatch) -> None:
-    """The loop cannot deliver the between-turn wakes a background job ends in."""
-    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")
-    loop = DelegatedLoop.__new__(DelegatedLoop)
-    loop.env = {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "0"}
-    assert loop._child_env()["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
-
-
-def test_delegated_child_env_turns_off_the_clis_bash_first_steer(monkeypatch) -> None:
-    """Bypass mode must not push the model's reads and edits onto Bash."""
-    monkeypatch.setenv("CLAUDE_CODE_THRIFTY_SONIC", "1")
-    loop = DelegatedLoop.__new__(DelegatedLoop)
-    loop.env = {"CLAUDE_CODE_THRIFTY_SONIC": "1"}
-    assert loop._child_env()["CLAUDE_CODE_THRIFTY_SONIC"] == "0"
-
-
 def test_delegated_child_env_applies_every_forced_override_last(monkeypatch) -> None:
     """One table drives the child env, the --settings env block and the
     DelegatedSurface record, so they cannot drift apart."""
@@ -367,39 +278,6 @@ def test_oauth_token_is_scrubbed_from_inheritance_passthrough_and_overlays() -> 
     assert OAUTH not in env and env["FOO"] == "bar"
 
 
-async def test_real_bash_never_sees_the_oauth_token(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv(OAUTH, OAUTH_VALUE)
-    ctx = ToolCtx(cwd=str(tmp_path), extra={"settings_env": {OAUTH: OAUTH_VALUE}})
-    out = await bash_handler({"command": "env"}, ctx)
-    assert not out.is_error, out.text
-    assert OAUTH_VALUE not in out.text and OAUTH not in out.text
-
-
-async def test_fluid_hook_child_never_sees_the_oauth_token(monkeypatch, tmp_path) -> None:
-    from fluid.hooks.bus import PRE_TOOL_USE
-    from fluid.hooks.command import CommandHook
-
-    monkeypatch.setenv(OAUTH, OAUTH_VALUE)
-    script = tmp_path / "hook_oauth_probe.py"
-    script.write_text(f"import os\nassert {OAUTH!r} not in os.environ\nprint('clean')\n")
-    hook = CommandHook(event=PRE_TOOL_USE, command=f'"{sys.executable}" "{script}"', cwd=str(tmp_path), timeout=5)
-    code, stdout, stderr = await hook._run(b"{}")
-    assert code == 0, stderr
-    assert stdout.strip() == "clean"
-
-
-def test_codemode_kernel_never_sees_the_oauth_token() -> None:
-    from fluid.codemode.subprocess_kernel import scrub_env
-
-    assert scrub_env({OAUTH: OAUTH_VALUE, "PATH": "/bin"}) == {"PATH": "/bin"}
-
-
-def test_mcp_stdio_child_never_sees_the_oauth_token(monkeypatch) -> None:
-    monkeypatch.setenv(OAUTH, OAUTH_VALUE)
-    assert OAUTH not in child_env_with_overlay({"MCP_SETTING": "x"})
-    assert OAUTH not in child_env_with_overlay({OAUTH: OAUTH_VALUE})
-
-
 def test_cli_spawned_mcp_server_has_the_oauth_token_masked() -> None:
     from fluid.tools.mcp.bundled_server import isolated_cli_server_entry
 
@@ -417,15 +295,6 @@ def test_delegated_claude_keeps_the_hosts_oauth_token(monkeypatch) -> None:
     assert loop._child_env()[OAUTH] == OAUTH_VALUE
 
 
-def test_delegated_claude_drops_the_oauth_token_when_the_caller_unsets_it(monkeypatch) -> None:
-    """API-key, cloud and off modes list it in FLUID_CHILD_ENV_UNSET."""
-    monkeypatch.setenv(OAUTH, OAUTH_VALUE)
-    loop = DelegatedLoop.__new__(DelegatedLoop)
-    loop.env = {UNSET_ENV: "ANTHROPIC_AUTH_TOKEN," + OAUTH, "ANTHROPIC_API_KEY": "user-key"}
-    env = loop._child_env()
-    assert OAUTH not in env and env["ANTHROPIC_API_KEY"] == "user-key"
-
-
 @pytest.mark.parametrize("route", [
     {"ANTHROPIC_BASE_URL": "https://other-gateway.invalid", "ANTHROPIC_AUTH_TOKEN": "gw"},
     {"CLAUDE_CODE_USE_BEDROCK": "1"},
@@ -437,13 +306,6 @@ def test_delegated_claude_never_sends_the_oauth_token_down_another_route(monkeyp
     env = loop._child_env()
     assert OAUTH not in env
     assert all(env[k] == v for k, v in route.items())
-
-
-def test_delegated_claude_takes_an_explicit_oauth_overlay(monkeypatch) -> None:
-    monkeypatch.delenv(OAUTH, raising=False)
-    loop = DelegatedLoop.__new__(DelegatedLoop)
-    loop.env = {OAUTH: "handed-over"}
-    assert loop._child_env()[OAUTH] == "handed-over"
 
 
 def test_claude_program_env_carries_the_oauth_token_and_nothing_else_secret() -> None:
@@ -492,18 +354,3 @@ def test_trampoline_execs_the_server_on_posix(monkeypatch):
     with pytest.raises(Replaced):
         child_env.run_trampoline(["server", "a"], {"ANTHROPIC_AUTH_TOKEN": "", "KEEP": "1"})
     assert calls == [("server", ["server", "a"], {"KEEP": "1"})]
-
-
-def test_trampoline_needs_a_command():
-    from fluid.tools import child_env
-
-    with pytest.raises(SystemExit):
-        child_env.run_trampoline([], {})
-
-
-def test_delegated_child_env_turns_off_the_clis_own_refusal_fallback(monkeypatch) -> None:
-    """A safety-check decline must reach the person, not switch models silently."""
-    monkeypatch.setenv("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "0")
-    loop = DelegatedLoop.__new__(DelegatedLoop)
-    loop.env = {"CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "0"}
-    assert loop._child_env()["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"

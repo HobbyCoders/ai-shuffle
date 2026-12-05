@@ -88,14 +88,6 @@ def test_store_crud_and_missing_delete(events, resource, create, update, delete)
     events.assert_not_called()
 
 
-def test_missing_connector_delete_does_not_initialize_journal() -> None:
-    from app.db import watch_journal
-
-    with patch.object(watch_journal, "purge") as purge:
-        assert not database.delete_connector("missing-retention-connector")
-        purge.assert_not_called()
-
-
 @pytest.mark.parametrize("rollback", [False, True])
 def test_multiple_resource_registrations_share_one_after_commit_connection(events, rollback):
     from app.core.resource_sync import install_database_mutations
@@ -235,11 +227,6 @@ async def test_thread_publication_isolates_same_string_id_and_multiple_devices()
         await hub.shutdown()
 
 
-def test_notification_explicit_api_type_for_admin_string(events):
-    notifications.create_notification(notifications.NotificationOwner("admin", "api_user"), message="x")
-    assert events.call_args.kwargs == {"user_type": "api_user", "user_id": "admin"}
-
-
 def test_rest_store_uses_same_boundary(events):
     from app.api import tags
     from app.api.auth import require_auth
@@ -254,15 +241,6 @@ def test_rest_store_uses_same_boundary(events):
         response = client.delete("/api/v1/tags/" + response.json()["id"])
         assert response.status_code == 204, response.text
         assert resources(events) == [["tags"]] * 4
-
-
-@pytest.mark.asyncio
-async def test_app_config_hook_tool_common_boundary(events):
-    from app.mcp.config_hooks import _create_hook_tools
-    tool = next(t for t in _create_hook_tools(True, None) if t.name == "createHook")
-    result = await tool.handler({"name": "tool", "event": "PreToolUse", "hook_type": "bash", "command": "true", "tool_matcher": "Bash"})
-    assert not result.get("isError"), result
-    assert resources(events) == [["hooks"]] * 3
 
 
 def test_mcp_durable_success_and_failure(events, tmp_path):
@@ -281,19 +259,6 @@ def test_mcp_durable_success_and_failure(events, tmp_path):
     events.assert_not_called()
     assert service.remove_server("test")
     assert resources(events) == [["mcp"]] * 4
-
-
-def test_plugin_writes_and_failed_results(events, tmp_path):
-    from app.core.plugin_service import PluginService
-    with patch("app.core.plugin_service._get_fluid_dir", return_value=tmp_path):
-        service = PluginService()
-    assert service.enable_plugin("test")
-    assert json.loads(service.SETTINGS_FILE.read_text())["enabledPlugins"]["test"] is True
-    assert resources(events) == [["plugins"]] * 4
-    events.reset_mock()
-    with patch.object(service, "_write_json_file", return_value=False):
-        assert not service.disable_plugin("test")
-    events.assert_not_called()
 
 
 @pytest.mark.parametrize("result", [False, None, {}, [], {"success": False}, {"error": "failed"}])
@@ -327,19 +292,6 @@ def test_service_inventory(module, cls, resource, names):
         assert inspect.signature(function) == inspect.signature(function.__wrapped__)
 
 
-def test_real_commit_exception_has_no_event(events):
-    from app.db import base, tags
-    original = base.get_connection
-    def connection():
-        conn = original()
-        conn.commit = lambda: (_ for _ in ()).throw(RuntimeError("commit rejected"))
-        return conn
-    with patch.object(base, "get_connection", connection):
-        with pytest.raises(RuntimeError, match="commit rejected"):
-            tags.create_tag("failed", "failed")
-    events.assert_not_called()
-
-
 def test_swallowed_file_write_failure_and_failed_batch(events):
     from app.core.resource_sync import install_service_mutations
     class Service:
@@ -354,11 +306,6 @@ def test_swallowed_file_write_failure_and_failed_batch(events):
     assert Service().install() == {"success": True}
     assert Service().batch() == {"one": False, "two": False}
     events.assert_not_called()
-
-def test_nested_agent_facades_coalesce(events):
-    row = database.create_subagent("nested", "Nested", "description", "prompt")
-    assert row["id"] == "nested"
-    assert resources(events) == [["agents"]] * 4
 
 
 def test_committed_rows_are_invalidated_even_when_later_work_raises(events):

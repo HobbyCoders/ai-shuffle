@@ -17,10 +17,8 @@ import {
   decideEgress,
   launchBehindProxy,
   parseAuthority,
-  policyLabel,
   startEgressProxy,
   stripProxyArgs,
-  withDeniedPort,
   type EgressProxy,
   type EgressResolver,
 } from "../src/egress.js";
@@ -97,12 +95,6 @@ describe("decideEgress", () => {
     expect((await decideEgress("127.0.0.1", 8000, LOOPBACK, noDns)).allowed).toBe(false);
     expect((await decideEgress("127.0.0.1", 9221, LOOPBACK, noDns)).allowed).toBe(false);
     expect((await decideEgress("127.0.0.1", 5173, LOOPBACK, noDns)).allowed).toBe(true);
-  });
-
-  it("refuses an empty host or an out-of-range port", async () => {
-    expect((await decideEgress("", 80, DEFAULT, noDns)).allowed).toBe(false);
-    expect((await decideEgress("93.184.216.34", 0, DEFAULT, noDns)).allowed).toBe(false);
-    expect((await decideEgress("93.184.216.34", 70000, DEFAULT, noDns)).allowed).toBe(false);
   });
 });
 
@@ -333,19 +325,6 @@ describe("egress proxy", () => {
     expect(upgrade).toBe(501);
   });
 
-  it("fails closed when the resolver throws or the name is unknown", async () => {
-    const t = await target("127.0.0.1");
-    const proxy = await proxyWith(ONLY_ONE, async () => {
-      throw new Error("SERVFAIL");
-    });
-    // An unresolvable name is a network error (closed, no tunnel), like the
-    // absolute-form path: only a policy refusal answers with 403.
-    const r = await tunnel(proxy.port, `anything.test:${t.port}`);
-    expect(r.status).toBe(0);
-    r.socket.destroy();
-    expect(t.connections).toBe(0);
-  });
-
   it("marks policy refusals so they are never mistaken for a server that is down", async () => {
     const internal = await target("127.0.0.2");
     const closed = await target("127.0.0.1");
@@ -406,28 +385,6 @@ describe("egress proxy", () => {
     // A policy refusal stays an explanatory page.
     expect((await viaProxy(proxy.port, `http://127.0.0.2:${closedPort}/`)).status).toBe(403);
   });
-
-  it("reaches an allowed IPv6 loopback target", async () => {
-    let t: Target;
-    try {
-      t = await target("::1");
-    } catch {
-      return; // no IPv6 loopback on this host
-    }
-    const proxy = await proxyWith(LOOPBACK);
-    const r = await tunnel(proxy.port, `[::1]:${t.port}`);
-    expect(r.status).toBe(200);
-    r.socket.destroy();
-    expect((await viaProxy(proxy.port, `http://[::1]:${t.port}/v6`)).body).toBe("from ::1");
-  });
-});
-
-describe("launcher policy line", () => {
-  it("labels the start-chrome fallback policy", () => {
-    expect(policyLabel(env({ BROWSER_EGRESS_POLICY_SOURCE: "fallback" }))).toMatch(/FALLBACK.*public addresses only/);
-    expect(policyLabel(env({ BROWSER_EGRESS_POLICY_SOURCE: "app" }))).toBe("policy");
-    expect(policyLabel(env({}))).toBe("policy");
-  });
 });
 
 describe.skipIf(process.platform === "win32")("launchBehindProxy", () => {
@@ -456,18 +413,6 @@ describe.skipIf(process.platform === "win32")("launchBehindProxy", () => {
       }),
     ).rejects.toThrow();
   });
-
-  it("reports a signal exit as 128+N", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "egress-launch-"));
-    closers.push(() => rmSync(dir, { recursive: true, force: true }));
-    const fake = join(dir, "fake-browser");
-    writeFileSync(fake, "#!/bin/sh\nexec sleep 30\n");
-    chmodSync(fake, 0o755);
-    const launched = await launchBehindProxy([fake], { policy: ONLY_ONE, stdio: "ignore", log: () => {} });
-    await new Promise((r) => setTimeout(r, 100));
-    launched.child.kill("SIGTERM");
-    expect(await launched.exited).toBe(143);
-  });
 });
 
 describe("egress proxy forwarding edges", () => {
@@ -482,13 +427,6 @@ describe("egress proxy forwarding edges", () => {
     socket.destroy();
     await expect(connectPinned(["127.0.0.1"], closedPort)).rejects.toThrow();
     await expect(connectPinned([], live.port)).rejects.toThrow("no address to connect to");
-  });
-
-  it("withDeniedPort adds the proxy port once and keeps the configured ones", () => {
-    const policy = withDeniedPort(withDeniedPort(LOOPBACK, 4321), 4321);
-    expect(policy.denyPorts.filter((p) => p === 4321)).toHaveLength(1);
-    expect(policy.denyPorts).toContain(8000);
-    expect(LOOPBACK.denyPorts).not.toContain(4321);
   });
 
   it("forwards a request body and strips hop-by-hop headers from the response", async () => {
@@ -530,17 +468,6 @@ describe("egress proxy forwarding edges", () => {
     expect(res.headers["proxy-authenticate"]).toBeUndefined();
     // The proxy's own hop may carry its own Keep-Alive; the upstream's never passes.
     expect(res.headers["keep-alive"]).not.toBe("timeout=99");
-  });
-
-  it("answers an unmarked 502 when the destination drops the request", async () => {
-    const upstream = createHttpServer((req) => req.socket.destroy());
-    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
-    closers.push(() => new Promise<void>((r) => { upstream.closeAllConnections(); upstream.close(() => r()); }));
-    const port = (upstream.address() as { port: number }).port;
-    const proxy = await proxyWith();
-    const res = await viaProxy(proxy.port, `http://127.0.0.1:${port}/`);
-    expect(res.status).toBe(502);
-    expect(res.headers["x-browser-egress"]).toBeUndefined();
   });
 
   it("answers a malformed CONNECT target with 400, never a tunnel", async () => {

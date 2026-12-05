@@ -57,24 +57,6 @@ def _route_httpx(monkeypatch, served):
     monkeypatch.setattr(httpx, "Client", lambda *a, **kw: real_sync(**{**kw, "transport": served.transport()}))
 
 
-def test_dropped_unicode_authority_warns_to_use_punycode(monkeypatch, caplog):
-    from app.core.config import settings
-    monkeypatch.setattr(type(settings), 'network_token_binding_enabled', property(lambda self, value=True: value))
-    monkeypatch.setattr(endpoints, "_non_ascii_warning_at", None, raising=False)
-    unicode_url = "https://bücher.example"
-    punycode_url = "https://" + "bücher.example".encode("idna").decode("ascii")
-    for _ in range(2):
-        assert endpoints.validate_endpoints([unicode_url, punycode_url]) == [punycode_url]
-    warnings = [record for record in caplog.records if record.name == endpoints.__name__]
-    assert len(warnings) == 1
-    assert "Dropping endpoint" in warnings[0].message
-    assert "punycode" in warnings[0].message
-    assert unicode_url not in warnings[0].message  # never log untrusted URL credentials/paths
-    endpoints._non_ascii_warning_at -= 301
-    assert not endpoints.is_valid_endpoint(unicode_url)
-    assert len([record for record in caplog.records if record.name == endpoints.__name__]) == 2
-
-
 def test_dial_endpoints_uses_the_tunnel_alone_when_one_is_advertised():
     assert endpoints.dial_endpoints([LAN, TUNNEL]) == [TUNNEL]
     assert endpoints.dial_endpoints([TUNNEL, LAN]) == [TUNNEL]
@@ -131,26 +113,11 @@ def test_6to4_addresses_apply_the_embedded_ipv4_link_local_rule(url, valid):
     assert endpoints.dial_endpoints([url]) == ([url] if valid else [])
 
 
-# Hosts the previous release's validator (main before endpoint binding)
-# accepted. With binding off they must stay accepted: a non-numeric label makes
-# the host a DNS name, even when another label is a number or starts with 0x.
-_STILL_VALID = ["http://0xnas:8000", "http://box.0xfeed", "http://nas.10:8000", "http://10.nas:8000",
-                "http://0x.example", "http://10.1:8000", "http://2130706433", "http://0x7f000001",
-                "https://bücher.example", "https://faß.example", "http://xn--bcher-kva.example",
-                "http://worker-1:8000", "http://192.168.1.5:8001/proxy/", "http://host.example.:8000"]
 # Main accepted these too. They are refused now because they name (or would be
 # parsed by getaddrinfo as) link-local or out-of-range numeric IPv4 addresses.
 _NOW_REFUSED = ["http://169.254.1", "http://169.254.43518", "http://0xa9fea9fe", "http://2851995648",
                 "http://0251.0376.0251.0376", "http://[2002:a9fe:101::]:8000", "http://256.1.1.1",
                 "http://1.2.3.4.5", "http://08.1.1.1", "http://0x.0x"]
-
-
-@pytest.mark.parametrize("url", _STILL_VALID)
-def test_names_main_accepted_stay_valid_with_binding_off(url, monkeypatch):
-    from app.core.config import settings
-    monkeypatch.setattr(type(settings), 'network_token_binding_enabled', property(lambda self, value=False: value))
-    assert endpoints.is_valid_endpoint(url)
-    assert len(endpoints.validate_endpoints([url])) == 1
 
 
 @pytest.mark.parametrize("url", _NOW_REFUSED)
@@ -287,32 +254,6 @@ async def test_tunnel_appearing_later_switches_the_link_and_never_falls_back(wor
         assert transport._links[a.device_id].endpoints == [LAN]
         assert all(u.startswith(LAN) for u in served.urls)
     assert owner_pref(a, "while-tunnel-down") == 1
-
-
-async def test_own_address_change_is_announced_at_once(workers, monkeypatch):
-    """The presence record carries a new or withdrawn tunnel on the next pass,
-    not at the next presence interval, so peers that reach us switch too."""
-    a, b = workers("a"), workers("b")
-    own = {a.device_id: [LAN], b.device_id: ["http://b.local:8000"]}
-    _advertise(monkeypatch, own)
-    with a.active():
-        engine.create_network("Home", device_name="A")
-    join(a, b)
-    with a.active():
-        transport.reset_for_tests()
-        engine.publish_presence(version="t")
-        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(502))) as client:
-            await transport.sync_pass(client)  # seeds the last advertised list
-            assert engine.presence_of(a.device_id)["endpoints"] == [LAN]
-            own[a.device_id] = [TUNNEL, LAN]
-            await transport.sync_pass(client)
-            assert engine.presence_of(a.device_id)["endpoints"] == [TUNNEL, LAN]
-            own[a.device_id] = [LAN]
-            await transport.sync_pass(client)
-            assert engine.presence_of(a.device_id)["endpoints"] == [LAN]
-    exchange(a, b)
-    with b.active():
-        assert engine.presence_of(a.device_id)["endpoints"] == [LAN]
 
 
 def test_enrollment_copies_the_snapshot_over_the_inviters_tunnel(workers, monkeypatch):

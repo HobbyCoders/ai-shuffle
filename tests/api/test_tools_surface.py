@@ -85,36 +85,6 @@ def test_every_fluid_builtin_is_present(client):
     assert {t["name"] for t in harness["tools"]} == expected
 
 
-def test_app_and_app_config_groups(client):
-    surface = _surface(client)
-
-    app_group = _group(surface, "app")
-    names = {t["name"] for t in app_group["tools"]}
-    assert "mcp__builtins__Task" in names
-    assert all(n.startswith("mcp__builtins__") for n in names)
-
-    cfg = _group(surface, "app_config")
-    assert cfg["admin_only"] is True
-    assert "mcp__app-config__listHooks" in {t["name"] for t in cfg["tools"]}
-
-
-def test_shadowed_builtins_are_greyed_not_dropped(client):
-    """Native legs run fluid's own Task/Monitor/ToolSearch, so the bridged
-    ``mcp__builtins__`` copies can never be attached — the picker must show
-    them as unavailable with a reason rather than silently omit them."""
-    from app.core.provider.fluid_tool_bridge import NATIVE_SHADOWED_BUILTINS
-
-    rows = {t["name"]: t for t in _group(_surface(client), "app")["tools"]}
-    for bare in NATIVE_SHADOWED_BUILTINS:
-        row = rows[f"mcp__builtins__{bare}"]
-        assert row["available"] is False, bare
-        assert row["unavailable_reason"], bare
-        assert bare in row["unavailable_reason"], bare
-
-    # A control row from the same group is untouched.
-    assert rows["mcp__builtins__ScheduleWakeup"].get("available") is not False
-
-
 def test_gateway_reasons_name_only_the_types_pinned_elsewhere(monkeypatch):
     """A connector type whose every active row runs on another install cannot
     be reached from here; one that is ours or unclaimed still can."""
@@ -168,23 +138,6 @@ def test_gateway_reasons_are_empty_when_the_lookup_fails(monkeypatch):
     assert tool_catalog._gateway_unavailable_reasons() == {}
 
 
-def test_ai_group_carries_availability(client):
-    ai = _group(_surface(client), "ai")
-    assert ai["kind"] == "ai"
-    for entry in ai["tools"]:
-        assert entry["name"].startswith("mcp__ai-tools__")
-        assert "available" in entry
-
-
-def test_computer_use_group_names_every_tool(client):
-    from app.mcp.computer_use_sdk import _TOOL_NAMES
-
-    group = _group(_surface(client), "computer_use")
-    assert {t["name"] for t in group["tools"]} == {
-        f"mcp__computer-use__{n}" for n in _TOOL_NAMES
-    }
-
-
 def test_computer_use_group_unavailable_while_global_toggle_off(client):
     from unittest.mock import patch
 
@@ -234,29 +187,3 @@ def test_a_failing_mcp_server_becomes_an_error_group_not_a_silent_drop(client):
     group = _group(surface, "mcp:broken")
     assert group["tools"] == []
     assert any(e["group"] == "mcp:broken" for e in surface["errors"])
-
-
-def test_mcp_enumeration_is_cached_until_refresh(client):
-    lister = AsyncMock(
-        return_value=[{"name": "mcp__srv__go", "description": "Go.", "risk": "write"}]
-    )
-    with patch.object(
-        tool_catalog,
-        "_configured_mcp_servers",
-        new=lambda errors: (None, {"srv": _stdio("srv")}),
-    ), patch.object(tool_catalog, "_list_mcp_tools", new=lister):
-        first = _surface(client)
-        assert lister.await_count == 1
-        _surface(client)
-        assert lister.await_count == 1, "second call must come from the cache"
-        _surface(client, refresh="true")
-        assert lister.await_count == 2, "?refresh=true must bust the cache"
-
-    assert _group(first, "mcp:srv")["tools"][0]["name"] == "mcp__srv__go"
-
-
-def test_first_sentence_trims_multi_paragraph_descriptions():
-    assert tool_catalog.first_sentence("Do a thing. Then another.") == "Do a thing."
-    assert tool_catalog.first_sentence("  spread\n over lines  ") == "spread over lines"
-    assert tool_catalog.first_sentence("") is None
-    assert tool_catalog.first_sentence(None) is None

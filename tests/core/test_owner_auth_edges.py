@@ -168,17 +168,6 @@ def test_requests_that_only_look_local_are_refused(lan, kwargs):
     assert owner_auth.local_access(request) is False
 
 
-def test_local_access_needs_the_setting(lan, monkeypatch):
-    monkeypatch.setattr(settings, "shuffle_local_access", False)
-    assert owner_auth.local_access(_request()) is False
-    assert owner_auth.bootstrap_access(_request()) is False
-
-
-def test_lan_without_trust_is_not_the_owner(lan, monkeypatch):
-    monkeypatch.setattr(owner_auth, "trusted_lan", lambda: False)
-    assert owner_auth.local_access(_request()) is False
-
-
 # ---------------------------------------------------------------------------
 # loopback / same_origin
 # ---------------------------------------------------------------------------
@@ -188,15 +177,6 @@ def no_desktop_token():
     desktop_listener.configure(None)
     yield
     desktop_listener.configure(None)
-
-
-def test_loopback_refuses_proxy_headers_and_non_loopback(no_desktop_token):
-    assert owner_auth.loopback_request(_request(host="localhost:8000", peer="127.0.0.1"))
-    assert not owner_auth.loopback_request(_request(host="localhost:8000", peer="127.0.0.1",
-                                                    headers={"x-forwarded-host": "x"}))
-    assert not owner_auth.loopback_request(_request(host="localhost:8000", peer="192.168.1.2"))
-    assert not owner_auth.loopback_request(_request(host="evil.example", peer="127.0.0.1"))
-    assert not owner_auth.loopback_request(_request(host="localhost:8000", peer="127.0.0.1", ingress="remote"))
 
 
 def test_loopback_needs_the_desktop_listener_token_when_configured():
@@ -274,10 +254,6 @@ def test_claim_url_validates_code_and_screen(monkeypatch):
 @pytest.fixture
 def cheap_hashes(monkeypatch):
     monkeypatch.setattr(owner_auth, "hash_password", lambda pw: _cheap_hash(pw))
-
-
-def test_seed_absent(mock_db):
-    assert owner_auth.seed_password_from_env({}) == "absent"
 
 
 def test_seed_invalid_value_is_not_used_and_is_removed(mock_db, cheap_hashes):

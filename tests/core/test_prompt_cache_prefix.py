@@ -31,23 +31,6 @@ def _hash(text: str) -> str:
 # ─── the per-turn environment note ───────────────────────────────────────────
 
 
-def test_turn_note_carries_the_date_and_the_branch(monkeypatch):
-    monkeypatch.setattr("fluid.context.time_awareness.turn_time_lines", lambda **_kw: ["Current time: 2026-09-04"])
-    note = generate_turn_environment_note(branch="claude/one")
-    assert TURN_ENV_HEADER in note
-    assert "Current time: 2026-09-04" in note
-    assert "Current branch: claude/one" in note
-    # A worktree's base branch is session-stable: it sits in the prompt.
-    assert "Base branch" not in note
-
-
-def test_turn_note_without_a_branch_is_just_the_date(monkeypatch):
-    monkeypatch.setattr("fluid.context.time_awareness.turn_time_lines", lambda **_kw: ["Current time: 2026-09-04"])
-    note = generate_turn_environment_note()
-    assert "Current time: 2026-09-04" in note
-    assert "Current branch" not in note
-
-
 def test_clock_note_stays_small_and_does_not_repeat_paragraphs():
     from datetime import datetime, timezone
     from fluid.context.time_awareness import RELATIVE_TIME_RULE

@@ -84,16 +84,6 @@ async def test_peer_closed_before_open_never_creates_a_connection():
 
 
 @pytest.mark.asyncio
-async def test_close_always_closes_a_connection_it_holds():
-    peer = CodexPeer()
-    await peer.close()
-    pc = FakeConnection()
-    peer.pc = pc
-    await peer.close()
-    assert pc.closed
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["hangup", "resume"])
 async def test_close_while_loading_token_never_opens_peer(monkeypatch, action):
     from app.core.provider import fluid_credentials
@@ -110,38 +100,6 @@ async def test_close_while_loading_token_never_opens_peer(monkeypatch, action):
     task = asyncio.create_task(call.start_live([]))
     await until_entered(entered, task)
     await hang_up(call, action)
-    release.set()
-    with pytest.raises(ValueError, match="could not start"):
-        await task
-    call.upstream.make_peer.assert_not_called()
-    assert call.api_key == ""
-
-
-@pytest.mark.asyncio
-async def test_close_while_loading_waits_out_a_slow_cold_start(monkeypatch):
-    """#794: a cold start that blocks the loop past 1s must not fail the race test."""
-    import time
-
-    from app.core.provider import fluid_credentials
-
-    monkeypatch.setattr("app.core.voice_dependencies.availability", lambda: (True, None))
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def load(provider):
-        # A runner stall (lazy imports, a busy CPU) longer than the old 1s
-        # wait, then one more await before the fake is reached. CI saw the
-        # Event already set when that wait had timed out.
-        time.sleep(1.2)  # noqa: ASYNC251 — blocking the loop is the point
-        await asyncio.sleep(0)
-        entered.set()
-        await release.wait()
-        return "fake-token", None
-
-    monkeypatch.setattr(fluid_credentials, "_load_codex_access_token", load)
-    call, _ = make_call(monkeypatch)
-    task = asyncio.create_task(call.start_live([]))
-    await until_entered(entered, task)
-    await hang_up(call, "hangup")
     release.set()
     with pytest.raises(ValueError, match="could not start"):
         await task

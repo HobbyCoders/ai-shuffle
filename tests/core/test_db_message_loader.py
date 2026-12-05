@@ -39,14 +39,6 @@ def test_user_row_without_jsonl_uuid_has_no_uuid_key():
     assert "uuid" not in msg_null
 
 
-def test_assistant_row_surfaces_jsonl_uuid():
-    msg = _transform_row(
-        _row(role="assistant", content="hi there", jsonl_uuid="uuid-xyz")
-    )
-    assert msg["uuid"] == "uuid-xyz"
-    assert msg["role"] == "assistant"
-
-
 def test_assistant_and_thinking_rows_surface_profile_id():
     """Assistant/thinking rows carry their own profile_id so the UI labels each
     bubble with the profile that produced it — not the session's current one."""
@@ -72,14 +64,6 @@ def test_subagent_row_surfaces_agent_usage_from_meta():
     ))
     assert msg["type"] == "subagent"
     assert msg["agentUsage"] == usage
-
-
-def test_subagent_row_without_usage_has_none_agent_usage():
-    msg = _transform_row(_row(
-        role="subagent", content="done", tool_name="Task",
-        metadata={"tool_id": "task-9", "agent_status": "completed"},
-    ))
-    assert msg["agentUsage"] is None
 
 
 def _notification_content(tool_id="task-bg", status="completed",

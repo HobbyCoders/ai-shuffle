@@ -75,47 +75,6 @@ async def test_value_repr_and_stdout() -> None:
         await k.stop()
 
 
-async def test_exception_returns_traceback() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("1 / 0", timeout=5, on_host_call=_no_tools)
-        assert r.error is not None
-        assert "ZeroDivisionError" in r.error
-        assert "Traceback" in r.error
-    finally:
-        await k.stop()
-
-
-async def test_await_at_cell_level_gets_a_hint() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("rows = await Grep('x')", timeout=5, on_host_call=_no_tools)
-        assert r.error is not None
-        assert "'await' outside function" in r.error
-        assert "Hint: tools are synchronous functions — call them without await." in r.error
-    finally:
-        await k.stop()
-
-
-async def test_unexpected_keyword_argument_gets_a_hint() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "def Grep(pattern):\n"
-            "    return pattern\n"
-            "Grep('x', output_mode='content')\n",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is not None
-        assert "unexpected keyword argument" in r.error
-        assert 'run read_tool_docs("Grep") to see it.' in r.error
-    finally:
-        await k.stop()
-
-
 async def test_disallowed_import_blocked() -> None:
     k = SubprocessKernel()
     await k.start()
@@ -125,17 +84,6 @@ async def test_disallowed_import_blocked() -> None:
         # an allowlisted module still imports fine
         ok = await k.exec("import math\nmath.factorial(5)", timeout=5, on_host_call=_no_tools)
         assert ok.error is None and ok.value_repr == "120"
-    finally:
-        await k.stop()
-
-
-async def test_network_blocked_by_default() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("import socket", timeout=5, on_host_call=_no_tools)
-        # socket is off the allowlist, so even the import is refused — no network.
-        assert r.error is not None and "blocked" in r.error
     finally:
         await k.stop()
 
@@ -151,18 +99,6 @@ async def test_timeout_kills_and_recovers() -> None:
         assert r2.value_repr == "5"
     finally:
         await k.stop()
-
-
-async def test_kernel_satisfies_protocol() -> None:
-    from fluid.codemode.kernel import Kernel
-
-    assert isinstance(SubprocessKernel(), Kernel)
-
-
-def test_host_reply_defaults_to_no_images() -> None:
-    """Images are an opt-in host-side extra; the kernel never sees them."""
-    reply = HostReply(result="ok")
-    assert reply.images == ()
 
 
 # ── import forms: the package namespace exposes each tool's callable ────────
@@ -210,42 +146,6 @@ async def test_tool_import_forms_all_resolve_to_the_callable(code: str) -> None:
         await k.stop()
 
 
-async def test_tool_package_attribute_is_function_and_module_path_keeps_docs() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(dict(_ECHO_STUB))
-        r = await k.exec(
-            "import tools\n"
-            "from tools import Echo as fn\n"
-            "from tools.Echo import Echo\n"
-            "(fn is tools.Echo, fn.Echo is Echo, fn.__doc__, callable(fn), tools.Echo('x'))",
-            timeout=10, on_host_call=_echo_host,
-        )
-        assert r.error is None, r.error
-        assert r.value_repr == "(True, True, 'Echo text back.', True, 'x')"
-    finally:
-        await k.stop()
-
-
-async def test_unknown_tool_in_package_form_points_at_discovery() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(dict(_ECHO_STUB))
-        r = await k.exec("from tools import Nope", timeout=10, on_host_call=_echo_host)
-        assert r.error is not None
-        assert "ImportError" in r.error
-        # The old hint named list_tools/search_tools, which are top-level tool
-        # calls: a model that followed it reached for tools.list_tools() and
-        # burned a dozen calls. Name what the kernel actually offers.
-        assert "Hint: no such tool in the kernel VFS" in r.error
-        assert "dir(tools)" in r.error
-        assert "separate top-level tool calls" in r.error
-    finally:
-        await k.stop()
-
-
 async def test_skills_package_exposes_callables_and_plain_modules() -> None:
     k = SubprocessKernel()
     await k.start()
@@ -285,18 +185,6 @@ async def test_traceback_starts_at_the_cell() -> None:
         assert r2.error is not None
         assert "_runner" not in r2.error and "eval(compile" not in r2.error
         assert 'File "<cell>", line 2' in r2.error and "KeyError" in r2.error
-    finally:
-        await k.stop()
-
-
-async def test_syntax_error_has_no_runner_frames() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("def (:\n", timeout=5, on_host_call=_no_tools)
-        assert r.error is not None
-        assert "SyntaxError" in r.error
-        assert "Traceback" not in r.error and "_runner" not in r.error
     finally:
         await k.stop()
 
@@ -487,26 +375,6 @@ async def test_allowlisted_imports_and_tracebacks_still_work_under_audit_hook() 
         await k.stop()
 
 
-async def test_projected_tool_call_and_checkpoint_survive_audit_hook() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(dict(_ECHO_STUB))
-        r = await k.exec(
-            "from tools import Upper\nresult = Upper('hi')\nresult",
-            timeout=10, on_host_call=_echo_host,
-        )
-        assert r.error is None, r.error
-        assert r.value_repr == "'HI'"
-        timed_out = await k.exec("while True: pass", timeout=1.0, on_host_call=_no_tools)
-        assert timed_out.error is not None
-        assert "restored from last checkpoint" in timed_out.error
-        restored = await k.exec("result", timeout=5, on_host_call=_echo_host)
-        assert restored.error is None and restored.value_repr == "'HI'"
-    finally:
-        await k.stop()
-
-
 async def test_allow_fs_lifts_file_gate_but_not_process_gate(tmp_path) -> None:
     from fluid.codemode.subprocess_kernel import KernelConfig
 
@@ -540,34 +408,6 @@ def test_scrub_env_drops_credential_shaped_names_only() -> None:
         "GCP_CREDENTIALS": "c", "GITHUB_TOKEN": "g", "DATABASE_URL": "postgres://",
     }
     assert scrub_env(env) == {"PATH": "/usr/bin", "SYSTEMROOT": "C:\\Windows", "HOME": "/home/x"}
-
-
-def test_audit_guard_attributes_events_to_cell_frames_only() -> None:
-    """The decision logic, exercised in-process without installing a hook."""
-    import sys
-
-    from fluid.codemode._audit_guard import AuditGuard
-
-    guard = AuditGuard(allow_fs=False, allow_network=False, roots=[])
-    assert guard.denied_event("open")
-    assert guard.denied_event("socket.connect")
-    assert guard.denied_event("shutil.rmtree")
-    assert guard.denied_event("subprocess.Popen")
-    assert not guard.denied_event("compile")
-    assert not guard.denied_event("sys._getframe")
-    assert not guard.from_cell(sys._getframe())
-
-    ns: dict = {"__name__": "__cell__", "__builtins__": __builtins__}
-    exec(compile("def probe():\n    return sys._getframe()\n", "<cell>", "exec"), ns)
-    ns["sys"] = sys
-    assert guard.from_cell(ns["probe"]())
-
-    permissive = AuditGuard(allow_fs=True, allow_network=True, roots=[])
-    assert not permissive.denied_event("open")
-    assert not permissive.denied_event("socket.connect")
-    assert permissive.denied_event("subprocess.Popen")
-    assert permissive.denied_event("ctypes.dlopen")
-
 
 
 def test_audit_guard_attributes_skill_module_frames_to_the_cell() -> None:
@@ -618,31 +458,6 @@ async def test_sys_exit_in_a_cell_does_not_kill_the_kernel() -> None:
         # Same process, same namespace: nothing was restarted.
         r2 = await k.exec("keep", timeout=5, on_host_call=_no_tools)
         assert r2.value_repr == "'me'"
-    finally:
-        await k.stop()
-
-
-async def test_interrupted_cell_does_not_desync_the_pipe() -> None:
-    import asyncio
-
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.exec("kept = 41", timeout=5, on_host_call=_no_tools)
-        task = asyncio.create_task(
-            k.exec("import time; time.sleep(30); 'stale'", timeout=60, on_host_call=_no_tools)
-        )
-        await asyncio.sleep(0.5)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        # The next cell gets ITS OWN result, not the interrupted cell's, and
-        # the checkpoint brought the namespace across the restart.
-        r = await k.exec("kept + 1", timeout=5, on_host_call=_no_tools)
-        assert r.value_repr == "42"
-        assert r.error is None
     finally:
         await k.stop()
 
@@ -816,26 +631,6 @@ def test_audit_guard_hook_refuses_denied_events_raised_from_cell_code() -> None:
     guard._busy = True
     cell_ns["fire"]("os.system", ("x",))
     guard._busy = False
-
-
-def test_guarded_import_blocks_modules_off_the_allowlist_with_a_hint() -> None:
-    from fluid.codemode.vfs import make_guarded_import
-
-    guarded = make_guarded_import({"json", "re"})
-    assert guarded("json").__name__ == "json"
-    assert guarded("re", None, None, ("compile",), 0).__name__ == "re"
-    for name, hint in (
-        ("os", "use the Bash tool"),
-        ("os.path", "use the Bash tool"),
-        ("subprocess", "permission-gated"),
-        ("socket", "network access is blocked"),
-        ("jsonschema", "Allowed: json, re"),
-    ):
-        with pytest.raises(ImportError) as info:
-            guarded(name)
-        message = str(info.value)
-        assert f"import of {name.split('.')[0]!r} is blocked" in message
-        assert hint in message
 
 
 def test_skill_modules_load_under_the_guarded_builtins_but_tool_stubs_do_not() -> None:

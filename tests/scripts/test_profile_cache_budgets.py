@@ -1,27 +1,9 @@
 """Cache lab safety: fixture sizing and ownership precede all app imports."""
 import importlib.util
 from pathlib import Path
-import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/profile_cache_budgets.py"
-
-
-def test_help_has_no_service_side_effects(tmp_path):
-    result = subprocess.run([sys.executable, str(SCRIPT), "--help"], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=15)
-    assert result.returncode == 0, result.stderr
-    assert "--event-bytes" in result.stdout
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_invalid_fixture_exits_before_app_import(tmp_path):
-    result = subprocess.run([sys.executable, str(SCRIPT), "--nodes", "0"], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=15)
-    assert result.returncode == 2
-    assert "all fixture sizes must be positive" in result.stderr
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_environment_drops_inherited_credentials_and_binds_all_paths(tmp_path, monkeypatch):

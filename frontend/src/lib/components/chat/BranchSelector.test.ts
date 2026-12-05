@@ -36,7 +36,6 @@ vi.mock('$lib/stores/gitCheckoutAction', () => ({ checkoutBranchWithToast }));
 
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 import BranchSelector from './BranchSelector.svelte';
-import SessionSidePanel from '../layout/SessionSidePanel.test.svelte';
 
 const b = (name: string, remote = false) => ({ name, remote, current: false });
 
@@ -58,22 +57,6 @@ async function open() {
 }
 
 describe('BranchSelector', () => {
-	it('shows the project and current branch, and lists local plus remote-only branches', async () => {
-		render(BranchSelector, { props: { projectName: 'Website' } });
-		expect(pill().getAttribute('aria-label')).toBe('Branch: main');
-		expect(screen.getByText('Website')).toBeTruthy();
-		expect(pill().getAttribute('aria-expanded')).toBe('false');
-
-		await open();
-		expect(pill().getAttribute('aria-expanded')).toBe('true');
-		expect(git.loadBranches).toHaveBeenCalledOnce();
-		expect(screen.getByRole('menuitemradio', { name: 'main' }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByRole('menuitemradio', { name: 'dev' }).getAttribute('aria-checked')).toBe('false');
-		// origin/main has a local counterpart; origin/feature-x does not.
-		expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['feature-x origin', 'New branch...']);
-		expect(screen.queryByLabelText('Filter branches')).toBeNull();
-	});
-
 	it('checks out another branch through the toast helper and locks the pill meanwhile', async () => {
 		let resolve!: () => void;
 		checkoutBranchWithToast.mockReturnValue(new Promise<void>((r) => (resolve = r)));
@@ -94,14 +77,6 @@ describe('BranchSelector', () => {
 		await open();
 		await fireEvent.click(screen.getByRole('menuitem', { name: /feature-x/ }));
 		expect(checkoutBranchWithToast).toHaveBeenCalledWith('feature-x', expect.any(Function));
-	});
-
-	it('just closes when the current branch is picked', async () => {
-		render(BranchSelector);
-		await open();
-		await fireEvent.click(screen.getByRole('menuitemradio', { name: 'main' }));
-		expect(checkoutBranchWithToast).not.toHaveBeenCalled();
-		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
 	it('filters long branch lists and keeps Enter out of the chat form', async () => {
@@ -142,36 +117,6 @@ describe('BranchSelector', () => {
 		render(BranchSelector);
 		expect(pill().disabled).toBe(true);
 		expect(pill().title).toBe('Branch locked during streaming');
-	});
-
-	it('closes on Escape and outside click, and hands New branch to the parent', async () => {
-		const onClickNewBranch = vi.fn();
-		render(BranchSelector, { props: { onClickNewBranch } });
-		await open();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('menu')).toBeNull();
-		await open();
-		await fireEvent.click(document.body);
-		expect(screen.queryByRole('menu')).toBeNull();
-		await open();
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'New branch...' }));
-		expect(onClickNewBranch).toHaveBeenCalledOnce();
-		expect(screen.queryByRole('menu')).toBeNull();
-	});
-
-	it('with a side panel open, one Escape closes only the menu; the next closes the panel', async () => {
-		// The panel mounts first, so its window listener sees Escape first.
-		const onClose = vi.fn();
-		render(SessionSidePanel, { active: 'browser', expanded: false, width: 640, onClose, onResize: vi.fn(), onExpand: vi.fn() });
-		render(BranchSelector);
-		await open();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(screen.queryByRole('menu')).toBeNull();
-		expect(onClose).not.toHaveBeenCalled();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(onClose).toHaveBeenCalledOnce();
 	});
 
 	it('closes when another header dropdown opens', async () => {

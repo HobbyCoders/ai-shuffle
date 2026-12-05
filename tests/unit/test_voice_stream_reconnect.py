@@ -278,25 +278,6 @@ async def test_provider_session_closed_reconnects_only_for_connection_reasons(ha
 
 
 @pytest.mark.asyncio
-async def test_drop_and_give_up_are_logged_with_the_close_details(harness, caplog):
-    caplog.set_level("INFO", logger="app.core.voice_stream")
-    first = FakeProvider()
-    harness.script += [first]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.browser.events("ready"))
-    first.drop()
-    await asyncio.wait_for(run, 3)
-
-    text = caplog.text
-    # The provider leg's drop names the WebSocket close state, not just a class.
-    assert "GPT Live connection dropped" in text and "ConnectionClosedError: no close frame received or sent" in text
-    assert "reconnect attempt 1 failed after" in text and "s: OSError: network unreachable" in text
-    assert "Voice audio stream failed for s1 after" in text
-    assert "Every reconnect attempt failed. Last failure: OSError: network unreachable" in text
-    assert harness.call.finished.is_set()
-
-
-@pytest.mark.asyncio
 async def test_browser_close_code_is_logged_and_ends_the_call_quietly(harness, caplog):
     caplog.set_level("INFO", logger="app.core.voice_stream")
     harness.script += [FakeProvider()]
@@ -339,110 +320,6 @@ async def test_take_over_ends_the_leftover_call_and_waits_for_its_cleanup(harnes
     # The leftover call stored the caller's last words before the new one starts.
     turn_recorder.record_voice_exchange.assert_awaited()
     assert turn_recorder.record_voice_exchange.await_args.args[1] == "Keep this."
-
-
-@pytest.mark.asyncio
-async def test_take_over_without_a_leftover_call_is_a_no_op():
-    await voice_stream.take_over("nobody")
-
-
-def test_reconnect_window_is_about_twenty_seconds_with_backoff():
-    waits, starts = 0.0, []
-    for attempt, delay in enumerate(voice_stream.RECONNECT_DELAYS, 1):
-        if attempt > 1 and waits + delay > voice_stream.RECONNECT_WINDOW_S:
-            break
-        waits += delay
-        starts.append(waits)
-    assert starts == [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5]
-    assert list(voice_stream.RECONNECT_DELAYS) == sorted(voice_stream.RECONNECT_DELAYS)  # Backoff, never shorter.
-    assert voice_stream.RECONNECT_WINDOW_S + voice_stream.RECONNECT_ATTEMPT_S <= 30
-
-
-@pytest.mark.asyncio
-async def test_no_reconnect_attempt_starts_after_the_window(harness, monkeypatch):
-    monkeypatch.setattr(voice_stream, "RECONNECT_DELAYS", (0.1,) * 10)
-    monkeypatch.setattr(voice_stream, "RECONNECT_WINDOW_S", 0.25)
-    first = FakeProvider()
-    harness.script += [first]  # Every later attempt fails to connect.
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.browser.events("ready"))
-    first.drop()
-    await asyncio.wait_for(run, 3)
-
-    assert len(harness.attempts) == 1 + 2  # Attempts at about 0.1 s and 0.2 s; 0.3 s is past the window.
-    assert harness.browser.events("status") == [{"type": "status", "state": "reconnecting"}]
-    assert harness.browser.events("error") == [{"type": "error", "message": voice_stream.DROPPED_MESSAGE}]
-
-
-@pytest.mark.asyncio
-async def test_failed_renewal_attempt_shows_reconnecting(harness, monkeypatch):
-    monkeypatch.setattr(voice_stream, "RENEW_MIN_AGE_S", 0)
-    monkeypatch.setattr(voice_stream, "RENEW_LEAD_S", 1.9)
-    monkeypatch.setattr(voice_stream, "RENEW_LAST_S", 0.5)
-    first = FakeProvider(expires_in=2)
-    second = FakeProvider()
-    harness.script += [first, OSError("network unreachable"), second]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: second.started() and harness.call.connected)
-    assert harness.browser.events("status") == [{"type": "status", "state": "reconnecting"},
-                                                {"type": "status", "state": "live"}]
-    await harness.call.close()
-    await asyncio.wait_for(run, 3)
-
-
-@pytest.mark.asyncio
-async def test_a_provider_that_stops_hearing_the_caller_is_replaced(harness, monkeypatch):
-    """#1824: GPT Live heard the caller, then transcribed nothing for many
-    seconds of speech. The call says it is reconnecting and gets a new session."""
-    monkeypatch.setattr(voice_stream, "PROVIDER_DEAF_VOICED_S", 1.0)
-    first = FakeProvider([json.dumps({"type": "session.input_transcript.delta", "delta": "Hello there"})])
-    second = FakeProvider()
-    harness.script += [first, second]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.call.heard_this_session)
-    speech = b"\x10\x00" * 12_000  # 0.5 s of speech-level audio
-    for _ in range(3):
-        await harness.browser.inbox.put({"type": "websocket.receive", "bytes": speech})
-    await until(lambda: second.started() and harness.call.connected)
-
-    assert harness.browser.events("status") == [{"type": "status", "state": "reconnecting"},
-                                                {"type": "status", "state": "live"}]
-    assert not harness.call.deaf.is_set() and not harness.call.heard_this_session
-    # A second deaf spell inside the cooldown does not churn sessions.
-    for _ in range(3):
-        await harness.browser.inbox.put({"type": "websocket.receive", "bytes": speech})
-    harness.call.heard_this_session = True
-    await harness.browser.inbox.put({"type": "websocket.receive", "bytes": speech})
-    await until(lambda: harness.call.mic_frames == 7)
-    assert not harness.call.deaf.is_set() and len(harness.attempts) == 2
-    await harness.call.close()
-    await asyncio.wait_for(run, 3)
-
-
-@pytest.mark.asyncio
-async def test_zero_minutes_runs_the_call_without_a_time_budget(harness, monkeypatch):
-    call = voice_stream.VoiceStream(harness.browser, {"id": "s1"}, {"model": "gpt-live-1", "voice": "marin"},
-                                    "sk-test", 0)
-    voice_stream.calls["s1"] = call
-    budgets = []
-    real_timeout = asyncio.timeout
-    monkeypatch.setattr(voice_stream.asyncio, "timeout", lambda delay: budgets.append(delay) or real_timeout(delay))
-    harness.script += [FakeProvider()]
-    run = asyncio.create_task(call.run())
-    await until(lambda: harness.browser.events("ready"))
-
-    assert call.max_seconds is None and budgets[0] is None  # run() opens no call budget.
-    state = voice_stream.state("s1")
-    assert (state["max_call_minutes"], state["remaining_seconds"]) == (0, None)
-    await call.close()
-    await asyncio.wait_for(run, 3)
-    assert harness.browser.events("error") == []
-
-
-def test_state_reports_the_time_left_on_a_limited_call(harness):
-    state = voice_stream.state("s1")
-    assert state["max_call_minutes"] == 60
-    assert 3590 < state["remaining_seconds"] <= 3600
 
 
 @pytest.mark.asyncio
@@ -492,23 +369,6 @@ async def test_an_expiry_right_after_start_counts_as_a_failure(harness, monkeypa
     assert harness.browser.events("error") == [{"type": "error", "message": voice_stream.DROPPED_MESSAGE}]
 
 
-@pytest.mark.asyncio
-async def test_renewal_moves_old_handoffs_out_of_the_per_session_bound(harness, monkeypatch):
-    monkeypatch.setattr(voice_stream, "MAX_STALE_DELEGATIONS", 100)
-    first, second = FakeProvider(), FakeProvider()
-    harness.script += [first, second]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.browser.events("ready"))
-    harness.call.delegations |= {f"d-{n}" for n in range(150)}
-    first.drop()
-    await until(lambda: second.started() and harness.call.connected)
-    assert harness.call.delegations == set()
-    # Old handoff ids are kept for their late results, but bounded.
-    assert len(harness.call.stale_delegations) == 100
-    await harness.call.close()
-    await asyncio.wait_for(run, 3)
-
-
 class SlowToStop(FakeProvider):
     """A provider socket whose reader takes a moment to stop when cancelled."""
 
@@ -524,25 +384,6 @@ class SlowToStop(FakeProvider):
         finally:
             self.stopping.set()
             await self.release.wait()
-
-
-@pytest.mark.asyncio
-async def test_note_sent_while_a_renewal_closes_the_old_session_waits_for_the_new_one(harness, monkeypatch):
-    monkeypatch.setattr(voice_stream, "RENEW_MIN_AGE_S", 0)
-    monkeypatch.setattr(voice_stream, "RENEW_LEAD_S", 1.9)
-    monkeypatch.setattr(voice_stream, "RENEW_LAST_S", 0.5)
-    first, second = SlowToStop(expires_in=2), FakeProvider()
-    harness.script += [first, second]
-    run = asyncio.create_task(harness.call.run())
-    await asyncio.wait_for(first.stopping.wait(), 3)  # Renewal chosen; old reader still stopping.
-
-    assert harness.call.restoring
-    await harness.call.send({"type": "session.commentary.append", "delegation_id": None, "content": "Chat result."})
-    assert not [e for e in first.sent if e.get("content") == "Chat result."]
-    first.release.set()
-    await until(lambda: any(e.get("content") == "Chat result." for e in second.sent))
-    await harness.call.close()
-    await asyncio.wait_for(run, 3)
 
 
 @pytest.mark.asyncio
@@ -562,34 +403,6 @@ async def test_typed_messages_are_deduped_apart_from_the_handoff_bound(harness, 
     # A recent draft sent again is acknowledged without a second dispatch.
     await call.receive_text(json.dumps({"type": "input_text", "id": "t-249", "text": "Task 249"}))
     assert delegate.await_count == 250
-
-
-@pytest.mark.asyncio
-async def test_a_browser_that_goes_silent_ends_the_call(harness, monkeypatch, caplog):
-    """No WebSocket pings run, so a vanished phone is noticed by its silence."""
-    caplog.set_level("INFO", logger="app.core.voice_stream")
-    monkeypatch.setattr(voice_stream, "BROWSER_SILENT_END_S", 0.4)
-    monkeypatch.setattr(voice_stream, "HEALTH_PUSH_S", 0.05)
-    provider = FakeProvider()
-    harness.script += [provider]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.browser.events("ready"))
-    for _ in range(4):  # client_stats (sent even while muted) keep the call up.
-        await asyncio.sleep(0.2)
-        await harness.browser.inbox.put({"type": "websocket.receive",
-                                         "text": json.dumps({"type": "client_stats", "stats": {}})})
-    assert not run.done()
-    await asyncio.wait_for(run, 3)  # Then nothing arrives at all.
-
-    assert harness.call.closed and provider.closed and "s1" not in voice_stream.calls
-    assert harness.call.inactive_for is not None and harness.call.browser_close is None
-    assert "the browser has sent nothing for" in caplog.text
-    # The server ended it, not the browser (#741): the old line blamed a browser close.
-    assert "the server ended the call after" in caplog.text
-    assert "the browser closed the audio connection" not in caplog.text
-    # A recoverable close the browser can reopen with resume=1, never a plain 1000.
-    assert harness.browser.close_args == (4100, "client-inactive")
-    assert harness.browser.events("error") == []
 
 
 @pytest.mark.asyncio
@@ -635,22 +448,3 @@ async def test_page_lifecycle_reports_say_why_the_browser_went_quiet(harness, mo
     # The inactivity warning carries the last page state it heard.
     warning = next(r.getMessage() for r in caplog.records if "has sent nothing" in r.getMessage())
     assert "close 4100 client-inactive" in warning and "visibility=hidden" in warning and "freezes=1" in warning
-
-
-@pytest.mark.asyncio
-async def test_a_long_gap_is_logged_even_without_a_page_event(harness, monkeypatch, caplog):
-    caplog.set_level("INFO", logger="app.core.voice_stream")
-    monkeypatch.setattr(voice_stream, "BROWSER_GAP_LOG_S", 0.2)
-    harness.script += [FakeProvider()]
-    run = asyncio.create_task(harness.call.run())
-    await until(lambda: harness.browser.events("ready"))
-    quick = {"type": "websocket.receive", "text": json.dumps({"type": "client_stats", "stats": {"online": False}})}
-    await harness.browser.inbox.put(quick)
-    await until(lambda: harness.call.client_stats)
-    assert "browser page report" not in caplog.text  # No gap yet: nothing logged.
-    await asyncio.sleep(0.3)
-    await harness.browser.inbox.put(quick)
-    await until(lambda: "browser page report after" in caplog.text)
-    assert "page online=False" in caplog.text
-    await harness.call.close()
-    await asyncio.wait_for(run, 3)

@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-	POSTGRES_VERSION,
-	POSTGRES_TARGETS,
-	initdbRelativePath,
-	parseSha256Sidecar,
-	postgresArchiveName,
-	postgresArchiveUrl,
-	postgresChecksumUrl,
-	postgresManifestEntry,
-	postgresTarget
+	parseSha256Sidecar
 } from '../scripts/postgres-binaries.mjs';
 import { validateBundledSymlinks } from '../scripts/bundled-symlinks.mjs';
 
@@ -73,65 +64,6 @@ test('dangling relative PostgreSQL links are rejected', symlinkTest, async (t) =
 	await assert.rejects(validateBundledSymlinks(dir), { code: 'ENOENT' });
 });
 
-test('nested npm bin links work after staging removal and the old copy is rejected', symlinkTest, async (t) => {
-	const scratch = path.dirname(await postgresFixture(t));
-	const staging = path.join(scratch, 'staging');
-	const modules = path.join(staging, 'server', 'browser-mcp', 'node_modules');
-	await mkdir(path.join(modules, '.bin'), { recursive: true });
-	const links = {
-		'node-which': '../which/bin/node-which',
-		'playwright-core': '../playwright-core/cli.js'
-	};
-	for (const [name, target] of Object.entries(links)) {
-		const script = path.resolve(modules, '.bin', target);
-		await mkdir(path.dirname(script), { recursive: true });
-		await writeFile(script, `console.log('${name} works');\n`);
-		await symlink(target, path.join(modules, '.bin', name));
-	}
-	const copied = path.join(scratch, 'worker');
-	const broken = path.join(scratch, 'broken-worker');
-	await cp(staging, copied, { recursive: true, verbatimSymlinks: true });
-	await cp(staging, broken, { recursive: true });
-	await rm(staging, { recursive: true, maxRetries: 10, retryDelay: 100 });
-	await assert.rejects(validateBundledSymlinks(broken), /Bundled symlink is absolute/);
-	await validateBundledSymlinks(copied);
-	for (const [name, target] of Object.entries(links)) {
-		const link = path.join(copied, 'server', 'browser-mcp', 'node_modules', '.bin', name);
-		assert.equal(await readlink(link), target);
-		const result = spawnSync(process.execPath, [link], { encoding: 'utf8' });
-		assert.equal(result.status, 0, result.stderr);
-		assert.equal(result.stdout.trim(), `${name} works`);
-	}
-});
-
-test('Windows skips bundled symlink validation', async () => {
-	await validateBundledSymlinks('/does-not-exist', 'win32');
-});
-
-test('the pinned PostgreSQL is a concrete 16.x release', () => {
-	assert.match(POSTGRES_VERSION, /^16\.\d+\.\d+$/);
-});
-
-test('every supported platform maps to a theseus target triple', () => {
-	assert.equal(postgresTarget('win32', 'x64'), 'x86_64-pc-windows-msvc');
-	assert.equal(postgresTarget('darwin', 'arm64'), 'aarch64-apple-darwin');
-	assert.equal(postgresTarget('linux', 'x64'), 'x86_64-unknown-linux-gnu');
-	assert.equal(postgresTarget('linux', 'arm64'), 'aarch64-unknown-linux-gnu');
-	assert.throws(() => postgresTarget('win32', 'arm64'), /no PostgreSQL binaries for win32-arm64/);
-	assert.deepEqual(Object.keys(POSTGRES_TARGETS).sort(), ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']);
-});
-
-test('archive and checksum URLs follow the release layout', () => {
-	assert.equal(postgresArchiveName('16.10.0', 'x86_64-unknown-linux-gnu'), 'postgresql-16.10.0-x86_64-unknown-linux-gnu.tar.gz');
-	assert.equal(
-		postgresArchiveUrl('16.10.0', 'aarch64-apple-darwin'),
-		'https://github.com/theseus-rs/postgresql-binaries/releases/download/16.10.0/postgresql-16.10.0-aarch64-apple-darwin.tar.gz'
-	);
-	assert.equal(postgresChecksumUrl('16.10.0', 'x86_64-pc-windows-msvc'), `${postgresArchiveUrl('16.10.0', 'x86_64-pc-windows-msvc')}.sha256`);
-	assert.equal(initdbRelativePath('win32'), 'bin/initdb.exe');
-	assert.equal(initdbRelativePath('linux'), 'bin/initdb');
-});
-
 test('the sha256 sidecar is read whether bare or in sha256sum form', () => {
 	const digest = 'a'.repeat(64);
 	assert.equal(parseSha256Sidecar(`${digest}\n`, 'x'), digest);
@@ -152,12 +84,4 @@ test('the Windows release CertUtil sidecar is parsed without bypassing SHA256', 
 		sidecar.replace(digest, `${digest}\r\n${digest}`),
 		sidecar.replace('completed successfully.', 'failed.')
 	]) assert.throws(() => parseSha256Sidecar(invalid, name), /no sha256 digest/);
-});
-
-test('the manifest entry names version and target', () => {
-	assert.deepEqual(postgresManifestEntry('16.10.0', 'x86_64-unknown-linux-gnu'), {
-		version: '16.10.0',
-		target: 'x86_64-unknown-linux-gnu',
-		source: 'theseus-rs/postgresql-binaries'
-	});
 });

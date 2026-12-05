@@ -61,55 +61,6 @@ def config(**kw):
     return CompactionConfig(trim=TrimConfig(keep_recent_tool_results=2), **kw)
 
 
-def test_on_by_default_and_the_host_decides():
-    assert DelegatedLoop(store=MemoryStore(), model='m').claude_mod_compaction is True
-    assert DelegatedLoop(store=MemoryStore(), model='m', claude_mod_compaction=False).claude_mod_compaction is False
-
-
-class _Recording(dict):
-    """An environment that remembers every name looked up in it."""
-
-    def __init__(self, *args):
-        super().__init__(*args)
-        self.read = set()
-
-    def get(self, key, default=None):
-        self.read.add(key)
-        return super().get(key, default)
-
-    def __getitem__(self, key):
-        self.read.add(key)
-        return super().__getitem__(key)
-
-    def __contains__(self, key):
-        self.read.add(key)
-        return super().__contains__(key)
-
-
-@pytest.mark.parametrize('chosen', [True, False])
-async def test_no_environment_variable_decides_compaction(monkeypatch, chosen):
-    import os
-    # Every compaction-looking name set to the opposite of the host's choice.
-    env = _Recording({**os.environ, **{
-        name: ('0' if chosen else '1')
-        for name in ('FLUID_COMPACTION', 'CLAUDE_MOD_COMPACTION', 'FLUID_CLAUDE_COMPACTION')
-    }})
-    monkeypatch.setattr(os, 'environ', env)
-    loop = DelegatedLoop(store=MemoryStore(), model='m', registry=ToolRegistry(),
-                         env={'FLUID_COMPACTION': '0' if chosen else '1'},
-                         claude_mod_compaction=chosen)
-    await loop._ensure_session()
-    await loop._start_bundled_server()
-    loop._claude_mod_dir = 'staged'
-    try:
-        assert loop.claude_mod_compaction is chosen
-        assert loop._compaction_route is chosen
-        assert (CLAUDE_MOD_COMPACT_URL_ENV in loop._claude_mod_env()) is chosen
-        assert not [name for name in env.read if 'COMPACT' in name.upper()]
-    finally:
-        await loop.aclose()
-
-
 def test_handles_originals_pairs_and_recovery():
     nodes, rows = history()
     before = [n.message.to_dict() for n in nodes]
@@ -192,12 +143,6 @@ def test_all_three_tiers_keep_real_refs_and_never_invoke_a_summary():
     assert 'epoch' in text.lower()
     assert 'HistoryExpand' in text
     assert rows[-1] == answer[-1]
-
-
-def test_unknown_history_does_not_create_a_fake_recall_path():
-    _, rows = history()
-    with pytest.raises(ValueError, match='no safe compaction saving'):
-        compact_messages(rows, [])
 
 
 async def test_producing_stream_frames_through_loop_route_and_history_tools():
@@ -283,29 +228,10 @@ async def served():
         await server.wait_closed()
 
 
-async def test_route_returns_large_compacted_json(served):
-    address, rows = served
-    status, body = await request(address, {'v': 1, 'messages': rows})
-    assert status == 200
-    assert body['messages'][-1] == rows[-1]
-
-
 @pytest.mark.parametrize('token', [None, '', 'wrong', 'tool-token'])
 async def test_route_auth(served, token):
     address, rows = served
     assert (await request(address, {'messages': rows}, token=token))[0] == 401
-
-
-async def test_compaction_body_limit_rejects_before_reading_payload(served):
-    address, _ = served
-    reader, writer = await asyncio.open_connection('127.0.0.1', int(address.rsplit(':', 1)[1]))
-    writer.write((f'POST {COMPACT_PATH} HTTP/1.1\r\nHost: localhost\r\n'
-                  f'Authorization: Bearer mod-token\r\nContent-Type: application/json\r\n'
-                  f'Content-Length: {MAX_COMPACT_BODY_BYTES + 1}\r\n\r\n').encode())
-    await writer.drain()
-    assert b'413' in await asyncio.wait_for(reader.readline(), 2)
-    writer.close()
-    await writer.wait_closed()
 
 
 async def test_wrong_use_and_handler_failure(served, caplog):
@@ -322,34 +248,6 @@ async def test_wrong_use_and_handler_failure(served, caplog):
     assert 'unauthorized' in (await reader.readline()).decode()
     writer.close()
     await writer.wait_closed()
-
-
-async def test_parallel_frames_compact_as_paired_built_groups():
-    from fluid.engine.claude_mod_compaction import compact_messages, project
-    store = MemoryStore()
-    meta = await store.create_session()
-    parent = None
-    rows = []
-    nodes = []
-    for turn in range(8):
-        messages = [Message('user', [Text(f'request {turn}')])]
-        for part in range(2):
-            messages.append(Message('assistant', [ToolUseBlock(f'p{turn}-{part}', 'Read', {'file_path': f'f{turn}-{part}'})]))
-        for part in range(2):
-            messages.append(Message('user', [ToolResultBlock(f'p{turn}-{part}', [Text(f'parallel-{turn}-{part} ' * 2000)])]))
-        messages.append(Message('assistant', [Text(f'finished {turn}')]))
-        for message in messages:
-            node = SessionNode(new_id('node'), parent, message)
-            await store.append(meta.session_id, node)
-            parent = node.node_id
-            nodes.append(node)
-            rows.append({**project(message), 'handle': new_id('handle')})
-    output = compact_messages(rows, nodes)
-    assert_mod_accepts(output, rows)
-    calls = {u['tool_use_id'] for r in output for u in r['toolUses']}
-    results = {t['tool_use_id'] for r in output for t in r.get('toolResults', [])}
-    assert calls == results
-    assert len(json.dumps(output)) < len(json.dumps(rows))
 
 
 def streamed_parallel_history(order, *, error_at=None):

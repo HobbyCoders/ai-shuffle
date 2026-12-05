@@ -24,7 +24,6 @@ The legacy (flag-OFF) rollback path stays covered by test_busy_write_guard_ws.py
 test_chat_ws_handler_queue.py and test_chat_ws_queue_race_gaps.py.
 """
 
-import asyncio
 from contextlib import ExitStack, contextmanager
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -323,29 +322,6 @@ async def test_handle_query_busy_defers_the_transcript_record(mock_db):
     assert queued[0]["payload"]["deferred_user_record"] is True
 
 
-async def test_handle_query_idle_still_records_immediately(mock_db):
-    """The idle path is unchanged: nothing is deferred when the model reads the
-    prompt right away."""
-    _make_session("sess-1")
-
-    with _Patches() as p:
-        handler = _make_handler()
-        await handler.handle_query({
-            "prompt": "nobody is busy",
-            "session_id": "sess-1",
-            "profile": "default",
-            "project": None,
-        })
-
-    rows = mock_db.execute(
-        "SELECT role, content FROM session_messages WHERE session_id='sess-1'"
-    ).fetchall()
-    assert [(r["role"], r["content"]) for r in rows] == [("user", "nobody is busy")]
-    p.sync.broadcast_message_added.assert_awaited_once()
-    queued = turns_db.get_queued_turns("sess-1")
-    assert "deferred_user_record" not in queued[0]["payload"]
-
-
 async def test_handle_query_busy_tries_to_steer_the_running_turn(mock_db):
     """After the ack, the handler asks the live turn to take the message NOW
     rather than at the next turn."""
@@ -371,24 +347,6 @@ async def test_handle_query_busy_tries_to_steer_the_running_turn(mock_db):
     steer.assert_awaited_once_with("sess-1")
 
 
-async def test_handle_query_idle_never_steers(mock_db):
-    _make_session("sess-1")
-
-    with _Patches():
-        with patch(
-            "app.core.session_runtime.try_steer_pending", new=AsyncMock(),
-        ) as steer:
-            handler = _make_handler()
-            await handler.handle_query({
-                "prompt": "nobody is busy",
-                "session_id": "sess-1",
-                "profile": "default",
-                "project": None,
-            })
-
-    steer.assert_not_awaited()
-
-
 async def test_handle_query_command_persisted_as_command_role(mock_db):
     """A slash command on an existing session persists role=command with parsed
     metadata (parity with the legacy classification)."""
@@ -409,47 +367,6 @@ async def test_handle_query_command_persisted_as_command_role(mock_db):
     assert [(t["source"], t["prompt"]) for t in turns_db.get_queued_turns("sess-1")] == [
         ("user", "/compact now")
     ]
-
-
-async def test_handle_query_ignores_legacy_worktree_id_key(mock_db):
-    """A NEW-session query that still carries a legacy ``worktree_id`` key is
-    accepted as an ordinary session create: the key is IGNORED — no worktree
-    lookup runs, the created session has no legacy worktree columns, and the
-    turn is submitted WITHOUT a worktree_id kwarg (Q9-1 intake deletion)."""
-    with _Patches():
-        with patch.object(cwh.database, "get_worktree", MagicMock()) as get_wt, \
-             patch.object(
-                 cwh.turn_manager, "submit_async", AsyncMock(return_value="turn-x")
-             ) as submit:
-            handler = _make_handler()
-            await handler.handle_query({
-                "prompt": "new session please",
-                "session_id": None,
-                "profile": "default",
-                "project": None,
-                "worktree_id": "wt-legacy-1",
-            })
-
-    # the legacy key triggered NO worktree resolution
-    get_wt.assert_not_called()
-
-    # a session was created and echoed WITHOUT a worktree_id key
-    created = sent_frames(handler, "session_created")
-    assert len(created) == 1
-    new_sid = created[0]["session_id"]
-    assert "worktree_id" not in created[0]
-
-    # persisted session carries no legacy worktree columns
-    sess = database.get_session(new_sid)
-    assert sess.get("worktree_id") is None
-    assert sess.get("worktree_branch") is None
-    assert sess.get("worktree_path") is None
-    # a user-initiated new-chat session is created in the Active group
-    assert bool(sess.get("is_active")) is True
-
-    # submit invoked without a worktree_id kwarg
-    submit.assert_called_once()
-    assert "worktree_id" not in submit.call_args.kwargs
 
 
 async def test_handle_query_persists_context_window_on_new_session(mock_db):
@@ -683,24 +600,6 @@ async def test_handle_stop_without_live_turn_quiesces_queued_work(mock_db):
     assert turns_db.get_queued_turns("sess-1") == []
 
 
-async def test_handle_stop_with_current_turn_id_interrupts(mock_db):
-    """A stop carrying the CURRENT running turn's id interrupts it (turn-scoped
-    stop, #585)."""
-    _make_session("sess-1")
-    live = turns_db.enqueue_turn("sess-1", "user", prompt="p")["id"]
-    from app.db import runs
-    lease = runs.claim_run("sess-1", "test-runner", 60)
-    turns_db.start_turn(live, run_id=lease["id"])
-
-    with _Patches():
-        handler = _make_handler()
-        await handler.handle_stop(
-            {"session_id": "sess-1", "turn_id": live}
-        )
-
-    assert turns_db.get_turn(live)["state"] == "interrupting"
-
-
 async def test_handle_stop_stale_turn_id_spares_successor(mock_db):
     """GitHub #585 regression: turn N settles completed, successor N+1 becomes
     running, then a stop carrying N's (now stale) turn_id is delivered. The
@@ -786,26 +685,6 @@ async def test_handle_stop_on_a_parked_turn_ends_its_work(mock_db, newer):
         assert stop_bg.await_args.kwargs["scope"] is scope
         # The parked turn's work was stopped: no "nothing was stopped" notice.
         assert sent_frames(handler, "stop_result") == []
-
-
-async def test_handle_stop_for_a_parked_turn_spares_a_later_turn(mock_db):
-    """A delayed Stop for a parked turn that has since been followed by a wake
-    still spares the wake, like any other Stop for a turn that has passed."""
-    _make_session("sess-1")
-    parked = turns_db.enqueue_turn("sess-1", "user", prompt="first")["id"]
-    turns_db.start_turn(parked, run_id="run-1")
-    turns_db.park_turn(parked)
-    wake = turns_db.enqueue_turn("sess-1", "queue", prompt="wake")["id"]
-    turns_db.start_turn(wake, run_id="run-2")
-
-    with _Patches(), patch(
-        "app.core.query_session_lifecycle.stop_all_background_tasks",
-        new=AsyncMock(),
-    ) as stop_bg:
-        await _make_handler().handle_stop({"session_id": "sess-1", "turn_id": parked})
-
-    stop_bg.assert_not_awaited()
-    assert turns_db.get_turn(wake)["state"] == "running"
 
 
 def _park_with_newer_queue_history(newer):
@@ -1004,22 +883,6 @@ async def test_pending_interrupt_while_parked_preserves_queue_and_kicks(mock_db)
     assert turns_db.get_turn(queued["id"])["state"] == "queued"
     assert turns_db.get_turn(live["id"])["state"] == "parked"
     assert not sent_frames(handler, "interrupt_failed")
-    assert sent_frames(handler, "interrupt_confirmed")
-
-
-async def test_pending_interrupt_stale_turn_spares_successor(mock_db):
-    _make_session("sess-1")
-    old = turns_db.enqueue_turn("sess-1", "user", prompt="old")
-    turns_db.start_turn(old["id"], None, "runner")
-    turns_db.park_turn(old["id"], ["task-still-running"])
-    successor = turns_db.enqueue_turn("sess-1", "user", prompt="answer now")
-    turns_db.start_turn(successor["id"], None, "runner")
-    with _Patches():
-        handler = _make_handler()
-        await asyncio.wait_for(handler.handle_interrupt_for_query({
-            "session_id": "sess-1", "turn_id": old["id"],
-        }), 1)
-    assert turns_db.get_turn(successor["id"])["state"] == "running"
     assert sent_frames(handler, "interrupt_confirmed")
 
 

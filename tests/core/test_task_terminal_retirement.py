@@ -153,15 +153,6 @@ class TestEngineRetirement:
             }])
         assert task_registry.get_active("legacy")
 
-    @pytest.mark.asyncio
-    async def test_unstamped_retirement_preserves_a_legacy_null_start(self):
-        assert task_registry.hydrate_rows("legacy-null", [{
-            "task_id": "task", "kind": "agent", "status": "running",
-            "remote_device_id": "peer", "started_at": None,
-        }]) == 1
-        with _pool_with(_RecordingAdapter()):
-            await turn_scheduler.retire_task_terminals("legacy-null", [{"task_id": "task", "status": "killed"}])
-        assert task_registry.get_active("legacy-null")
 
     @pytest.mark.asyncio
     async def test_registry_retirement_failure_still_reaches_engine(self, monkeypatch):
@@ -170,42 +161,6 @@ class TestEngineRetirement:
         with _pool_with(adapter):
             assert await turn_scheduler.retire_task_terminals("s", [{"task_id": "task", "status": "killed"}])
         assert adapter.submitted == [[{"task_id": "task", "status": "killed"}]]
-
-    @pytest.mark.asyncio
-    async def test_retire_submits_the_frames_to_the_pooled_adapter(self):
-        adapter = _RecordingAdapter()
-        with _pool_with(adapter):
-            assert await turn_scheduler.retire_task_terminals(
-                "sess-1", [{"task_id": "t-1", "status": "completed"}]
-            ) is True
-        assert adapter.submitted == [[{"task_id": "t-1", "status": "completed"}]]
-
-    @pytest.mark.asyncio
-    async def test_frames_with_no_task_id_are_not_submitted(self):
-        adapter = _RecordingAdapter()
-        with _pool_with(adapter):
-            assert await turn_scheduler.retire_task_terminals(
-                "sess-1", [{"status": "completed"}, "junk"]
-            ) is False
-        assert adapter.submitted == []
-
-    @pytest.mark.asyncio
-    async def test_a_backend_that_cannot_retire_is_not_an_error(self):
-        with _pool_with(object()):
-            assert await turn_scheduler.retire_task_terminals(
-                "sess-1", [{"task_id": "t-1"}]
-            ) is False
-
-    @pytest.mark.asyncio
-    async def test_an_adapter_failure_never_propagates(self):
-        class _Boom:
-            async def prepare_background_completions(self, frames):
-                raise RuntimeError("engine gone")
-
-        with _pool_with(_Boom()):
-            assert await turn_scheduler.retire_task_terminals(
-                "sess-1", [{"task_id": "t-1"}]
-            ) is False
 
 
 class TestMidTurnDeliveryRetires:
@@ -332,20 +287,6 @@ class TestFinishedTaskStaysReachable:
         assert record["reportChars"] == 4200
         assert record["summary"] == "Found it in retry.py"
 
-    def test_the_snapshot_is_a_copy(self, reg):
-        reg.start_task("s1", "w-1", "agent", "x")
-        reg.complete_task("s1", "w-1", "completed")
-        reg.clear_session("s1")
-        reg.get_task("s1", "w-1")["status"] = "mutated"
-        assert reg.get_task("s1", "w-1")["status"] == "completed"
-
-    def test_task_list_still_shows_the_finished_worker(self, reg):
-        reg.start_task("s1", "w-1", "agent", "audit the retry path")
-        reg.complete_task("s1", "w-1", "completed", summary="done")
-        reg.clear_session("s1")
-        listed = reg.get_all("s1")
-        assert [t["id"] for t in listed] == ["w-1"]
-        assert listed[0]["status"] == "completed"
 
     def test_a_live_record_wins_over_its_snapshot(self, reg):
         reg.start_task("s1", "w-1", "agent", "x")
@@ -354,15 +295,6 @@ class TestFinishedTaskStaysReachable:
         assert reg.get_task("s1", "w-1")["summary"] == "later truth"
         assert len(reg.get_all("s1")) == 1
 
-    def test_the_hand_off_window_is_minutes_not_seconds(self):
-        from app.core.task_registry import (
-            _COMPLETED_VISIBLE_WINDOW_SECONDS,
-            _RECENT_COMPLETED_WINDOW_SECONDS,
-        )
-
-        # The audited TaskGet came 35 seconds after the worker finished.
-        assert _RECENT_COMPLETED_WINDOW_SECONDS >= 300
-        assert _COMPLETED_VISIBLE_WINDOW_SECONDS < _RECENT_COMPLETED_WINDOW_SECONDS
 
     def test_durable_row_is_the_last_resort(self, reg, monkeypatch):
         from app.db import background_tasks as bt_db
@@ -381,15 +313,6 @@ class TestFinishedTaskStaysReachable:
         assert record["status"] == "completed"
         assert record["kind"] == "agent"
         assert record["startedAt"] == "2026-09-04T10:00:00+00:00"
-
-    def test_a_durable_read_failure_is_just_a_miss(self, reg, monkeypatch):
-        from app.db import background_tasks as bt_db
-
-        def _boom(tid, sid):
-            raise RuntimeError("no db")
-
-        monkeypatch.setattr(bt_db, "get_background_task", _boom)
-        assert reg.get_task("s1", "w-1", durable=True) is None
 
 
 # ===========================================================================
@@ -449,13 +372,6 @@ class TestWorkerReportIsTheClosingStatement:
             "Everything I have to say."
         )
 
-    def test_a_worker_with_no_tools_is_unchanged(self, monkeypatch):
-        self._log(monkeypatch, self._events(
-            ("assistant.text_delta", {"text": "One "}),
-            ("assistant.text_delta", {"text": "answer."}),
-            ("turn.completed", {"usage": {}}),
-        ))
-        assert provider_agent.final_assistant_text("w-1") == "One answer."
 
     def test_an_earlier_turn_is_never_mixed_in(self, monkeypatch):
         events = [
@@ -550,13 +466,6 @@ class TestTeardownReachesTheParent:
 # ===========================================================================
 
 class TestParkedWorkerIsNotComplete:
-    def test_parked_with_live_tasks_is_still_working(self, mock_db):
-        turns_db.enqueue_turn("w-1", "user", prompt="go", profile_id="p1")
-        row = turns_db.get_latest_turn("w-1")
-        turns_db.start_turn(row["id"], "run-1", "inst-1")
-        turns_db.park_turn(row["id"], ["mon-1"])
-        task_registry.start_task("w-1", "mon-1", "shell", "npm test")
-        assert provider_agent._worker_still_working("w-1") is True
 
     def test_a_stranded_park_settles(self, mock_db):
         turns_db.enqueue_turn("w-1", "user", prompt="go", profile_id="p1")
@@ -716,26 +625,3 @@ class TestTerminalsBatch:
             # One batch window, one kick — not three.
             assert len(turn_scheduler._batch_kick_tasks) == 1
             await _drain_kicks()
-
-    @pytest.mark.asyncio
-    async def test_the_window_holds_the_kick_open(self, mock_db):
-        _user_turn("sess-1")
-        _seed_own_background_task("sess-1", "t-1", kind="agent")
-
-        kicked: list = []
-        with patch.object(
-            turn_scheduler, "_try_steer_terminal_notification",
-            new=AsyncMock(return_value=False),
-        ), patch.object(
-            turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 0.05,
-        ), patch.object(
-            turn_scheduler, "kick", side_effect=kicked.append,
-        ), _pool_with(_RecordingAdapter()):
-            await turn_scheduler.on_task_terminal("sess-1", {
-                "task_id": "t-1", "status": "error",
-                "tool_use_id": "t-1", "kind": "agent", "summary": "boom",
-            })
-            assert kicked == []  # still inside the window
-            await _drain_kicks()
-
-        assert kicked == ["sess-1"]

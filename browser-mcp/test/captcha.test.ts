@@ -18,12 +18,6 @@ describe("watchCaptcha", () => {
     expect(s.slept()).toBe(0);
   });
 
-  it("answers at once when the challenge frame is there", async () => {
-    const s = scripted(["rendered"]);
-    expect(await watchCaptcha(s.probe, { sleep: s.sleep })).toBe("rendered");
-    expect(s.slept()).toBe(0);
-  });
-
   it("gives an empty captcha the grace period to load before calling it withheld", async () => {
     const s = scripted(["empty"]);
     expect(await watchCaptcha(s.probe, { sleep: s.sleep, graceMs: 2000, pollMs: 500 })).toBe("withheld");

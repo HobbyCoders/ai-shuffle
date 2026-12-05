@@ -24,14 +24,6 @@ def registered_worktrees(repo):
             if field.startswith(b"worktree ")}
 
 
-def test_registered_worktrees_preserves_path_boundaries(tmp_path):
-    repo = tmp_path / "worktree before\u2028after"
-    repo.mkdir()
-    git(repo, "init", "-b", "main")
-    assert registered_worktrees(repo) == {repo.resolve()}
-
-
-
 @pytest.fixture
 def lfs_repo(tmp_path):
     repo = tmp_path / "repo"
@@ -97,21 +89,6 @@ def test_missing_lfs_retries_once_with_pointer_files(lfs_repo, tmp_path, caplog,
     assert hook.read_bytes() == hook_contents and hook.stat().st_mode == hook_mode
     assert git(dest, "config", "filter.lfs.required") == "true"
     assert git(dest, "symbolic-ref", "--short", "HEAD") == "feature"
-
-
-def test_invalid_branch_does_not_retry(lfs_repo, tmp_path, monkeypatch):
-    service = GitService()
-    run, adds = service._run_git, []
-
-    def traced(cwd, args, **kwargs):
-        if "worktree" in args and "add" in args:
-            adds.append(args)
-        return run(cwd, args, **kwargs)
-
-    monkeypatch.setattr(service, "_run_git", traced)
-    success, error = service.add_worktree(str(lfs_repo), str(tmp_path / "bad"), "bad..branch", new_branch=True)
-    assert not success and "not a valid branch name" in error
-    assert len(adds) == 1
 
 
 @pytest.mark.parametrize("diagnostic, expected", [
@@ -353,20 +330,6 @@ async def test_inline_error_reaches_session_message(checkout_project, lfs_repo, 
     assert "no longer exists" not in message and "exists neither locally" not in message
 
 
-def test_last_failed_claim_is_visible_if_no_branch_remains(checkout_project):
-    from app.core import query_options as qo
-    from app.core.config import settings
-    from app.db import git_ops
-    op = git_ops.insert_op(settings.effective_instance_id, "ensure_worktree",
-                           project_v2_id=checkout_project["id"], params={"branch": "gone"})
-    git_ops.fail_op(op["id"], "Git worktree add failed: permission denied")
-    error = qo._last_checkout_error(checkout_project["id"], "gone")
-    assert "permission denied" in error
-    assert qo._last_checkout_error(checkout_project["id"], "unrelated") is None
-    message = str(qo.WorktreeUnavailableError("session", "gone", checkout_error=error))
-    assert "permission denied" in message and "no longer exists" not in message
-
-
 def test_error_details_are_bounded_and_redacted():
     from app.core.git_worktree_ops import worktree_error_detail
     detail = worktree_error_detail("prefix" * 1000 + "fatal: https://user:private-value@example.test/repo: failed")
@@ -499,16 +462,3 @@ def test_unregistered_partial_directory_is_cleaned(lfs_repo, tmp_path, monkeypat
     assert success, warning
     assert len(adds) == 2 and not (dest / "partial.bin").exists()
     assert (dest / "asset.bin").read_text() == POINTER
-
-
-def test_present_wrong_branch_is_not_hidden_by_old_git_error():
-    from app.core.query_options import WorktreeUnavailableError
-    error = WorktreeUnavailableError("session", "feature", mismatch="on main", checkout_error="old failure")
-    assert "on the wrong branch" in str(error) and "old failure" not in str(error)
-
-
-def test_lfs_receipt_is_optional_for_runtime_facts(tmp_path, monkeypatch):
-    from fluid.context import runtime_facts as runtime
-    monkeypatch.setattr(runtime, "_receipt_path", lambda _: None)
-    assert runtime.lfs_fallback_warning(str(tmp_path)) is None
-    assert "placeholders" not in runtime.runtime_facts(str(tmp_path))

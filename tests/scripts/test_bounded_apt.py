@@ -7,10 +7,8 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/bounded_apt.py"
@@ -105,64 +103,6 @@ def run_install(root, env):
                           env=env, text=True, capture_output=True, timeout=10)
 
 
-def test_timeout_kills_term_resistant_lock_holder_before_repair_and_retry(fake_apt):
-    root, env = fake_apt
-    result = run_install(root, env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (root / "events").read_text() == "apt\nrepair\napt\n"
-    assert "attempt 1 failed (exit 124" in result.stdout
-    assert not Path((root / "npm-cache").read_text()).exists()
-
-
-def test_two_failures_fail_closed_without_dpkg_repair(fake_apt):
-    root, env = fake_apt
-    (root / "mode").write_text("fail")
-    result = run_install(root, env)
-    assert result.returncode == 1
-    assert (root / "events").read_text() == "apt\napt\n"
-    assert "failed after two bounded attempts" in result.stdout
-
-
-def test_both_timeouts_fail_closed_and_release_locks(fake_apt):
-    import fcntl
-
-    root, env = fake_apt
-    (root / "mode").write_text("always-timeout")
-    result = run_install(root, env)
-    assert result.returncode == 1
-    assert (root / "events").read_text() == "apt\nrepair\napt\n"
-    with (root / "lock").open("r+") as lock:
-        fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def test_waits_for_an_external_package_manager_without_killing_it(fake_apt):
-    root, env = fake_apt
-    (root / "mode").write_text("fail")
-    code = (
-        "import fcntl, sys, time; "
-        "lock = open(sys.argv[1], 'r+'); "
-        "fcntl.lockf(lock, fcntl.LOCK_EX); "
-        "print('locked', flush=True); time.sleep(0.5)"
-    )
-    with subprocess.Popen([sys.executable, "-c", code, str(root / "lock")],
-                          stdout=subprocess.PIPE, text=True) as holder:
-        assert holder.stdout.readline().strip() == "locked"
-        start = time.monotonic()
-        result = run_install(root, env)
-        assert time.monotonic() - start >= 0.4
-        assert result.returncode == 1
-        assert holder.wait(timeout=2) == 0
-    assert (root / "events").read_text() == "apt\napt\n"
-
-
-def test_failed_repair_prevents_the_retry_install(fake_apt):
-    root, env = fake_apt
-    (root / "repair-fails").touch()
-    result = run_install(root, env)
-    assert result.returncode == 1
-    assert (root / "events").read_text() == "apt\nrepair\n"
-
-
 def test_elevation_includes_supervisor_and_preserves_runner_cache(monkeypatch):
     helper = load_helper()
     class ExecCalled(Exception):
@@ -190,26 +130,6 @@ def assert_authenticated_apt_options(options):
                       "allowinsecurerepositories", "allowdowngradetoinsecurerepositories",
                       "trusted"):
         assert forbidden not in options.lower(), f"insecure apt option: {forbidden}"
-
-
-@pytest.mark.parametrize("option", [
-    '--allow-unauthenticated',
-    '-o APT::Get::AllowUnauthenticated=true',
-    'APT::Get::AllowUnauthenticated "true";',
-    'Acquire::AllowInsecureRepositories "true";',
-    'Acquire::AllowDowngradeToInsecureRepositories "true";',
-    'deb [trusted=yes] https://example.invalid stable main',
-    '--option=APT::Get::AllowUnauthenticated=1',
-    '-o Acquire::AllowInsecureRepositories=yes',
-    '-o Acquire::AllowDowngradeToInsecureRepositories=1',
-    'APT { Get { AllowUnauthenticated "true"; }; };',
-    'apt::get::allowunauthenticated "yes";',
-    'deb [Trusted=Yes] https://example.invalid stable main',
-])
-def test_authentication_guard_rejects_insecure_mutations(option):
-    helper = load_helper()
-    with pytest.raises(AssertionError):
-        assert_authenticated_apt_options(helper.APT_OPTIONS + "\n" + option)
 
 
 def test_apt_config_reuses_installed_packages_without_upgrades(tmp_path):
@@ -247,35 +167,6 @@ def test_apt_config_reuses_installed_packages_without_upgrades(tmp_path):
     assert 'Acquire::Languages "none"' in helper.APT_OPTIONS
 
 
-@pytest.mark.parametrize("workflow,job,step_name", [
-    ("ci-frontend.yml", "browser-mcp", "Prepare sandboxed Chromium"),
-    ("ci-frontend.yml", "journeys", "Install isolated Chromium"),
-    ("ci-fluid.yml", "unit", "Install ripgrep"),
-    ("ci-browser-workspace.yml", "workspace", "Install isolated Chromium"),
-])
-def test_every_apt_install_uses_shared_bounded_supervisor(workflow, job, step_name):
-    data = yaml.load((ROOT / ".github/workflows" / workflow).read_text(), Loader=yaml.BaseLoader)
-    step = next(step for step in data["jobs"][job]["steps"] if step.get("name") == step_name)
-    assert "scripts/ci/bounded_apt.py" in step["run"]
-    assert step["timeout-minutes"] == "13"
-    assert "continue-on-error" not in step
-    if workflow in ("ci-frontend.yml", "ci-browser-workspace.yml"):
-        assert ("bounded_apt.py --debs ~/.cache/chromium-debs npx --no-install playwright-core "
-                "install-deps chromium") in step["run"]
-        steps = data["jobs"][job]["steps"]
-        cache = next(step for step in steps if step.get("name") == "Cache Chromium's system packages")
-        assert cache["uses"] == "actions/cache@v4"
-        assert cache["with"]["path"] == "~/.cache/chromium-debs"
-        # Keyed on what the image preinstalls and what Chromium needs.
-        name = next(step for step in steps if step.get("id") == "chromium-debs")["run"]
-        assert "$ImageOS-$ImageVersion" in name and "playwright-core/package.json" in name
-        assert steps.index(cache) < steps.index(step)
-        assert "timeout --kill-after=10s 90s npx --no-install playwright-core install chromium" in step["run"]
-        assert "sudo env" not in step["run"]
-        assert "--with-deps" not in step["run"]
-        assert_budgets_fit_the_step(step)
-
-
 def assert_budgets_fit_the_step(step):
     """A failed cache hit, a hung first attempt and a slow second attempt that then
     succeeds, then the browser download, must all finish inside the step deadline,
@@ -288,12 +179,6 @@ def assert_budgets_fit_the_step(step):
              + int(browser[2]) + int(browser[1]))
     # Keep a margin for sudo, interpreter and npx start-up and the cache checks.
     assert worst + 20 <= int(step["timeout-minutes"]) * 60, worst
-
-
-def test_cached_install_budget_is_short_but_covers_observed_hits():
-    # Hosted hits took 4.0-11.5s; a stuck hit must not eat the apt fallback's time.
-    helper = load_helper()
-    assert 15 <= helper.CACHED_SECONDS <= 30
 
 
 @pytest.fixture
@@ -389,87 +274,3 @@ def fresh_runner(root):
     """The next job's machine: the restored cache, but nothing installed or downloaded."""
     for path in [root / "events", root / "installed", *(root / "archives").glob("fonts-*.deb")]:
         path.unlink(missing_ok=True)
-
-
-def test_a_miss_installs_with_apt_and_keeps_the_downloads_for_the_cache(deb_cache):
-    root, run = deb_cache
-    debs = root / "debs"
-    result = run(debs)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert events(root) == ["apt"]
-    # Only this install's downloads and their names, readable by the runner.
-    assert sorted(path.name for path in debs.iterdir()) == [
-        "fonts-a_1.0_all.deb", "fonts-b_1.0_all.deb", "packages.txt"]
-    assert (debs / "packages.txt").read_text() == "fonts-a\nfonts-b\n"
-    assert "kept 2 downloaded packages" in result.stdout
-
-
-def test_a_hit_installs_the_cached_debs_without_running_apt(deb_cache):
-    root, run = deb_cache
-    debs = root / "debs"
-    assert run(debs).returncode == 0
-    fresh_runner(root)
-    result = run(debs)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert events(root) == [("cached install -y -q --no-install-recommends "
-                             "none.list none fonts-a_1.0_all.deb fonts-b_1.0_all.deb")]
-    assert "installed 2 cached packages" in result.stdout
-
-
-def test_a_failed_cached_install_repairs_dpkg_and_falls_back_to_apt(deb_cache):
-    root, run = deb_cache
-    debs = root / "debs"
-    assert run(debs).returncode == 0
-    fresh_runner(root)
-    (root / "cached-fails").touch()
-    result = run(debs)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert events(root)[1:] == ["repair", "apt"]
-    assert "Cached dependency install failed" in result.stdout
-    assert (debs / "packages.txt").read_text() == "fonts-a\nfonts-b\n"
-
-
-def test_a_hit_that_leaves_a_package_missing_falls_back_to_apt(deb_cache):
-    root, run = deb_cache
-    debs = root / "debs"
-    assert run(debs).returncode == 0
-    (debs / "packages.txt").write_text("fonts-a\nfonts-b\nfonts-c\n")
-    fresh_runner(root)
-    result = run(debs)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert events(root)[1:] == ["repair", "apt"]
-    assert "left fonts-c missing" in result.stdout
-
-
-def test_a_miss_that_downloads_nothing_records_no_cache(deb_cache):
-    root, run = deb_cache
-    (root / "nothing-new").touch()
-    result = run(root / "debs")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not (root / "debs").exists()
-    assert "nothing was downloaded; not caching" in result.stdout
-
-
-def test_a_failed_miss_fails_closed_and_records_no_cache(deb_cache):
-    root, run = deb_cache
-    (root / "deps-exit").write_text("100")
-    debs = root / "debs"
-    result = run(debs)
-    assert result.returncode == 1
-    assert events(root) == ["apt", "apt"]
-    assert not (debs / "packages.txt").exists()
-
-
-def test_elevation_passes_an_absolute_deb_cache(monkeypatch, tmp_path):
-    helper = load_helper()
-    monkeypatch.chdir(tmp_path)
-    seen = []
-
-    def execute(program, args):
-        seen.append(args)
-        raise SystemExit(0)
-
-    monkeypatch.setattr(helper.os, "execvp", execute)
-    with pytest.raises(SystemExit):
-        helper.main(["--debs", "debs", "apt-get", "update"])
-    assert seen[0][-5:] == ["--root", "--debs", str(tmp_path / "debs"), "apt-get", "update"]

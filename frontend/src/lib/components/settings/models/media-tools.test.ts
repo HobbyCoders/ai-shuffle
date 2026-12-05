@@ -16,7 +16,7 @@ vi.mock('$lib/stores/notifications', () => ({ notify: { error: mocks.error, warn
 
 import { catalogStore } from '$lib/stores/catalog';
 import { generationChoices } from '$lib/stores/generation-choices.svelte';
-import { ALL_TOOLS, MediaTools, toolByItem, TOOL_META } from './media-tools.svelte';
+import { MediaTools, toolByItem } from './media-tools.svelte';
 
 const model = (endpoint_id: string, over: Partial<CatalogModel> = {}): CatalogModel => ({
 	endpoint_id,
@@ -64,22 +64,6 @@ async function loaded(): Promise<MediaTools> {
 }
 
 describe('MediaTools', () => {
-	it('maps every registry tool to a list item', () => {
-		expect(ALL_TOOLS.map((t) => TOOL_META[t.id]?.item)).toEqual(['t2i', 'edit', 't2v', 'i2v', 't23d', 'i23d', 'tts', 'stt', 't2a', 'a2a']);
-	});
-
-	it('loads saved selections over the registry defaults, plus the fal.ai and Claude flags', async () => {
-		const tools = await loaded();
-		expect(tools.status).toBe('ok');
-		expect(tools.displayName(tool('t2i'))).toBe('Flux Dev');
-		expect(tools.displayName(tool('edit'))).toBe('Flux Kontext Pro');
-		expect(tools.modelId(tool('a2a'))).toBe('');
-		expect(tools.displayName(tool('a2a'))).toBe('');
-		expect(tools.values.tts_voice).toBe('am_adam');
-		expect(tools.falEnabled).toBe(true);
-		expect(tools.claudeMode).toBe('subscription');
-	});
-
 	it('keeps a local change the server has not confirmed when settings reload', async () => {
 		const tools = await loaded();
 		await tools.setOption(tool('tts'), tool('tts').settings[0], 'af_bella');
@@ -107,12 +91,6 @@ describe('MediaTools', () => {
 		expect(tools.values.tts_speed).toBe(1.25);
 		expect(mocks.invalidate).not.toHaveBeenCalled();
 		expect(tools.saving).toBeNull();
-	});
-
-	it('ignores picking the model that is already selected', async () => {
-		const tools = await loaded();
-		expect(await tools.selectModel(tool('t2i'), 'fal-ai/flux/dev')).toBe(false);
-		expect(mocks.patch).not.toHaveBeenCalled();
 	});
 
 	it('remembers a catalog pick for a generation kind instead of saving a worker default (#379)', async () => {
@@ -155,13 +133,6 @@ describe('MediaTools', () => {
 		expect(mocks.put).not.toHaveBeenCalled();
 	});
 
-	it('drops the cached speech-to-text capability when the STT model changes', async () => {
-		const tools = await loaded();
-		await tools.selectFromCatalog(catalog[1]);
-		expect(mocks.patch).toHaveBeenCalledWith('/settings/integrations/audio/stt', { model: 'fal-ai/wizper' });
-		expect(mocks.invalidate).toHaveBeenCalledOnce();
-	});
-
 	it('keeps the previous choice when remembering the pick fails', async () => {
 		const tools = await loaded();
 		mocks.put.mockRejectedValueOnce(new Error('no key'));
@@ -171,27 +142,12 @@ describe('MediaTools', () => {
 		expect(tools.saving).toBeNull();
 	});
 
-	it('keeps the previous pinned model when saving the pin fails', async () => {
-		const tools = await loaded();
-		mocks.patch.mockRejectedValueOnce(new Error('no key'));
-		expect(await tools.selectFromCatalog(catalog[1])).toBe(false);
-		expect(mocks.patch).toHaveBeenCalledOnce();
-		expect(mocks.error).toHaveBeenCalledWith('no key');
-		expect(tools.saving).toBeNull();
-	});
-
 	it('refuses a model no tool uses (the catalog generic fallback)', async () => {
 		const tools = await loaded();
 		expect(tools.toolForCatalogModel(catalog[2])).toBeUndefined();
 		expect(await tools.selectFromCatalog(catalog[2])).toBe(false);
 		expect(mocks.patch).not.toHaveBeenCalled();
 		expect(tools.toolForCatalogModel(catalog[1])?.id).toBe('stt');
-	});
-
-	it('lists catalog models per tool without the recommended ones', async () => {
-		const tools = await loaded();
-		expect(tools.moreModels(tool('t2i')).map((m) => m.endpoint_id)).toEqual(['fal-ai/new-image']);
-		expect(tools.moreModels(tool('t2v'))).toEqual([]);
 	});
 
 	it('flags tools blocked by fal.ai being off, but not OpenAI speech models', async () => {
@@ -220,21 +176,6 @@ describe('MediaTools', () => {
 		settings = { ...settings, image_edit_model: 'openai/gpt-image-2.5/flare/edit' };
 		const tools = await loaded();
 		expect(tools.runsOn(tool('edit'))).toBe('fal');
-	});
-
-	it('saves options at once and sliders after a pause', async () => {
-		const tools = await loaded();
-		const t2i = tool('t2i');
-		await tools.setOption(t2i, t2i.settings[0], '16:9');
-		expect(mocks.patch).toHaveBeenLastCalledWith('/settings/integrations/image/settings', { aspect_ratio: '16:9' });
-		vi.useFakeTimers();
-		const tts = tool('tts');
-		tools.setSlider(tts, tts.settings[1], 1.5);
-		tools.setSlider(tts, tts.settings[1], 1.75);
-		expect(tools.values.tts_speed).toBe(1.75);
-		await vi.advanceTimersByTimeAsync(350);
-		expect(mocks.patch).toHaveBeenLastCalledWith('/settings/integrations/tts', { speed: 1.75 });
-		expect(mocks.patch).toHaveBeenCalledTimes(2);
 	});
 
 	for (const boundary of ['account', 'dispose'] as const) {

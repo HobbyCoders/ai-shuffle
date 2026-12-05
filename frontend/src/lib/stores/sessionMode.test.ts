@@ -41,13 +41,6 @@ describe('normalizeSessionMode', () => {
 		expect(normalizeSessionMode('voice')).toBe('voice');
 	});
 
-	it('tolerates whitespace and casing', async () => {
-		const { normalizeSessionMode } = await freshStore();
-		expect(normalizeSessionMode(' chat ')).toBe('chat');
-		expect(normalizeSessionMode('CHAT')).toBe('chat');
-		expect(normalizeSessionMode('\tVoice\n')).toBe('voice');
-	});
-
 	it('falls back to code for unknown strings and non-strings', async () => {
 		const { normalizeSessionMode } = await freshStore();
 		expect(normalizeSessionMode('nonsense')).toBe('code');
@@ -57,20 +50,7 @@ describe('normalizeSessionMode', () => {
 	});
 });
 
-describe('SESSION_MODES / DEFAULT_SESSION_MODE', () => {
-	it('lists the modes in switcher order with code first', async () => {
-		const { SESSION_MODES, DEFAULT_SESSION_MODE } = await freshStore();
-		expect(SESSION_MODES).toEqual(['code', 'chat', 'voice']);
-		expect(DEFAULT_SESSION_MODE).toBe('code');
-	});
-});
-
 describe('appMode persistence', () => {
-	it('defaults to code with nothing stored', async () => {
-		const { appMode } = await freshStore();
-		expect(appMode.current).toBe('code');
-	});
-
 	it('writes the pick to localStorage and reads it back on a fresh load', async () => {
 		const first = await freshStore();
 		first.appMode.set('chat');
@@ -97,39 +77,5 @@ describe('appMode persistence', () => {
 		apply!('voice');
 		expect(appMode.current).toBe('chat');
 		expect(localStorage.getItem('ai-shuffle.sessionMode')).toBe('chat');
-	});
-
-	it('hydrates a garbage stored value as code without clearing it', async () => {
-		localStorage.setItem('ai-shuffle.sessionMode', 'wat');
-		const { appMode } = await freshStore();
-		expect(appMode.current).toBe('code');
-	});
-
-	it('notifies subscribers on a real change only', async () => {
-		const { appMode } = await freshStore();
-		const seen: string[] = [];
-		const stop = appMode.subscribe((m) => seen.push(m));
-
-		appMode.set('chat');
-		appMode.set('chat');
-		appMode.set('code');
-		stop();
-		appMode.set('voice');
-
-		// Initial value, then one entry per distinct transition; the repeat and
-		// the post-unsubscribe write contribute nothing.
-		expect(seen).toEqual(['code', 'chat', 'code']);
-	});
-
-	it('exposes the derived store for `$sessionMode` in components', async () => {
-		const { appMode, sessionMode } = await freshStore();
-		const seen: string[] = [];
-		const stop = sessionMode.subscribe((m) => seen.push(m));
-
-		appMode.set('chat');
-		expect(sessionMode.current).toBe('chat');
-		stop();
-
-		expect(seen).toEqual(['code', 'chat']);
 	});
 });

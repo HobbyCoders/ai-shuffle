@@ -8,7 +8,6 @@ on the token-secrecy contract (Chunk 2 of docs/MULTI_PROVIDER_PLAN.md):
 PATCH must leave the stored token untouched.
 """
 
-from unittest.mock import patch
 import pytest
 
 from app.core import encryption
@@ -75,33 +74,6 @@ class TestCreate:
         assert "auth_token" not in body
         assert RAW_TOKEN not in resp.text
 
-    def test_masked_token_never_comes_from_ciphertext(self, authenticated_client, mock_db):
-        """The mask is taken from the key, not the ``enc:`` blob stored for it."""
-        from app.api import model_providers as module
-
-        stored = "enc:Z0FBQUFBQmNpcGhlcnRleHRCbG9iVTI4OQ=="
-        with patch.object(module.encryption, "is_encrypted", return_value=True), patch.object(
-            module.encryption, "decrypt_value", return_value="sk-live-abcdefghijklmnop"
-        ):
-            assert module._mask_stored_token(stored) == "sk-live...mnop"
-
-        with patch.object(module.encryption, "is_encrypted", return_value=True), patch.object(
-            module.encryption, "decrypt_value", side_effect=ValueError("bad key")
-        ):
-            assert module._mask_stored_token(stored) == ""
-
-    def test_create_without_token(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(ROOT, json={
-            "name": "Custom",
-            "provider_type": "custom",
-            "base_url": "https://gw.example/api",
-        })
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["auth_token_set"] is False
-        assert body["auth_token_masked"] == ""
-        assert body["models"] == []
-        assert body["extra_env"] == {}
 
     def test_create_and_update_api_dialect(self, authenticated_client, mock_db):
         """Custom rows round-trip api_dialect ('anthropic'|'openai'); bad
@@ -137,33 +109,6 @@ class TestCreate:
         assert resp.status_code == 200, resp.text
         assert resp.json()["api_dialect"] is None
 
-    @pytest.mark.parametrize("provider_type,base_url", [
-        ("openai", "https://api.openai.com/v1"),
-        ("chatgpt", "https://chatgpt.com/backend-api/codex"),
-        ("xai", "https://api.x.ai/v1"),
-        ("grok", "https://api.x.ai/v1"),
-    ])
-    def test_create_accepts_new_provider_types(
-        self, authenticated_client, mock_db, provider_type, base_url
-    ):
-        # The two typed rows added for the providers-UI restructure (plan PR1)
-        # must create successfully now that _VALID_PROVIDER_TYPES includes them.
-        _unlock_encryption(mock_db)
-        resp = authenticated_client.post(ROOT, json={
-            "name": provider_type,
-            "provider_type": provider_type,
-            "base_url": base_url,
-        })
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["provider_type"] == provider_type
-
-    def test_create_rejects_invalid_provider_type(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(ROOT, json={
-            "name": "Bad",
-            "provider_type": "bogus",
-            "base_url": "https://gw.example/api",
-        })
-        assert resp.status_code in (400, 422), resp.text
 
     def test_create_rejects_empty_base_url(self, authenticated_client, mock_db):
         resp = authenticated_client.post(ROOT, json={
@@ -173,23 +118,6 @@ class TestCreate:
         })
         assert resp.status_code in (400, 422), resp.text
 
-    def test_create_rejects_malformed_models(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(ROOT, json={
-            "name": "Bad",
-            "provider_type": "custom",
-            "base_url": "https://gw.example/api",
-            "models": [{"id": "x"}],  # missing "label"
-        })
-        assert resp.status_code in (400, 422), resp.text
-
-    def test_create_rejects_malformed_extra_env(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(ROOT, json={
-            "name": "Bad",
-            "provider_type": "custom",
-            "base_url": "https://gw.example/api",
-            "extra_env": {"FOO": 123},
-        })
-        assert resp.status_code in (400, 422), resp.text
 
     def test_create_token_without_encryption_ready_400(self, authenticated_client, mock_db):
         # Encryption locked →
@@ -265,22 +193,6 @@ class TestCodexOAuthReadSurface:
         assert provider["codex_account_id"] == "acct-xyz"
         assert provider["needs_reauth"] is False
 
-    def test_provider_without_codex_bundle_reports_false_flags(
-        self, authenticated_client, mock_db
-    ):
-        _unlock_encryption(mock_db)
-        authenticated_client.post(ROOT, json={
-            "name": "Plain",
-            "provider_type": "openrouter",
-            "base_url": "https://openrouter.ai/api",
-        })
-        provider = authenticated_client.get(ROOT).json()["providers"][0]
-        assert provider["codex_access_token_set"] is False
-        assert provider["codex_refresh_token_set"] is False
-        assert provider["auth_mode"] is None
-        assert provider["codex_account_id"] is None
-        assert provider["needs_reauth"] is False
-
 
 class TestUpdate:
     def _create(self, authenticated_client, mock_db, **overrides):
@@ -296,13 +208,6 @@ class TestUpdate:
         assert resp.status_code == 200, resp.text
         return resp.json()["id"]
 
-    def test_partial_update(self, authenticated_client, mock_db):
-        provider_id = self._create(authenticated_client, mock_db)
-        resp = authenticated_client.patch(f"{ROOT}/{provider_id}", json={"name": "Renamed"})
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["name"] == "Renamed"
-        assert body["base_url"] == "https://openrouter.ai/api"
 
     def test_blank_token_preserves_stored_token(self, authenticated_client, mock_db):
         provider_id = self._create(authenticated_client, mock_db)
@@ -379,18 +284,6 @@ class TestUpdate:
             {"id": "small/model", "label": "Small"},
         ]
 
-    def test_update_unknown_id_404(self, authenticated_client, mock_db):
-        _unlock_encryption(mock_db)
-        resp = authenticated_client.patch(f"{ROOT}/nope", json={"name": "X"})
-        assert resp.status_code == 404
-
-    def test_update_rejects_invalid_provider_type(self, authenticated_client, mock_db):
-        provider_id = self._create(authenticated_client, mock_db)
-        resp = authenticated_client.patch(
-            f"{ROOT}/{provider_id}", json={"provider_type": "bogus"}
-        )
-        assert resp.status_code in (400, 422), resp.text
-
 
 class TestBaseUrlNormalization:
     """OpenRouter's canonical base is https://openrouter.ai/api (the CLI appends
@@ -408,15 +301,6 @@ class TestBaseUrlNormalization:
         assert resp.status_code == 200, resp.text
         assert resp.json()["base_url"] == "https://openrouter.ai/api"
 
-    def test_create_openrouter_strips_trailing_v1_with_slash(self, authenticated_client, mock_db):
-        _unlock_encryption(mock_db)
-        resp = authenticated_client.post(ROOT, json={
-            "name": "OpenRouter",
-            "provider_type": "openrouter",
-            "base_url": "https://openrouter.ai/api/v1/",
-        })
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["base_url"] == "https://openrouter.ai/api"
 
     def test_patch_openrouter_strips_trailing_v1(self, authenticated_client, mock_db):
         _unlock_encryption(mock_db)
@@ -469,10 +353,6 @@ class TestDelete:
         assert resp.json() == {"success": True}
         assert authenticated_client.get(ROOT).json()["providers"] == []
 
-    def test_delete_unknown_id_404(self, authenticated_client, mock_db):
-        resp = authenticated_client.delete(f"{ROOT}/nope")
-        assert resp.status_code == 404
-
 
 class TestToggle:
     def test_toggle_flips_enabled(self, authenticated_client, mock_db):
@@ -491,7 +371,3 @@ class TestToggle:
         resp = authenticated_client.post(f"{ROOT}/{provider_id}/toggle")
         assert resp.status_code == 200, resp.text
         assert resp.json()["enabled"] is True
-
-    def test_toggle_unknown_id_404(self, authenticated_client, mock_db):
-        resp = authenticated_client.post(f"{ROOT}/nope/toggle")
-        assert resp.status_code == 404

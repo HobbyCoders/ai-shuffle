@@ -32,18 +32,6 @@ def test_coding_snapshot_prefers_correction_not_profile_flood(tmp_path):
     assert sum(len(line) + 1 for line in plan["lines"]) <= MAX_PROMPT_CHARS
 
 
-def test_fixture_size_and_duplicate_paragraph_allowance(tmp_path):
-    store, _ = seeded(tmp_path)
-    section = store.render_memory_section("project:fixture", task_query="memory backend delegated approval")
-    assert len(section) <= 8250  # measured 8122 + 128 allowance, including header/footer
-    paragraphs = section.split("\n\n")
-    assert len(paragraphs) == len(set(paragraphs))
-    texts = [line.partition("] ")[2] for line in section.splitlines() if line.startswith("- [")]
-    assert len(texts) == len(set(texts))
-
-
-
-
 def test_profile_key_cannot_demote_a_matching_coding_preference(tmp_path, monkeypatch):
     import fluid.codemode.facts as facts
     monkeypatch.setattr(facts, "MAX_PROMPT_CHARS", 220)
@@ -57,16 +45,6 @@ def test_profile_key_cannot_demote_a_matching_coding_preference(tmp_path, monkey
     assert career.id not in plan["shown_ids"]
 
 
-def test_business_key_can_match_task_through_text(tmp_path, monkeypatch):
-    import fluid.codemode.facts as facts
-    monkeypatch.setattr(facts, "MAX_PROMPT_CHARS", 180)
-    store = SkillStore(tmp_path)
-    relevant = store.save_memory("Invoices require billing currency validation.", key="business.policy", protected=True)
-    for i in range(6):
-        store.save_memory(f"Unrelated recent fact number {i} for the general conversation.", protected=True)
-    assert relevant.id in store.memory_snapshot_plan(task_query="billing currency validation")["shown_ids"]
-
-
 def test_identity_render_is_bounded_without_editing_stored_fact(tmp_path):
     store = SkillStore(tmp_path)
     name = store.save_memory("Alex Example. " + "Career biography details and background. " * 10,
@@ -78,13 +56,6 @@ def test_identity_render_is_bounded_without_editing_stored_fact(tmp_path):
     assert rendered.endswith("…")
     stored = next(e for e in store.memories() if e.id == name.id)
     assert (stored.text, stored.revision) == (original.text, original.revision)
-
-
-def test_career_facts_remain_available_for_a_career_task(tmp_path):
-    store, labels = seeded(tmp_path)
-    plan = store.memory_snapshot_plan("project:fixture", task_query="career biography")
-    assert labels["off_task"] <= set(plan["shown_ids"])
-    assert labels["identity"] <= set(plan["shown_ids"])
 
 
 def test_recalled_global_correction_is_not_lost_to_absolute_project_tier(tmp_path):

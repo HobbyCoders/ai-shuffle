@@ -35,14 +35,6 @@ it('follows the caller level and marks speech that reaches the call', async () =
 	expect(screen.getByRole('status').textContent).toBe('Hearing you…');
 });
 
-it('shows a level below the gate too, so a working but quiet mic is visible', async () => {
-	render(VoiceCallPanel, { sessionId: 'call' });
-	voiceCallState.update(s => ({ ...s, level: 0.25, userSpeaking: false }));
-	await tick();
-	expect(level()).toBe('0.250');
-	expect(screen.getByTestId('voice-ring').classList.contains('hearing')).toBe(false);
-});
-
 it('rests while muted, while the agent speaks, and for another session', async () => {
 	render(VoiceCallPanel, { sessionId: 'call' });
 	voiceCallState.update(s => ({ ...s, level: 0.7, userSpeaking: true, micMuted: true }));

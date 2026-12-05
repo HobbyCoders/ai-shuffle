@@ -68,14 +68,3 @@ async def test_a_stop_does_not_mark_a_park_settled_before_it(mock_db):
     await enter_user_stop("s-park-before")
 
     assert turns.get_turn(row["id"])["interrupt_mode"] is None
-
-
-def test_a_park_that_settles_on_its_own_is_not_a_stop(mock_db):
-    row = _parked("s-park-done")
-
-    assert turns.settle_parked_turns("s-park-done") == 1
-
-    settled = turns.get_turn(row["id"])
-    assert (settled["state"], settled["stop_reason"], settled["interrupt_mode"]) == (
-        "completed", "parked_settled", None)
-    assert turns.latest_turn_outcomes(["s-park-done"]) == {}

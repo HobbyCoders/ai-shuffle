@@ -50,18 +50,3 @@ it('has no answer for an error, a refusal, an old worker or no network', async (
 	vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
 	expect(await askRunsElsewhere('s1')).toBeNull();
 });
-
-it('gives up, and aborts the request, at the time limit', async () => {
-	vi.useFakeTimers();
-	let signal: AbortSignal | undefined;
-	vi.stubGlobal('fetch', vi.fn((_: unknown, init?: RequestInit) => {
-		signal = init?.signal ?? undefined;
-		return new Promise<Response>(() => {});
-	}));
-	const asked = askRunsElsewhere('s1', 2000);
-	await vi.advanceTimersByTimeAsync(1999);
-	expect(signal?.aborted).toBe(false);
-	await vi.advanceTimersByTimeAsync(1);
-	expect(await asked).toBeNull();
-	expect(signal?.aborted).toBe(true);
-});

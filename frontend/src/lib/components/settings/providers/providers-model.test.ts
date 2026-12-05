@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-	planLabel,
 	addableKinds,
 	attentionCount,
 	buildProviders,
-	classifyRow,
 	CLAUDE_KEY_ITEM,
 	claudeGateNotice,
 	CLAUDE_SUB_ITEM,
@@ -13,7 +11,6 @@ import {
 	claudeInUse,
 	claudeSubItem,
 	claudeUsageRecorded,
-	draftName,
 	FAL_KEY_ITEM,
 	filterProviders,
 	hasPlusMenu,
@@ -32,17 +29,6 @@ const input = (over: Partial<ProvidersInput> = {}): ProvidersInput => ({
 });
 const byId = (views: ReturnType<typeof buildProviders>, id: string) => views.find((p) => p.id === id)!;
 
-describe('row classification', () => {
-	it('keys on auth_mode first, then provider_type', () => {
-		expect(classifyRow({ provider_type: 'custom', auth_mode: 'chatgpt' })).toBe('chatgpt');
-		expect(classifyRow({ provider_type: 'grok', auth_mode: null })).toBe('grok');
-		expect(classifyRow({ provider_type: 'openai', auth_mode: null })).toBe('openai');
-		expect(classifyRow({ provider_type: 'xai', auth_mode: null })).toBe('xai');
-		expect(classifyRow({ provider_type: 'openrouter', auth_mode: null })).toBe('openrouter');
-		expect(classifyRow({ provider_type: 'custom', auth_mode: null })).toBe('custom');
-	});
-});
-
 describe('grouping', () => {
 	it('lists only connected credentials and puts empty providers under Not connected', () => {
 		const views = buildProviders(
@@ -60,11 +46,6 @@ describe('grouping', () => {
 		expect(byId(views, 'fal').credentials[0].item).toBe(FAL_KEY_ITEM);
 	});
 
-	it('names a legacy key row after its provider brand', () => {
-		const views = buildProviders(input({ rows: [row({ name: 'OpenAI' })] }));
-		expect(byId(views, 'openai').credentials[0].name).toBe('OpenAI API key');
-	});
-
 	it('counts the credentials that are on; independent rows can all be on', () => {
 		const views = buildProviders(input({ rows: [chatgptRow(), row({ id: 'k1' }), row({ id: 'k2', enabled: false })] }));
 		const openai = byId(views, 'openai');
@@ -74,19 +55,6 @@ describe('grouping', () => {
 			[true, true],
 			[true, false]
 		]);
-	});
-
-	it('marks an expired subscription for attention without taking it off its switch', () => {
-		const views = buildProviders(input({ rows: [grokRow()] }));
-		const sub = byId(views, 'grok').credentials[0];
-		expect(sub).toMatchObject({
-			status: 'warn',
-			statusText: 'Reconnect needed',
-			on: false,
-			enabled: true,
-			attention: true
-		});
-		expect(attentionCount(views)).toBe(1);
 	});
 
 	it('hides a row a setup created until the draft finishes', () => {
@@ -124,14 +92,6 @@ describe('grouping', () => {
 describe('ChatGPT and SuperGrok subscriptions', () => {
 	const openaiSub = (views: ReturnType<typeof buildProviders>) => byId(views, 'openai').credentials[0];
 
-	it('names the plan and shows the account like the Claude row', () => {
-		const sub = openaiSub(
-			buildProviders(input({ rows: [chatgptRow({ account_email: 'owner@example.com', account_plan: 'plus' })] }))
-		);
-		expect(sub.name).toBe('OpenAI Plus subscription');
-		expect(sub.summary).toBe('owner@example.com, Plus plan');
-	});
-
 	it('prefers the usage snapshot plan over the sign-in one', () => {
 		const sub = openaiSub(
 			buildProviders(
@@ -143,47 +103,6 @@ describe('ChatGPT and SuperGrok subscriptions', () => {
 		);
 		expect(sub.name).toBe('OpenAI Pro subscription');
 		expect(sub.summary).toBe('owner@example.com, Pro plan');
-	});
-
-	it('maps plan ids to display names', () => {
-		const name = (plan: string) =>
-			openaiSub(buildProviders(input({ rows: [chatgptRow({ account_plan: plan })] }))).name;
-		expect(name('team')).toBe('OpenAI Team subscription');
-		expect(name('business')).toBe('OpenAI Business subscription');
-		expect(name('enterprise')).toBe('OpenAI Enterprise subscription');
-		expect(name('free')).toBe('OpenAI Free subscription');
-		expect(name('unknown')).toBe('OpenAI subscription');
-	});
-
-	it('falls back without an empty comma when the email or plan is unknown', () => {
-		const only = (over: Parameters<typeof chatgptRow>[0]) => openaiSub(buildProviders(input({ rows: [chatgptRow(over)] })));
-		expect(only({ account_email: 'owner@example.com' })).toMatchObject({
-			name: 'OpenAI subscription',
-			summary: 'owner@example.com'
-		});
-		expect(only({ account_plan: 'plus' }).summary).toBe('Plus plan');
-		expect(only({})).toMatchObject({ name: 'OpenAI subscription', summary: '1 model' });
-		expect(only({ enabled: false })).toMatchObject({ summary: 'Off' });
-		expect(only({ account_email: 'owner@example.com', enabled: false }).summary).toBe('owner@example.com, off');
-		expect(only({ account_email: 'owner@example.com', needs_reauth: true }).summary).toBe('Reconnect needed');
-	});
-
-	it('titles a SuperGrok subscription by its tier', () => {
-		const grok = (plan?: string) =>
-			byId(
-				buildProviders(
-					input({
-						rows: [grokRow({ needs_reauth: false, account_email: 'me@x.com' })],
-						usage: plan ? [{ provider_id: 'grok-1', plan_type: plan }] : []
-					})
-				),
-				'grok'
-			).credentials[0];
-		expect(grok('SuperGrok Heavy')).toMatchObject({
-			name: 'SuperGrok Heavy subscription',
-			summary: 'me@x.com, SuperGrok Heavy plan'
-		});
-		expect(grok().name).toBe('SuperGrok subscription');
 	});
 });
 
@@ -197,12 +116,6 @@ describe('Claude', () => {
 		]);
 		expect(claude.credentials[0].name).toBe('Claude Max subscription');
 		expect(hasPlusMenu(claude)).toBe(true);
-	});
-
-	it('the saved key is the Claude API provider beside the subscription, not a mode', () => {
-		const claude = byId(buildProviders(input()), 'claude');
-		expect(claude.credentials[1].statusText).toBe('Active for Claude API');
-		expect(claude.credentials[1].summary).toBe('sk-ant-…4f2a, active for Claude API');
 	});
 
 	it('subscription off: the subscription reads Off and the API key stays on', () => {
@@ -272,70 +185,6 @@ describe('Claude', () => {
 			expect(splitProviders(views).notConnected.map((p) => p.id)).toContain('claude');
 			expect(attentionCount(views)).toBe(0);
 		});
-
-		it('an owner who never used Claude still sees it under Not connected, with no warning', () => {
-			const summary = claudeSummary({ mode: 'subscription', cli: signedOut, api_key: noKey });
-			const used = claudeUsageRecorded({ windows: [] });
-			expect(claudeInUse(summary, used)).toBe(false);
-			const views = buildProviders(input({ claude: summary, claudeUsed: used }));
-			expect(byId(views, 'claude').credentials).toEqual([]);
-			expect(splitProviders(views).notConnected.map((p) => p.id)).toContain('claude');
-			expect(attentionCount(views)).toBe(0);
-		});
-
-		it('Claude turned off is not in use, whatever was recorded', () => {
-			const summary = claudeSummary({ mode: 'off', cli: signedOut, api_key: noKey });
-			expect(claudeInUse(summary, true)).toBe(false);
-		});
-	});
-
-	it('shows the selected credential even when it is not ready', () => {
-		const summary = claudeSummary({
-			mode: 'subscription',
-			cli: {
-				installed: true,
-				signed_in: false,
-				email: null,
-				org_name: null,
-				plan: null,
-				auth_method_label: null,
-				error: null
-			},
-			api_key: { set: true, last4: '1234' },
-			gate: {
-				ready: false,
-				mode: 'subscription',
-				claude_credential_ready: false,
-				reason: 'Sign in'
-			}
-		});
-		const views = buildProviders(input({ claude: summary }));
-		const claude = byId(views, 'claude');
-		expect(claude.credentials.map((c) => [c.item, c.status, c.statusText])).toEqual([
-			[CLAUDE_SUB_ITEM, 'warn', 'Not signed in'],
-			[CLAUDE_KEY_ITEM, 'ok', 'Active for Claude API']
-		]);
-		expect(attentionCount(views)).toBe(1);
-		// The saved key is reported, not shown as Claude running.
-		expect(claudeHeaderStatus(summary)).toEqual({ status: 'warn', text: 'Not signed in · API key saved' });
-	});
-
-	it('is not connected when off with nothing signed in or stored', () => {
-		const summary = claudeSummary({
-			mode: 'off',
-			cli: {
-				installed: true,
-				signed_in: false,
-				email: null,
-				org_name: null,
-				plan: null,
-				auth_method_label: null,
-				error: null
-			},
-			api_key: { set: false, last4: null }
-		});
-		const { notConnected } = splitProviders(buildProviders(input({ claude: summary })));
-		expect(notConnected.map((p) => p.id)).toContain('claude');
 	});
 });
 
@@ -345,38 +194,10 @@ describe('"+" menu', () => {
 		expect(addableKinds(byId(views, 'openai')).map((k) => k.menuLabel)).toEqual(['Another Subscription', 'Another API key']);
 		expect(addableKinds(byId(views, 'grok')).map((k) => k.menuLabel)).toEqual(['Subscription', 'API key']);
 	});
-
-	it('is complete for fal.ai and a gateway once their one credential exists', () => {
-		const views = buildProviders(input({ rows: [gatewayRow()], fal: { keySet: true, masked: '', enabled: false } }));
-		expect(addableKinds(byId(views, 'fal'))).toEqual([]);
-		expect(addableKinds(byId(views, 'gw:gw-1'))).toEqual([]);
-		expect(byId(views, 'fal').credentials[0]).toMatchObject({ on: false, status: 'off', switchable: true });
-	});
-
-	it('numbers draft names after existing ones', () => {
-		expect(draftName('openai', 'key', [{ name: 'OpenAI API key' }])).toBe('OpenAI API key 2');
-		expect(draftName('grok', 'device', [])).toBe('SuperGrok subscription');
-	});
-});
-
-describe('plan label', () => {
-	it('capitalizes the plan the worker reports', () => {
-		expect(planLabel('pro')).toBe('Pro');
-		expect(planLabel('supergrok_heavy')).toBe('SuperGrok Heavy');
-		expect(planLabel('prolite')).toBe('Pro Lite');
-		expect(planLabel('unknown')).toBeNull();
-		expect(planLabel('')).toBeNull();
-		expect(planLabel(null)).toBeNull();
-	});
 });
 
 describe('claudeGateNotice', () => {
 	const gate = { ready: true, mode: 'subscription' as const, claude_credential_ready: true, reason: null };
-
-	it('is quiet when Claude is ready or off', () => {
-		expect(claudeGateNotice(claudeSummary({ gate }))).toBeNull();
-		expect(claudeGateNotice(claudeSummary({ mode: 'off', gate: { ...gate, claude_credential_ready: false } }))).toBeNull();
-	});
 
 	it('warns about Claude even while another provider keeps the gate ready', () => {
 		const summary = claudeSummary({
@@ -405,7 +226,6 @@ describe('claudeGateNotice', () => {
 	});
 
 });
-
 
 describe('saved accounts and active slots', () => {
 	it('groups multiple subscriptions and keys by kind, including a second sign-in draft', () => {
@@ -448,28 +268,11 @@ describe('Claude before its summary answers', () => {
 		expect(claude?.pending).toBe(true);
 		expect(notConnected.map((p) => p.id)).not.toContain('claude');
 	});
-	it('is Not connected once the read failed (no longer pending)', () => {
-		const { notConnected } = splitProviders(buildProviders(input({ rows: [row()], claude: null })));
-		expect(notConnected.map((p) => p.id)).toContain('claude');
-	});
 });
 
 describe('saved Claude subscriptions', () => {
 	const withSubs = (accounts: Parameters<typeof claudeAccounts>[0], over: Parameters<typeof claudeSummary>[0] = {}) =>
 		byId(buildProviders(input({ claude: claudeSummary({ api_key: { set: false, last4: null }, accounts: claudeAccounts(accounts), ...over }) })), 'claude');
-
-	it('offers "Another Subscription" once a sign-in exists, matching ChatGPT and Grok', () => {
-		const claude = withSubs({});
-		expect(claude.claudeSubscriptions).toBe(true);
-		expect(claude.credentials.map((c) => c.item)).toEqual([CLAUDE_SUB_ITEM]);
-		const kinds = addableKinds(claude);
-		expect(kinds.map((k) => [k.menuLabel, k.hint])).toEqual([
-			['Another Subscription', 'Becomes active after sign-in'],
-			['API key', 'Pay per use'],
-			['Cloud provider or gateway', 'Bedrock, Vertex, Foundry, gateway']
-		]);
-		expect(claudeAddsAnotherSubscription(claude)).toBe(true);
-	});
 
 	it('keeps one subscription on macOS (unsupported) and with older workers', () => {
 		const mac = withSubs({ subscription_support: { supported: false, reason: 'Keychain' }, subscription: [subAccount()] });

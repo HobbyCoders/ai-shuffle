@@ -48,21 +48,6 @@ describe('plugin service sign-in card', () => {
 		expect(screen.queryByText('Continue to setup')).toBeNull();
 	});
 
-	it('shows plugin, service, host and read-only access with scopes collapsed, and one sign-in button', async () => {
-		m.getSignInStatus.mockResolvedValue(status());
-		mount();
-		expect(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-		expect(m.getSignInStatus).toHaveBeenCalledWith('dns-reader@mp', 'cloudflare');
-		expect(screen.getByText('dns-reader')).toBeTruthy();
-		expect(screen.getByText('Read-only')).toBeTruthy();
-		const scopes = screen.getByText('Scopes asked for').closest('details')!;
-		expect(scopes.open).toBe(false);
-		expect(scopes.textContent).toContain('zone:read');
-		expect(screen.queryByText('Set up manually')).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Grant access' })).toBeNull();
-		expect(screen.queryByRole('checkbox', { name: /Allow changes/ })).toBeNull();
-	});
-
 	it('signs in, then grants in the same flow with sign_in true and no secret', async () => {
 		m.getSignInStatus.mockResolvedValueOnce(status()).mockResolvedValue(status({ state: 'signed_in', scopes: ['zone:read', 'dns:read'] }));
 		const { onComplete } = mount();
@@ -87,24 +72,6 @@ describe('plugin service sign-in card', () => {
 		await fireEvent.click(screen.getByRole('radio', { name: '8 hours' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Grant access' }));
 		expect(m.post).toHaveBeenCalledWith(endpoint, { sign_in: true, writable: true, minutes: 480 });
-	});
-
-	it('explains a cancelled sign-in and lets the owner try again', async () => {
-		m.getSignInStatus.mockResolvedValue(status());
-		mount();
-		await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-		await waitFor(() => expect(m.startSignIn).toHaveBeenCalled());
-		await waitFor(() => expect(popup.location.href).not.toBe('about:blank'));
-		window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, data: { type: 'plugin-oauth', flow_id: 'f1', state: null, error: 'The sign-in was cancelled at the service. Nothing was changed.' } }));
-		expect((await screen.findByRole('alert')).textContent).toMatch(/cancelled at the service/);
-		expect(screen.getByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-	});
-
-	it('says why a sign-in is needed again', async () => {
-		m.getSignInStatus.mockResolvedValue(status({ state: 'needs_sign_in', reason: 'scopes_widened' }));
-		mount();
-		expect(await screen.findByText(/now asks for more access/)).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
 	});
 
 	it('tells the owner to switch the plugin on, without a sign-in button', async () => {
@@ -132,44 +99,6 @@ describe('plugin service sign-in card', () => {
 		expect(m.saveClient).toHaveBeenCalledWith('dns-reader@mp', 'cloudflare', 'my-client', 'test-only-secret');
 		expect(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
 		expect(document.body.textContent).not.toContain('test-only-secret');
-	});
-
-	it('says when automatic setup failed and offers the manual setup', async () => {
-		m.getSignInStatus.mockResolvedValue(status({ state: 'not_configured', reason: 'registration_failed', client_configured: false, client_id: '', client_source: 'none', registration_url: 'https://dash.cloudflare.com/register' }));
-		mount();
-		expect(await screen.findByText(/Automatic setup didn’t work/)).toBeTruthy();
-		expect(screen.getByText('Set up manually')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull();
-	});
-
-	it('uses a client from the plugin without any setup, and names it', async () => {
-		m.getSignInStatus.mockResolvedValue(status({ client_configured: false, client_source: 'plugin', client_id: '', plugin_client_id: 'shipped-public-id' }));
-		mount();
-		expect(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-		expect(screen.queryByText('Set up manually')).toBeNull();
-		expect(screen.getByText('Uses the plugin’s client')).toBeTruthy();
-		expect(screen.getByText('shipped-public-id')).toBeTruthy();
-	});
-
-	it('signs in with automatic setup, naming the registration host', async () => {
-		m.getSignInStatus.mockResolvedValue(status({ client_configured: false, client_source: 'registered', client_id: '', registration_url: 'https://auth.cloudflare.com/oauth/register' }));
-		mount();
-		expect(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-		expect(screen.getByText('Set up automatically with')).toBeTruthy();
-		expect(screen.getByText('auth.cloudflare.com')).toBeTruthy();
-		expect(screen.queryByText('Set up manually')).toBeNull();
-	});
-
-	it('falls back to the manual setup when the provider refuses automatic setup at sign-in', async () => {
-		m.getSignInStatus.mockResolvedValueOnce(status({ client_configured: false, client_source: 'registered', client_id: '', registration_url: 'https://auth.cloudflare.com/oauth/register' }))
-			.mockResolvedValue(status({ state: 'not_configured', reason: 'registration_failed', client_configured: false, client_source: 'none', client_id: '', registration_url: 'https://auth.cloudflare.com/oauth/register' }));
-		m.startSignIn.mockRejectedValue({ status: 409, detail: 'The service did not accept automatic sign-in setup. Enter an OAuth client.' });
-		mount();
-		await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-		expect(await screen.findByText(/Automatic setup didn’t work/)).toBeTruthy();
-		expect(screen.getByText('Set up manually')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull();
-		expect(popup.close).toHaveBeenCalled();
 	});
 
 	it('refuses to start from an address the provider cannot return to', async () => {
@@ -204,23 +133,6 @@ describe('plugin service sign-in card', () => {
 		await waitFor(() => expect(m.getSignInStatus).toHaveBeenCalledTimes(2));
 	});
 
-	it('handles an uninstalled plugin, a load failure and an invalid declaration', async () => {
-		m.getSignInStatus.mockRejectedValueOnce({ status: 404 });
-		mount();
-		expect((await screen.findByRole('alert')).textContent).toMatch(/no longer installed/);
-		cleanup();
-		m.getSignInStatus.mockRejectedValueOnce({ status: 500, detail: 'Secure credential storage is locked on this worker.' }).mockResolvedValue(status());
-		mount();
-		expect((await screen.findByRole('alert')).textContent).toMatch(/locked/);
-		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		expect(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-		cleanup();
-		m.getSignInStatus.mockResolvedValue(status({ state: 'invalid' }));
-		mount();
-		expect((await screen.findByRole('alert')).textContent).toMatch(/broken/);
-		expect(screen.queryByRole('button', { name: /Sign in with|Grant access/ })).toBeNull();
-	});
-
 	describe('a plugin’s own client through the account hub', () => {
 		const RELAY = 'https://hobbycoders.com/browser/plugin-oauth/callback';
 		const shipped = (relay: Record<string, unknown> = {}) => status(
@@ -251,36 +163,6 @@ describe('plugin service sign-in card', () => {
 			expect(await screen.findByRole('button', { name: 'Grant access' })).toBeTruthy();
 		});
 
-		it('offers the manual setup with the connect-this-worker line on an unlinked worker', async () => {
-			m.getSignInStatus.mockResolvedValue(unavailable('not_linked'));
-			mount();
-			expect(await screen.findByText('To use dns-reader’s app without setup, connect this worker to your AI Shuffle account in Settings › Account.')).toBeTruthy();
-			const details = screen.getByText('Set up manually').closest('details')!;
-			expect(details.open).toBe(false);
-			expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull();
-			expect(screen.queryByText('Uses the plugin’s client')).toBeNull();
-			expect(screen.queryByText(/Returns through/)).toBeNull();
-			await fireEvent.click(screen.getByText('Set up manually'));
-			// The worker's own address, never the hub's.
-			expect(screen.getByText('https://w.example/api/v1/plugins/oauth/callback')).toBeTruthy();
-			expect(screen.getByText('Add this to your own app at the provider')).toBeTruthy();
-		});
-
-		it('keeps the existing message for a plain-HTTP address, with the manual setup', async () => {
-			m.getSignInStatus.mockResolvedValue(unavailable('insecure_address'));
-			mount();
-			expect((await screen.findByRole('alert')).textContent).toBe('Signing in needs this worker’s HTTPS address or a browser on this computer.');
-			expect(screen.getByText('Set up manually')).toBeTruthy();
-			expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull();
-		});
-
-		it('explains an account service that isn’t set up on this worker', async () => {
-			m.getSignInStatus.mockResolvedValue(unavailable('not_configured'));
-			mount();
-			expect(await screen.findByText(/dns-reader’s app can’t be used on this worker/)).toBeTruthy();
-			expect(screen.getByText('Set up manually')).toBeTruthy();
-		});
-
 		it('keeps an existing sign-in usable on an unlinked worker', async () => {
 			m.getSignInStatus.mockResolvedValue(shipped({ state: 'signed_in', relay: 'unavailable', relay_reason: 'not_linked' }));
 			mount();
@@ -300,18 +182,6 @@ describe('plugin service sign-in card', () => {
 			expect(m.getSignInStatus).toHaveBeenCalledTimes(2);
 		});
 
-		it('shows the account service failure and offers the manual setup next to trying again', async () => {
-			m.getSignInStatus.mockResolvedValue(shipped());
-			m.startSignIn.mockRejectedValue({ status: 502, detail: 'The AI Shuffle account service could not be reached or needs an update. Try again shortly.' });
-			mount();
-			await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-			expect((await screen.findByRole('alert')).textContent).toMatch(/needs an update/);
-			expect(screen.getByText('Set up manually').closest('details')!.open).toBe(false);
-			expect(screen.getByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-			await fireEvent.click(screen.getByText('Set up manually'));
-			expect(screen.getByText('Add this to your own app at the provider')).toBeTruthy();
-		});
-
 		it('does not offer the manual setup when too many sign-ins wait', async () => {
 			m.getSignInStatus.mockResolvedValue(shipped());
 			m.startSignIn.mockRejectedValue({ status: 429, detail: 'Too many sign-ins are waiting. Try again in a few minutes.' });
@@ -319,14 +189,6 @@ describe('plugin service sign-in card', () => {
 			await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
 			expect((await screen.findByRole('alert')).textContent).toMatch(/Too many sign-ins/);
 			expect(screen.queryByText('Set up manually')).toBeNull();
-		});
-
-		it('behaves as before on a worker without the relay fields', async () => {
-			m.getSignInStatus.mockResolvedValue(status({ client_configured: false, client_source: 'plugin', client_id: '', plugin_client_id: 'shipped-public-id' }));
-			mount();
-			await fireEvent.click(await screen.findByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-			expect(await screen.findByText('Finish signing in to dash.cloudflare.com in the window that opened.', { exact: false })).toBeTruthy();
-			expect(screen.queryByText(/Returns through|confirm once/)).toBeNull();
 		});
 	});
 

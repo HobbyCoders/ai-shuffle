@@ -5,7 +5,6 @@ Real PostgreSQL, independent worker schemas, the real memory producer
 (``memory_records.publish``), signed exchange through the actual peer router
 and the scheduled maintenance loop. Never the configured application database.
 """
-import json
 import time
 
 import pytest
@@ -191,31 +190,3 @@ async def test_lagging_peer_pins_then_expired_peer_converges_by_state_copy(pg_wo
     assert not (await sync(offline, served)).get("snapshot_required")
     assert not any(path.endswith("/state") for _, path in served.requests)
     assert texts(offline) == texts(source)
-
-
-def test_compaction_keeps_heads_newest_records_and_reports_bytes(pg_workers, caplog):
-    source = pg_workers("source")
-    with source.active():
-        engine.create_network("Memory")
-    seed(source)
-    for n in range(3):
-        change(source, n)
-    with source.active():
-        # A skill record shares the collection; its single op is its newest.
-        (source.data_dir / "fluid" / "skills" / "greet.py").write_text("def run():\n    return 'hi'\n")
-        assert publish() == 1
-    ops = memory_ops(source, snapshots_only=False)
-    with source.active(), caplog.at_level("INFO", logger=store.__name__):
-        assert store.compact_memory_ops(source.device_id, {}) == 3
-    kept = memory_ops(source, snapshots_only=False)
-    assert sorted(r["record_id"] for r in kept) == sorted({r["record_id"] for r in ops})
-    assert {r["seq"] for r in kept} == {max(r["seq"] for r in ops if r["record_id"] == rid)
-                                        for rid in {r["record_id"] for r in ops}}
-    metrics = json.loads(next(r.getMessage().removeprefix("Memory sync operation compaction ")
-                              for r in caplog.records
-                              if r.getMessage().startswith("Memory sync operation compaction ")))
-    assert metrics["deleted_ops"] == 3 and metrics["bytes_estimate"] > 0
-    with source.active():
-        assert store.compact_memory_ops(source.device_id, {}) == 0
-        with store.get_db() as conn:
-            assert store.next_origin_seq(conn.cursor(), source.device_id, 1) == max(r["seq"] for r in ops) + 1

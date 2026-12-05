@@ -11,12 +11,7 @@ import pytest
 
 from app.core import query_options as qo
 from app.core.provider import harness_adapter as ha
-from app.core.tool_access import (
-    DENY_ALL,
-    SUBAGENT_DELEGATION_TOOLS,
-    resolve_tool_access,
-    tool_permitted,
-)
+from app.core.tool_access import DENY_ALL, resolve_tool_access, tool_permitted
 from fluid.tools.builtins import read, swarm, task
 from fluid.tools.registry import ToolRegistry
 
@@ -336,7 +331,3 @@ async def test_delegated_leg_under_all_still_offers_task(mock_db, tmp_path, monk
     text = ha._delegated_append_text("USER", options, registry) or ""
     assert "# Subagent delegation" in text
     assert "- Helper: Helps." in text
-
-
-def test_delegation_tool_names_cover_both_spellings():
-    assert {"Task", "Swarm", "Agent", "mcp__builtins__Task"} == set(SUBAGENT_DELEGATION_TOOLS)

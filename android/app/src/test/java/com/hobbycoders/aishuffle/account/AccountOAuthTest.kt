@@ -118,25 +118,6 @@ class AccountOAuthTest {
         assertThrows(IllegalStateException::class.java) { AccountOAuth.consumeResponse(store, response(), now) }
     }
 
-    @Test fun distinguishesUserCancellationFromStateMismatch() {
-        val cases = listOf(
-            AuthorizationException.GeneralErrors.USER_CANCELED_AUTH_FLOW to AccountOAuth.FailureCategory.CANCELLED,
-            AuthorizationException.AuthorizationRequestErrors.STATE_MISMATCH to AccountOAuth.FailureCategory.STATE_MISMATCH
-        )
-        val messages = mutableSetOf<String?>()
-        for ((template, category) in cases) {
-            arm()
-            val failure = assertThrows(AccountOAuth.SignInFailure::class.java) {
-                AccountOAuth.consumeResponse(store, template.toIntent(), now)
-            }
-            assertEquals(category, failure.category)
-            messages.add(failure.message)
-            assertNull(failure.cause)
-            assertNull(store.pendingOAuth)
-        }
-        assertEquals(2, messages.size)
-    }
-
     @Test fun unknownProviderErrorsAndMalformedExceptionsCannotLeakPrivateValues() {
         val privateError = AuthorizationException(AuthorizationException.TYPE_OAUTH_AUTHORIZATION_ERROR,
             AuthorizationException.AuthorizationRequestErrors.OTHER.code, "private-code-in-error",

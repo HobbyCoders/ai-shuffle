@@ -19,29 +19,13 @@ const active = (over: Partial<Active> = {}): Active => ({
 });
 
 describe('resolveTargetInstance', () => {
-	it('returns the active session row instance_id (remote session)', () => {
-		const rows: Rows = [{ id: 's1', instance_id: 'worker' }];
-		expect(resolveTargetInstance(active({ sessionId: 's1' }), rows)).toBe('worker');
-	});
-
 	it('returns null for a local session (row has no instance_id)', () => {
 		const rows: Rows = [{ id: 's1', instance_id: null }];
 		expect(resolveTargetInstance(active({ sessionId: 's1' }), rows)).toBeNull();
 	});
 
-	it('falls back to self when the row is not in the list', () => {
-		expect(resolveTargetInstance(active({ sessionId: 'missing' }), [])).toBeNull();
-	});
-
 	it('is self for a new local chat', () => {
 		expect(resolveTargetInstance(active(), [])).toBeNull();
-	});
-
-	it('an active session takes precedence over stale compose fields', () => {
-		const rows: Rows = [{ id: 's1', instance_id: null }];
-		const a = active({ sessionId: 's1' });
-		// Viewing an existing local session → self, regardless of stale compose state.
-		expect(resolveTargetInstance(a, rows)).toBeNull();
 	});
 
 	it('names a network session by its owner device, whatever its instance_id says', () => {

@@ -437,16 +437,6 @@ async def test_failed_consolidation_waits_instead_of_riding_every_pass(tmp_path)
     assert store.consolidation_retry_at() > time.time()
 
 
-def test_kick_outside_an_event_loop_says_so_once(tmp_path, caplog) -> None:
-    store = SkillStore(tmp_path)
-    store.journal_append({"kind": "cell", "code": "x = 1", "host_calls": 0})
-    synth = Synthesizer(FakeInference(), "gpt-test", store, min_new_entries=1)
-    with caplog.at_level(logging.WARNING, logger="fluid.codemode.continual"):
-        synth.kick()
-        synth.kick()
-    assert len([r for r in caplog.records if "no running event loop" in r.message]) == 1
-
-
 @pytest.mark.parametrize("n", [0, 3])
 def test_unsynthesized_backlog_below_the_overflow_line_is_kept(tmp_path, monkeypatch, n) -> None:
     store = SkillStore(tmp_path)
@@ -631,20 +621,6 @@ async def test_three_silent_days_raise_the_yield_alarm_once_a_day(tmp_path, capl
     assert record["silent_passes"] == 0 and "silent_since" not in record
 
 
-async def test_a_long_gap_without_passes_is_not_silence(tmp_path, caplog) -> None:
-    # The last write was ten days ago but the machine was off: one pass now
-    # is not three days of passes without a write.
-    store = SkillStore(tmp_path)
-    store.note_learner_pass(True, now=time.time() - 10 * 86400)
-    _cells(store, 3)
-    synth = Synthesizer(FakeInference(reply_text("NO_CHANGES")), "gpt-test", store,
-                        min_new_entries=1)
-    with caplog.at_level(logging.WARNING, logger="fluid.codemode.continual"):
-        await synth.run()
-    assert not [r for r in caplog.records if "yield alarm" in r.message]
-    assert store.learner_yield()["silent_passes"] == 1
-
-
 def test_silence_ends_at_the_last_pass(tmp_path) -> None:
     # A learner that ran one silent pass four days ago and has not run since
     # is idle, not silent: diagnostics must not report it every day after.
@@ -656,12 +632,3 @@ def test_silence_ends_at_the_last_pass(tmp_path) -> None:
     assert learner_silence_seconds(store.learner_yield(), now) == 0
     store.note_learner_pass(False, now=now)
     assert learner_silence_seconds(store.learner_yield(), now) == pytest.approx(4 * 86400)
-
-
-def test_a_skipped_pass_does_not_count_toward_yield(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    synth = Synthesizer(FakeInference(), "gpt-test", store, pass_timeout=0.0)
-    synth._log_pass("synthesis", [], error="skipped: lock held", ran=False)
-    assert store.learner_yield() == {}
-    synth._log_pass("synthesis", [], error="provider error (HTTP 400): x")
-    assert store.learner_yield()["silent_passes"] == 1

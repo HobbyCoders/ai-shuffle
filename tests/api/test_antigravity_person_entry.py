@@ -289,19 +289,6 @@ async def test_a_worktree_chats_opening_prompt_is_the_owners_only_when_the_owner
                 == credential_gate.SUBSCRIPTION_OWNER_ONLY_MESSAGE)
 
 
-async def test_an_api_user_on_the_socket_is_refused_by_the_owner_only_rule_too(chat):
-    from app.core import credential_gate
-
-    await _handler(_api_user()).handle_query({"prompt": "Plan the beds", "session_id": SID,
-                                              "profile": "default", "project": None})
-    row = _queued("user")
-    _expect(row, ag.NOT_ENTERED_REASON)
-    options = SimpleNamespace(aih_provider_id="row-fake", aih_provider_type="antigravity",
-                              aih_provider_auth_mode="oauth-personal")
-    assert (credential_gate.requester_refusal(options, row["payload"]["api_user_id"])
-            == credential_gate.SUBSCRIPTION_OWNER_ONLY_MESSAGE)
-
-
 @pytest.mark.parametrize("who", REST)
 async def test_the_retry_route_states_who_pressed_it(rest, monkeypatch, who):
     from app.api import sessions

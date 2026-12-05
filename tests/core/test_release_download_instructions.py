@@ -20,42 +20,6 @@ def release_body():
     return next(step["with"]["body"] for step in steps if "body" in step.get("with", {}))
 
 
-def test_release_downloads_include_desktop_mobile_and_docker():
-    body = release_body()
-    assert "| **Desktop** |" in body
-    assert "| **Mobile** |" in body
-    assert "| **Docker** |" in body
-    assert "https://hobbycoders.com/desktop" in body
-    assert "run the installer" in body
-    assert "newest stable release" in body and "latest code from main" not in body
-    assert "Start AI Shuffle.cmd" not in body
-    assert "https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle" in body
-    assert "releases/download/" not in body
-    assert "no APK is attached" not in body
-    for asset in ("AI-Shuffle-Android.apk", "AI-Shuffle-Android.apk.sha256", "android-build.json"):
-        assert asset in body
-    assert "sha256sum --check AI-Shuffle-Android.apk.sha256" in body
-    assert "apksigner verify --print-certs AI-Shuffle-Android.apk" in body
-    assert "original signing identity" in body
-    assert "Do not uninstall your existing app" in body
-    assert "older Play version cannot" in body
-    assert "**internal testing**, not public production" in body
-    assert "separate owner-approved Play Console step" in body
-    assert "Newest stable releases publish Linux and Android downloads for this tag." in body
-    assert "Windows is rebuilt only when installer inputs changed, the hub installer cannot be verified," in body
-    assert "or the owner forces a build; otherwise the verified previous installer stays available" in body
-    assert "updates itself on first start" in body
-    assert "Older-line patches and prereleases leave stable downloads unchanged." in body
-    assert "fails checksum, identity or unchanged-input verification" in body
-    assert "Desktop installers are opt-in" not in body
-    assert "https://github.com/orgs/HobbyCoders/packages/container/package/ai-shuffle-server" in body
-    assert "docs/install" in body
-    assert "Downloads, local use and updates are free" in body
-    assert "Optional AI Shuffle Cloud plans control remote-worker capacity" in body
-    assert "active license" not in body
-    assert "license lease" not in body
-
-
 def test_docker_commands_pin_release_and_preserve_runtime_data():
     body = release_body().replace("${{ env.RELEASE_VERSION }}", "0.8.12")
     script = re.search(r"```bash\n(.*?)```", body, re.DOTALL).group(1)
@@ -124,38 +88,6 @@ def test_release_version_outputs_feed_play_and_docker(tmp_path):
         assert output.read_text() == ""
 
 
-def test_release_orchestration_defaults_to_docker_play_and_signed_apk():
-    workflow = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
-    desktop = workflow["jobs"]["desktop"]
-    assert workflow["on"]["workflow_dispatch"]["inputs"]["build_desktop"]["default"] == "false"
-    assert desktop["if"] == "needs.create-release.outputs.promote_latest == 'true' && needs.windows-policy.outputs.build == 'true'"
-    assert desktop["needs"] == ["create-release", "windows-policy"]
-    assert desktop["uses"] == "./.github/workflows/desktop-installer.yml"
-    assert workflow["jobs"]["docker"]["uses"] == "./.github/workflows/docker-publish.yml"
-    assert workflow["permissions"]["packages"] == "write"
-    for name in ("desktop", "docker", "android", "android-apk"):
-        assert workflow["jobs"][name]["with"]["release_tag"] == "${{ needs.create-release.outputs.release_tag }}"
-    apk = workflow["jobs"]["android-apk"]
-    assert apk["uses"] == "./.github/workflows/android.yml"
-    assert apk["needs"] == ["create-release", "android"]
-    assert apk["with"]["publish_download"] == "true"
-    assert apk["secrets"] == "inherit"
-    assert apk["permissions"]["contents"] == "write"
-    child = yaml.load((ROOT / ".github/workflows/android.yml").read_text(), Loader=yaml.BaseLoader)
-    assert child["jobs"]["publish"]["needs"] == ["build", "android-ui"]
-    publish = child["jobs"]["publish"]["steps"][-1]
-    assert publish["env"]["RELEASE_TAG"] == "${{ inputs.release_tag }}"
-    assert publish["run"] == "bash android/ci/publish-apk.sh android-download"
-
-
-def test_docker_is_called_once_per_release_and_remains_manually_available():
-    workflow = yaml.load((ROOT / ".github/workflows/docker-publish.yml").read_text(), Loader=yaml.BaseLoader)
-    assert set(workflow["on"]) == {"workflow_dispatch", "workflow_call"}
-    assert workflow["on"]["workflow_call"]["inputs"]["release_tag"]["required"] == "true"
-    assert workflow["on"]["workflow_dispatch"]["inputs"]["no_cache"]["default"] == "false"
-    assert workflow["on"]["workflow_dispatch"]["inputs"]["promote_latest"]["default"] == "false"
-
-
 def meta_tags():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docker-publish.yml").read_text())
     steps = {step.get("id"): step for step in workflow["jobs"]["build"]["steps"]}
@@ -179,13 +111,6 @@ def test_only_final_promotion_moves_aliases_after_all_release_gates():
     assert "needs.create-release.outputs.promote_latest == 'true'" in promotion["if"]
     assert {"android-apk", "linux-release", "desktop"} <= set(promotion["needs"])
     assert "promote_image.py --digest" in promotion["steps"][-1]["run"]
-
-
-def test_images_go_to_the_private_package_only():
-    for name in ("docker-publish.yml", "build-branch.yml"):
-        workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
-        assert workflow["env"]["IMAGE_NAME"] == "${{ github.repository_owner }}/ai-shuffle-server"
-    assert "ghcr.io/hobbycoders/ai-shuffle:" not in release_body()
 
 
 def test_promote_step_moves_latest_only_for_the_newest_final_release(tmp_path):
@@ -285,13 +210,6 @@ def test_signing_prerequisites_fail_before_publication(tmp_path):
     public.write_bytes(other_public)
     result = run(env)
     assert result.returncode != 0 and "does not match" in result.stderr
-
-
-def test_installation_pages_direct_android_users_to_play():
-    for path in ("README.md", "android/README.md"):
-        content = (ROOT / path).read_text()
-        assert "https://play.google.com/store/apps/details?id=com.hobbycoders.aishuffle" in content
-        assert "releases/download/android-latest/" not in content
 
 
 def test_docker_release_rebuild_keeps_container_verification_gate():

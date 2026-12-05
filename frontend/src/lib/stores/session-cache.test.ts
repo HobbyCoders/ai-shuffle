@@ -18,22 +18,11 @@ function entry(draft: string, extra: Partial<SessionEphemeral> = {}): SessionEph
 beforeEach(() => cache.clear());
 
 describe('sessionEphemeralCache', () => {
-	it('returns null for an unknown session', () => {
-		expect(cache.restore('nope')).toBeNull();
-		expect(cache.has('nope')).toBe(false);
-	});
-
 	it('saves and restores per session', () => {
 		cache.save('a', entry('draft a', { scrollTop: 120 }));
 		cache.save('b', entry('draft b'));
 		expect(cache.restore('a')).toMatchObject({ draft: 'draft a', scrollTop: 120 });
 		expect(cache.restore('b')?.draft).toBe('draft b');
-	});
-
-	it('a re-save replaces the entry', () => {
-		cache.save('a', entry('one'));
-		cache.save('a', entry('two'));
-		expect(cache.restore('a')?.draft).toBe('two');
 	});
 
 	it('evicts the least recently used entry beyond 50', () => {
@@ -55,14 +44,5 @@ describe('sessionEphemeralCache', () => {
 		expect(cache.restore('a')?.draft).toBe('live text');
 		cache.patchDraft('ghost', 'leak');
 		expect(cache.has('ghost')).toBe(false);
-	});
-
-	it('remove and clear drop entries', () => {
-		cache.save('a', entry('a'));
-		cache.save('b', entry('b'));
-		cache.remove('a');
-		expect(cache.has('a')).toBe(false);
-		cache.clear();
-		expect(cache.has('b')).toBe(false);
 	});
 });

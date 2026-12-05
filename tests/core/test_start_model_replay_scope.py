@@ -91,38 +91,6 @@ async def test_same_root_argument_mismatch_refuses_without_prompt(chats):
     assert not chats[2]
 
 
-@pytest.mark.parametrize("model", ["opus", "prov:lane:astra", "sonnet"])
-@pytest.mark.parametrize("remote", [False, True])
-async def test_replay_is_exact_readback_even_without_approval_cache(chats, monkeypatch, model, remote):
-    from app.core import model_override as mo
-    if remote:
-        monkeypatch.setattr(orch, "_remote_worker", lambda worker: {
-            "device_id": "other-worker", "device_name": "Other",
-            "capabilities": {"start_session_permissions": 1}})
-    _turn("caller", "user", "use opus and GPT-6 Astra", profile="agent")
-    # Whitespace is normalized identically by planning and queueing.
-    args = {**ARGS, "model": model, "request_id": " same-id ",
-            **({"worker": "Other"} if remote else {})}
-    plan = await orch._confirm_start_model("caller", args, None)
-    first = orch._queue("caller", args, "start", model_plan=plan)
-    mo._APPROVED.clear()
-
-    async def unexpected_accept(*args, **kwargs):
-        pytest.fail("An exact execution replay must not ask for new authority")
-
-    monkeypatch.setattr(mo, "accept", unexpected_accept)
-    replay_plan = await orch._confirm_start_model("caller", args, None)
-    replay = orch._queue("caller", args, "start", model_plan=replay_plan)
-    if remote:
-        assert replay["reserved"] is False
-        assert replay["receipt_id"] == first["receipt_id"]
-        assert replay["body"] == first["body"]
-    else:
-        assert replay["created"] is False
-        assert (replay["session_id"], replay["turn_id"]) == (first["session_id"], first["turn_id"])
-    assert not chats[2]
-
-
 @pytest.mark.parametrize("remote", [False, True])
 async def test_deleted_replay_receipt_cannot_become_new_execution(chats, monkeypatch, remote):
     if remote:

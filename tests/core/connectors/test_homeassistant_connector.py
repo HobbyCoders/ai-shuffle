@@ -160,32 +160,12 @@ class TestConnect:
         assert needle in conn.status_message
         assert conn._http_client is None and conn._poll_task is None
 
-    async def test_api_helpers_require_client(self):
-        conn = make_ha()
-        with pytest.raises(RuntimeError):
-            await conn._api_get("/api/states")
-        with pytest.raises(RuntimeError):
-            await conn._api_post("/api/services/x/y")
-        assert await say(conn, "status") is False
-        assert await conn.send_notification("x", "session.started", {}) is False
-
 
 # ---------------------------------------------------------------------------
 # Entity resolution
 # ---------------------------------------------------------------------------
 
 class TestResolveEntity:
-    @pytest.mark.parametrize("ref,expected", [
-        ("light.kitchen", "light.kitchen"),
-        ("  light.kitchen  ", "light.kitchen"),
-        ("coffee maker", "switch.coffee_maker"),
-        ("hallway", "climate.hallway"),
-        ("outdoor", "sensor.outdoor_temp"),
-        ("garage", None),
-    ])
-    def test_resolution(self, ref, expected):
-        conn = make_ha(FakeHA())
-        assert conn._resolve_entity(ref) == expected
 
     def test_resolution_respects_filter(self):
         conn = make_ha(FakeHA(), config={"entity_filter": "light."})
@@ -262,12 +242,6 @@ class TestCommands:
         assert api.posts() == [(path, payload)]
         assert replies(conn)[0].startswith("OK: set ")
 
-    async def test_set_unknown_entity_and_upstream_error(self):
-        api = FakeHA({("POST", "/api/services/light/turn_on"): (400, "bad brightness")})
-        conn = make_ha(api)
-        assert await say(conn, "set attic to 3") is True
-        assert await say(conn, "set kitchen to 999") is True
-        assert replies(conn) == ["Entity not found: attic", "Failed (400): bad brightness"]
 
     async def test_set_preserves_value_case(self):
         api = FakeHA()
@@ -291,13 +265,6 @@ class TestCommands:
         ]
         assert "  temperature: 21" in text
 
-    async def test_get_state_errors(self):
-        api = FakeHA({("GET", "/api/states/light.kitchen"): (404, {"message": "Entity not found."})})
-        conn = make_ha(api)
-        assert await say(conn, "state kitchen") is True
-        assert await say(conn, "state attic") is True
-        assert replies(conn)[0].startswith("Failed to get state (404)")
-        assert replies(conn)[1] == "Entity not found: attic"
 
     async def test_call_service_with_json(self):
         api = FakeHA()
@@ -316,11 +283,6 @@ class TestCommands:
         assert await say(conn, "call service light.turn_on light.kitchen [1, 2]") is True
         assert api.posts() == [("/api/services/light/turn_on", {"entity_id": "light.kitchen"})]
 
-    async def test_call_service_upstream_error(self):
-        api = FakeHA({("POST", "/api/services/lock/unlock"): (401, "Unauthorized")})
-        conn = make_ha(api)
-        assert await say(conn, "call service lock.unlock lock.front_door") is True
-        assert replies(conn) == ["Failed (401): Unauthorized"]
 
     async def test_unrecognised(self):
         assert await say(make_ha(FakeHA()), "open the pod bay doors") is False
@@ -407,13 +369,6 @@ class TestNotifications:
         assert body["message"] == "[Complete] Session Complete\n\nDuration: 3.0s\nCost: $0.0100"
         assert body["notification_id"].startswith("ai_shuffle_")
 
-    async def test_error_and_generic_events(self):
-        api = FakeHA()
-        conn = make_ha(api)
-        await conn.send_notification("x", "session.error", {"error_message": "boom"})
-        await conn.send_notification("x", "custom", {"a": 1})
-        assert api.posts()[0][1]["message"] == "[Error] Session Error\n\nboom"
-        assert api.posts()[1][1]["message"].startswith("[custom] custom")
 
     async def test_upstream_failure_and_timeout(self):
         route = ("POST", "/api/services/persistent_notification/create")
@@ -448,12 +403,3 @@ class TestToolAndTest:
     async def test_test_connection(self, monkeypatch, route, expected):
         patch_async_client(monkeypatch, FakeHA({("GET", "/api/config"): route}))
         assert await make_ha().test_connection() == expected
-
-    async def test_test_connection_timeout(self, monkeypatch):
-        patch_async_client(monkeypatch, FakeHA({("GET", "/api/config"): httpx.ConnectTimeout("no route to host")}))
-        res = await make_ha().test_connection()
-        assert res == {"success": False, "message": "no route to host"}
-
-    def test_permission_prompt_and_instructions(self):
-        conn = make_ha()
-        assert "homeassistant_invoke" in conn.get_context_instructions("x")

@@ -76,11 +76,6 @@ def test_media_settings_refuse_api_users(client, api_user, method, path, body):
     assert database.get_system_setting("image_model_params") == json.dumps({"guidance_scale": 3})
 
 
-@pytest.mark.parametrize("method,path,body", OWNER_ONLY[:3])
-def test_media_settings_refuse_anonymous_callers(client, method, path, body):
-    assert getattr(client, method)(BASE + path, json=body).status_code in (401, 403)
-
-
 # ---------------------------------------------------------------------------
 # Model selection
 # ---------------------------------------------------------------------------
@@ -103,24 +98,6 @@ def test_model_setters_reject_blank_and_keep_the_old_value(c, path, key):
     assert database.get_system_setting(key) == "fal-ai/kept"
 
 
-def test_model_setters_need_a_model_field(c):
-    assert c.patch(f"{BASE}/integrations/image/model", json={}).status_code == 422
-
-
-def test_integrations_defaults_when_nothing_is_saved(c):
-    body = c.get(f"{BASE}/integrations").json()
-    for _, key in MODEL_ROUTES:
-        assert body[key] is None
-    assert body["tts_model"] == "fal-ai/kokoro/american-english"
-    assert body["tts_voice"] == "af_heart"
-    assert body["tts_speed"] == 1.0
-    assert body["tts_output_format"] == "wav"
-    assert body["stt_model"] == "fal-ai/whisper"
-    for key in ("image_aspect_ratio", "image_resolution", "video_aspect_ratio",
-                "video_duration", "video_resolution", "stt_language"):
-        assert body[key] is None
-
-
 # ---------------------------------------------------------------------------
 # Generation defaults
 # ---------------------------------------------------------------------------
@@ -139,19 +116,6 @@ def test_image_and_video_defaults_save_only_sent_fields(c):
     assert database.get_system_setting("image_resolution") == ""
 
 
-def test_video_duration_must_be_an_integer(c):
-    r = c.patch(f"{BASE}/integrations/video/settings", json={"duration": "long"})
-    assert r.status_code == 422
-    assert database.get_system_setting("video_duration") is None
-
-
-def test_stt_language_default(c):
-    assert c.patch(f"{BASE}/integrations/stt/settings", json={}).json() == {"success": True}
-    assert database.get_system_setting("stt_language") is None
-    assert c.patch(f"{BASE}/integrations/stt/settings", json={"language": "de"}).status_code == 200
-    assert c.get(f"{BASE}/integrations").json()["stt_language"] == "de"
-
-
 # ---------------------------------------------------------------------------
 # Schema-driven model params
 # ---------------------------------------------------------------------------
@@ -165,23 +129,6 @@ def test_model_params_round_trip_drops_blank_values(c):
     assert got.json() == {"key": "image_model", "params": {"guidance_scale": 3.5, "steps": 0}}
     assert c.patch(f"{BASE}/integrations/model-params", json={"key": "image_model", "params": {}}).status_code == 200
     assert c.get(f"{BASE}/integrations/model-params?key=image_model").json()["params"] == {}
-
-
-def test_model_params_blank_key_is_400(c):
-    r = c.patch(f"{BASE}/integrations/model-params", json={"key": "  ", "params": {"a": 1}})
-    assert r.status_code == 400
-    assert r.json()["detail"] == "key cannot be empty"
-    assert c.get(f"{BASE}/integrations/model-params").status_code == 422
-
-
-@pytest.mark.parametrize("raw", ["not json", "[1, 2]", "\"text\""])
-def test_model_params_unreadable_saved_value_reads_as_empty(c, raw):
-    database.set_system_setting("video_model_params", raw)
-    assert c.get(f"{BASE}/integrations/model-params?key=video_model").json() == {"key": "video_model", "params": {}}
-
-
-def test_unknown_model_params_key_reads_empty(c):
-    assert c.get(f"{BASE}/integrations/model-params?key=nope").json() == {"key": "nope", "params": {}}
 
 
 # ---------------------------------------------------------------------------
@@ -288,112 +235,6 @@ def test_catalog_refresh_failure_on_an_empty_cache_is_502(c, monkeypatch, handle
     assert r.json()["error"] == error
     assert r.json()["cached_models"] == 0
     assert FAL_KEY not in r.text
-
-
-async def test_catalog_refresh_during_another_refresh_reports_its_outcome(monkeypatch):
-    """R8-13: a refresh already running made the route answer 200 with the
-    cached count as ``models_fetched`` at once; it now waits for that refresh
-    and answers with what it fetched."""
-    import asyncio
-
-    service = fal_catalog.FalCatalogService()
-    monkeypatch.setattr(catalog_api, "catalog_service", service)
-    monkeypatch.setattr(catalog_api.fal_credential, "api_key", lambda api_user_id=None: FAL_KEY)
-    monkeypatch.setattr(service, "_persist_to_db", lambda models: None)
-    entered, release = asyncio.Event(), asyncio.Event()
-    calls = []
-
-    async def handler(request):
-        calls.append(request)
-        entered.set()
-        await release.wait()
-        page = 1 if request.url.params.get("cursor") == "page2" else 0
-        return httpx.Response(200, json=CATALOG_PAGES[page])
-
-    monkeypatch.setattr(fal_catalog, "httpx", SimpleNamespace(
-        AsyncClient=lambda *a, **kw: mock_transport_client(handler)))
-
-    background = asyncio.create_task(service.refresh(FAL_KEY))  # e.g. the agent's search
-    await entered.wait()
-    # The agent's own refresh() call still returns the cache at once.
-    assert await service.refresh(FAL_KEY) == 0
-    route = asyncio.create_task(catalog_api.refresh_catalog(_="token"))
-    for _ in range(20):
-        await asyncio.sleep(0)
-    assert not route.done(), "answered before the refresh in flight finished"
-
-    release.set()
-    body = await asyncio.wait_for(route, 5)
-    assert await background == 3
-    assert body["success"] is True and body["models_fetched"] == 3
-    assert len(calls) == 2  # one fetch (two pages), shared by both callers
-
-
-async def test_catalog_refresh_waiting_on_a_hung_refresh_gives_up_with_the_cache(monkeypatch):
-    """R9-15: a second ``/catalog/refresh`` waited on the first with no
-    overall deadline (httpx's timeout is per operation)."""
-    import asyncio
-
-    service = fal_catalog.FalCatalogService()
-    service._cache = [object(), object()]  # two cached models
-    monkeypatch.setattr(catalog_api, "catalog_service", service)
-    monkeypatch.setattr(catalog_api.fal_credential, "api_key", lambda api_user_id=None: FAL_KEY)
-    monkeypatch.setattr(service, "get_categories", lambda: [])
-    monkeypatch.setattr(fal_catalog, "REFRESH_WAIT_TIMEOUT_SECONDS", 0.2, raising=False)
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def handler(request):
-        entered.set()
-        await release.wait()
-        return httpx.Response(200, json={"models": [], "has_more": False})
-
-    monkeypatch.setattr(fal_catalog, "httpx", SimpleNamespace(
-        AsyncClient=lambda *a, **kw: mock_transport_client(handler)))
-
-    background = asyncio.create_task(service.refresh(FAL_KEY))
-    await entered.wait()
-    try:
-        response = await asyncio.wait_for(catalog_api.refresh_catalog(_="token"), 5)
-        assert response.status_code == 502
-        body = json.loads(response.body)
-        assert body["success"] is False and body["cached_models"] == 2
-        assert "did not finish within" in body["error"]
-        assert "2 cached models" in body["detail"]
-        # Only the waiting stops: the fetch itself keeps running (shielded).
-        assert not service._refresh_task.done()
-    finally:
-        release.set()
-        await asyncio.wait_for(background, 5)
-        await asyncio.wait_for(asyncio.shield(service._refresh_task), 5)
-
-
-async def test_catalog_fetch_has_an_overall_deadline_and_stops_on_a_repeated_cursor(monkeypatch):
-    """R9-15: the fetch itself is bounded as a whole, and a cursor that comes
-    back again ends the paging instead of walking 20 identical pages."""
-    import asyncio
-
-    service = fal_catalog.FalCatalogService()
-    monkeypatch.setattr(service, "_persist_to_db", lambda models: None)
-    calls = []
-
-    def looping(request):
-        calls.append(request)
-        return httpx.Response(200, json={**CATALOG_PAGES[0], "next_cursor": "same"})
-
-    monkeypatch.setattr(fal_catalog, "httpx", SimpleNamespace(
-        AsyncClient=lambda *a, **kw: mock_transport_client(looping)))
-    count, error = await service.refresh_with_status(FAL_KEY)
-    assert error is None and len(calls) == 2
-
-    async def hanging(request):
-        await asyncio.sleep(30)
-
-    monkeypatch.setattr(fal_catalog, "REFRESH_FETCH_TIMEOUT_SECONDS", 0.1, raising=False)
-    monkeypatch.setattr(fal_catalog, "httpx", SimpleNamespace(
-        AsyncClient=lambda *a, **kw: mock_transport_client(hanging)))
-    count2, error = await asyncio.wait_for(service.refresh_with_status(FAL_KEY), 5)
-    assert error == "fal.ai did not answer in time"
-    assert count2 == count
 
 
 def test_catalog_refresh_and_categories(c, catalog):

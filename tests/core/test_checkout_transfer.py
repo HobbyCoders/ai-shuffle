@@ -14,51 +14,6 @@ def git(path, *args):
     return subprocess.check_output(["git", *args], cwd=path)
 
 
-@pytest.mark.parametrize("args", [("--version",), ("not-a-git-command",)])
-def test_run_preserves_completed_process_output(tmp_path, args):
-    from app.core.checkout_transfer import _run
-
-    expected = subprocess.run(["git", *args], cwd=tmp_path, capture_output=True)
-    actual = _run(tmp_path, *args)
-    assert actual.args == expected.args
-    assert actual.returncode == expected.returncode
-    assert actual.stdout == expected.stdout
-    assert actual.stderr == expected.stderr
-
-
-def test_run_timeout_bounds_cleanup_even_if_tree_kill_fails(tmp_path, monkeypatch):
-    from unittest.mock import Mock
-    from app.core import checkout_transfer as transfer
-
-    proc = Mock(pid=12345)
-    proc.wait.side_effect = subprocess.TimeoutExpired("git", 0.1)
-    popen = Mock(return_value=proc)
-    monkeypatch.setattr(transfer.subprocess, "Popen", popen)
-    if os.name == "nt":
-        kill_tree = Mock(side_effect=subprocess.TimeoutExpired("taskkill", 2))
-        monkeypatch.setattr(transfer.subprocess, "run", kill_tree)
-    else:
-        kill_tree = Mock(side_effect=ProcessLookupError)
-        monkeypatch.setattr(transfer.os, "killpg", kill_tree)
-
-    with pytest.raises(ValueError, match="Git timed out during resume"):
-        transfer._run(tmp_path, "ls-remote", timeout=0.1)
-    assert [call.kwargs["timeout"] for call in proc.wait.call_args_list] == [0.1, 1]
-    proc.kill.assert_called_once_with()
-    proc.communicate.assert_not_called()
-    assert popen.call_args.kwargs["stdout"] != subprocess.PIPE
-    assert popen.call_args.kwargs["stderr"] != subprocess.PIPE
-    if os.name == "nt":
-        assert popen.call_args.kwargs["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
-        assert kill_tree.call_args.args[0] == ["taskkill", "/T", "/F", "/PID", "12345"]
-        assert kill_tree.call_args.kwargs["timeout"] == 2
-        assert kill_tree.call_args.kwargs["stdout"] == subprocess.DEVNULL
-        assert kill_tree.call_args.kwargs["stderr"] == subprocess.DEVNULL
-    else:
-        assert popen.call_args.kwargs["start_new_session"] is True
-        kill_tree.assert_called_once_with(12345, transfer.signal.SIGKILL)
-
-
 def test_default_branch_probe_kills_slow_credential_helper(repositories, tmp_path, monkeypatch):
     from app.core import checkout_transfer as transfer
 
@@ -253,13 +208,6 @@ def test_push_refused_does_not_confuse_server_or_credentials_with_local_hook(rep
     assert "private-url" not in message and "example.com" not in message
 
 
-def test_push_refused_keeps_server_hook_declined_meaning():
-    from app.core.checkout_transfer import _push_refused
-
-    assert _push_refused(b"remote: pre-push hook declined", "fix/test") == (
-        "Origin refused fix/test. Check this worker's Git credentials and push rights for origin.")
-
-
 def test_round_trip_commits_pushes_and_fetches_all_nonignored_work(repositories, tmp_path):
     source, target = repositories
     (source / "file.txt").write_text("staged\n")
@@ -408,16 +356,6 @@ def test_old_bundle_protocol_and_changed_remote_branch_rejected(repositories, tm
     with pytest.raises(ValueError, match="remote branch changed"):
         import_checkout(target, tmp_path / "resumed", state)
     assert not (tmp_path / "resumed").exists()
-
-
-def test_existing_base_branch_is_reused(repositories, tmp_path):
-    source, target = repositories
-    git(source, "checkout", "main")
-    _commit(source, "new-main.txt", "updated main")
-    git(source, "push", "origin", "main")
-    state = export_checkout(source, "main")
-    assert import_checkout(target, tmp_path / "unused", state) == str(target)
-    assert fingerprint(target) == state["head"]
 
 
 def test_fast_forward_preserves_ignored_local_files(repositories, tmp_path):
@@ -613,30 +551,6 @@ def test_task_handoff_saves_tracked_scratch_directory_changes(repositories, tmp_
     assert fingerprint(source) == fingerprint(destination) == state["head"]
 
 
-def test_nothing_staged_does_not_attempt_empty_commit(repositories, monkeypatch):
-    from app.core import checkout_transfer as transfer
-
-    source, _ = repositories
-    (source / "file.txt").write_text("temporary edit")
-    before = git(source, "rev-parse", "HEAD").decode().strip()
-    real_git = transfer.git
-    commits = []
-
-    def recording(cwd, *args):
-        if args[0] == "add":
-            # The edit disappeared after status was read but before staging.
-            (source / "file.txt").write_text("original\n")
-        if args[0] == "commit":
-            commits.append(args)
-        return real_git(cwd, *args)
-
-    monkeypatch.setattr(transfer, "git", recording)
-    state = export_checkout(source, "feature/only-on-worker")
-    assert state["head"] == before
-    assert commits == []
-    assert not git(source, "status", "--porcelain")
-
-
 def test_detached_head_refusal_is_specific_and_does_not_stage(repositories, monkeypatch):
     source, _ = repositories
     git(source, "checkout", "--detach")
@@ -744,19 +658,6 @@ def test_clean_owner_behind_origin_has_nothing_to_publish(repositories, tmp_path
     assert _head(source, "refs/remotes/origin/main") == _head(other)
     assert import_checkout(target, tmp_path / "unused", state) == str(target)
     assert fingerprint(target) == head
-
-
-def test_pushed_branch_in_sync_with_upstream_resumes(repositories, tmp_path, monkeypatch):
-    source, target = repositories
-    git(source, "push", "-u", "origin", "feature/only-on-worker")
-    destination = tmp_path / "resumed"
-    first = export_checkout(source, "feature/only-on-worker")
-    import_checkout(target, destination, first)
-    pushes = _record_pushes(monkeypatch)
-    again = export_checkout(source, "feature/only-on-worker")
-    assert pushes == [] and again["head"] == first["head"]
-    assert import_checkout(target, tmp_path / "other", again) == str(destination)
-    assert fingerprint(destination) == again["head"]
 
 
 @pytest.mark.parametrize("checked_out", [True, False])

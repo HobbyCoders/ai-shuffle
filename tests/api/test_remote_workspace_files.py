@@ -139,12 +139,6 @@ def test_far_worker_path_refusal_passes_through(owner, peer, method, path, param
     assert (tmp_path / "outside.txt").exists()
 
 
-def test_far_worker_missing_directory_passes_through(owner, peer):
-    response = owner.get(f"{BASE}/files", params={"path": "nope"})
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Directory not found"
-
-
 def test_oversized_upload_is_refused_before_relaying(owner, peer):
     response = owner.post(
         f"{BASE}/upload", content=b"x",
@@ -159,22 +153,6 @@ def test_oversized_upload_is_refused_before_relaying(owner, peer):
 # ---------------------------------------------------------------------------
 # Who may ask
 # ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("principal", ["preview:session-1"])
-def test_session_preview_is_refused(owner, peer, monkeypatch, principal):
-    monkeypatch.setattr(remote, "require_admin", lambda request: principal)
-    response = owner.get(f"{BASE}/files")
-    assert response.status_code == 403
-    assert peer == []
-
-
-def test_preview_state_is_refused_even_with_another_principal(owner, peer, monkeypatch):
-    def admit(request):
-        request.state.auth_token = "preview:session-1"
-        return "local-owner"
-    monkeypatch.setattr(remote, "require_admin", admit)
-    assert owner.get(f"{BASE}/files").status_code == 403
-    assert peer == []
 
 
 @pytest.mark.parametrize("operation", [

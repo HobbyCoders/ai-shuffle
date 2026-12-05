@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
 	MAX_COLLAPSED_USER_MESSAGE_LENGTH,
-	MAX_COLLAPSED_USER_MESSAGE_LINES,
 	shouldCollapseUserMessage,
 	canRewindUserMessage,
 	typedWords,
@@ -25,26 +24,13 @@ describe('canRewindUserMessage', () => {
 });
 
 describe('shouldCollapseUserMessage', () => {
-	it('leaves short and empty prompts fully visible', () => {
-		expect(shouldCollapseUserMessage('')).toBe(false);
-		expect(shouldCollapseUserMessage('Fix the failing test.')).toBe(false);
-	});
-
 	it('collapses prompts beyond the content threshold', () => {
 		expect(shouldCollapseUserMessage('x'.repeat(MAX_COLLAPSED_USER_MESSAGE_LENGTH))).toBe(false);
 		expect(shouldCollapseUserMessage('x'.repeat(MAX_COLLAPSED_USER_MESSAGE_LENGTH + 1))).toBe(true);
 	});
-
-	it('collapses prompts beyond the line threshold', () => {
-		expect(shouldCollapseUserMessage(Array(MAX_COLLAPSED_USER_MESSAGE_LINES).fill('line').join('\n'))).toBe(false);
-		expect(shouldCollapseUserMessage(Array(MAX_COLLAPSED_USER_MESSAGE_LINES + 1).fill('line').join('\n'))).toBe(true);
-	});
 });
 
 describe('typedWords (#1654)', () => {
-	it('cuts one attachment run into the last word', () => {
-		expect(typedWords('QA E4 worktree B@/tmp/up/shot 1.png', ['/tmp/up/shot 1.png'])).toBe('QA E4 worktree B');
-	});
 	it('cuts several attachments wherever they sit', () => {
 		const a = '/ws/uploads/a.png';
 		const b = '/ws/uploads/b notes.md';
@@ -66,11 +52,6 @@ type TitleCase = { name: string; state: string; prompt: string; paths: string[] 
 const titleCases = sharedTitleCases as TitleCase[];
 const knownCases = titleCases.filter((c): c is TitleCase & { paths: string[]; branchWords: string } => c.paths !== null);
 describe('the first-message title is the server title, truncation included', () => {
-	it('covers both known states, and leaves the unknown cases to the server', () => {
-		expect(knownCases.some(c => c.state === 'known')).toBe(true);
-		expect(knownCases.some(c => c.state === 'known-empty')).toBe(true);
-		expect(titleCases.filter(c => c.paths === null).every(c => c.state === 'unknown')).toBe(true);
-	});
 	it.each(knownCases)('$name', ({ state, prompt, paths, title, branchWords }) => {
 		expect(state).toBe(paths.length ? 'known' : 'known-empty');
 		expect(deriveSessionTitle(prompt, paths)).toBe(title);

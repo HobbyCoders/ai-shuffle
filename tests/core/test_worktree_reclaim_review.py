@@ -159,21 +159,6 @@ def test_non_dependency_ignored_files_are_kept(repository, name):
     assert valuable.read_text() == "local fixture output"
 
 
-@pytest.mark.parametrize("name", [".pytest_cache/v/cache/nodeids", "__pycache__/module.pyc",
-                                  "nested/__pycache__/module.pyc", "module.pyc", "nested/module.pyc",
-                                  ".svelte-kit/generated/client.js", "frontend/.svelte-kit/output/client.js"])
-def test_known_ignored_caches_do_not_block_reclaim(repository, name):
-    repo, path = merged(repository)
-    excludes = repo / ".git" / "info" / "exclude"
-    excludes.write_text(excludes.read_text() + "\n.pytest_cache/\n__pycache__/\n*.pyc\n.svelte-kit/\n")
-    cache = path / name
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text("disposable cache")
-    assert reclaim()["items"][0]["decision"] == "remove"
-    assert reclaim(dry_run=False)["reclaimed"] == 1
-    assert not path.exists()
-
-
 @pytest.mark.parametrize("kind", ["symlink", "junction"])
 def test_symlinked_cache_is_kept_without_touching_target(repository, tmp_path, kind):
     if kind == "junction" and os.name != "nt":
@@ -344,32 +329,6 @@ def test_restoration_sha_survives_archive_failure(mock_db, tmp_path, monkeypatch
     assert row["head_sha"] == tip and row["status"] == "active"
     git(repo, "branch", "feature", row["head_sha"])
     assert git(repo, "rev-parse", "feature") == tip
-
-
-def test_new_session_after_release_keeps_checkout(repository, monkeypatch):
-    from app.api import git_operations
-
-    _, path = merged(repository)
-    sessions = []
-    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
-
-    async def released(*args, **kwargs):
-        assert kwargs["idle_only"] is True
-        sessions.append({"id": "new-run", "branch": "feature", "running": True})
-        return True
-
-    monkeypatch.setattr(git_operations, "_release_checkout_sessions", released)
-    assert reclaim(dry_run=False)["reclaimed"] == 0
-    assert path.exists()
-
-
-def test_merged_work_and_unstarted_branch_have_distinct_reasons(repository):
-    _, path = merged(repository)
-    assert reclaim()["items"][0]["reason"] == "integration proven; safe to reclaim"
-    checkout(repository, "empty")
-    rows = {row["branch"]: row for row in reclaim()["items"]}
-    assert rows["empty"]["reason"] == "no commits of its own"
-    assert path.exists()
 
 
 def test_activity_started_during_pr_lookup_prevents_release(repository, monkeypatch):

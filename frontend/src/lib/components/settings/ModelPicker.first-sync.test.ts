@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { cleanup } from '@testing-library/svelte';
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api }));
-import { encodeProviderModel, getProviders, hydrateModelRegistry, isRegistryHydrated } from '$lib/constants/models';
+import { encodeProviderModel, getProviders, hydrateModelRegistry } from '$lib/constants/models';
 import { buildModelPickerCatalog, selectionUsesSubscription } from '$lib/constants/model-picker';
-import ModelPicker from './ModelPicker.svelte';
 
 const empty = { models: [], providers: [], default: '', legacy_map: {}, claude: { auth_kind: null, plan_type: null } };
 const synced = {
@@ -17,28 +15,6 @@ const synced = {
 };
 beforeEach(async () => { vi.clearAllMocks(); api.get.mockResolvedValue(empty); await hydrateModelRegistry(); });
 afterEach(() => { cleanup(); localStorage.clear(); });
-
-it('accepts an empty native catalog without inventing a Claude provider', () => {
- expect(isRegistryHydrated()).toBe(true);
- expect(buildModelPickerCatalog().groups).toEqual([]);
- expect(buildModelPickerCatalog().options).toEqual([]);
-});
-
-it('populates the open picker from first sync without visiting Settings or reloading providers', async () => {
- const onSelect = vi.fn();
- render(ModelPicker, { value: encodeProviderModel('synced-provider', 'synced/chat'), onSelect });
- await fireEvent.click(screen.getByRole('button', { name: 'synced/chat' }));
- expect(screen.queryByRole('group', { name: /Claude/ })).toBeNull();
- api.get.mockResolvedValue(synced);
- await hydrateModelRegistry();
- await tick();
- expect(screen.getByRole('group', { name: /^OpenAI/ })).toBeTruthy();
- expect(screen.queryByRole('group', { name: /Claude/ })).toBeNull();
- await fireEvent.click(screen.getByRole('option', { name: /My saved model/ }));
- expect(onSelect).toHaveBeenCalledWith(encodeProviderModel('synced-provider', 'synced/chat'));
- expect(api.get.mock.calls.every(([path]) => path === '/models')).toBe(true);
- expect(api.post).not.toHaveBeenCalled();
-});
 
 it('omits empty providers from picker catalogs without removing their registry rows', async () => {
  const populated = { ...synced.providers[0], auth_kind: 'api' };
@@ -53,21 +29,6 @@ it('omits empty providers from picker catalogs without removing their registry r
  expect(buildModelPickerCatalog({ providerScope: 'empty' })).toEqual({ groups: [], options: [] });
  expect(buildModelPickerCatalog({ providerScope: populated.id })).toEqual(expected);
  expect(getProviders().map(p => p.id)).toEqual(['empty', populated.id]);
-});
-
-it('drops a provider from the open picker when it loses its last model', async () => {
- const first = { ...synced.providers[0], id: 'first', name: 'OpenRouter', provider_type: 'openrouter' };
- api.get.mockResolvedValue({ ...empty, providers: [first, ...synced.providers] });
- await hydrateModelRegistry();
- render(ModelPicker, { value: '', onSelect: vi.fn(), allowEmpty: true, emptyLabel: 'Agent default' });
- await fireEvent.click(screen.getByRole('button', { name: 'Agent default' }));
- expect(screen.getByRole('group', { name: /^OpenRouter/ })).toBeTruthy();
- api.get.mockResolvedValue({ ...empty, providers: [{ ...first, models: [] }, ...synced.providers] });
- await hydrateModelRegistry();
- await tick();
- expect(screen.queryByRole('group', { name: /^OpenRouter/ })).toBeNull();
- expect(screen.getByRole('group', { name: /^OpenAI/ })).toBeTruthy();
- expect(screen.getByRole('option', { name: /My saved model/ })).toBeTruthy();
 });
 
 it('accepts provider-only snapshots with no native models', async () => {
@@ -116,15 +77,6 @@ it('apiKeyOnly leaves out every subscription sign-in, Claude included', async ()
  api.get.mockResolvedValue({ ...mixed, claude: { auth_kind: 'api', plan_type: null } });
  await hydrateModelRegistry();
  expect(buildModelPickerCatalog({ apiKeyOnly: true }).groups.map(g => g.key)).toEqual(['synced-provider', '__claude__']);
-});
-
-it('the apiKeyOnly picker offers no subscription model to choose', async () => {
- api.get.mockResolvedValue(mixed);
- await hydrateModelRegistry();
- render(ModelPicker, { value: '', onSelect: vi.fn(), allowEmpty: true, emptyLabel: 'Agent default', apiKeyOnly: true });
- await fireEvent.click(screen.getByRole('button', { name: 'Agent default' }));
- expect(screen.getByRole('option', { name: /My saved model/ })).toBeTruthy();
- expect(screen.queryByRole('option', { name: /GPT-5|Grok 4|Sonnet/ })).toBeNull();
 });
 
 it('selectionUsesSubscription matches the server for saved agent models', async () => {

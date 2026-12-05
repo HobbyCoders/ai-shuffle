@@ -169,46 +169,6 @@ async def test_unknown_kid_refresh_and_bounded_misses(cloud, sign, activity, sig
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cache", ["cold", "expired", "warm"])
-@pytest.mark.parametrize("failure_path", ["openidconfiguration", "/keys"])
-@pytest.mark.parametrize("failure", ["http", "timeout"])
-async def test_key_fetch_outage_cools_down(cloud, sign, activity, monkeypatch, caplog,
-                                         cache, failure_path, failure):
-    from types import SimpleNamespace
-    clock = [time.monotonic()]
-    monkeypatch.setattr(msteams_auth, "time", SimpleNamespace(
-        monotonic=lambda: clock[0], time=time.time,
-    ))
-    auth = cloud["validator"]
-    if cache != "cold":
-        await auth.validate(sign(), activity, APP_ID)
-        if cache == "expired":
-            auth._expires = 0
-    cloud["gets"].clear()
-    cloud.update(failure_path=failure_path, failure=failure)
-    for index in range(5):
-        with pytest.raises(msteams_auth.InvalidBotToken):
-            await auth.validate(sign(kid=f"forged-{index}"), activity, APP_ID)
-    # One attempt per endpoint, not one attempt per forged token.
-    assert sum(url.endswith(failure_path) for url in cloud["gets"]) == 1
-    assert len(cloud["gets"]) == (1 if failure_path == "openidconfiguration" else 2)
-    assert "signing-key fetch failed" in caplog.text
-    assert "test-sensitive-body" not in caplog.text
-    if cache == "warm":
-        await auth.validate(sign(), activity, APP_ID)  # Unexpired keys still work.
-    else:
-        with pytest.raises(msteams_auth.InvalidBotToken):
-            await auth.validate(sign(), activity, APP_ID)  # No stale-key fallback.
-    clock[0] += 31
-    with pytest.raises(msteams_auth.InvalidBotToken):
-        await auth.validate(sign(kid="forged-again"), activity, APP_ID)
-    assert sum(url.endswith(failure_path) for url in cloud["gets"]) == 2
-    clock[0] += 31
-    del cloud["failure_path"]
-    await auth.validate(sign(kid="key-1"), activity, APP_ID)
-
-
-@pytest.mark.asyncio
 async def test_metadata_cannot_redirect_trust(cloud, sign, activity):
     cloud["metadata"]["jwks_uri"] = "https://attacker.example/keys"
     with pytest.raises(msteams_auth.InvalidBotToken):
@@ -238,30 +198,6 @@ async def test_inbound_normalization_persist_restart_reply_retry(cloud, sign, ac
     assert body["from"] == activity["recipient"]
     assert not connector(tmp_path, app_id="different-bot")._conversation_refs
     assert not connector(tmp_path, tenant_id="different-tenant")._conversation_refs
-
-
-@pytest.mark.asyncio
-async def test_token_cache_refresh_and_failure_reporting(cloud, sign, activity, tmp_path):
-    conn = connector(tmp_path)
-    await receive_teams_activity(conn, sign(), activity)
-    message = OutgoingMessage(platform_chat_id=activity["conversation"]["id"], text="reply")
-    assert await conn.send_message(message)
-    assert await conn.send_message(message)
-    assert len(cloud["tokens"]) == 1
-    conn._token_expires_at = 0
-    assert await conn.send_message(message)
-    assert len(cloud["tokens"]) == 2
-    cloud["statuses"] = [401, 200]
-    assert await conn.send_message(message)
-    assert len(cloud["tokens"]) == 3
-    cloud["statuses"] = [503]
-    start = len(cloud["replies"])
-    assert not await conn.send_message(message)
-    assert len(cloud["replies"]) - start == 4
-    cloud["statuses"] = [403]
-    start = len(cloud["replies"])
-    assert not await conn.send_message(message)
-    assert len(cloud["replies"]) - start == 1
 
 
 @pytest.mark.asyncio

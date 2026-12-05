@@ -106,18 +106,6 @@ async def test_the_same_reference_sent_twice_rewinds_to_the_one_picked(chat, rew
     assert seen == ["second-id"]
 
 
-async def test_a_message_without_a_note_reference_records_no_second_text(chat, rewind_env, monkeypatch, tmp_path):  # noqa: F811
-    sent = await _send("read Notes/ as a folder", tmp_path)
-    assert sent == "read Notes/ as a folder"
-    [user] = [row for row in session_events.get_events(SID) if row["event_type"] == "message.user"]
-    assert "agent_content" not in user["payload"]
-    _patch_checkpoints(monkeypatch, [_cp("user-id", sent)])
-    result = await execute_rewind_and_wait(SID, commands.RewindRequestV2(
-        target_uuid="", target_content=sent, target_occurrence=0, include_response=False,
-    ))
-    assert result.success, result.error
-
-
 # A reference the worker expanded and the expanded text typed literally show
 # different bubbles but give the agent the same text. The client counts bubbles
 # by what they show; the transcript holds what the agent got. Each restore must

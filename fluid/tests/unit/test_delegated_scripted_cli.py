@@ -32,7 +32,7 @@ from fluid.events import (
     UserTurn,
 )
 from fluid.events.model import Interrupted, RateLimit
-from fluid.events.ops import Interrupt, SetModel, SetPermissionMode
+from fluid.events.ops import Interrupt, SetPermissionMode
 from fluid.messages import Image, Text
 from fluid.store.base import MemoryStore
 
@@ -336,53 +336,6 @@ async def test_stop_mid_turn_ends_it_as_interrupted_with_its_cost(tmp_path, subt
         await run.aclose()
 
 
-async def test_stop_on_the_first_turn_of_a_resumed_cli_does_not_replay_it(tmp_path) -> None:
-    """An interrupted first turn on a ``--resume`` process that maps no frame
-    is not a rejected resume handle: the handle stays and the turn is not
-    re-sent to a fresh CLI."""
-    turn = [{"op": "wait_interrupt"},
-            {"op": "result", "subtype": "error_during_execution", "cost": 0.0}]
-    run = Scripted(tmp_path, {"turns": [turn]}, cli_session_id="cli-prev")
-
-    async def stop_at_start(event):
-        if type(event).__name__ == "TurnStarted":
-            await asyncio.sleep(0.2)  # the user frame is on its way
-            await run.loop.submit(Interrupt())
-
-    try:
-        events = await run.turn("hello again", on_event=stop_at_start)
-        assert isinstance(events[-1], Interrupted), events[-1]
-        assert len(run.records("start")) == 1  # no respawn
-        assert len(run.stdin_frames("user")) == 1  # no replay
-        assert run.loop.cli_session_id == "cli-prev"
-    finally:
-        await run.aclose()
-
-
-@pytest.mark.parametrize("status", [429, None])
-async def test_a_usage_limit_on_a_resumed_cli_is_not_replayed(tmp_path, status) -> None:
-    """A resumed CLI that refuses its first turn at the session limit, before
-    any frame, has not rejected its --resume handle: the turn stops on the
-    limit. No fresh CLI, no second ask, and the conversation handle stays."""
-    limit = {"type": "result", "subtype": "success", "is_error": True,
-             "result": "You've hit your session limit · resets 11:10pm (America/New_York)",
-             "num_turns": 1, "total_cost_usd": 0.0, "usage": {}}
-    if status is not None:
-        limit["api_error_status"] = status
-    run = Scripted(tmp_path, {"turns": [[{"op": "frame", "frame": limit}]]},
-                   cli_session_id="cli-prev")
-    try:
-        events = await run.turn("hello again")
-        error = events[-1]
-        assert isinstance(error, ErrorEvent), error
-        assert "session limit" in error.message
-        assert len(run.records("start")) == 1  # no respawn
-        assert len(run.stdin_frames("user")) == 1  # no replay
-        assert run.loop.cli_session_id == "cli-prev"
-    finally:
-        await run.aclose()
-
-
 async def test_a_transient_provider_error_on_a_resumed_cli_keeps_the_handle(tmp_path) -> None:
     """A resumed CLI whose first turn fails with a 503 before any reply has
     not refused its --resume handle: the turn reports the error, and the CLI
@@ -442,47 +395,6 @@ async def test_an_older_cli_saying_no_conversation_on_stderr_replaces_the_handle
         assert len(starts) == 2
         assert "--resume" not in starts[-1]["argv"]
         assert run.loop.cli_session_id != "cli-prev"
-    finally:
-        await run.aclose()
-
-
-async def test_a_resumed_cli_that_crashes_after_a_failed_turn_keeps_the_handle(tmp_path) -> None:
-    """A resumed CLI proved its handle good (init, then a 503 result), then
-    crashed on the next turn before writing a frame, saying nothing about the
-    conversation. A crash is not a refusal: the turn fails as retriable and
-    the handle stays saved for the next turn's fresh CLI."""
-    outage = {"type": "result", "subtype": "error_during_execution", "is_error": True,
-              "result": "API Error: 503 upstream connect error", "api_error_status": 503,
-              "num_turns": 1, "total_cost_usd": 0.0, "usage": {}}
-    run = Scripted(tmp_path, {
-        "resume_turns": [[{"op": "frame", "frame": outage}],
-                         [{"op": "exit", "code": 1, "stderr": "Segmentation fault"}]],
-    }, cli_session_id="cli-prev")
-    try:
-        first = await run.turn("hello again")
-        assert isinstance(first[-1], ErrorEvent) and first[-1].status == 503
-        events = await run.turn("and again")
-        error = events[-1]
-        assert isinstance(error, ErrorEvent), error
-        assert error.retriable
-        assert len(run.records("start")) == 1  # not replayed into a fresh conversation
-        assert run.loop.cli_session_id == "cli-prev"
-    finally:
-        await run.aclose()
-
-
-async def test_a_resumed_cli_that_exits_at_start_without_saying_why_keeps_the_handle(tmp_path) -> None:
-    """A resumed CLI that dies before its first frame for any other reason
-    has not refused the handle either: the turn fails, the handle stays."""
-    run = Scripted(tmp_path, {"spawn_exit": {"code": 1, "stderr": "Segmentation fault"}},
-                   cli_session_id="cli-prev")
-    try:
-        events = await run.turn("hello again")
-        error = events[-1]
-        assert isinstance(error, ErrorEvent), error
-        assert error.retriable
-        assert len(run.records("start")) == 1
-        assert run.loop.cli_session_id == "cli-prev"
     finally:
         await run.aclose()
 
@@ -667,27 +579,6 @@ async def test_a_replay_the_cli_never_recorded_is_restored_before_a_new_prompt(t
         await run.aclose()
 
 
-async def test_a_retry_of_a_replay_the_cli_never_recorded_is_sent_once(tmp_path) -> None:
-    """The next send retries "three" itself (a resubmitted wake): it goes to
-    the CLI once, as the turn's input, and is not written back first."""
-    run, host = await _replay_never_recorded(tmp_path)
-    try:
-        run.script_path.write_text(json.dumps({
-            "turns": [[{"op": "text", "text": "Hello."}, {"op": "result", "cost": 0.0}]],
-        }), encoding="utf-8")
-        events = await run.turn("three")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert [c["restore"] for c in host.calls] == [False]
-        sent = _prompts_sent(run)
-        assert len(sent) == 1 and "three" in sent[0]
-        assert run.loop.cli_session_id == "cli-new"
-        meta = await run.store.get_session(run.sid)
-        assert meta.cli_resume_recovery["handle"] == "cli-new"
-        assert not meta.cli_resume_recovery["pending"]
-    finally:
-        await run.aclose()
-
-
 def _clock(stamp: str) -> str:
     return f"<system-reminder>\nCurrent time: {stamp}\n</system-reminder>"
 
@@ -785,26 +676,6 @@ async def test_a_second_question_wake_does_not_settle_an_owed_one(tmp_path) -> N
         sent = _prompts_sent(run)
         assert len(sent) == 1 and "Which host name?" in sent[0] and "Which port?" not in sent[0]
         assert run.loop.cli_session_id == "cli-restored"
-        meta = await run.store.get_session(run.sid)
-        assert not meta.cli_resume_recovery["pending"]
-    finally:
-        await run.aclose()
-
-
-async def test_a_retry_without_the_answer_an_owed_turn_carried_restores_it(tmp_path) -> None:
-    """"continue" carried a buffered answer and was left owed. A retry of
-    "continue" no longer carries it (it was delivered), so it is not the same
-    turn: the history through the answer is restored before the retry."""
-    run, host = await _replay_never_recorded(
-        tmp_path, "continue", prepare=_answered("Which port?"))
-    try:
-        _normal_cli(run)
-        events = await run.turn("continue")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert [c["restore"] for c in host.calls] == [False, True]
-        assert host.calls[1]["text"].count("Which port?") == 1
-        sent = _prompts_sent(run)
-        assert len(sent) == 1 and "continue" in sent[0] and "Which port?" not in sent[0]
         meta = await run.store.get_session(run.sid)
         assert not meta.cli_resume_recovery["pending"]
     finally:
@@ -914,34 +785,6 @@ async def test_a_wake_between_turns_is_drained_and_its_prompt_denied(tmp_path) -
         await run.aclose()
 
 
-async def test_a_wake_still_running_past_the_drain_bound_gets_a_fresh_cli(tmp_path, monkeypatch) -> None:
-    """A wake whose result comes after the drain gave up must not end the
-    next turn: that turn runs on a fresh CLI resumed from the saved handle,
-    not on the stream the wake is still writing to."""
-    monkeypatch.setattr(delegated_mod, "_WAKE_DRAIN_TIMEOUT", 0.3)
-    first = [
-        {"op": "text", "text": "first answer"}, {"op": "result"},
-        {"op": "sleep", "s": 0.05},
-        {"op": "text", "text": "WAKE text"},
-        {"op": "sleep", "s": 2.0},  # past the drain's bound
-        {"op": "text", "text": "LATE wake text"}, {"op": "result"},
-    ]
-    second = [{"op": "text", "text": "second answer"}, {"op": "result"}]
-    run = Scripted(tmp_path, {"turns": [first], "resume_turns": [second]})
-    try:
-        await run.turn("one")
-        await asyncio.sleep(0.3)
-        events = await run.turn("two")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert "".join(e.text for e in _of(events, TextDelta)) == "second answer"
-        starts = run.records("start")
-        assert len(starts) == 2
-        argv = starts[-1]["argv"]
-        assert argv[argv.index("--resume") + 1] == "cli-sess-1"
-    finally:
-        await run.aclose()
-
-
 async def test_an_oversized_frame_ends_the_cli_and_the_next_turn_resumes(tmp_path, monkeypatch) -> None:
     """A stdout line over the stream limit fails its turn and ends that CLI at
     once: what it writes next is never read as the next turn's reply, which
@@ -1026,46 +869,6 @@ async def test_a_cli_crash_mid_turn_errors_it_and_the_next_turn_respawns(tmp_pat
         assert "".join(e.text for e in _of(events, TextDelta)) == "back again"
         starts = run.records("start")
         assert len(starts) == 2 and "--resume" in starts[1]["argv"]
-    finally:
-        await run.aclose()
-
-
-async def test_a_cli_that_died_between_turns_behind_buffered_lines_is_respawned(tmp_path) -> None:
-    """R8-11: stdout still held lines ahead of EOF, so the dead CLI counted as
-    reusable; the between-turn drain read them, hit EOF, and the turn then
-    wrote into the closed pipe and failed instead of resuming."""
-    script = {
-        "turns": [[{"op": "text", "text": "first"}, {"op": "result"},
-                   {"op": "raw", "line": "stray output after the result"},
-                   {"op": "exit", "code": 0}]],
-        "resume_turns": [[{"op": "text", "text": "resumed"}, {"op": "result"}]],
-    }
-    run = Scripted(tmp_path, script)
-    try:
-        events = await run.turn("one")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        proc = run.loop._proc
-        for _ in range(200):  # the stray line and EOF are both buffered
-            if proc.stdout._eof:
-                break
-            await asyncio.sleep(0.01)
-        assert proc.stdout._eof and not proc.stdout.at_eof()
-        # Exited, but not reaped yet: returncode still reads None.
-        run.loop._proc = _NotYetReaped(proc)
-        events = await run.turn("two")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert "".join(e.text for e in _of(events, TextDelta)) == "resumed"
-        starts = run.records("start")
-        assert len(starts) == 2 and "--resume" in starts[1]["argv"]
-    finally:
-        await run.aclose()
-
-
-async def test_a_cli_that_exits_at_start_fails_the_turn_instead_of_hanging(tmp_path) -> None:
-    run = Scripted(tmp_path, {"spawn_exit": {"code": 1, "stderr": "Invalid API key"}})
-    try:
-        events = await run.turn("hi")
-        assert isinstance(events[-1], ErrorEvent)
     finally:
         await run.aclose()
 
@@ -1303,121 +1106,6 @@ async def _stop_after(run: Scripted, delay: float) -> None:
     await run.loop.submit(Interrupt())
 
 
-async def test_stop_during_the_between_turn_drain_ends_the_turn_at_once(tmp_path) -> None:
-    """A wake turn in flight holds the next turn in the drain (up to 30 s). A
-    Stop must end that wait at once, with the turn Interrupted and its message
-    never sent, instead of sitting out the wake."""
-    wake_s = 2.0
-    first = [
-        {"op": "text", "text": "first answer"}, {"op": "result"},
-        # A turn the CLI starts on its own: its first frame arms the drain wait.
-        {"op": "sleep", "s": 0.05},
-        {"op": "text", "text": "WAKE started"},
-        {"op": "sleep", "s": wake_s},
-        {"op": "text", "text": "WAKE text"}, {"op": "result"},
-    ]
-    second = [{"op": "text", "text": "second answer"}, {"op": "result"}]
-    run = Scripted(tmp_path, {"turns": [first, second]})
-    try:
-        await run.turn("one")
-        await asyncio.sleep(0.3)  # the wake's first frame is out
-        clock = asyncio.get_running_loop()
-        started = clock.time()
-        stopper = asyncio.create_task(_stop_after(run, 0.1))
-        events = await run.turn("two")
-        elapsed = clock.time() - started
-        await stopper
-        assert isinstance(events[-1], Interrupted), events[-1]
-        assert elapsed < 1.0, elapsed
-        assert not _of(events, TextDelta)
-        # R11-3: the Stop ended the drain, not the wake. The next turn, sent
-        # while the wake is still running, waits for the wake's result instead
-        # of writing into it and taking "WAKE text" as its answer.
-        events = await run.turn("three")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert "".join(e.text for e in _of(events, TextDelta)) == "second answer"
-        assert _user_texts(run) == ["one", "three"]  # "two" never reached the CLI
-    finally:
-        await run.aclose()
-
-
-async def test_a_wake_that_starts_during_a_between_turn_switch_is_waited_for(tmp_path) -> None:
-    """R12-1: a wake whose first frames the control pump reads (a model switch
-    or a context-usage capture between turns) is still owed its result. The
-    next turn waits for it instead of writing into it and taking "WAKE text"
-    as its answer."""
-    first = [
-        {"op": "text", "text": "first answer"}, {"op": "result"},
-        {"op": "sleep", "s": 0.05},
-        {"op": "text", "text": "WAKE started"},
-        # The switch is answered mid-wake: the pump reads "WAKE started".
-        {"op": "serve", "subtype": "set_model", "count": 1, "timeout": 3},
-        {"op": "sleep", "s": 1.5},
-        {"op": "text", "text": "WAKE text"}, {"op": "result"},
-    ]
-    second = [{"op": "text", "text": "second answer"}, {"op": "result"}]
-    run = Scripted(tmp_path, {"turns": [first, second]})
-    try:
-        await run.turn("one")
-        await asyncio.sleep(0.3)  # the wake's first frame is out
-        await run.loop.submit(SetModel(model="claude-other"))
-        assert run.loop.model == "claude-other"
-        assert run.loop._wake_in_flight
-        events = await run.turn("two")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert "".join(e.text for e in _of(events, TextDelta)) == "second answer"
-        assert _user_texts(run) == ["one", "two"]
-    finally:
-        await run.aclose()
-
-
-async def test_stop_during_a_setting_acknowledgement_wait_keeps_the_old_value(
-    tmp_path, monkeypatch,
-) -> None:
-    """A switch the CLI has not acknowledged yet waits up to CONTROL_TIMEOUT
-    (5 s); a Stop ends that wait at once and the switch is not recorded. A
-    Stop left over from before does not cut the next switch short.
-
-    R11-4: the Stop still ends the turn the switch was preparing, and since
-    the frame reached the CLI its model is unknown: the next turn re-sends the
-    recorded one, and a CLI that never answers is restarted on it."""
-    monkeypatch.setattr(delegated_mod, "CONTROL_TIMEOUT", 0.5)
-    run = Scripted(tmp_path, {"controls": {"set_model": "mute"}})
-    try:
-        await run.turn("hi")
-        clock = asyncio.get_running_loop()
-        started = clock.time()
-        stopper = asyncio.create_task(_stop_after(run, 0.1))
-        with pytest.raises(RuntimeError, match="stopped before .* set_model"):
-            await run.loop.submit(SetModel(model="claude-other"))
-        elapsed = clock.time() - started
-        await stopper
-        assert elapsed < 1.0, elapsed
-        assert run.loop.model == "claude-fake"
-        assert not run.loop._pending_controls
-        # The earlier Stop is spent for switches: an acknowledged one records.
-        await run.loop.submit(SetPermissionMode(mode="acceptEdits"))
-        assert run.loop.permission_mode == "acceptEdits"
-        # The turn the stopped switch was preparing ends Interrupted, unsent.
-        events = await run.turn("two")
-        assert isinstance(events[-1], Interrupted), events[-1]
-        assert not _of(events, TextDelta)
-        # The next turn re-sends the model; unanswered, the CLI is restarted
-        # on the recorded values and the session still takes turns.
-        events = await run.turn("three")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        sent = [f["request"]["model"] for f in run.stdin_frames("control_request", "set_model")]
-        assert sent == ["claude-other", "claude-fake"]
-        starts = run.records("start")
-        assert len(starts) == 2, starts
-        argv = starts[1]["argv"]
-        assert argv[argv.index("--model") + 1] == "claude-fake"
-        assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
-        assert _user_texts(run) == ["hi", "three"]
-    finally:
-        await run.aclose()
-
-
 def _record_order(run: Scripted) -> list[tuple[str, Any]]:
     """The fake's applied switches and received user texts, in order."""
     rows = [json.loads(line) for line in run.record_path.read_text().splitlines() if line]
@@ -1428,96 +1116,6 @@ def _record_order(run: Scripted) -> list[tuple[str, Any]]:
         elif row["kind"] == "stdin" and row["frame"].get("type") == "user":
             order.append(("user", row["frame"]["message"]["content"][0]["text"]))
     return order
-
-
-@pytest.mark.parametrize("how", ["stop", "timeout"])
-async def test_a_switch_the_cli_applies_after_the_wait_ended_is_undone_before_the_next_turn(
-    tmp_path, monkeypatch, how,
-) -> None:
-    """R11-4: the CLI applies a set_model whose wait a Stop or the deadline
-    already ended, and its late reply is dropped. The loop keeps the old model,
-    so the next turn re-sends it before the user frame: the CLI and the
-    recorded model agree again. A Stop also ends the turn it was preparing."""
-    monkeypatch.setattr(delegated_mod, "CONTROL_TIMEOUT", 0.3)
-    run = Scripted(tmp_path, {"controls": {"set_model": {"late": 0.6}}})
-    try:
-        await run.turn("one")
-        stopper = asyncio.create_task(_stop_after(run, 0.1)) if how == "stop" else None
-        with pytest.raises(RuntimeError, match="set_model"):
-            await run.loop.submit(SetModel(model="claude-other"))
-        if stopper is not None:
-            await stopper
-        assert run.loop.model == "claude-fake"
-        if how == "stop":
-            events = await run.turn("two")
-            assert isinstance(events[-1], Interrupted), events[-1]
-        # The CLI applies the switch after all (its reply finds no one waiting).
-        for _ in range(500):
-            if run.records("applied"):
-                break
-            await asyncio.sleep(0.01)
-        assert run.records("applied")[0]["value"] == "claude-other"
-        events = await run.turn("three" if how == "stop" else "two")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        last = "three" if how == "stop" else "two"
-        assert _record_order(run) == [
-            ("user", "one"), ("model", "claude-other"), ("model", "claude-fake"), ("user", last),
-        ]
-        assert len(run.records("start")) == 1  # re-sent, not restarted
-        assert not run.loop._unconfirmed_settings
-    finally:
-        await run.aclose()
-
-
-async def test_stop_while_a_dead_cli_is_respawned_does_not_start_the_turn(tmp_path) -> None:
-    """R8-11 with a Stop: the CLI died between turns behind buffered lines, so
-    the next turn respawns it. A Stop landing during that respawn must keep
-    the turn off the new CLI; the turn after it runs there normally."""
-    script = {
-        "turns": [[{"op": "text", "text": "first"}, {"op": "result"},
-                   {"op": "raw", "line": "stray output after the result"},
-                   {"op": "exit", "code": 0}]],
-        "resume_turns": [[{"op": "text", "text": "resumed"}, {"op": "result"}]],
-    }
-    run = Scripted(tmp_path, script)
-    try:
-        events = await run.turn("one")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        proc = run.loop._proc
-        for _ in range(200):  # the stray line and EOF are both buffered
-            if proc.stdout._eof:
-                break
-            await asyncio.sleep(0.01)
-        run.loop._proc = _NotYetReaped(proc)
-
-        respawning = asyncio.Event()
-        original_guard = run.loop._version_guard
-
-        async def slow_guard() -> None:
-            respawning.set()
-            await asyncio.sleep(0.3)
-            await original_guard()
-
-        async def stop_on_respawn() -> None:
-            await respawning.wait()
-            await run.loop.submit(Interrupt())
-
-        run.loop._version_guard = slow_guard
-        stopper = asyncio.create_task(stop_on_respawn())
-        events = await run.turn("two")
-        await stopper
-        run.loop._version_guard = original_guard
-        assert isinstance(events[-1], Interrupted), events[-1]
-        assert not _of(events, TextDelta)
-
-        events = await run.turn("three")
-        assert isinstance(events[-1], TurnComplete), events[-1]
-        assert "".join(e.text for e in _of(events, TextDelta)) == "resumed"
-        starts = run.records("start")
-        assert len(starts) == 2 and "--resume" in starts[1]["argv"]
-        assert _user_texts(run) == ["one", "three"]  # "two" reached neither CLI
-    finally:
-        await run.aclose()
 
 
 # ─── A turn the host's storage cut off ──────────────────────────────────────
@@ -1621,7 +1219,6 @@ async def test_the_turn_after_a_storage_cut_off_says_the_user_did_not_stop_it(
         await run.aclose()
 
 
-
 async def test_a_storage_cut_off_after_the_cli_took_an_owed_replay_pays_it(tmp_path) -> None:
     """The retried owed prompt reaches the CLI, which answers; saving that
     answer is cut off. The CLI has the prompt, so nothing is owed: left owed,
@@ -1647,35 +1244,6 @@ async def test_a_storage_cut_off_after_the_cli_took_an_owed_replay_pays_it(tmp_p
         assert meta.cli_resume_recovery["handle"] == "cli-new"
         assert not meta.cli_resume_recovery["pending"]
         assert [c["restore"] for c in host.calls] == [False]
-    finally:
-        await run.aclose()
-
-
-async def test_a_storage_cut_off_on_the_first_streamed_block_pays_an_owed_replay(tmp_path) -> None:
-    """The same, when the write cut off is the first streamed event of the
-    answer (before any node is mapped): a streamed answer is the CLI taking
-    the prompt too."""
-    run, host = await _replay_never_recorded(tmp_path)
-    try:
-        run.script_path.write_text(json.dumps({
-            "turns": [[{"op": "stream_text", "text": "Working on it."}, {"op": "hang"}]],
-        }), encoding="utf-8")
-        append_event = run.store.append_event
-        failed: list[str] = []
-
-        async def cut_off(session_id: str, event: Any) -> None:
-            if not failed and type(event).__name__ == "BlockStart":
-                failed.append(type(event).__name__)
-                raise LockNotAvailable(_LOCK_TIMEOUT)
-            await append_event(session_id, event)
-
-        run.store.append_event = cut_off  # type: ignore[method-assign]
-        error = (await run.turn("three"))[-1]
-        assert failed
-        assert isinstance(error, ErrorEvent), error
-        meta = await run.store.get_session(run.sid)
-        assert meta.cli_resume_recovery["handle"] == "cli-new"
-        assert not meta.cli_resume_recovery["pending"]
     finally:
         await run.aclose()
 

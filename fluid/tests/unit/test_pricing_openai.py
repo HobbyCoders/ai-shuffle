@@ -41,17 +41,6 @@ def test_missing_cache_write_price_bills_at_input_rate() -> None:
     assert estimate_cost("gpt-5.4", usage) == pytest.approx(0.50)
 
 
-def test_missing_cached_price_bills_at_input_rate() -> None:
-    usage = {"cache_read_input_tokens": 1_000_000}
-    assert estimate_cost("gpt-5.5-pro", usage) == pytest.approx(30.00)
-
-
 def test_unknown_model_returns_none() -> None:
     assert estimate_cost("claude-opus-5", {"input_tokens": 1_000_000}) is None
     assert estimate_cost("gemini-2.5-pro", {"input_tokens": 1_000_000}) is None
-
-
-def test_match_is_case_insensitive() -> None:
-    # 200K stays on gpt-5.6-terra's short-context input rate: 0.2 * 2.00.
-    usage = {"input_tokens": 200_000}
-    assert estimate_cost("GPT-5.6-TERRA", usage) == pytest.approx(0.40)

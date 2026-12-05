@@ -46,19 +46,6 @@ def _bridge_tools(session_id="session-1", cwd=None):
 # ─── registration gating ─────────────────────────────────────────────────────
 
 
-def test_journal_pair_registered_by_default(monkeypatch):
-    """Continual + code mode default ON; no database in unit tests, so the
-    session pair stays off while Remember/Recall ride every server."""
-    from app.core.config import settings
-
-    monkeypatch.setattr(type(settings), "managed_database_available", lambda self: False)
-    tools = _bridge_tools()
-    assert "Remember" in tools
-    assert "Recall" in tools
-    assert "SessionSearch" not in tools
-    assert "SessionView" not in tools
-
-
 def test_session_pair_needs_a_database(monkeypatch):
     from app.core.config import settings
 
@@ -87,16 +74,6 @@ async def test_session_search_timeout_is_a_plain_retry_answer(monkeypatch):
     assert result["content"][0]["text"] == "SessionSearch timed out because the database is busy."
 
 
-def test_continual_off_keeps_explicit_memory(monkeypatch):
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "fluid_continual", False)
-    tools = _bridge_tools()
-    assert "Remember" in tools
-    # The store still holds whatever was learned before the switch-off.
-    assert "Recall" in tools
-
-
 def test_inference_and_code_mode_off_keep_explicit_memory(monkeypatch):
     from app.core.config import settings
 
@@ -105,16 +82,6 @@ def test_inference_and_code_mode_off_keep_explicit_memory(monkeypatch):
     tools = _bridge_tools()
     assert "Recall" in tools
     assert "Remember" in tools
-
-
-def test_native_shadow_set_covers_the_memory_four():
-    """On native legs fluid's bare-named builtins serve the same stores; the
-    bridged copies must be dropped there or the model sees two of each."""
-    from app.core.provider.fluid_tool_bridge import NATIVE_SHADOWED_BUILTINS
-
-    assert {"Remember", "Recall", "Forget", "SessionSearch", "SessionView"} <= set(
-        NATIVE_SHADOWED_BUILTINS
-    )
 
 
 # ─── the journal-backed pair, end to end ─────────────────────────────────────

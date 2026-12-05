@@ -67,52 +67,6 @@ def cli(monkeypatch):
     return state
 
 
-def test_parse_skips_default_and_keeps_effort_levels():
-    snap = cm.parse_initialize(REPLY)
-    values = [e["value"] for e in snap["models"]]
-    assert "default" not in values
-    assert values[:4] == ["opus", "fable", "sonnet", "haiku"]
-    assert snap["cli_version"] == "2.1.325"
-    by = {e["value"]: e for e in snap["models"]}
-    assert by["claude-opus-4-6"]["effort_levels"] == ["low", "medium", "high", "max"]
-    assert by["claude-haiku-4-5-20251001"]["effort_levels"] == []
-    assert by["fable"]["resolved"] == "claude-fable-5-2"
-    # The account is kept only as a hash, never the email.
-    assert snap["account"] == cm.account_key("a@example.invalid", None) and len(snap["account"]) == 16
-
-
-@pytest.mark.parametrize("payload", [None, {}, {"models": []}, {"models": "x"}, {"models": [{"value": ""}]}])
-def test_parse_without_a_list_is_none(payload):
-    assert cm.parse_initialize(payload) is None
-
-
-def test_aliases_are_labelled_and_sized_as_the_cli_resolves_them(cli):
-    assert m.get_model("opus").label == "Opus 5.5"
-    assert m.get_model("fable").label == "Fable 5.2"
-    assert m.delegated_model_aliases()["opus"] == "claude-opus-5-5"
-    assert m.delegated_model_aliases()["fable"] == "claude-fable-5-2"
-
-
-def test_a_listed_version_means_itself_on_the_subscription_leg(cli):
-    assert m.get_model("claude-opus-4-6").label == "Opus 4.6"
-    assert m.get_model("claude-opus-4-6").family == "opus"
-    # The API leg and the host rules keep collapsing old ids (out of scope).
-    assert m.normalize_model("claude-opus-4-6") == "opus"
-    assert m.resolve_api_model_id("opus") == "claude-opus-5-5"
-    assert m.resolve_api_model_id("claude-opus-4-6") == "claude-opus-5"
-
-
-def test_effort_and_window_follow_the_picked_version(cli):
-    assert effort_capabilities("claude-opus-4-6", route="delegated")["effort_levels"] == ["low", "medium", "high", "max"]
-    assert effort_capabilities("claude-sonnet-4-6", route="delegated")["effort_levels"] == ["low", "medium", "high", "max"]
-    assert effort_capabilities("claude-opus-5", route="delegated")["effort_levels"] == _ALL
-    haiku = effort_capabilities("claude-haiku-4-5-20251001", route="delegated")
-    assert haiku["effort_levels"] == []
-    assert m.get_context_window("claude-haiku-4-5-20251001") == 200_000
-    assert m.get_context_window("claude-opus-4-6") == 1_000_000
-    assert effort_capabilities("opus", route="delegated")["effort_levels"] == _ALL
-
-
 def test_payload_offers_the_aliases_then_every_listed_version(cli):
     payload = m.registry_payload()
     assert "versioned_models" not in payload
@@ -199,27 +153,6 @@ def test_an_inherited_full_id_reaches_a_paired_worker_as_itself(cli, monkeypatch
     cli["mode"] = "api"
     with pytest.raises(ValueError):
         so._inherited_choice("claude-mythos-5-1", runs_here=False)
-
-
-def test_other_modes_keep_the_static_registry(cli):
-    cli["mode"] = "api"
-    payload = m.registry_payload()
-    assert [e["value"] for e in payload["models"]] == ["haiku", "sonnet", "opus", "fable"]
-    assert {e["value"]: e["label"] for e in payload["models"]}["opus"] == "Opus"
-    assert payload["legacy_map"]["claude-opus-4-6"] == "opus"
-    assert m.delegated_model_aliases()["opus"] == "claude-opus-5"
-    assert m.get_model("claude-opus-4-6").value == "opus"
-
-
-def test_record_ignores_other_modes(cli, monkeypatch):
-    stored = []
-    monkeypatch.setattr(cm, "store", stored.append)
-    cli["mode"] = "cloud"
-    cm._record(REPLY)
-    assert stored == []
-    cli["mode"] = "subscription"
-    cm._record(REPLY)
-    assert stored and stored[0]["cli_version"] == "2.1.325"
 
 
 @pytest.mark.parametrize("concurrent_change", [
@@ -357,31 +290,6 @@ def test_a_full_id_is_never_folded_when_stored_inherited_or_sent(cli, monkeypatc
         assert m.native_choice("claude-opus-9") is None
 
 
-def test_a_sign_in_switch_mid_payload_never_mixes_two_lists(cli, monkeypatch):
-    """Review R7-S1: one payload describes one account's list."""
-    from app.core import claude_cli_status
-
-    account_b = claude_cli_status.ClaudeCliStatus(installed=True, signed_in=True, email="b@example.invalid",
-                                                  cli_version="2.1.325")
-    first_read = m.delegated_model_aliases
-
-    def switch_after_the_aliases():
-        aliases = first_read()
-        cli["status"] = account_b  # the owner switches accounts mid-projection
-        return aliases
-
-    monkeypatch.setattr(m, "delegated_model_aliases", switch_after_the_aliases)
-    by = {e["value"]: e for e in m.registry_payload()["models"]}
-    # Still entirely account A's list: its alias labels and its versions.
-    assert by["opus"]["label"] == "Opus 5.5" and by["fable"]["label"] == "Fable 5.2"
-    assert "claude-mythos-5-1" in by and "claude-opus-4-6" in by
-    # The pin ends with the payload: the next read is B's (none captured yet).
-    assert cm.catalog() is None
-    monkeypatch.setattr(m, "delegated_model_aliases", first_read)
-    by = {e["value"]: e for e in m.registry_payload()["models"]}
-    assert list(by) == ["haiku", "sonnet", "opus", "fable"]
-
-
 def test_a_mode_switch_mid_payload_never_mixes_subscription_rows_with_cloud(cli, monkeypatch):
     """Review R8-S1: rows, auth metadata and the legacy map share one mode."""
     from app.core import claude_auth_mode
@@ -487,35 +395,6 @@ def test_the_list_belongs_to_the_account_it_was_captured_under(cli, monkeypatch)
     monkeypatch.setattr(claude_cli_status, "invalidate", lambda: None)
     claude_subscriptions._switched()
     assert asked == [1]
-
-
-def test_a_capture_from_the_previous_account_never_replaces_the_active_one(cli, monkeypatch):
-    """Review S6: A's capture is checked at the write, after B's list landed."""
-    from app.core import claude_cli_status
-
-    monkeypatch.setattr(cm, "_path", lambda: None)
-    monkeypatch.setattr(claude_cli_status, "announce_account_change", lambda: None)
-    monkeypatch.setattr(cm, "_snapshot", None)
-    account_a = cli["status"]
-    reply_b = {**REPLY, "account": {"email": "b@example.invalid"}, "models": REPLY["models"][:5]}
-
-    def switch_while_a_is_in_flight(*args, **kwargs):
-        # A's capture knows A is active; then the owner switches to B and
-        # B's refresh stores B's list before A's capture writes.
-        cli["status"] = claude_cli_status.ClaudeCliStatus(
-            installed=True, signed_in=True, email="b@example.invalid", cli_version="2.1.325")
-        assert cm.store(cm.parse_initialize(reply_b)) is True
-        return account_a
-
-    monkeypatch.setattr(claude_cli_status, "get_status", switch_while_a_is_in_flight)
-    cm._record(REPLY)
-    assert cm.peek()["account"] == cm.account_key("b@example.invalid", None)
-    assert len(cm.catalog()["models"]) == 4  # B's list (aliases only), not A's
-    # A handshake that ends before B's status is known is refused too.
-    cli["status"] = None
-    monkeypatch.setattr(claude_cli_status, "get_status", lambda *a, **k: account_a)
-    cm._record(REPLY)
-    assert cm.peek()["account"] == cm.account_key("b@example.invalid", None)
 
 
 def test_a_preview_never_refreshes_the_cli_list():

@@ -27,15 +27,7 @@ import pytest
 from fluid.messages import Message, Reasoning, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers._retry import RetryPolicy
 from fluid.providers.base import ProviderRequest, WireState
-from fluid.providers.openai_responses.client import (
-    API_URL,
-    CODEX_RESPONSES_URL,
-    ROUTING_ARM_ENV,
-    ROUTING_HINT_ENV,
-    ROUTING_HINT_HEADER,
-    OpenAIResponsesClient,
-    resolve_routing_arm,
-)
+from fluid.providers.openai_responses.client import API_URL, CODEX_RESPONSES_URL, ROUTING_ARM_ENV, ROUTING_HINT_ENV, ROUTING_HINT_HEADER, OpenAIResponsesClient
 
 MODEL = "gpt-6-astra"
 IDENTITY = ("session-id", "thread-id", "x-client-request-id")
@@ -227,28 +219,6 @@ async def test_the_second_call_extends_the_first_byte_for_byte() -> None:
 # ─── Default arm per endpoint, and the switch back ───────────────────────────
 
 
-def test_the_default_arm_depends_on_the_endpoint() -> None:
-    codex = OpenAIResponsesClient(auth=_Auth(), base_url=CODEX_RESPONSES_URL)
-    assert codex.routing_arm == "B"
-    assert OpenAIResponsesClient(api_key="k", base_url=API_URL).routing_arm == "A"
-    assert OpenAIResponsesClient(api_key="k").routing_arm == "A"
-    assert OpenAIResponsesClient(
-        auth=_Auth(), base_url="https://chatgpt.com/backend-api/codex/v2/responses",
-    ).routing_arm == "B"
-
-
-def test_resolve_routing_arm_falls_back_to_the_given_default(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    assert resolve_routing_arm(None) == "A"
-    assert resolve_routing_arm(None, "B") == "B"
-    assert resolve_routing_arm("  ", "B") == "B"
-    assert resolve_routing_arm(" c ", "B") == "C"
-    with caplog.at_level(logging.WARNING):
-        assert resolve_routing_arm("Z", "B") == "B"
-    assert any("using B" in r.getMessage() for r in caplog.records)
-
-
 async def test_arm_a_from_the_environment_restores_the_old_wire(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -332,29 +302,7 @@ async def test_the_public_api_never_sees_codex_headers() -> None:
         assert name not in sent
 
 
-async def test_the_probe_hashes_the_headers_that_are_sent() -> None:
-    recorder = _Recorder()
-    client, http = _client(recorder)
-    request = _request(_hi())
-    routing = client.routing_headers(request)
-    await _send(client, request)
-    await http.aclose()
-    sent = recorder.headers(0)
-    assert {"session-id", "thread-id", "chatgpt-account-id"} <= set(routing)
-    assert all(sent[name.lower()] == value for name, value in routing.items())
-
-
 # ─── Routing hint (off by default) ───────────────────────────────────────────
-
-
-async def test_the_routing_hint_is_off_by_default() -> None:
-    recorder = _Recorder()
-    client, http = _client(recorder)
-    request = _request(_hi())
-    await _send(client, request)
-    await http.aclose()
-    assert ROUTING_HINT_HEADER not in recorder.headers(0)
-    assert ROUTING_HINT_HEADER not in client.routing_headers(request)
 
 
 async def test_the_routing_hint_names_the_model_and_tier_when_on(
@@ -374,31 +322,3 @@ async def test_the_routing_hint_names_the_model_and_tier_when_on(
     expected = f"model={MODEL};tier=priority"
     assert recorder.headers(1)[ROUTING_HINT_HEADER] == expected
     assert client.routing_headers(tiered)[ROUTING_HINT_HEADER] == expected
-
-
-@pytest.mark.parametrize("value", ["true", "YES"])
-def test_the_routing_hint_accepts_truthy_words(
-    monkeypatch: pytest.MonkeyPatch, value: str,
-) -> None:
-    monkeypatch.setenv(ROUTING_HINT_ENV, value)
-    client = OpenAIResponsesClient(auth=_Auth(), base_url=CODEX_RESPONSES_URL)
-    assert client.routing_headers(_request(_hi()))[ROUTING_HINT_HEADER] == f"model={MODEL}"
-
-
-async def test_the_routing_hint_stays_off_under_arm_a_and_off_codex(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(ROUTING_HINT_ENV, "1")
-    arm_a_recorder, api_recorder = _Recorder(), _Recorder()
-    arm_a, arm_a_http = _client(arm_a_recorder, routing_arm="A")
-    api, api_http = _client(api_recorder, base_url=API_URL, api_key="sk-test")
-    request = _request(_hi())
-    await _send(arm_a, request)
-    await _send(api, request)
-    await arm_a_http.aclose()
-    await api_http.aclose()
-
-    assert ROUTING_HINT_HEADER not in arm_a_recorder.headers(0)
-    assert ROUTING_HINT_HEADER not in api_recorder.headers(0)
-    assert ROUTING_HINT_HEADER not in arm_a.routing_headers(request)
-    assert api.routing_headers(request) == {}

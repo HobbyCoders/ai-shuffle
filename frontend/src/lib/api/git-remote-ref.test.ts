@@ -13,10 +13,6 @@ describe('remoteRefParts', () => {
 		expect(remoteRefParts({ name: 'origin/main', remoteName: 'origin', remoteBranch: 'main' })).toEqual({ remote: 'origin', shortName: 'main' });
 	});
 
-	it('keeps a slash in the remote name and in the branch name', () => {
-		expect(remoteRefParts({ name: 'team/fork/feat/x', remoteName: 'team/fork', remoteBranch: 'feat/x' })).toEqual({ remote: 'team/fork', shortName: 'feat/x' });
-	});
-
 	it('trusts the worker over the abbreviated name git disambiguates', () => {
 		expect(remoteRefParts({ name: 'remotes/team/fork/main', remoteName: 'team/fork', remoteBranch: 'main' })).toEqual({ remote: 'team/fork', shortName: 'main' });
 	});

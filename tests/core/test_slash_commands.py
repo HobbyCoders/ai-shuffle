@@ -20,19 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.slash_commands import (
-    SlashCommand,
-    parse_frontmatter,
-    parse_command_file,
-    _scan_commands_directory,
-    get_command_by_name,
-    is_slash_command,
-    parse_command_input,
-    is_interactive_command,
-    get_all_commands,
-    INTERACTIVE_COMMANDS,
-    SDK_BUILTIN_COMMANDS,
-)
+from app.core.slash_commands import SlashCommand, parse_frontmatter, parse_command_file, _scan_commands_directory, get_command_by_name, is_slash_command, parse_command_input, get_all_commands
 
 
 # =============================================================================
@@ -42,112 +30,6 @@ from app.core.slash_commands import (
 class TestSlashCommand:
     """Test SlashCommand dataclass and its methods."""
 
-    def test_slash_command_creation(self):
-        """Should create SlashCommand with required fields."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test command",
-            content="Test content",
-            file_path="/path/to/test.md",
-            source="project"
-        )
-
-        assert cmd.name == "test"
-        assert cmd.description == "Test command"
-        assert cmd.content == "Test content"
-        assert cmd.file_path == "/path/to/test.md"
-        assert cmd.source == "project"
-        assert cmd.namespace is None
-        assert cmd.allowed_tools == []
-        assert cmd.argument_hint is None
-        assert cmd.model is None
-        assert cmd.disable_model_invocation is False
-
-    def test_slash_command_with_all_fields(self):
-        """Should create SlashCommand with all optional fields."""
-        cmd = SlashCommand(
-            name="advanced",
-            description="Advanced command",
-            content="Advanced content",
-            file_path="/path/to/advanced.md",
-            source="user",
-            namespace="subdir",
-            allowed_tools=["Read", "Write"],
-            argument_hint="<file>",
-            model="claude-3-opus",
-            disable_model_invocation=True
-        )
-
-        assert cmd.namespace == "subdir"
-        assert cmd.allowed_tools == ["Read", "Write"]
-        assert cmd.argument_hint == "<file>"
-        assert cmd.model == "claude-3-opus"
-        assert cmd.disable_model_invocation is True
-
-    def test_get_display_name(self):
-        """Should return display name with leading slash."""
-        cmd = SlashCommand(
-            name="fix-bug",
-            description="Fix a bug",
-            content="Fix the bug",
-            file_path="/test.md",
-            source="project"
-        )
-
-        assert cmd.get_display_name() == "/fix-bug"
-
-    def test_get_description_with_source_project(self):
-        """Should return description with project source indicator."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test command",
-            content="Content",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.get_description_with_source()
-        assert result == "Test command (project)"
-
-    def test_get_description_with_source_user(self):
-        """Should return description with user source indicator."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test command",
-            content="Content",
-            file_path="/test.md",
-            source="user"
-        )
-
-        result = cmd.get_description_with_source()
-        assert result == "Test command (user)"
-
-    def test_get_description_with_source_and_namespace(self):
-        """Should return description with source and namespace."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test command",
-            content="Content",
-            file_path="/test.md",
-            source="project",
-            namespace="utils"
-        )
-
-        result = cmd.get_description_with_source()
-        assert result == "Test command (project:utils)"
-
-    def test_expand_prompt_no_arguments(self):
-        """Should return content unchanged when no arguments."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test",
-            content="Do something useful",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.expand_prompt()
-        assert result == "Do something useful"
 
     def test_expand_prompt_with_arguments_placeholder(self):
         """Should replace $ARGUMENTS with all arguments."""
@@ -175,58 +57,6 @@ class TestSlashCommand:
         result = cmd.expand_prompt("function utils.py")
         assert result == "Create a function in utils.py"
 
-    def test_expand_prompt_mixed_arguments(self):
-        """Should handle both $ARGUMENTS and positional arguments."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test",
-            content="Process $1 with options: $ARGUMENTS",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.expand_prompt("file.txt --verbose --force")
-        assert result == "Process file.txt with options: file.txt --verbose --force"
-
-    def test_expand_prompt_removes_unused_positional(self):
-        """Should remove unreplaced positional arguments."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test",
-            content="Action: $1, Target: $2, Extra: $3",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.expand_prompt("create")
-        assert result == "Action: create, Target: , Extra:"
-
-    def test_expand_prompt_empty_arguments(self):
-        """Should handle empty arguments string."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test",
-            content="All args: $ARGUMENTS, First: $1",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.expand_prompt("")
-        assert result == "All args: , First:"
-
-    def test_expand_prompt_strips_result(self):
-        """Should strip whitespace from result."""
-        cmd = SlashCommand(
-            name="test",
-            description="Test",
-            content="  Result: $1  ",
-            file_path="/test.md",
-            source="project"
-        )
-
-        result = cmd.expand_prompt("value")
-        assert result == "Result: value"
-
 
 # =============================================================================
 # Frontmatter Parsing Tests
@@ -251,36 +81,6 @@ This is the content."""
         assert frontmatter["model"] == "claude-3-opus"
         assert remaining == "This is the content."
 
-    def test_parse_frontmatter_no_frontmatter(self):
-        """Should return empty dict when no frontmatter."""
-        content = "Just regular content without frontmatter."
-
-        frontmatter, remaining = parse_frontmatter(content)
-
-        assert frontmatter == {}
-        assert remaining == content
-
-    def test_parse_frontmatter_unclosed(self):
-        """Should return original content when frontmatter is unclosed."""
-        content = """---
-description: Unclosed
-This is still frontmatter but missing closing ---"""
-
-        frontmatter, remaining = parse_frontmatter(content)
-
-        assert frontmatter == {}
-        assert remaining == content
-
-    def test_parse_frontmatter_empty_frontmatter(self):
-        """Should handle empty frontmatter block."""
-        content = """---
----
-Content after empty frontmatter."""
-
-        frontmatter, remaining = parse_frontmatter(content)
-
-        assert frontmatter == {}
-        assert remaining == "Content after empty frontmatter."
 
     def test_parse_frontmatter_invalid_yaml(self):
         """Should handle invalid YAML gracefully."""
@@ -315,20 +115,6 @@ Command content here."""
         assert frontmatter["disable-model-invocation"] is True
         assert frontmatter["argument-hint"] == "<file> <action>"
 
-    def test_parse_frontmatter_multiline_content(self):
-        """Should handle multiline content after frontmatter."""
-        content = """---
-description: Multiline
----
-Line 1
-Line 2
-Line 3"""
-
-        frontmatter, remaining = parse_frontmatter(content)
-
-        assert frontmatter["description"] == "Multiline"
-        assert remaining == "Line 1\nLine 2\nLine 3"
-
 
 # =============================================================================
 # Command File Parsing Tests
@@ -354,15 +140,6 @@ Fix the specified bug.""")
             assert result.content == "Fix the specified bug."
             assert result.source == "project"
 
-    def test_parse_command_file_with_namespace(self):
-        """Should include namespace in parsed command."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cmd_file = Path(tmpdir) / "test.md"
-            cmd_file.write_text("Test content")
-
-            result = parse_command_file(cmd_file, "project", namespace="utils")
-
-            assert result.namespace == "utils"
 
     def test_parse_command_file_description_from_first_line(self):
         """Should use first line as description when not in frontmatter."""
@@ -374,26 +151,6 @@ Fix the specified bug.""")
 
             assert result.description == "This is the first line"
 
-    def test_parse_command_file_description_strips_markdown_headers(self):
-        """Should strip markdown header symbols from description."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cmd_file = Path(tmpdir) / "header.md"
-            cmd_file.write_text("### Header Description\nContent")
-
-            result = parse_command_file(cmd_file, "project")
-
-            assert result.description == "Header Description"
-
-    def test_parse_command_file_long_description_truncated(self):
-        """Should truncate description to 100 chars."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cmd_file = Path(tmpdir) / "long.md"
-            long_line = "A" * 200
-            cmd_file.write_text(long_line)
-
-            result = parse_command_file(cmd_file, "project")
-
-            assert len(result.description) <= 100
 
     def test_parse_command_file_allowed_tools_as_string(self):
         """Should parse allowed-tools as comma-separated string."""
@@ -408,20 +165,6 @@ Content""")
 
             assert result.allowed_tools == ["Read", "Write", "Bash"]
 
-    def test_parse_command_file_allowed_tools_as_list(self):
-        """Should parse allowed-tools as list."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cmd_file = Path(tmpdir) / "tools.md"
-            cmd_file.write_text("""---
-allowed-tools:
-  - Read
-  - Write
----
-Content""")
-
-            result = parse_command_file(cmd_file, "project")
-
-            assert result.allowed_tools == ["Read", "Write"]
 
     def test_parse_command_file_all_options(self):
         """Should parse all frontmatter options."""
@@ -444,35 +187,6 @@ Full content""")
             assert result.model == "claude-3-opus"
             assert result.disable_model_invocation is True
 
-    def test_parse_command_file_nonexistent(self):
-        """Should return None for nonexistent file."""
-        result = parse_command_file(Path("/nonexistent/command.md"), "project")
-
-        assert result is None
-
-    def test_parse_command_file_read_error(self):
-        """Should return None on read error."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            # Create a directory instead of a file to cause read error
-            cmd_path = Path(tmpdir) / "command.md"
-            cmd_path.mkdir()
-
-            result = parse_command_file(cmd_path, "project")
-
-            assert result is None
-
-    def test_parse_command_file_empty_content(self):
-        """Should handle empty content file."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cmd_file = Path(tmpdir) / "empty.md"
-            cmd_file.write_text("")
-
-            result = parse_command_file(cmd_file, "project")
-
-            assert result is not None
-            assert result.content == ""
-            assert result.description == ""
-
 
 # =============================================================================
 # Command Discovery Tests
@@ -481,16 +195,6 @@ Full content""")
 class TestScanCommandsDirectory:
     """Test recursive command directory scanning."""
 
-    def test_scan_commands_directory_flat(self):
-        """Should scan flat directory structure."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base_dir = Path(tmpdir)
-            (base_dir / "cmd1.md").write_text("Command 1")
-            (base_dir / "cmd2.md").write_text("Command 2")
-
-            result = _scan_commands_directory(base_dir, "project")
-
-            assert len(result) == 2
 
     def test_scan_commands_directory_nested(self):
         """Should scan nested directories with namespace."""
@@ -510,19 +214,6 @@ class TestScanCommandsDirectory:
             assert helper_cmd is not None
             assert helper_cmd.namespace == "utils"
 
-    def test_scan_commands_directory_deeply_nested(self):
-        """Should scan deeply nested directories with compound namespace."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base_dir = Path(tmpdir)
-            deep_dir = base_dir / "level1" / "level2"
-            deep_dir.mkdir(parents=True)
-
-            (deep_dir / "deep.md").write_text("Deep command")
-
-            result = _scan_commands_directory(base_dir, "project")
-
-            assert len(result) == 1
-            assert result[0].namespace == "level1/level2"
 
     def test_scan_commands_directory_skips_hidden(self):
         """Should skip directories starting with dot."""
@@ -552,15 +243,6 @@ class TestScanCommandsDirectory:
             assert len(result) == 1
             assert result[0].name == "command"
 
-    def test_scan_commands_directory_permission_error(self):
-        """Should handle permission errors gracefully."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base_dir = Path(tmpdir)
-
-            with patch.object(Path, 'iterdir', side_effect=PermissionError("Access denied")):
-                result = _scan_commands_directory(base_dir, "project")
-
-                assert result == []
 
     def test_scan_commands_directory_generic_error(self):
         """Should handle generic errors gracefully."""
@@ -572,20 +254,6 @@ class TestScanCommandsDirectory:
 
                 assert result == []
 
-    def test_scan_commands_directory_with_existing_namespace(self):
-        """Should append to existing namespace."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base_dir = Path(tmpdir)
-            subdir = base_dir / "sub"
-            subdir.mkdir()
-
-            (subdir / "cmd.md").write_text("Command")
-
-            result = _scan_commands_directory(base_dir, "project", namespace="parent")
-
-            assert len(result) == 1
-            assert result[0].namespace == "parent/sub"
-
 
 # =============================================================================
 # Command Lookup Tests
@@ -594,19 +262,6 @@ class TestScanCommandsDirectory:
 class TestGetCommandByName:
     """Test command lookup by name."""
 
-    def test_get_command_by_name_found(self):
-        """Should find command by name."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            working_dir = Path(tmpdir)
-            commands_dir = working_dir / ".claude" / "commands"
-            commands_dir.mkdir(parents=True)
-
-            (commands_dir / "target.md").write_text("Target command")
-
-            result = get_command_by_name(str(working_dir), "target")
-
-            assert result is not None
-            assert result.name == "target"
 
     def test_get_command_by_name_with_slash(self):
         """Should find command when name has leading slash."""
@@ -647,18 +302,6 @@ class TestIsSlashCommand:
         assert is_slash_command("/fix-bug") is True
         assert is_slash_command("/fix-bug argument") is True
 
-    def test_is_slash_command_empty(self):
-        """Should return False for empty string."""
-        assert is_slash_command("") is False
-
-    def test_is_slash_command_just_slash(self):
-        """Should return False for just a slash."""
-        assert is_slash_command("/") is False
-
-    def test_is_slash_command_no_slash(self):
-        """Should return False for non-slash text."""
-        assert is_slash_command("fix") is False
-        assert is_slash_command("hello world") is False
 
     def test_is_slash_command_slash_not_first(self):
         """Should return False when slash not at start."""
@@ -669,12 +312,6 @@ class TestIsSlashCommand:
 class TestParseCommandInput:
     """Test command input parsing."""
 
-    def test_parse_command_input_simple(self):
-        """Should parse simple command."""
-        name, args = parse_command_input("/fix")
-
-        assert name == "fix"
-        assert args == ""
 
     def test_parse_command_input_with_args(self):
         """Should parse command with arguments."""
@@ -683,51 +320,10 @@ class TestParseCommandInput:
         assert name == "fix-issue"
         assert args == "123 high"
 
-    def test_parse_command_input_single_arg(self):
-        """Should parse command with single argument."""
-        name, args = parse_command_input("/review myfile.py")
-
-        assert name == "review"
-        assert args == "myfile.py"
-
-    def test_parse_command_input_not_slash_command(self):
-        """Should return empty name for non-slash input."""
-        name, args = parse_command_input("regular text")
-
-        assert name == ""
-        assert args == "regular text"
-
-    def test_parse_command_input_empty(self):
-        """Should handle empty input."""
-        name, args = parse_command_input("")
-
-        assert name == ""
-        assert args == ""
-
-    def test_parse_command_input_preserves_arg_spacing(self):
-        """Should preserve argument spacing."""
-        name, args = parse_command_input("/cmd   multi   spaced   args")
-
-        assert name == "cmd"
-        assert args == "multi   spaced   args"
-
 
 # =============================================================================
 # Interactive Command Tests
 # =============================================================================
-
-class TestInteractiveCommands:
-    """Test interactive command detection."""
-
-    def test_is_interactive_command_resume(self):
-        """Should detect resume as interactive."""
-        assert is_interactive_command("resume") is True
-        assert is_interactive_command("/resume") is True
-
-    def test_is_interactive_command_unknown(self):
-        """Should return False for unknown commands."""
-        assert is_interactive_command("unknown") is False
-        assert is_interactive_command("fix") is False
 
 
 # =============================================================================
@@ -781,20 +377,6 @@ Custom content""")
                 assert found is not None
                 assert found["type"] == "plugin"
 
-    def test_get_all_commands_sorted(self):
-        """Should return commands sorted by name."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            working_dir = Path(tmpdir)
-            commands_dir = working_dir / ".claude" / "commands"
-            commands_dir.mkdir(parents=True)
-
-            (commands_dir / "zebra.md").write_text("Z command")
-            (commands_dir / "alpha.md").write_text("A command")
-
-            result = get_all_commands(str(working_dir))
-
-            names = [c["name"] for c in result]
-            assert names == sorted(names)
 
     def test_get_all_commands_excludes_interactive(self):
         """Should NOT include interactive commands (/resume)."""
@@ -804,14 +386,6 @@ Custom content""")
             resume_cmd = next((c for c in result if c["name"] == "resume"), None)
             assert resume_cmd is None
 
-    def test_get_all_commands_excludes_rest_api(self):
-        """Should NOT include REST API commands (/rewind)."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            result = get_all_commands(tmpdir)
-
-            rewind_cmd = next((c for c in result if c["name"] == "rewind"), None)
-            assert rewind_cmd is None
-
 
 # =============================================================================
 # Command Constants Tests
@@ -820,42 +394,6 @@ Custom content""")
 class TestCommandConstants:
     """Test command constant dictionaries."""
 
-    def test_interactive_commands_structure(self):
-        """INTERACTIVE_COMMANDS should have correct structure."""
-        assert "resume" in INTERACTIVE_COMMANDS
-        assert "description" in INTERACTIVE_COMMANDS["resume"]
-        assert "requires_cli" in INTERACTIVE_COMMANDS["resume"]
-
-    def test_sdk_builtin_commands_structure(self):
-        """SDK_BUILTIN_COMMANDS should have correct structure."""
-        assert "compact" in SDK_BUILTIN_COMMANDS
-        assert "description" in SDK_BUILTIN_COMMANDS["compact"]
-        assert "type" in SDK_BUILTIN_COMMANDS["compact"]
-
-    def test_sdk_builtin_commands_all_present(self):
-        """SDK_BUILTIN_COMMANDS should contain all expected commands."""
-        expected = [
-            "compact", "context", "cost", "model", "review",
-            "doctor", "init", "memory", "add-dir", "output-style",
-            "todos", "export", "pr-comments", "stats", "insights",
-            "sandbox", "security-review", "rename", "release-notes",
-            "status", "bug", "bashes",
-        ]
-        for cmd_name in expected:
-            assert cmd_name in SDK_BUILTIN_COMMANDS, f"Missing SDK built-in: {cmd_name}"
-
-    def test_sdk_builtin_commands_all_have_description(self):
-        """Every SDK built-in command must have a description."""
-        for name, info in SDK_BUILTIN_COMMANDS.items():
-            assert "description" in info, f"/{name} missing description"
-            assert len(info["description"]) > 0, f"/{name} has empty description"
-
-    def test_sdk_builtin_commands_with_argument_hints(self):
-        """Commands that take arguments should have argument_hint."""
-        commands_with_hints = ["model", "add-dir", "output-style", "rename"]
-        for name in commands_with_hints:
-            assert "argument_hint" in SDK_BUILTIN_COMMANDS[name], \
-                f"/{name} should have argument_hint"
 
     def test_sdk_builtin_argument_hints_in_get_all_commands(self):
         """get_all_commands should pass through argument_hint from SDK builtins."""

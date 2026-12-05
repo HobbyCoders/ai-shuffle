@@ -47,13 +47,6 @@ test('same database level: a failed first start goes back to the previous build 
  assert.equal((await next.select()).revision, A);
 });
 
-test('same database level: an unrelated escaped field does not force a copy', async t => {
- const { u, calls, journal, factory } = await levelPair(t, { afterExtra: ', "note": "caf\\u00e9"' });
- await u.prepareRollback(factory, true);
- assert.equal((await journal()).compatible, true);
- assert.deepEqual(calls, []);
-});
-
 for (const [name, options, compatible] of [
  ['a raised database level', { after: 2 }, true],
  ['an update that declares no level', { after: null }, true],

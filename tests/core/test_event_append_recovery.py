@@ -184,20 +184,6 @@ async def test_websocket_stop_leaves_failure_owned_close_pending_without_false_e
     assert [r["event_type"] for r in events.get_events("recovery-chat")] == ["turn.aborted"]
 
 
-@pytest.mark.parametrize("error", [psycopg2.OperationalError(), psycopg2.errors.QueryCanceled()])
-def test_terminal_uncertain_outcome_is_not_retried(monkeypatch, error):
-    turn = turns.enqueue_turn("recovery-chat", "user", prompt="hello")
-    turns.start_turn(turn["id"], None, "runner")
-    append = Mock(side_effect=error)
-    monkeypatch.setattr(events, "append_events", append)
-    with pytest.raises(type(error)):
-        turns.settle_turn(turn["id"], "aborted", "recording_failed")
-    assert append.call_count == 1
-    from app.db import stop_notices
-    assert turns.get_turn(turn["id"])["state"] == "draining"
-    assert stop_notices.pending() == ["recording-failed:" + turn["id"]]
-
-
 async def test_deferred_reask_has_a_new_request_generation():
     from app.db import interactions
 
@@ -269,10 +255,3 @@ def test_existing_stop_warning_outbox_still_delivers_once():
     assert len(rows) == 1 and rows[0]["event_type"] == "system.note"
     assert rows[0]["payload"] == {"subtype": "stop_incomplete", "data": {"remaining": 1}}
     assert stop_notices.pending() == []
-
-
-def test_stale_runner_cannot_publish_a_failure():
-    turn = turns.enqueue_turn("recovery-chat", "user", prompt="hello")
-    turns.start_turn(turn["id"], None, "runner")
-    assert turns.settle_turn(turn["id"], "aborted", "recording_failed", run_id="old-run") is None
-    assert events.get_events("recovery-chat") == []

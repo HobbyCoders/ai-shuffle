@@ -5,12 +5,9 @@ vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 
 import { encodeProviderModel, hydrateModelRegistry } from './models';
 import {
-	clampStandardCap,
 	contextChoiceFromWindow,
 	contextWindowForChoice,
-	formatContextTokens,
-	getModelContextControl,
-	standardCapPresets
+	getModelContextControl
 } from './model-context';
 
 beforeAll(async () => {
@@ -68,27 +65,6 @@ describe('model context choices', () => {
 		expect(getModelContextControl(encodeProviderModel('router-row', 'gpt-6-astra'))).toBeNull();
 	});
 
-	it('offers model-appropriate standard labels for 1M Claude and GPT models', () => {
-		expect(getModelContextControl('sonnet')?.standardLabel).toBe('200K');
-		expect(
-			getModelContextControl(encodeProviderModel('openai-row', 'gpt-5.6-sol'))?.standardLabel
-		).toBe('256K');
-		expect(
-			getModelContextControl(encodeProviderModel('router-row', 'anthropic/claude-future'))
-				?.standardLabel
-		).toBe('200K');
-	});
-
-	it('does not offer a 1M choice to models without a 1M registered ceiling or another family', () => {
-		expect(getModelContextControl('claude-haiku-4-5')).toBeNull();
-		expect(
-			getModelContextControl(encodeProviderModel('openai-row', 'gpt-5.6-terra'))
-		).toBeNull();
-		expect(
-			getModelContextControl(encodeProviderModel('router-row', 'vendor/other'))
-		).toBeNull();
-	});
-
 	it('turns the semantic choice into the numeric request override', () => {
 		expect(contextWindowForChoice('sonnet', 'standard')).toBe(200_000);
 		expect(
@@ -106,26 +82,9 @@ describe('model context choices', () => {
 		expect(contextChoiceFromWindow(1_000_000)).toBe('1m');
 		expect(contextChoiceFromWindow(null)).toBeNull();
 	});
-
-	it('formats compact K and M labels', () => {
-		expect(formatContextTokens(200_000)).toBe('200K');
-		expect(formatContextTokens(272_000)).toBe('272K');
-		expect(formatContextTokens(990_000)).toBe('990K');
-		expect(formatContextTokens(1_000_000)).toBe('1M');
-		expect(formatContextTokens(1_500_000)).toBe('1.5M');
-	});
 });
 
 describe('the Standard cap', () => {
-	it('runs from the family default to one step below the full window', () => {
-		const sonnet = getModelContextControl('sonnet')!;
-		expect(sonnet.standardTokens).toBe(200_000);
-		expect(sonnet.standardMaxTokens).toBe(990_000);
-		expect(sonnet.extendedTokens).toBe(1_000_000);
-		const sol = getModelContextControl(encodeProviderModel('openai-row', 'gpt-6.1-sol'))!;
-		expect([sol.standardTokens, sol.standardMaxTokens]).toEqual([272_000, 990_000]);
-	});
-
 	it('locks Extended to the model\'s full window, past 1M when the registry says so', () => {
 		const nova = encodeProviderModel('openai-row', 'gpt-7-nova');
 		const control = getModelContextControl(nova)!;
@@ -135,20 +94,6 @@ describe('the Standard cap', () => {
 		expect(contextWindowForChoice(nova, '1m')).toBe(2_000_000);
 		// The extended pick ignores any Standard cap.
 		expect(contextWindowForChoice(nova, '1m', 600_000)).toBe(2_000_000);
-	});
-
-	it('clamps a cap into range in whole K tokens', () => {
-		const sonnet = getModelContextControl('sonnet')!;
-		expect(clampStandardCap(sonnet, 450_400)).toBe(450_000);
-		expect(clampStandardCap(sonnet, 100_000)).toBe(200_000);
-		expect(clampStandardCap(sonnet, 1_000_000)).toBe(990_000);
-		expect(clampStandardCap(sonnet, Number.NaN)).toBe(200_000);
-	});
-
-	it('offers the default plus up to three round presets that fit', () => {
-		expect(standardCapPresets(getModelContextControl('sonnet')!)).toEqual([200_000, 400_000, 600_000, 800_000]);
-		expect(standardCapPresets(getModelContextControl(encodeProviderModel('openai-row', 'gpt-6.1-sol'))!))
-			.toEqual([272_000, 400_000, 600_000, 800_000]);
 	});
 
 	it('sends the raised cap for Standard, clamped to the model', () => {

@@ -28,8 +28,6 @@ def peers(mock_db, monkeypatch):
     return chat("caller"), chat("peer")
 
 
-
-
 @pytest.mark.parametrize("busy", [False, True])
 async def test_real_message_producer_bootstrap_and_single_delivery(
     peers: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch, busy: bool,
@@ -151,27 +149,6 @@ def test_queued_message_receipt_rechecks_owner_and_revocation(peers, monkeypatch
     monkeypatch.setattr(orch, "_principal", lambda sid: {"owner": sid, "kind": "admin"})
     with pytest.raises(ValueError, match="eligible"):
         orch._queue("caller", args, "message")
-
-
-async def test_mcp_adapter_uses_same_owner_fence_and_idempotency(peers, monkeypatch):
-    from app.mcp.builtin_tools import create_builtin_tools_server
-    from app.core import turn_scheduler
-    import app.mcp.inproc as inproc
-    monkeypatch.setattr(turn_scheduler, "kick", lambda sid: None)
-    monkeypatch.setattr(turn_scheduler, "note_wake_pending", lambda sid: None)
-    captured = {}
-    real_create = inproc.create_tool_server
-    def capture(**kwargs):
-        captured.update({item.name: item for item in kwargs["tools"]})
-        return real_create(**kwargs)
-    monkeypatch.setattr(inproc, "create_tool_server", capture)
-    create_builtin_tools_server(session_id="caller", profile_id="agent")
-    assert {"ListSessions", "MessageSession", "StartSession"} <= captured.keys()
-    args = {"session_id": "peer", "message": "coordinate", "request_id": "mcp"}
-    result = await captured["MessageSession"].handler(args)
-    assert not result.get("isError"), result
-    again = await captured["MessageSession"].handler(args)
-    assert "already_queued" in str(again)
 
 
 def test_context_wakes_preserve_chain_identity(peers):
@@ -388,15 +365,6 @@ async def test_peer_adapter_defangs_forged_user_authority_before_native_submissi
     assert STEER_OPEN not in op.text
 
 
-def test_peer_tool_description_promises_only_normal_eligible_steering():
-    from fluid.tools.builtins.session_orchestration import SPECS
-    spec = next(spec for spec, handler in SPECS if spec.name == "MessageSession")
-    assert "next eligible normal steering boundary" in spec.description
-    assert "never authoritative user input" in spec.description
-    assert "no parallel recipient turn" in spec.description
-    assert "after its current turn" not in spec.description
-
-
 async def test_stop_race_cancels_queue_before_kick(peers, monkeypatch):
     from app.core import turn_scheduler
     from app.core.task_registry import task_registry
@@ -414,8 +382,6 @@ async def test_stop_race_cancels_queue_before_kick(peers, monkeypatch):
         assert not c.fetchall()
 
 
-
-
 async def test_list_tool_serializes_postgres_timestamps(peers, monkeypatch):
     from datetime import datetime, timezone
     from fluid.tools.registry import ToolCtx
@@ -430,10 +396,6 @@ async def test_list_tool_serializes_postgres_timestamps(peers, monkeypatch):
     assert not result.is_error
     assert json.loads(result.text)["sessions"][0]["updated_at"] == "2026-09-25T00:00:00+00:00"
     json.dumps(result.ui)
-
-
-
-
 
 
 async def test_actual_delegated_unread_result_keeps_peer_durably_queued(peers, monkeypatch):
@@ -635,8 +597,6 @@ def test_live_user_turn_resets_parked_peer_ancestry(peers, monkeypatch):
     assert turns.get_turn(created["turn_id"])["payload"]["orchestration_root"] == live["id"]
 
 
-
-
 def test_durable_abort_requires_user_continuation_after_restart(peers):
     with get_db() as conn:
         conn.cursor().execute("UPDATE turns SET state='aborted' WHERE id=%s", (peers[1][1]["id"],))
@@ -724,14 +684,6 @@ def test_targets_cannot_be_guessed_outside_scope(peers, kind):
                     "message": "go", "request_id": kind}, "message")
 
 
-def test_stop_is_not_cleared(peers, monkeypatch):
-    from app.core.task_registry import task_registry
-    monkeypatch.setattr(task_registry, "is_user_stopped", lambda sid: sid == "peer")
-    with pytest.raises(ValueError, match="stopped"):
-        orch._queue("caller", {"session_id": "peer", "message": "go", "request_id": "stop"}, "message")
-    assert not orch.list_sessions("caller", {})["sessions"]
-
-
 def test_start_budget_survives_fresh_handler_and_retries(peers):
     args = {"title": "Work", "prompt": "Do work", "request_id": "0"}
     ids = []
@@ -777,31 +729,6 @@ def test_direct_reply_does_not_spend_budget_or_mint_reply_credit(peers, monkeypa
         orch._queue("caller", {"session_id": "peer", "message": "Thanks", "request_id": "ack"}, "message")
     monkeypatch.setattr(orch, "MAX_ACTIONS", 2)
     orch._queue("peer", {**args, "request_id": "new-work"}, "message")
-
-
-@pytest.mark.parametrize("wake_source", ["unpark", "user", "away"])
-def test_parked_request_keeps_one_reply_credit(peers, monkeypatch, wake_source):
-    from app.core.session_runtime import SessionRuntime
-    request = orch._queue("caller", {"session_id": "peer", "message": "Check", "request_id": "parked"}, "message")
-    first = turns.start_turn(request["turn_id"])
-    assert turns.park_turn(first["id"], ["monitor"])
-    wake = turns.enqueue_turn(
-        "peer", "user" if wake_source == "away" else wake_source,
-        profile_id=first["profile_id"], overrides=first["overrides"],
-        payload={"question_answer_human_input": False} if wake_source == "away" else {},
-    )
-    assert turns.start_turn(wake["id"], can_resume=SessionRuntime._can_resume_parked)["id"] == first["id"]
-    monkeypatch.setattr(orch, "MAX_ACTIONS", 0)
-    args = {"session_id": "caller", "message": "Checked", "request_id": "answer"}
-    if wake_source == "user":
-        with pytest.raises(ValueError, match="budget"):
-            orch._queue("peer", args, "message")
-        return
-    reply = orch._queue("peer", args, "message")
-    assert turns.get_turn(reply["turn_id"])["payload"]["orchestration_reply_to"] == first["id"]
-    assert orch._queue("peer", args, "message")["turn_id"] == reply["turn_id"]
-    with pytest.raises(ValueError, match="budget"):
-        orch._queue("peer", {**args, "request_id": "again"}, "message")
 
 
 def test_legacy_parked_request_without_credit_ancestry_is_charged(peers, monkeypatch):

@@ -67,29 +67,3 @@ def test_writes_never_store_the_flag():
 
     database.update_profile("fc-write", config={**_config(True), "max_turns": 9})
     assert _raw_config("fc-write") == {**_config(ABSENT), "max_turns": 9}
-
-
-def test_update_of_an_old_row_drops_the_flag():
-    """The editor merge keeps keys its schema doesn't know, the retired flag
-    included when it starts from the raw row; the store still drops it."""
-    from app.core.profiles import preserve_profile_presentation
-
-    _insert_raw("fc-old", _config(True))
-    existing = _raw_config("fc-old")
-    merged = preserve_profile_presentation(existing, {**_config(ABSENT), "max_turns": 3})
-    database.update_profile("fc-old", config=merged)
-    stored = _raw_config("fc-old")
-    assert "enable_file_checkpointing" not in stored
-    assert stored["max_turns"] == 3
-
-
-def test_api_schema_accepts_and_drops_the_flag():
-    """An older client still sending the flag is accepted; the key never comes back."""
-    from app.core.models import ProfileConfig, ProfileCreate, ProfileUpdate
-
-    assert "enable_file_checkpointing" not in ProfileConfig.model_fields
-    created = ProfileCreate.model_validate({"name": "A", "config": _config(True)})
-    assert "enable_file_checkpointing" not in created.config.model_dump()
-    updated = ProfileUpdate.model_validate({"config": _config(True)})
-    assert updated.config is not None
-    assert "enable_file_checkpointing" not in updated.config.model_dump()

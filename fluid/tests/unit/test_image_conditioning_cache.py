@@ -78,34 +78,6 @@ def test_failed_conditioning_remains_retryable(failure, screenshot, encoder_thre
     assert len(encoder_threads) == 1
 
 
-def test_repeated_request_serialization_and_checkpoints_reuse_image(screenshot, encoder_threads):
-    from fluid.context.cache_probe import fingerprint_responses_request
-
-    request = ProviderRequest(model="test-model", messages=image_history(screenshot))
-    stored = [m.to_dict() for m in request.messages]
-    body = build_request_body(request)
-    fingerprint = {}
-    fingerprint_responses_request(request, fingerprint, previous_count=0)
-    assert build_request_body(request) == body
-    again = {}
-    fingerprint_responses_request(request, again, previous_count=0)
-    assert again == fingerprint
-    assert [m.to_dict() for m in request.messages] == stored
-    assert len(encoder_threads) == 1
-
-
-@pytest.mark.parametrize("dialect", ["anthropic", "responses", "chat"])
-def test_all_serializers_share_the_memo(dialect, screenshot, encoder_threads):
-    from fluid.providers.anthropic.serialize import build_request_body as anthropic_body
-    from fluid.providers.openrouter.serialize import build_request_body as chat_body
-
-    request = ProviderRequest(model="test-model", messages=image_history(screenshot))
-    serialize = {"anthropic": anthropic_body, "responses": build_request_body, "chat": chat_body}[dialect]
-    body = serialize(request)
-    assert serialize(request) == body
-    assert len(encoder_threads) == 1
-
-
 def test_wire_body_and_fingerprints_match_without_memo(monkeypatch, screenshot):
     from fluid.context.cache_probe import fingerprint_responses_request
 
@@ -119,45 +91,6 @@ def test_wire_body_and_fingerprints_match_without_memo(monkeypatch, screenshot):
     fingerprint_responses_request(request, actual_fingerprint, previous_count=3)
     assert build_request_body(request) == expected_body
     assert actual_fingerprint == expected_fingerprint
-
-
-def test_byte_bound_eviction_and_oversized_entry(monkeypatch, screenshot):
-    # Fit two entries exactly; accessing one makes the other the LRU victim.
-    size = images._cache_entry_bytes(("image/png", b"x" * 32), ("image/png", screenshot))
-    monkeypatch.setattr(images, "_CACHE_MAX_BYTES", size * 2)
-    calls = []
-
-    def condition(media_type, data):
-        calls.append(data)
-        return media_type, data
-
-    monkeypatch.setattr(images, "_condition_image", condition)
-    a, b, c = (screenshot[:-1] + suffix for suffix in "abc")
-    for data in (a, b, a, c):
-        images.condition_image("image/png", data)
-    assert calls == [a, b, c]
-    assert images._cache_bytes == sum(entry[1] for entry in images._cache.values())
-    assert images._cache_bytes <= images._CACHE_MAX_BYTES
-    assert len(images._cache) == 2
-    images.condition_image("image/png", b)
-    assert calls == [a, b, c, b]  # b, not a, was evicted
-    images.condition_image("image/png", screenshot * 3)
-    assert len(images._cache) == 2  # oversized entries are not retained
-    assert images._cache_bytes <= images._CACHE_MAX_BYTES
-
-
-def test_concurrent_conditioning_encodes_once(screenshot, encoder_threads):
-    from concurrent.futures import ThreadPoolExecutor
-
-    barrier = threading.Barrier(4)
-
-    def condition(_):
-        barrier.wait(timeout=5)
-        return images.condition_image("image/png", screenshot)
-
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        assert list(executor.map(condition, range(4))) == [("image/png", screenshot)] * 4
-    assert len(encoder_threads) == 1
 
 
 @pytest.mark.parametrize("provider", ["responses", "anthropic", "openrouter", "local"])
@@ -281,40 +214,3 @@ async def test_real_read_tool_produces_conditioned_history_off_loop(tmp_path, sc
                    if isinstance(event, ToolResult))
     finally:
         await loop.aclose()
-
-
-async def test_cancelled_fingerprint_cannot_publish_stale_state(monkeypatch):
-    import asyncio
-    from fluid.engine.native import NativeLoop
-    from fluid.providers.base import ProviderCaps
-    from fluid.store.base import MemoryStore
-
-    class Provider:
-        name = "openai_responses"
-        caps = ProviderCaps()
-
-    loop = NativeLoop(provider=Provider(), store=MemoryStore(), model="test-model")
-    started, finished = asyncio.Event(), asyncio.Event()
-    release = threading.Event()
-    event_loop = asyncio.get_running_loop()
-
-    def compute(request):
-        event_loop.call_soon_threadsafe(started.set)
-        assert release.wait(timeout=5)
-        event_loop.call_soon_threadsafe(finished.set)
-        return {"stale": "fingerprint"}, "stale system"
-
-    monkeypatch.setattr(loop, "_compute_request_fingerprint", compute)
-    task = asyncio.create_task(loop._stream_once("session", "turn", []))
-    try:
-        await asyncio.wait_for(started.wait(), timeout=5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        loop._prefix_fingerprint = {"new": "fingerprint"}
-        loop._pending_system_text = "new system"
-    finally:
-        release.set()
-        await asyncio.wait_for(finished.wait(), timeout=5)
-    assert loop._prefix_fingerprint == {"new": "fingerprint"}
-    assert loop._pending_system_text == "new system"

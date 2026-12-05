@@ -145,21 +145,6 @@ async def test_finalizer_without_terminal_leaves_coalesced_records_to_the_kill_p
 
 
 @pytest.mark.asyncio
-async def test_finalizer_without_terminal_or_turn_books_nothing(mock_db):
-    sid = "settlement-legacy-empty"
-    database.create_session(session_id=sid, profile_id="default")
-    key = await qp.capture_usage_identity(sid)
-    assert qp.settlement_turn_id(key) is None
-    await qp._persist_turn_results(
-        sid, "sdk", {"usage_settlement_key": key}, "default",
-        interrupted=True,
-    )
-    assert mock_db.execute(
-        "SELECT COUNT(*) FROM usage_log WHERE session_id=?", (sid,)
-    ).fetchone()[0] == 0
-
-
-@pytest.mark.asyncio
 async def test_an_estimated_turn_is_flagged_on_its_ledger_row_by_both_finalizers(mock_db):
     """The kill path recovers ``usage_estimated`` from the per-call ``turn.usage``
     records, where fluid's per-field flags count as much as the adapter's

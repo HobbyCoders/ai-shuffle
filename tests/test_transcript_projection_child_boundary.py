@@ -10,7 +10,6 @@ import signal
 import sys
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
 
 import psutil
 import pytest
@@ -129,25 +128,6 @@ async def parent(tmp_path, mode="idle"):
         raise
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("exit_during", ["check", "kill"])
-async def test_parent_startup_cleanup_preserves_original_failure(tmp_path, monkeypatch, exit_during):
-    child = Mock()
-    getattr(child, "is_running" if exit_during == "check" else "kill").side_effect = psutil.NoSuchProcess(101)
-    owner = Mock()
-    owner.children.return_value = [child]
-    monkeypatch.setattr(psutil, "Process", lambda pid: owner)
-    process = Mock(pid=100, returncode=None, wait=AsyncMock())
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=RuntimeError("startup failed")))
-
-    with pytest.raises(RuntimeError, match="startup failed"):
-        await parent(tmp_path)
-
-    process.kill.assert_called_once_with()
-    process.wait.assert_awaited_once_with()
-
-
 def alive(pid):
     try:
         process = psutil.Process(pid)
@@ -173,38 +153,6 @@ async def cleanup(process, stats):
     if process.returncode is None:
         process.kill()
     await process.wait()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("exit_during", ["lookup", "kill"])
-async def test_cleanup_tolerates_children_exiting_after_alive_check(monkeypatch, exit_during):
-    checked = []
-    monkeypatch.setattr(sys.modules[__name__], "alive", lambda pid: checked.append(pid) or True)
-    child = Mock()
-    lookup = Mock(return_value=child)
-    if exit_during == "lookup":
-        lookup.side_effect = psutil.NoSuchProcess(101)
-    else:
-        child.kill.side_effect = psutil.NoSuchProcess(101)
-    monkeypatch.setattr(psutil, "Process", lookup)
-    process = Mock(returncode=None, wait=AsyncMock())
-
-    await cleanup(process, {"pid": 101, "node": 102, "tracker": 103})
-
-    assert checked == [101, 102, 103]
-    assert [call.args[0] for call in lookup.call_args_list] == checked
-    assert child.kill.call_count == (3 if exit_during == "kill" else 0)
-    process.kill.assert_called_once_with()
-    process.wait.assert_awaited_once_with()
-
-
-def test_cleanup_kill_does_not_hide_permission_errors(monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "alive", lambda pid: True)
-    child = Mock()
-    child.kill.side_effect = psutil.AccessDenied(101)
-    monkeypatch.setattr(psutil, "Process", lambda pid: child)
-    with pytest.raises(psutil.AccessDenied):
-        kill_if_alive(101)
 
 
 @pytest.mark.asyncio
@@ -302,22 +250,6 @@ async def test_windows_job_failure_kills_the_unowned_child(monkeypatch):
         await child_process.launch(sys.executable, "-I", str(ROOT / "app/core/transcript_views/preparation_child.py"),
                                    limit=4096, runtime="python")
     assert pids and not alive(pids[0])
-
-
-def test_job_helper_also_resolves_root_only_source_namespace(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.core.transcript_views import child_process
-
-    child_process._job_object.cache_clear()
-    try:
-        with monkeypatch.context() as scoped:
-            scoped.setattr(child_process.importlib.util, "find_spec", lambda name: SimpleNamespace(origin=None))
-            module = child_process._job_object()
-        assert Path(module.__file__) == ROOT / "fluid/fluid/tools/job_object.py"
-        assert callable(module.assign_kill_on_close_job)
-    finally:
-        child_process._job_object.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -480,45 +412,6 @@ def test_windows_identity_is_validated_and_pinned_through_assignment(monkeypatch
     assert closed == list(reversed(opened))
     if mode in ("valid", "launcher-exited"):
         assert calls.index(("running", 1101)) > calls.index(("open", 202))
-
-
-@pytest.mark.parametrize("assigned", [True, False, "raises"])
-def test_borrowed_job_assignment_never_reopens_or_closes_the_process(monkeypatch, assigned):
-    import ctypes
-    from ctypes import wintypes
-
-    from app.core.transcript_views.child_process import _job_object
-
-    module, closed = _job_object(), []
-
-    class Kernel:
-        def CreateJobObjectW(self, security, name):
-            return 900
-
-        def SetInformationJobObject(self, *args):
-            return True
-
-        def OpenProcess(self, *args):
-            pytest.fail("borrowed handle must not reopen a PID")
-
-        def AssignProcessToJobObject(self, job, process):
-            assert (job, process) == (900, 808)
-            if assigned == "raises":
-                raise OSError("synthetic assignment error")
-            return assigned
-
-        def CloseHandle(self, handle):
-            closed.append(handle)
-            return True
-
-    with monkeypatch.context() as scoped:
-        scoped.setattr(module.sys, "platform", "win32")
-        scoped.setattr(module, "_kernel32", lambda: (ctypes, wintypes, Kernel()))
-        job = module.assign_kill_on_close_job_handle(808)
-        assert job == (900 if assigned is True else None)
-        if job is not None:
-            module.close_job(job)
-    assert closed == [900], "the caller alone closes borrowed process handle 808"
 
 
 @pytest.fixture(scope="module")

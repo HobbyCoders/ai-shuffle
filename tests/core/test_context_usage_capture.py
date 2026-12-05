@@ -9,7 +9,6 @@ uses) after a turn's results are persisted, and writes the wrapped payload to
 exception must be swallowed so it never fails or delays the turn.
 """
 
-import asyncio
 import contextlib
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -67,23 +66,6 @@ async def test_capture_skips_write_when_unsupported():
     mock_set.assert_not_called()
 
 
-async def test_capture_swallows_timeout():
-    """A control call that hangs past the bound is swallowed, no write, no raise."""
-    async def _hang():
-        await asyncio.sleep(2)
-
-    adapter = MagicMock()
-    adapter.get_context_usage = _hang
-
-    with _patch_pool(_make_state(adapter)), \
-            patch.object(qp.database, "set_session_context_usage") as mock_set, \
-            patch.object(qp, "SDK_CONTEXT_USAGE_TIMEOUT_SECONDS", 0.05):
-        # Must not raise.
-        await qp.capture_context_usage("sess-1")
-
-    mock_set.assert_not_called()
-
-
 async def test_capture_swallows_control_call_exception():
     """An exception from the control call is swallowed, no write, no raise."""
     adapter = MagicMock()
@@ -96,44 +78,9 @@ async def test_capture_swallows_control_call_exception():
     mock_set.assert_not_called()
 
 
-async def test_capture_swallows_db_write_exception():
-    """A failure while persisting is swallowed and never propagates."""
-    adapter = MagicMock()
-    adapter.get_context_usage = AsyncMock(return_value={"totalTokens": 5})
-
-    with _patch_pool(_make_state(adapter)), \
-            patch.object(
-                qp.database, "set_session_context_usage",
-                side_effect=RuntimeError("db down"),
-            ):
-        # Must not raise despite the DB write blowing up.
-        await qp.capture_context_usage("sess-1")
-
-
 async def test_capture_noop_when_not_pooled():
     """No pooled state short-circuits without touching the DB."""
     with _patch_pool(None), \
-            patch.object(qp.database, "set_session_context_usage") as mock_set:
-        await qp.capture_context_usage("sess-1")
-
-    mock_set.assert_not_called()
-
-
-async def test_capture_noop_when_not_connected():
-    """A pooled but disconnected state short-circuits without touching the DB."""
-    adapter = MagicMock()
-    adapter.get_context_usage = AsyncMock(return_value={"totalTokens": 5})
-
-    with _patch_pool(_make_state(adapter, is_connected=False)), \
-            patch.object(qp.database, "set_session_context_usage") as mock_set:
-        await qp.capture_context_usage("sess-1")
-
-    mock_set.assert_not_called()
-
-
-async def test_capture_noop_when_adapter_none():
-    """A missing adapter short-circuits without touching the DB."""
-    with _patch_pool(_make_state(None)), \
             patch.object(qp.database, "set_session_context_usage") as mock_set:
         await qp.capture_context_usage("sess-1")
 

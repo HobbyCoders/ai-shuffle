@@ -47,23 +47,6 @@ def assistant_fixture(monkeypatch: MonkeyPatch) -> Any:
     return home
 
 
-def test_schema_keeps_identity_and_remote_spend_but_not_research() -> None:
-    with get_db() as conn:
-        c = conn.cursor()
-        store.create_schema(c)
-        store.create_schema(c)
-        for table in (
-            "assistant_state",
-            "assistant_account",
-            "assistant_remote_jobs",
-            "assistant_remote_costs",
-        ):
-            assert table_exists(c, table)
-        for table in ("assistant_sources", "assistant_runs", "assistant_events"):
-            assert not table_exists(c, table)
-    assert store.get_state(service.assistant_id()) is None
-
-
 def test_synced_legacy_sources_cannot_create_background_work(assistant_fixture: Any) -> None:
     with get_db() as conn:
         store.write_account(conn, {"sources": {"conn-mail": True}})

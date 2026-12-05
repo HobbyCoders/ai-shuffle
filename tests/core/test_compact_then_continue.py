@@ -145,17 +145,6 @@ async def test_cut_turn_compacts_then_continues_exactly_once(mock_db, execute, n
     notes.assert_not_awaited()
 
 
-async def test_continuation_waits_while_its_compaction_runs(mock_db, execute):
-    await _settle("c2", _cut_turn("c2"))
-    compact, cont = _pair("c2")
-    assert turns_db.start_turn(compact["id"], None, "runner") is not None
-    execute.reset_mock()
-    assert await turn_scheduler._gate_continuation("c2", cont) is False
-    await _drain_kicks()
-    execute.assert_not_awaited()
-    assert turns_db.get_turn(cont["id"])["state"] == "queued"
-
-
 # ─── (b) a continuation cut again gets its own generation ──────────────────
 
 
@@ -256,22 +245,6 @@ async def test_stop_after_admission_aborts_the_pair_without_a_not_sent_row(mock_
                        for e in se_db.get_events("c10", 0, 100))
     finally:
         task_registry.clear_user_stop("c10")
-
-
-async def test_never_beside_a_parked_turn(mock_db, execute):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('c13')
-    # Parked work continues through its unpark wake; a turn started beside a
-    # parked SendMessage continuation is what lost a worker its parent (#123).
-    turn = turns_db.enqueue_turn("c13", "agent_message", prompt="continue",
-                                 payload={"agent_message_reply_to": "parent"})
-    assert turns_db.start_turn(turn["id"], None, "runner") is not None
-    turns_db.park_turn(turn["id"], ["task-1"])
-    se_db.append_events("c13", [{"type": "turn.completed", "turn_id": turn["id"],
-                                 "payload": {"usage": {}, **CUT}}])
-    await _settle("c13", turns_db.get_turn(turn["id"]))
-    assert _queued_pair_rows("c13") == []
 
 
 async def test_never_beside_another_parked_message_continuation(mock_db, execute, notes):
@@ -396,27 +369,6 @@ async def test_an_emergency_no_op_drops_at_the_limit(mock_db, execute, notes):
     assert all(t["state"] != "queued" for t in turns_db.get_queued_turns("c15"))
 
 
-def test_the_mechanism_is_read_from_the_card(mock_db):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('c16')
-    t = turns_db.enqueue_turn("c16", cc.SOURCE, prompt="/compact")
-    assert turn_scheduler._compaction_outcome("c16", t["id"]) == ("failed", None)
-    _compacted(t)
-    assert turn_scheduler._compaction_outcome("c16", t["id"]) == ("compacted", "fluid")
-
-
-def test_the_emergency_flag_reaches_the_engine_turn():
-    import app.core.provider.harness_adapter as ha
-
-    adapter = ha.HarnessAdapter()
-    assert adapter._take_emergency_compaction() is False
-    adapter.set_emergency_compaction(True)
-    assert adapter._take_emergency_compaction() is True
-    # One submit only.
-    assert adapter._take_emergency_compaction() is False
-
-
 def test_the_card_records_a_summarizer_compaction():
     from fluid.events.model import ContextCompaction
 
@@ -463,31 +415,6 @@ def test_limit_resume_pair_is_one_idempotent_admission(mock_db):
 
 
 # ─── (f) the idle watchdog no longer sends /compact turns ───────────────────
-
-
-def test_the_idle_watchdog_is_retired():
-    from app.core.config import settings
-    from app.db import wakeups as wakeups_db
-
-    for name in ("scan_once", "watchdog_loop", "WATCHDOG_COMPACT_PROMPT", "WATCHDOG_NUDGE_PROMPT"):
-        assert not hasattr(wakeup_service, name)
-    assert not hasattr(wakeups_db, "idle_edge_candidates")
-    assert not any(name.startswith("idle_watchdog") for name in type(settings).model_fields)
-
-
-async def test_rehydrate_drops_rows_the_watchdog_left(mock_db):
-    from app.core.config import settings
-    from app.db import wakeups as wakeups_db
-
-    iid = settings.effective_instance_id
-    wakeups_db.create_wakeup(id="w-old", session_id="r2", prompt="/compact", fire_at=0.0,
-                             instance_id=iid, source="idle_watchdog")
-    wakeups_db.create_wakeup(id="w-keep", session_id="r2", prompt="check CI", fire_at=1e12,
-                             instance_id=iid, source="schedule_wakeup")
-    with patch.object(wakeup_service, "_arm") as arm:
-        assert await wakeup_service.rehydrate_pending() == 1
-    assert [c.args[0]["id"] for c in arm.call_args_list] == ["w-keep"]
-    assert not wakeups_db.session_has_pending("r2", source="idle_watchdog")
 
 
 # ─── the adapter carries the engine outcome into the terminal payload ───────

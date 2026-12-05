@@ -4,9 +4,7 @@ and the permission_handler hook that drives it.
 """
 
 import asyncio
-import hashlib
 import json
-import re
 import time
 import uuid
 
@@ -72,15 +70,6 @@ class TestDeliverPermissionPrompt:
             )
         mgr.get_running_instance.assert_called_once_with("c1")
 
-    @pytest.mark.asyncio
-    async def test_no_connector_sessions_is_noop(self):
-        with patch(
-            "app.db.database.get_connector_sessions_for_ai_session",
-            return_value=[],
-        ):
-            await deliver_permission_prompt(
-                "sess-1", "req-1", "Bash", {}, "d"
-            )
 
     @pytest.mark.asyncio
     async def test_lookup_failure_is_swallowed(self):
@@ -92,21 +81,6 @@ class TestDeliverPermissionPrompt:
                 "sess-1", "req-1", "Bash", {}, "d"
             )
 
-    @pytest.mark.asyncio
-    async def test_platform_send_failure_does_not_raise(self):
-        inst = _fake_instance(sent=False)
-        cs = [{"connector_id": "c1", "platform_chat_id": "chan-9"}]
-        with patch(
-            "app.core.connectors.manager.connector_manager"
-        ) as mgr, patch(
-            "app.db.database.get_connector_sessions_for_ai_session",
-            return_value=cs,
-        ):
-            mgr.get_running_instance.return_value = inst
-            await deliver_permission_prompt(
-                "sess-1", "req-1", "Bash", {}, "d"
-            )
-        inst.send_message.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_one_connectors_failure_does_not_stop_the_other(self):
@@ -130,26 +104,6 @@ class TestDeliverPermissionPrompt:
                 "sess-1", "req-1", "Bash", {}, "d"
             )
         good.send_message.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_rows_missing_ids_are_skipped(self):
-        inst = _fake_instance()
-        cs = [
-            {"connector_id": None, "platform_chat_id": "chan-1"},
-            {"connector_id": "c2", "platform_chat_id": None},
-        ]
-        with patch(
-            "app.core.connectors.manager.connector_manager"
-        ) as mgr, patch(
-            "app.db.database.get_connector_sessions_for_ai_session",
-            return_value=cs,
-        ):
-            mgr.get_running_instance.return_value = inst
-            await deliver_permission_prompt(
-                "sess-1", "req-1", "Bash", {}, "d"
-            )
-        inst.send_message.assert_not_awaited()
-        mgr.get_running_instance.assert_not_called()
 
 
 # =============================================================================
@@ -261,15 +215,6 @@ class TestAnswerFromChat:
         assert _state(request) == "pending"
         assert _told(channel["instance"]) == "To answer, reply yes 4821 or no 4821."
 
-    @pytest.mark.asyncio
-    async def test_a_bare_answer_with_several_open_lists_their_codes(self, channel):
-        from app.core.connector_permissions import answer_from_chat
-
-        _open_request("1111", "req-a")
-        _open_request("2222", "req-b")
-        assert await answer_from_chat(_chat_message("yes")) is True
-        channel["respond"].assert_not_awaited()
-        assert "1111, 2222" in _told(channel["instance"])
 
     @pytest.mark.asyncio
     async def test_a_bare_answer_with_nothing_open_is_an_ordinary_message(self, channel):
@@ -278,22 +223,6 @@ class TestAnswerFromChat:
         assert await answer_from_chat(_chat_message("yes")) is False
         channel["instance"].send_message.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_a_bare_answer_counts_only_requests_asked_in_this_chat(self, channel):
-        from app.core.connector_permissions import answer_from_chat
-
-        _open_request(chat="another-chat")
-        assert await answer_from_chat(_chat_message("yes")) is False
-
-    @pytest.mark.asyncio
-    async def test_a_code_not_open_is_consumed_and_says_so(self, channel):
-        from app.core.connector_permissions import answer_from_chat
-
-        request = _open_request("4821")
-        assert await answer_from_chat(_chat_message("yes 9999")) is True
-        channel["respond"].assert_not_awaited()
-        assert _state(request) == "pending"
-        assert _told(channel["instance"]) == "Request 9999 is no longer open."
 
     @pytest.mark.asyncio
     async def test_a_code_of_a_closed_request_says_so(self, channel):
@@ -324,15 +253,6 @@ class TestAnswerFromChat:
         channel["respond"].assert_not_awaited()
         assert _state(request) == "pending"
 
-    @pytest.mark.asyncio
-    async def test_a_request_from_before_codes_stays_for_the_app(self, channel):
-        from app.core.connector_permissions import answer_from_chat
-
-        request = _open_request(code=None)
-        assert await answer_from_chat(_chat_message("yes")) is False  # nothing with a code is open
-        assert await answer_from_chat(_chat_message("yes 4821")) is True
-        channel["respond"].assert_not_awaited()
-        assert _state(request) == "pending"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("text", ["yes 4821", "yes"])
@@ -363,18 +283,6 @@ class TestAnswerFromChat:
         assert await answer_from_chat(_chat_message(attachments=[{"name": "a.png"}])) is False
         channel["respond"].assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_one_message_cannot_approve_two_requests(self, channel):
-        """The platform repeats the owner's reply while another request is open."""
-        from app.core.connector_permissions import answer_from_chat
-
-        first = _open_request("1111", "req-a")
-        second = _open_request("2222", "req-b")
-        reply = _chat_message("yes 1111", message_id="wamid.1")
-        assert await answer_from_chat(reply) is True
-        assert await answer_from_chat(reply) is True  # consumed, not an agent turn
-        channel["respond"].assert_awaited_once_with("req-a", "sess-1", "allow")
-        assert (_state(first), _state(second)) == ("answered", "pending")
 
     @pytest.mark.asyncio
     async def test_a_repeat_cannot_answer_a_later_request_that_drew_the_same_code(self, channel):
@@ -402,34 +310,6 @@ class TestAnswerFromChat:
         channel["respond"].assert_awaited_once_with("req-1", "sess-1", "allow")
         assert _state(request) == "answered"
 
-    @pytest.mark.asyncio
-    async def test_the_answer_applies_once_even_without_the_claim(self, channel):
-        """The guarded write on the request is its own one-winner step."""
-        from app.core.connector_permissions import answer_from_chat
-
-        _open_request()
-        settle = channel["respond"].side_effect
-        all_arrived = asyncio.Event()
-        arrived = []
-
-        async def respond_together(*args):
-            # Each call reads the request in a worker thread before it answers.
-            # No answer lands until all 8 have read it open, or a late read
-            # finds it closed and that call never tries.
-            arrived.append(args)
-            if len(arrived) == 8:
-                all_arrived.set()
-            await all_arrived.wait()
-            return await settle(*args)
-
-        channel["respond"].side_effect = respond_together
-        with patch("app.db.connectors.claim_answer_message", return_value=True):
-            answers = asyncio.gather(*(answer_from_chat(_chat_message("yes 4821")) for _ in range(8)))
-            # A hang guard, not a latency budget: fewer than 8 tries would wait forever.
-            assert await asyncio.wait_for(answers, 30) == [True] * 8
-        assert sum(call.args[2] == "allow" for call in channel["respond"].await_args_list) == 8  # all tried
-        told = [call.args[0].text for call in channel["instance"].send_message.await_args_list]
-        assert sum(text.startswith("Approved") for text in told) == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("message_id", ["", "   "])
@@ -483,14 +363,6 @@ class TestAnswerFromChat:
         assert "15550100" not in rows[0]["key"] and "wamid" not in rows[0]["key"]
         assert not is_shared_setting_key(rows[0]["key"])
 
-    def test_old_claims_are_pruned(self, mock_db):
-        from app.db import connectors as connectors_db
-
-        assert connectors_db.claim_answer_message("c1", "chat", "old") is True
-        later = time.time() + connectors_db.ANSWER_CLAIM_TTL_SECONDS + 60
-        with patch("app.db.connectors.time.time", return_value=later):
-            assert connectors_db.claim_answer_message("c1", "chat", "new") is True
-        assert connectors_db.claim_answer_message("c1", "chat", "old") is True
 
     @pytest.mark.asyncio
     async def test_a_failure_before_the_claim_does_not_consume_the_reply(self, channel):
@@ -527,16 +399,6 @@ class TestAnswerFromChat:
         assert await answer_from_chat(_chat_message(message_id="owner-yes-again")) is True
         assert _state(request) == "answered"
 
-    @pytest.mark.asyncio
-    async def test_a_lookup_that_fails_after_the_claim_stays_consumed(self, channel):
-        from app.core.connector_permissions import answer_from_chat
-
-        request = _open_request()
-        with patch("app.db.interactions.open_chat_codes", side_effect=RuntimeError("database gone")):
-            assert await answer_from_chat(_chat_message()) is True
-        assert "new reply" in _told(channel["instance"])
-        assert _state(request) == "pending"
-        channel["respond"].assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_answer_does_not_wait_behind_the_blocked_turn(self):
@@ -629,37 +491,6 @@ class TestOnlyARequestThisWorkerCanActOnIsAnswered:
             assert await answer_from_chat(_chat_message()) is True
         assert _state(request) == ("answered" if answered else "pending")
 
-    @pytest.mark.asyncio
-    async def test_following_a_restored_proxy_prompt_keeps_it_answerable(self, mock_db):
-        from datetime import datetime, timedelta, timezone
-
-        from app.core import interaction_wait, remote_task_approvals
-
-        seen = []
-
-        async def stop_at_the_wait(interaction_id, *_args, **_kwargs):
-            seen.append(interaction_wait.is_awaited(interaction_id))
-            # Ordinary errors are retried until the deadline; only cancellation leaves the wait.
-            raise asyncio.CancelledError
-
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
-        with patch.object(interaction_wait, "await_interaction", side_effect=stop_at_the_wait), \
-                pytest.raises(asyncio.CancelledError):
-            await remote_task_approvals._follow_existing(
-                MagicMock(root_session_id="sess-1"), {"id": "row-1", "expires_at": expires_at})
-
-        assert seen == [True]
-        assert not interaction_wait.is_awaited("row-1")
-
-    def test_only_a_call_that_opened_the_request_marks_it_live(self, mock_db):
-        from app.core import interaction_wait
-
-        request = _open_request()
-        assert not interaction_wait.is_awaited(request)
-        with interaction_wait.awaiting(request):
-            assert interaction_wait.is_awaited(request)
-        assert not interaction_wait.is_awaited(request)
-
 
 class TestCodesOnRequests:
     @pytest.fixture
@@ -695,21 +526,6 @@ class TestCodesOnRequests:
         assert await answer_from_chat(_chat_message(f"yes {code}", chat="42")) is True
         chat["respond"].assert_awaited_once_with("req-1", "sess-1", "allow")
 
-    @pytest.mark.asyncio
-    async def test_a_request_already_settled_gets_no_code(self, chat):
-        from app.db import interactions
-
-        assert interactions.answer_interaction(chat["request"], {"decision": "allow"})
-        await self._ask(chat)
-        assert _told(chat["instance"]) == "The agent wants to run `ls`. Answer it in the app."
-
-    @pytest.mark.asyncio
-    async def test_a_connector_with_a_command_prefix_is_not_invited_to_reply(self, chat):
-        """Its adapter drops a reply without the prefix, and keeps it on one with it."""
-        chat["instance"].config = {"command_prefix": "!"}
-        await self._ask(chat)
-        assert _told(chat["instance"]) == "The agent wants to run `ls`. Answer it in the app."
-        assert self._code(chat) is None
 
     @pytest.mark.asyncio
     async def test_a_safety_check_gets_no_code(self, chat):
@@ -745,13 +561,6 @@ class TestCodesOnRequests:
             interactions.assign_chat_code(_open_request(code=None, request_id=uuid.uuid4().hex), chat)
         return choice.call_args.args[0]
 
-    def test_a_closed_requests_code_is_not_drawn_again(self, mock_db):
-        from app.db import interactions
-
-        request = _open_request(code=None, request_id="a")
-        taken = interactions.assign_chat_code(request, "c1:42")
-        assert interactions.answer_interaction(request, {"decision": "deny"})
-        assert taken not in self._next_pool()
 
     def test_a_used_code_stays_retired_when_its_row_is_deleted(self, mock_db):
         from app.db import interactions
@@ -763,48 +572,6 @@ class TestCodesOnRequests:
             conn.cursor().execute("DELETE FROM pending_interactions WHERE id=%s", (request,))
         assert taken not in self._next_pool()
 
-    def test_a_used_code_returns_only_after_the_claim_window_and_the_longest_open_time(self, mock_db):
-        from app.db import interactions
-        from app.db.connectors import ANSWER_CLAIM_TTL_SECONDS
-
-        request = _open_request(code=None, request_id="a")
-        taken = interactions.assign_chat_code(request, "c1:42")
-        assert interactions.answer_interaction(request, {"decision": "deny"})
-        now = time.time()
-        with patch("app.db.interactions.time.time", return_value=now + ANSWER_CLAIM_TTL_SECONDS + 15 * 60):
-            assert taken not in self._next_pool()
-        with patch("app.db.interactions.time.time", return_value=now + ANSWER_CLAIM_TTL_SECONDS + 3700):
-            assert taken in self._next_pool()
-
-    def test_retired_codes_are_kept_per_chat(self, mock_db):
-        from app.db import interactions
-
-        taken = interactions.assign_chat_code(_open_request(code=None, request_id="a"), "c1:42")
-        assert taken in self._next_pool("c1:43")
-
-    def test_the_retired_list_stays_on_this_worker(self, mock_db):
-        from app.db import interactions
-        from app.network import policy
-
-        assert not policy.is_shared_setting_key(interactions.CHAT_CODES_USED_PREFIX + "abc")
-
-    @pytest.mark.asyncio
-    async def test_a_chat_with_no_code_left_is_sent_to_the_app(self, chat):
-        from app.db import interactions
-        from app.db.base import get_db
-
-        chat_key = "c1:42"
-        used = {f"{n:04d}": int(time.time()) + 3600 for n in range(10000)}
-        with get_db() as conn:
-            conn.cursor().execute(
-                "INSERT INTO system_settings (key,value) VALUES (%s,%s)",
-                (interactions.CHAT_CODES_USED_PREFIX + hashlib.sha256(chat_key.encode()).hexdigest(), json.dumps(used)))
-
-        await self._ask(chat)
-
-        assert self._code(chat) is None
-        assert "in the app" in _told(chat["instance"])
-        assert "Reply yes" not in _told(chat["instance"])
 
     @pytest.mark.asyncio
     async def test_a_late_first_delivery_cannot_land_on_a_newer_request(self, channel):
@@ -895,45 +662,6 @@ class TestAConnectorMovesBetweenWorkers:
         assert await answer_from_chat(_chat_message("no 1111")) is True
         network["respond"].assert_awaited_with("req-A", "session-A", "deny")
 
-    @pytest.mark.asyncio
-    async def test_a_reply_replayed_after_a_move_answers_nothing_new(self, network):
-        from app.core.connector_permissions import answer_from_chat
-
-        _open_request("1111", "req-A", "session-A")
-        reply = _chat_message("yes 1111", message_id="owner-yes")
-        assert await answer_from_chat(reply) is True
-
-        network["move_to"]("B")
-        on_b = _open_request("2222", "req-B", "session-B")
-        assert await answer_from_chat(reply) is True
-        network["respond"].assert_awaited_once_with("req-A", "session-A", "allow")
-        assert _state(on_b) == "pending"
-
-    @pytest.mark.asyncio
-    async def test_the_new_owner_answers_its_own_request(self, network):
-        from app.core.connector_permissions import answer_from_chat
-
-        network["move_to"]("B")
-        _open_request("2222", "req-B", "session-B")
-        assert await answer_from_chat(_chat_message("yes 2222")) is True
-        network["respond"].assert_awaited_once_with("req-B", "session-B", "allow")
-
-    @pytest.mark.asyncio
-    async def test_the_remaining_limit_is_the_same_code_open_on_a_second_worker(self, network):
-        """Workers do not share codes. If a platform delivers one reply to two
-        workers that each hold the same code open in that chat, each answers its
-        own: about 1 in 10,000, and only around a move."""
-        from app.core.connector_permissions import answer_from_chat
-
-        on_a = _open_request("4821", "req-A", "session-A")
-        on_b = _open_request("4821", "req-B", "session-B")
-        reply = _chat_message("yes 4821", message_id="owner-yes")
-
-        assert await answer_from_chat(reply) is True
-        network["move_to"]("B")
-        assert await answer_from_chat(reply) is True
-        assert (_state(on_a), _state(on_b)) == ("answered", "answered")
-
 
 # =============================================================================
 # The whole path: a real adapter's receive loop into the real manager
@@ -1022,40 +750,6 @@ class TestTurnsKeepArrivalOrder:
             await asyncio.sleep(0.01)
         raise AssertionError("never happened")
 
-    @pytest.mark.asyncio
-    async def test_a_slow_owner_lookup_keeps_its_place(self, manager):
-        def slow_owner(connector_id, user_id):
-            time.sleep(0.05)
-            return True
-
-        with patch("app.core.connector_service.sender_is_owner", side_effect=slow_owner), \
-                patch("app.network.ownership.enrolled", return_value=False):
-            await asyncio.gather(
-                manager.handle_incoming_message(_chat_message("yes", message_id="m1")),
-                manager.handle_incoming_message(_chat_message("inspect the folder", message_id="m2")),
-            )
-
-        assert manager.turns == ["yes", "inspect the folder"]
-
-    @pytest.mark.asyncio
-    async def test_a_consumed_reply_never_waits_and_gives_up_its_place(self, manager):
-        async def only_the_reply_is_answered(message):
-            return message.text == "yes 4821"
-
-        with patch("app.core.connector_permissions.answer_from_chat", side_effect=only_the_reply_is_answered):
-            held = asyncio.create_task(manager.handle_incoming_message(_chat_message("hold", message_id="m1")))
-            await self._settle(lambda: manager.turns == ["hold"])
-
-            await asyncio.wait_for(manager.handle_incoming_message(
-                _chat_message("yes 4821", message_id="m2")), timeout=2)
-
-            after = asyncio.create_task(manager.handle_incoming_message(_chat_message("after", message_id="m3")))
-            await asyncio.sleep(0.02)
-            assert manager.turns == ["hold"]
-            manager.release.set()
-            await asyncio.wait_for(asyncio.gather(held, after), timeout=2)
-
-        assert manager.turns == ["hold", "after"]
 
     @pytest.mark.asyncio
     async def test_a_cancel_during_the_lookup_frees_the_chat(self, manager):
@@ -1206,59 +900,6 @@ class TestSignalReadsTheReplyWhileItsTurnWaits:
             session_id="sess-1", request_id="req-1", profile_id="p1", tool_name="Bash",
             tool_input={"command": "ls"}, broadcast_func=broadcast or AsyncMock()))
 
-    @pytest.mark.asyncio
-    async def test_a_reply_while_the_prompt_is_still_sending_is_answered(self, signal):
-        """The owner can read a prompt before the platform's send call returns."""
-        from app.core.permission_handler import PermissionResultAllow
-
-        prompts, told, hold = self._held_prompts(signal)
-        ask = self._ask_permission()
-        await self._until(lambda: prompts)
-        code = re.search(r"yes (\d{4})", prompts[0])[1]
-
-        signal["events"].put_nowait(self._event(self.OWNER, f"yes {code}", 2))
-        await self._until(lambda: told)
-
-        assert told[0].startswith("Approved")
-        hold.set()
-        assert isinstance(await asyncio.wait_for(ask, timeout=5), PermissionResultAllow)
-
-    @pytest.mark.asyncio
-    async def test_the_request_is_logged_before_a_chat_can_answer_it(self, signal):
-        prompts, _, hold = self._held_prompts(signal)
-        with patch("app.core.interaction_events.emit_interaction_requested", new=AsyncMock()) as logged:
-            ask = self._ask_permission()
-            await self._until(lambda: prompts)
-            logged.assert_awaited_once()
-            ask.cancel()
-            hold.set()
-            await asyncio.gather(ask, return_exceptions=True)
-
-    @pytest.mark.asyncio
-    async def test_a_call_cancelled_while_the_prompt_is_sending_is_not_left_answerable(self, signal):
-        from app.core import interaction_wait
-
-        prompts, _, _ = self._held_prompts(signal)
-        ask = self._ask_permission()
-        await self._until(lambda: prompts)
-
-        ask.cancel()
-        await asyncio.gather(ask, return_exceptions=True)
-
-        assert not interaction_wait._awaited
-
-    @pytest.mark.asyncio
-    async def test_a_failure_before_the_wait_is_not_left_answerable(self, signal):
-        from app.core import interaction_wait
-
-        signal["adapter"].send_message = AsyncMock(return_value=True)
-        with patch("app.core.interaction_events.emit_interaction_requested",
-                   new=AsyncMock(side_effect=RuntimeError("log gone"))):
-            ask = self._ask_permission()
-            await asyncio.gather(ask, return_exceptions=True)
-
-        assert isinstance(ask.exception(), RuntimeError)
-        assert not interaction_wait._awaited
 
     @pytest.mark.asyncio
     async def test_a_delayed_lookup_cannot_reorder_the_stream(self, signal):

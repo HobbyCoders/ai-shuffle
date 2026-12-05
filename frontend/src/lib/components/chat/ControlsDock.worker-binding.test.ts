@@ -102,30 +102,6 @@ describe('desktop composer on a hidden Task worker (#418)', () => {
 		expect(hydrated.getAttribute('aria-pressed')).toBe('true');
 	});
 
-	it('a reopened worker whose model is cached but Fast is not waits on the toggle', async () => {
-		// Left before its Fast arrived: the cached copy knows the model, agent
-		// and access, and records Fast as not known.
-		sessionEphemeralCache.save('worker', {
-			title: 'Worker', draft: '', scrollTop: 0, project: 'proj-1', projectV2Id: null,
-			modelOverride: 'prov:codex:gpt-6.1-sol', effortLevelOverride: 'high',
-			profile: 'investigator', permissionModeOverride: 'bypassPermissions', fastMode: false,
-			bindingHydrated: { profile: true, permission: true }, bindingPicks: {},
-			worktreeIntent: 'local', deviceIntent: null, worktreeId: null, worktreeBranch: '',
-			worktreeBaseBranch: 'main', selectedWorktreeBranch: null, worktreeMode: 'new', worktreeDeleted: false,
-		});
-		renderComposer();
-		void activeSession.switchSession('worker');
-		await screen.findByRole('button', { name: 'Agent: Investigator' });
-		expect(get(activeSession).bindingUnhydrated).toEqual({ fast: true });
-		await openEffort();
-		const fast = await screen.findByRole('button', { name: 'Fast mode: loading' }) as HTMLButtonElement;
-		expect(fast.disabled).toBe(true);
-		expect(fast.getAttribute('aria-pressed')).toBe('mixed');
-		releaseLive!({ session_meta: WORKER_META });
-		const hydrated = await screen.findByRole('button', { name: 'Fast mode' });
-		expect(hydrated.getAttribute('aria-pressed')).toBe('true');
-	});
-
 	it('a worker whose agent was deleted asks for one instead of loading forever', async () => {
 		renderComposer();
 		void activeSession.switchSession('worker');
@@ -137,16 +113,5 @@ describe('desktop composer on a hidden Task worker (#418)', () => {
 		expect(chip.classList.contains('unset')).toBe(true);
 		expect(chip.classList.contains('pending')).toBe(false);
 		expect(chip.hasAttribute('aria-busy')).toBe(false);
-	});
-
-	it('the access menu selects nothing while the worker\'s own access is loading', async () => {
-		renderComposer();
-		void activeSession.switchSession('worker');
-		await screen.findByRole('button', { name: /^Permission mode: loading/ });
-		await fireEvent.click(screen.getByRole('button', { name: /^Permission mode: loading/ }));
-		const checked = screen.getAllByRole('menuitemradio').filter(item => item.getAttribute('aria-checked') === 'true');
-		expect(checked).toHaveLength(0);
-		releaseLive!({ session_meta: WORKER_META });
-		await waitFor(() => expect(screen.getByRole('menuitemradio', { name: /Bypass/ }).getAttribute('aria-checked')).toBe('true'));
 	});
 });

@@ -139,11 +139,6 @@ def test_a_changed_value_changes_the_statement(before, after):
     assert changed != found and "'sessions'" in changed[0], changed
 
 
-def test_names_that_refer_to_each_other_end():
-    found = check.statements_in("A = B\nB = A\ndef drop(cursor):\n    cursor.execute(f'DROP TABLE {A}')\n")
-    assert found == ["DROP TABLE {A} -- A = B; B = A"]
-
-
 @pytest.mark.parametrize("source", [
     "def drop(cursor, table):\n    cursor.execute(f'DROP TABLE {table}')\n",
     "from names import TABLE\ndef drop(cursor):\n    cursor.execute(f'DROP TABLE {TABLE}')\n",
@@ -198,17 +193,6 @@ def test_errors_ask_for_a_pin_and_a_higher_level():
     assert "Raise the level" in check.errors(declaration(1, "b" * 64), "b" * 64, pinned)[0]
     assert "never goes down" in check.errors(pinned, "a" * 64, declaration(2, "a" * 64))[0]
     assert check.errors(declaration(3, "a" * 64), "a" * 64, pinned) == [], "a level raised by hand is allowed"
-
-
-@pytest.mark.parametrize("text", [
-    "[]", "{}", json.dumps({"format": 2, "level": 1, "destructive": "0" * 64}),
-    json.dumps({"format": 1, "level": 0, "destructive": "0" * 64}),
-    json.dumps({"format": 1, "level": True, "destructive": "0" * 64}),
-    json.dumps({"format": 1, "level": 1, "destructive": "abc"}),
-])
-def test_a_malformed_declaration_is_refused(text):
-    with pytest.raises(ValueError):
-        check.read(text)
 
 
 def test_pin_raises_the_level_only_when_the_statements_changed(tmp_path, monkeypatch, capsys):

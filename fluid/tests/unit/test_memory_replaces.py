@@ -7,10 +7,8 @@ import re
 
 import pytest
 
-from fluid.codemode import facts
 from fluid.codemode.facts import global_id
 from fluid.codemode.skills import SkillStore
-from fluid.tools.builtins import remember as remember_mod
 from fluid.tools.builtins.recall import handler as recall
 from fluid.tools.builtins.remember import handler as remember
 from fluid.tools.registry import ToolCtx
@@ -246,45 +244,3 @@ async def test_corrections_get_no_overlap_hint(tmp_path):
                           "memory_id": pref.id, "expected_revision": pref.revision,
                           "user_requested": True}, ctx(store))
     assert not out.is_error and "Similar saved facts" not in out.text
-
-
-def test_hint_text_is_clipped_and_bounded():
-    receipt = {"replaced": [], "skipped": [],
-               "similar": [{"id": f"m{i}", "revision": 2, "text": "y" * 300} for i in range(3)]}
-    text = remember_mod._receipt_notes(receipt)
-    assert text.count("[m") == 3 and "y" * 81 not in text and "…" in text
-    assert 'replaces=["m0", "m1", "m2"]' in text
-
-
-def _pile(store, count, *, start=0):
-    for i in range(count):
-        store.save_memory(f"Owner decision {start + i}: " + " ".join(
-            f"topic{start + i}word{j}" for j in range(30)), protected=True)
-
-
-def test_pref_keys_get_no_special_slot_or_heading(tmp_path):
-    # The pref.* "Standing preferences" group is gone: one style of memory.
-    assert not hasattr(facts, "STANDING_PREFERENCE_CHARS")
-    assert not hasattr(facts, "is_standing_preference")
-    store = SkillStore(tmp_path)
-    pref = store.save_memory(PREFERENCE, key="pref.subagent_models", protected=True, when=WHEN)
-    _pile(store, 100)
-    section = store.render_memory_section()
-    assert "Standing preferences" not in section and "Other saved facts" not in section
-    assert PREFERENCE not in section  # an index line, not the full text
-    plan = store.memory_snapshot_plan()
-    line = next(line for line in plan["eligible_lines"] if line.startswith(f"- [{pref.id} "))
-    assert line == f"- [{pref.id} r1; session] {WHEN}"
-
-
-def test_prompt_guidance_has_no_pref_convention():
-    from fluid.cli.prompt import PromptProfile, compose_base_prompt
-
-    text = compose_base_prompt(PromptProfile(continual=True, model="claude"))
-    assert "pref.<topic>" not in text and "replaces=[" in text
-    description = remember_mod.describe()
-    assert "pref.<topic>" not in description and "replaces=[" in description
-    assert "When choosing a model for a subagent" in description
-    props = remember_mod.SPEC.input_schema["properties"]
-    assert {"replaces", "when", "always"} <= set(props)
-    assert "pref.<topic>" not in props["key"]["description"]

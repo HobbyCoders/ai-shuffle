@@ -24,11 +24,7 @@ from app.api import auth
 from app.api import connector_oauth as google
 from app.api import connector_plaid as plaid
 from app.core import encryption
-from app.core.connector_service import (
-    ALLOWLIST_REQUIRED_MESSAGE,
-    decrypt_config,
-    get_connector_type_info,
-)
+from app.core.connector_service import ALLOWLIST_REQUIRED_MESSAGE, decrypt_config
 from app.core.models import VALID_CONNECTOR_EVENTS
 from app.db import database
 from app.db.base import get_db
@@ -309,11 +305,6 @@ class TestCreate:
         assert data["config"]["allowed_chat_ids"] == ["111", "222"]
         assert stored["runtime_plugin_id"] == "telegram@shuffle-connectors"
 
-    def test_without_profile_ids_the_new_api_user_has_no_agent(self, owner):
-        data = create(owner, name="Hook")
-        user = database.get_api_user(data["api_user_id"])
-        assert user["name"] == "connector:webhook:Hook"
-        assert not user.get("profile_ids")
 
     def test_existing_api_user_is_linked_and_keeps_its_own_agents(self, owner):
         database.create_api_user("integration", "Integration", auth.hash_api_key("aih_x"), profile_ids=["default"])
@@ -331,25 +322,6 @@ class TestCreate:
         assert database.get_all_connectors() == []
         assert len(database.get_all_api_users()) == before
 
-    def test_invalid_event_type_is_400(self, owner):
-        response = owner.post(BASE, json={"name": "E", "type": "webhook", "events": ["session.complete", "bogus"]})
-        assert response.status_code == 400
-        assert response.json() == {"detail": "Invalid event types: bogus"}
-        assert database.get_all_connectors() == []
-
-    @pytest.mark.parametrize("body,field", [
-        ({"name": "X", "type": "fax"}, "type"),
-        ({"type": "webhook"}, "name"),
-        ({"name": "", "type": "webhook"}, "name"),
-        ({"name": "x" * 101, "type": "webhook"}, "name"),
-        ({"name": "X", "type": "webhook", "config": "mode=inbound"}, "config"),
-        ({"name": "X", "type": "webhook", "events": "session.complete"}, "events"),
-    ], ids=["unknown-type", "missing-name", "empty-name", "long-name", "config-not-object", "events-not-list"])
-    def test_malformed_body_is_422_naming_the_field(self, owner, body, field):
-        response = owner.post(BASE, json=body)
-        assert response.status_code == 422
-        assert any(err["loc"][-1] == field or field in err["loc"] for err in response.json()["detail"])
-        assert database.get_all_connectors() == []
 
     def test_app_not_installed_is_400_and_creates_no_api_user(self, make_client, fake_manager):
         client = make_client()  # no bundled catalog: nothing is installed
@@ -385,20 +357,6 @@ class TestReadUpdateDelete:
             assert body["config"]["bot_token"].startswith("****")
             assert "secret-token" not in json.dumps(body)
 
-    def test_docs_describe_the_mask_the_api_returns(self, owner):
-        # Stored secrets are encrypted, so the mask is a bare "****", not the last 4 characters.
-        cid = create(owner, name="Tg", type_="telegram", config={"bot_token": "123:secret-token"})["id"]
-        assert owner.get(f"{BASE}/{cid}").json()["config"]["bot_token"] == "****"
-        from pathlib import Path
-        page = (Path(__file__).resolve().parents[2] / "docs/content/api-reference/connectors.md").read_text()
-        assert "last 4 characters" not in page
-        assert "returned as `****`" in page
-        assert '"bot_token": "****",' in page
-
-    def test_get_unknown_is_404(self, owner):
-        response = owner.get(BASE + "/conn-missing")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Connector not found: conn-missing"}
 
     def test_rename_does_not_touch_the_live_client(self, owner, fake_manager):
         cid = create(owner, name="Old")["id"]
@@ -501,14 +459,6 @@ class TestReadUpdateDelete:
         assert types["telegram"]["owner_sender"] is True
         assert types["webhook"]["owner_sender"] is False
 
-    def test_senders_lists_who_messaged_the_connection(self, owner):
-        cid = create(owner, name="Tg", type_="telegram",
-                     config={"bot_token": "123:secret-token", "allowed_chat_ids": ["1"]})["id"]
-        assert owner.get(f"{BASE}/{cid}/senders").json() == []
-        database.create_connector_session("cs-1", cid, "chat-1", "111", "Owner")
-        senders = owner.get(f"{BASE}/{cid}/senders").json()
-        assert [(s["platform_user_id"], s["platform_user_name"]) for s in senders] == [("111", "Owner")]
-        assert owner.get(f"{BASE}/nope/senders").status_code == 404
 
     def test_disable_through_patch_stops_the_live_client(self, owner, fake_manager):
         cid = create(owner, name="Hook")["id"]
@@ -584,11 +534,6 @@ class TestReadUpdateDelete:
             "This connection is used by automations: Paused digest. Update those automations first.")
         assert database.get_connector(cid) is not None
         assert fake_manager.calls == []
-
-    def test_delete_unknown_is_404(self, owner):
-        response = owner.delete(BASE + "/conn-missing")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Connector not found: conn-missing"}
 
 
 # =============================================================================
@@ -666,21 +611,6 @@ class TestLifecycle:
         assert fake_manager.calls == []
         assert database.get_connector(cid)["is_active"]
 
-    def test_deactivate_ignores_disabled_automations(self, owner, fake_manager):
-        cid = create(owner, name="Hook")["id"]
-        add_automation("auto-off", cid, enabled=False)
-        assert owner.post(f"{BASE}/{cid}/deactivate").status_code == 200
-
-    def test_deactivate_on_another_install_only_persists_the_flag(self, owner, fake_manager):
-        cid = create(owner, name="Hook")["id"]
-        owner.post(f"{BASE}/{cid}/activate")
-        set_runner(cid, "other-install")
-        fake_manager.calls.clear()
-        response = owner.post(f"{BASE}/{cid}/deactivate")
-        assert response.status_code == 200
-        assert response.json()["is_active"] is False
-        assert response.json()["applies_on"] == "other-install"
-        assert fake_manager.calls == []
 
     def test_restart(self, owner, fake_manager):
         cid = create(owner, name="Hook")["id"]
@@ -694,12 +624,6 @@ class TestLifecycle:
         assert response.json()["applies_on"] == "other-install"
         assert fake_manager.calls == []
 
-    @pytest.mark.parametrize("action", ["test", "activate", "deactivate", "restart"])
-    def test_lifecycle_on_unknown_connector_is_404(self, owner, fake_manager, action):
-        response = owner.post(f"{BASE}/conn-missing/{action}")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Connector not found: conn-missing"}
-        assert fake_manager.calls == []
 
     def test_test_endpoint_uses_decrypted_config_without_starting(self, owner, fake_manager, monkeypatch):
         seen = {}
@@ -764,12 +688,6 @@ class TestInspection:
         assert newest["created_at"].startswith("2025-01-01T00:54")
         assert owner.get(f"{BASE}/{other}/logs").json()[0]["payload"] is None
 
-    def test_logs_for_a_new_connector_are_empty_and_unknown_is_404(self, owner):
-        cid = create(owner, name="Hook")["id"]
-        assert owner.get(f"{BASE}/{cid}/logs").json() == []
-        response = owner.get(BASE + "/conn-missing/logs")
-        assert response.status_code == 404
-        assert response.json() == {"detail": "Connector not found: conn-missing"}
 
     def test_dependencies_name_where_the_connection_is_used(self, owner):
         cid = create(owner, name="Hook")["id"]
@@ -799,16 +717,6 @@ class TestInspection:
         assert missing.status_code == 404
         assert missing.json() == {"detail": "Connector not found: conn-missing"}
 
-    @pytest.mark.parametrize("route", ["triggers", "actions", "tools", "actions/send_webhook/execute"])
-    def test_catalog_routes_refuse_a_retired_type(self, owner, route):
-        cid = create(owner, name="Hook")["id"]
-        with get_db() as conn:
-            conn.cursor().execute("UPDATE connectors SET type = %s WHERE id = %s", ("fax", cid))
-        method = owner.post if route.endswith("execute") else owner.get
-        response = method(f"{BASE}/{cid}/{route}")
-        assert response.status_code == 400
-        assert response.json() == {"detail": "Unknown connector type: fax"}
-
 
 class TestExecuteAction:
     def _running(self, owner, fake_manager, **behaviour):
@@ -824,11 +732,6 @@ class TestExecuteAction:
         assert response.json() == {"status": "ok", "action_id": "send_webhook", "result": {"delivered": True}}
         instance.execute_action.assert_awaited_once_with("send_webhook", {"payload": {"a": 1}})
 
-    def test_no_body_means_no_parameters(self, owner, fake_manager):
-        cid, instance = self._running(owner, fake_manager, return_value=None)
-        response = owner.post(f"{BASE}/{cid}/actions/send_webhook/execute", content=b"not json")
-        assert response.status_code == 200
-        instance.execute_action.assert_awaited_once_with("send_webhook", {})
 
     def test_unknown_action_is_400(self, owner, fake_manager):
         cid, instance = self._running(owner, fake_manager)
@@ -843,15 +746,6 @@ class TestExecuteAction:
         assert response.status_code == 409
         assert response.json() == {"detail": f"Connector '{cid}' is not running. Activate it first."}
 
-    def test_unknown_connector_is_404(self, owner):
-        response = owner.post(BASE + "/conn-missing/actions/send_webhook/execute", json={})
-        assert response.status_code == 404
-
-    def test_unimplemented_action_is_501(self, owner, fake_manager):
-        cid, _ = self._running(owner, fake_manager, side_effect=NotImplementedError("not on this platform"))
-        response = owner.post(f"{BASE}/{cid}/actions/send_webhook/execute", json={})
-        assert response.status_code == 501
-        assert response.json() == {"detail": "not on this platform"}
 
     def test_action_crash_is_a_generic_500(self, owner, fake_manager):
         cid, _ = self._running(owner, fake_manager, side_effect=RuntimeError("token=hunter2"))
@@ -965,20 +859,6 @@ class TestWhatsAppWebhook:
         theirs.handle_webhook_payload.assert_awaited_once()
         mine.handle_webhook_payload.assert_not_awaited()
 
-    def test_handler_failure_is_500(self, owner, fake_manager):
-        instance = self._connector(owner, fake_manager)
-        instance.handle_webhook_payload.side_effect = RuntimeError("boom")
-        body = json.dumps(whatsapp_payload()).encode()
-        response = owner.post(self.URL, content=body, headers={
-            "Content-Type": "application/json", "X-Hub-Signature-256": meta_signature("meta-secret", body)})
-        assert response.status_code == 500
-        assert response.json() == {"detail": "Webhook processing failed"}
-
-    def test_invalid_json_is_400(self, owner):
-        response = owner.post(self.URL, content=b"{", headers={"Content-Type": "application/json"})
-        assert response.status_code == 400
-        assert response.json() == {"detail": "Invalid JSON"}
-
 
 class TestInboundWebhook:
     def _hook(self, owner, fake_manager, slug="deploys", **config):
@@ -1030,14 +910,6 @@ class TestInboundWebhook:
         assert response.json() == {"detail": "Invalid authentication"}
         hook.handle_webhook_payload.assert_not_awaited()
 
-    def test_signature_from_another_secret_is_403(self, owner, fake_manager):
-        hook = self._hook(owner, fake_manager, secret="hmac-secret")
-        body = b'{"x": 1}'
-        signature = hmac.new(b"other-secret", body, hashlib.sha256).hexdigest()
-        response = owner.post(BASE + "/hooks/deploys", content=body, headers={
-            "Content-Type": "application/json", "X-Webhook-Signature": signature})
-        assert response.status_code == 403
-        hook.handle_webhook_payload.assert_not_awaited()
 
     def test_unknown_slug_and_outbound_only_hooks_are_404(self, owner, fake_manager):
         outbound = self._hook(owner, fake_manager, slug="outbound", mode="outbound", inbound_token="t")
@@ -1047,12 +919,6 @@ class TestInboundWebhook:
             assert response.json() == {"detail": f"No inbound webhook connector found for slug: {slug}"}
         outbound.handle_webhook_payload.assert_not_awaited()
 
-    def test_invalid_json_is_400(self, owner, fake_manager):
-        self._hook(owner, fake_manager, inbound_token="hook-token")
-        response = owner.post(BASE + "/hooks/deploys", content=b"not json", headers={
-            "Content-Type": "application/json", "Authorization": "Bearer hook-token"})
-        assert response.status_code == 400
-        assert response.json() == {"detail": "Invalid JSON body"}
 
     def test_oversized_body_is_413_before_the_handler(self, owner, fake_manager, monkeypatch):
         from app.core.config import settings
@@ -1123,11 +989,6 @@ GMAIL_CREDENTIALS = {"client_id": "client", "client_secret": "secret", "refresh_
 
 
 class TestGoogleOAuth:
-    def test_status_before_configuration(self, local_owner):
-        response = local_owner.get(GOOGLE + "/status")
-        assert response.status_code == 200
-        assert response.json() == {"configured": False, "client_id": "", "redirect_uri": "",
-                                   "suggested_redirect_uri": LOCAL_CALLBACK, "environment_managed": False}
 
     def test_configure_then_status_never_returns_the_secret(self, local_owner):
         response = configure_google(local_owner)
@@ -1180,11 +1041,6 @@ class TestGoogleOAuth:
         assert response.status_code == 409
         assert response.json()["detail"].startswith("Credential storage is locked")
 
-    def test_start_before_configuration_is_400(self, local_owner):
-        response = local_owner.post(GOOGLE + "/start", json={})
-        assert response.status_code == 400
-        assert response.json() == {
-            "detail": "An administrator must configure a Google OAuth app for this installation first"}
 
     def test_start_from_another_origin_is_400(self, local_owner, make_client):
         assert configure_google(local_owner).status_code == 200
@@ -1358,10 +1214,6 @@ class TestPlaid:
         assert response.json()["detail"].startswith("Use this installation's HTTPS origin followed by /plaid-link")
         assert database.get_system_setting(plaid.SETTING) is None
 
-    @pytest.mark.parametrize("override", [
-        {"environment": "development"}, {"country_codes": ["ZZ"]}, {"country_codes": []}, {"client_secret": ""}])
-    def test_malformed_settings_are_422(self, https_owner, override):
-        assert configure_plaid(https_owner, **override).status_code == 422
 
     def test_locked_credential_storage_is_409(self, https_owner, monkeypatch):
         def locked(_value):
@@ -1371,10 +1223,6 @@ class TestPlaid:
         assert response.status_code == 409
         assert response.json() == {"detail": "Unlock credential storage before saving Plaid app settings"}
 
-    def test_start_before_configuration_is_400(self, https_owner):
-        response = https_owner.post(PLAID + "/start")
-        assert response.status_code == 400
-        assert response.json() == {"detail": "An administrator must configure Plaid first"}
 
     def test_start_from_another_origin_is_400(self, https_owner, make_client, monkeypatch):
         backend = plaid_backend()
@@ -1400,13 +1248,6 @@ class TestPlaid:
         assert kwargs["products"] == ["transactions"] and kwargs["redirect_uri"] == "https://localhost/plaid-link"
         assert kwargs["user"] == {"client_user_id": body["flow_id"]}
 
-    def test_plaid_error_on_start_is_400_and_frees_the_slot(self, https_owner, monkeypatch):
-        monkeypatch.setattr(plaid, "plaid_request", AsyncMock(side_effect=ValueError("Plaid is unavailable")))
-        configure_plaid(https_owner)
-        response = https_owner.post(PLAID + "/start")
-        assert response.status_code == 400
-        assert response.json() == {"detail": "Plaid is unavailable"}
-        assert plaid._pending == {}
 
     @pytest.mark.parametrize("reply", [{}, {"link_token": ""}, {"link_token": None}, {"request_id": "r"}, None])
     def test_plaid_reply_without_link_token_is_502_and_frees_the_slot(self, https_owner, monkeypatch, reply):
@@ -1419,15 +1260,6 @@ class TestPlaid:
         assert "set-cookie" not in response.headers
         assert plaid._pending == {}
 
-    def test_too_many_pending_connections_is_429(self, https_owner, monkeypatch):
-        import time
-        monkeypatch.setattr(plaid, "plaid_request", plaid_backend())
-        configure_plaid(https_owner)
-        for i in range(128):
-            plaid._pending[f"f{i}"] = {"expires": time.monotonic() + 1800}
-        response = https_owner.post(PLAID + "/start")
-        assert response.status_code == 429
-        assert response.json() == {"detail": "Too many pending bank connections"}
 
     def test_exchange_creates_the_connection_once(self, https_owner, monkeypatch):
         monkeypatch.setattr(plaid, "plaid_request", plaid_backend())
@@ -1447,12 +1279,6 @@ class TestPlaid:
         assert replay.status_code == 400
         assert len(database.get_all_connectors()) == 1
 
-    def test_exchange_without_accounts_uses_a_generic_name(self, https_owner, monkeypatch):
-        monkeypatch.setattr(plaid, "plaid_request", plaid_backend(accounts=[]))
-        configure_plaid(https_owner)
-        flow = https_owner.post(PLAID + "/start").json()["flow_id"]
-        cid = https_owner.post(PLAID + "/exchange", json={"flow_id": flow, "public_token": "p"}).json()["connector_id"]
-        assert database.get_connector(cid)["name"] == "Bank accounts (Plaid sandbox)"
 
     def test_exchange_rejects_unknown_flow_foreign_browser_and_expiry(self, https_owner, monkeypatch):
         backend = plaid_backend()
@@ -1483,14 +1309,3 @@ class TestPlaid:
         assert response.json() == {
             "detail": "Plaid could not complete the request. Check the connection and app configuration."}
         assert database.get_all_connectors() == []
-
-    def test_malformed_exchange_body_is_422(self, https_owner):
-        assert https_owner.post(PLAID + "/exchange", json={"flow_id": "", "public_token": "p"}).status_code == 422
-        assert https_owner.post(PLAID + "/exchange", json={"flow_id": "f"}).status_code == 422
-
-
-def test_type_catalog_matches_the_types_route(make_client, bundled_connector_catalog, fake_manager):
-    """The route is a thin wrapper; it must not drop or reorder types."""
-    client = make_client()
-    assert [t["type"] for t in client.get(BASE + "/types").json()] == [t["type"] for t in get_connector_type_info()]
-

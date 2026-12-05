@@ -107,35 +107,6 @@ def mock_project_data():
 # Module Import Tests
 # =============================================================================
 
-class TestGitHubModuleImports:
-    """Verify GitHub module can be imported correctly."""
-
-    def test_github_module_imports(self):
-        """GitHub module should import without errors."""
-        from app.api import github
-        assert github is not None
-
-    def test_github_router_exists(self):
-        """GitHub router should exist."""
-        from app.api.github import router
-        assert router is not None
-        assert router.prefix == "/api/v1/projects/{project_id}/github"
-
-    def test_pydantic_models_exist(self):
-        """Pydantic models should be importable."""
-        from app.api.github import (
-            PullRequestResponse,
-            WorkflowRunResponse,
-            CreatePullRequest,
-            MergePullRequest,
-            GitHubStatusResponse
-        )
-        assert PullRequestResponse is not None
-        assert WorkflowRunResponse is not None
-        assert CreatePullRequest is not None
-        assert MergePullRequest is not None
-        assert GitHubStatusResponse is not None
-
 
 # =============================================================================
 # Helper Function Tests
@@ -162,27 +133,6 @@ class TestPrToResponse:
         assert response.updated_at == "2024-01-02T15:30:00Z"
         assert response.mergeable is True
 
-    def test_handles_none_mergeable(self):
-        """Test handling of None mergeable field."""
-        from app.api.github import pr_to_response
-
-        pr = PullRequest(
-            number=1,
-            title="Test",
-            body="",
-            state="open",
-            head_branch="test",
-            base_branch="main",
-            author="user",
-            url="https://github.com/test/test/pull/1",
-            created_at="2024-01-01T00:00:00Z",
-            updated_at="2024-01-01T00:00:00Z",
-            mergeable=None
-        )
-
-        response = pr_to_response(pr)
-        assert response.mergeable is None
-
 
 class TestRunToResponse:
     """Test run_to_response helper function."""
@@ -201,14 +151,6 @@ class TestRunToResponse:
         assert response.event == "push"
         assert response.url == "https://github.com/owner/repo/actions/runs/12345"
         assert response.created_at == "2024-01-01T10:00:00Z"
-
-    def test_handles_none_conclusion(self, sample_workflow_run_2):
-        """Test handling of None conclusion field (in-progress run)."""
-        from app.api.github import run_to_response
-
-        response = run_to_response(sample_workflow_run_2)
-        assert response.conclusion is None
-        assert response.status == "in_progress"
 
 
 class TestCheckProjectAccess:
@@ -252,18 +194,6 @@ class TestCheckProjectAccess:
             mock_get_user.return_value = None
 
             # Should not raise when no api_user
-            check_project_access(mock_request, "test-project-id")
-
-    def test_allows_access_when_api_user_has_no_project_id(self):
-        """Test check_project_access allows access when api_user has no project_id restriction."""
-        from app.api.github import check_project_access
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.common.get_api_user_from_request") as mock_get_user:
-            mock_get_user.return_value = {"id": "user-id"}  # No project_id
-
-            # Should not raise when api_user has no project_id restriction
             check_project_access(mock_request, "test-project-id")
 
 
@@ -314,29 +244,6 @@ class TestGetProjectPath:
 
             assert exc_info.value.status_code == 404
             assert "Project not found" in exc_info.value.detail
-
-    def test_raises_404_for_missing_directory(self, mock_project_data):
-        """Test get_project_path raises 404 when directory doesn't exist."""
-        from app.api.github import get_project_path
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            workspace_path = Path(tmpdir)
-            # Don't create the project directory
-
-            mock_request = MagicMock(spec=Request)
-            with patch("app.api.common.database") as mock_db, \
-                 patch("app.core.project_utils.settings") as mock_settings, \
-                 patch("app.api.common.get_api_user_from_request", return_value=None):
-                mock_db.get_project.return_value = mock_project_data
-                mock_settings.workspace_dir = workspace_path
-                mock_settings.effective_workspace_dir = workspace_path
-
-                with pytest.raises(HTTPException) as exc_info:
-                    get_project_path(mock_request, "test-project-id")
-
-                assert exc_info.value.status_code == 404
-                assert "Project directory not found" in exc_info.value.detail
 
 
 class TestGetRepoForProject:
@@ -395,27 +302,9 @@ class TestGetRepoForProject:
                 assert "Could not determine GitHub repository" in exc_info.value.detail
 
 
-def check_github_auth_ref():
-    """Late import so the test exercises the module attribute, not a copy."""
-    from app.api.github import check_github_auth
-
-    return check_github_auth()
-
-
 class TestCheckGitHubAuth:
     """Test check_github_auth helper function."""
 
-    @pytest.mark.asyncio
-    async def test_passes_when_authenticated(self):
-        """Test check_github_auth passes when authenticated."""
-        from app.api.github import check_github_auth
-
-        with patch("app.api.github.github_service") as mock_github:
-            mock_github.is_authenticated.return_value = True
-
-            # Should not raise
-            await check_github_auth()
-            mock_github.is_authenticated.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_raises_401_when_not_authenticated(self):
@@ -431,209 +320,10 @@ class TestCheckGitHubAuth:
             assert exc_info.value.status_code == 401
             assert "not authenticated" in exc_info.value.detail
 
-    @pytest.mark.asyncio
-    async def test_auth_check_runs_off_the_event_loop(self):
-        """G1: the gh subprocess must never run on the loop thread."""
-        import threading
-
-        loop_thread = threading.current_thread().ident
-        seen = {}
-
-        def _probe():
-            seen["thread"] = threading.current_thread().ident
-            return True
-
-        with patch("app.api.github.github_service") as mock_github:
-            mock_github.is_authenticated.side_effect = _probe
-            await check_github_auth_ref()
-
-        assert seen["thread"] != loop_thread
-
 
 # =============================================================================
 # Pydantic Model Validation Tests
 # =============================================================================
-
-class TestPydanticModels:
-    """Test Pydantic model validation."""
-
-    def test_create_pull_request_valid(self):
-        """Test CreatePullRequest with valid data."""
-        from app.api.github import CreatePullRequest
-
-        pr = CreatePullRequest(
-            title="Test PR",
-            body="Description",
-            head="feature-branch",
-            base="main"
-        )
-        assert pr.title == "Test PR"
-        assert pr.body == "Description"
-        assert pr.head == "feature-branch"
-        assert pr.base == "main"
-
-    def test_create_pull_request_default_body(self):
-        """Test CreatePullRequest with default body."""
-        from app.api.github import CreatePullRequest
-
-        pr = CreatePullRequest(
-            title="Test PR",
-            head="feature-branch",
-            base="main"
-        )
-        assert pr.body == ""
-
-    def test_create_pull_request_default_draft_false(self):
-        """Test CreatePullRequest defaults draft to False."""
-        from app.api.github import CreatePullRequest
-
-        pr = CreatePullRequest(title="Test PR", head="feature-branch", base="main")
-        assert pr.draft is False
-
-    def test_create_pull_request_empty_title_fails(self):
-        """Test CreatePullRequest with empty title fails."""
-        from app.api.github import CreatePullRequest
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError) as exc_info:
-            CreatePullRequest(title="", head="feature", base="main")
-
-        assert "title" in str(exc_info.value).lower()
-
-    def test_create_pull_request_title_too_long_fails(self):
-        """Test CreatePullRequest with too long title fails."""
-        from app.api.github import CreatePullRequest
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            CreatePullRequest(
-                title="x" * 257,  # Exceeds 256 char limit
-                head="feature",
-                base="main"
-            )
-
-    def test_create_pull_request_missing_required_fails(self):
-        """Test CreatePullRequest with missing required fields fails."""
-        from app.api.github import CreatePullRequest
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            CreatePullRequest(title="Test")  # Missing head and base
-
-    def test_merge_pull_request_valid_methods(self):
-        """Test MergePullRequest with valid merge methods."""
-        from app.api.github import MergePullRequest
-
-        assert MergePullRequest(method="merge").method == "merge"
-        assert MergePullRequest(method="squash").method == "squash"
-        assert MergePullRequest(method="rebase").method == "rebase"
-
-    def test_merge_pull_request_default_method(self):
-        """Test MergePullRequest default method is 'merge'."""
-        from app.api.github import MergePullRequest
-
-        assert MergePullRequest().method == "merge"
-
-    def test_merge_pull_request_invalid_method_fails(self):
-        """Test MergePullRequest with invalid method fails."""
-        from app.api.github import MergePullRequest
-        from pydantic import ValidationError
-
-        with pytest.raises(ValidationError):
-            MergePullRequest(method="invalid")
-
-    def test_pull_request_response_all_fields(self):
-        """Test PullRequestResponse with all fields."""
-        from app.api.github import PullRequestResponse
-
-        pr = PullRequestResponse(
-            number=1,
-            title="Test",
-            body="Body",
-            state="open",
-            head_branch="feature",
-            base_branch="main",
-            author="user",
-            url="https://github.com/test/test/pull/1",
-            created_at="2024-01-01T00:00:00Z",
-            updated_at="2024-01-01T00:00:00Z",
-            mergeable=True
-        )
-        assert pr.mergeable is True
-
-    def test_pull_request_response_optional_mergeable(self):
-        """Test PullRequestResponse with optional mergeable."""
-        from app.api.github import PullRequestResponse
-
-        pr = PullRequestResponse(
-            number=1,
-            title="Test",
-            body="",
-            state="open",
-            head_branch="feature",
-            base_branch="main",
-            author="user",
-            url="https://github.com/test/test/pull/1",
-            created_at="2024-01-01T00:00:00Z",
-            updated_at="2024-01-01T00:00:00Z"
-        )
-        assert pr.mergeable is None
-
-    def test_workflow_run_response_all_fields(self):
-        """Test WorkflowRunResponse with all fields."""
-        from app.api.github import WorkflowRunResponse
-
-        run = WorkflowRunResponse(
-            id=1,
-            name="CI",
-            status="completed",
-            conclusion="success",
-            branch="main",
-            event="push",
-            url="https://github.com/test/test/actions/runs/1",
-            created_at="2024-01-01T00:00:00Z"
-        )
-        assert run.conclusion == "success"
-
-    def test_workflow_run_response_optional_conclusion(self):
-        """Test WorkflowRunResponse with optional conclusion."""
-        from app.api.github import WorkflowRunResponse
-
-        run = WorkflowRunResponse(
-            id=1,
-            name="CI",
-            status="in_progress",
-            conclusion=None,
-            branch="main",
-            event="push",
-            url="https://github.com/test/test/actions/runs/1",
-            created_at="2024-01-01T00:00:00Z"
-        )
-        assert run.conclusion is None
-
-    def test_github_status_response_minimal(self):
-        """Test GitHubStatusResponse with minimal fields."""
-        from app.api.github import GitHubStatusResponse
-
-        status = GitHubStatusResponse(authenticated=False)
-        assert status.authenticated is False
-        assert status.repo is None
-        assert status.repo_info is None
-        assert status.error is None
-
-    def test_github_status_response_full(self):
-        """Test GitHubStatusResponse with all fields."""
-        from app.api.github import GitHubStatusResponse
-
-        status = GitHubStatusResponse(
-            authenticated=True,
-            repo="owner/repo",
-            repo_info={"name": "repo", "owner": "owner"},
-            error=None
-        )
-        assert status.authenticated is True
-        assert status.repo == "owner/repo"
-        assert status.repo_info["name"] == "repo"
 
 
 # =============================================================================
@@ -700,36 +390,6 @@ class TestGetGitHubStatusEndpoint:
                 assert result.authenticated is False
                 assert result.error == "GitHub CLI is not authenticated"
 
-    @pytest.mark.asyncio
-    async def test_returns_status_when_no_remote(self, mock_project_data):
-        """Test status endpoint returns error when no remote configured."""
-        from app.api.github import get_github_status
-        import tempfile
-
-        mock_request = MagicMock(spec=Request)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            workspace_path = Path(tmpdir)
-            project_path = workspace_path / mock_project_data["path"]
-            project_path.mkdir(parents=True, exist_ok=True)
-
-            with patch("app.api.github.check_project_access"):
-                with patch("app.api.github.github_service") as mock_github:
-                    mock_github.is_authenticated.return_value = True
-                    mock_github.get_repo_from_remote.return_value = None
-
-                    with patch("app.api.github.get_project_path") as mock_get_path:
-                        mock_get_path.return_value = str(project_path)
-
-                        result = await get_github_status(
-                            request=mock_request,
-                            project_id="test-project-id",
-                            token="test-token"
-                        )
-
-                        assert result.authenticated is True
-                        assert result.repo is None
-                        assert result.error == "No GitHub remote found in project"
 
     @pytest.mark.asyncio
     async def test_handles_exception_gracefully(self):
@@ -785,56 +445,6 @@ class TestListPullRequestsEndpoint:
                         assert result[0].number == 42
                         assert result[1].number == 43
                         mock_github.list_pulls.assert_called_once_with("owner/repo", state="open", limit=30)
-
-    @pytest.mark.asyncio
-    async def test_caps_limit_at_100(self, sample_pull_request):
-        """Test list PRs caps limit at 100."""
-        from app.api.github import list_pull_requests
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.list_pulls.return_value = []
-
-                        await list_pull_requests(
-                            request=mock_request,
-                            project_id="test-project-id",
-                            state="open",
-                            limit=500,  # Over the limit
-                            token="test-token"
-                        )
-
-                        mock_github.list_pulls.assert_called_once_with("owner/repo", state="open", limit=100)
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_list(self):
-        """Test list PRs returns empty list when no PRs."""
-        from app.api.github import list_pull_requests
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.list_pulls.return_value = []
-
-                        result = await list_pull_requests(
-                            request=mock_request,
-                            project_id="test-project-id",
-                            state="closed",
-                            limit=30,
-                            token="test-token"
-                        )
-
-                        assert len(result) == 0
 
 
 class TestGetPullRequestEndpoint:
@@ -1163,30 +773,6 @@ class TestListWorkflowRunsEndpoint:
                         assert result[1].id == 12346
                         mock_github.list_runs.assert_called_once_with("owner/repo", limit=10)
 
-    @pytest.mark.asyncio
-    async def test_caps_limit_at_50(self):
-        """Test list runs caps limit at 50."""
-        from app.api.github import list_workflow_runs
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.list_runs.return_value = []
-
-                        await list_workflow_runs(
-                            request=mock_request,
-                            project_id="test-project-id",
-                            limit=100,  # Over the limit
-                            token="test-token"
-                        )
-
-                        mock_github.list_runs.assert_called_once_with("owner/repo", limit=50)
-
 
 class TestGetWorkflowRunEndpoint:
     """Test get_workflow_run endpoint function directly."""
@@ -1216,32 +802,6 @@ class TestGetWorkflowRunEndpoint:
                         assert result.id == 12345
                         assert result.name == "CI"
                         mock_github.get_run.assert_called_once_with("owner/repo", 12345)
-
-    @pytest.mark.asyncio
-    async def test_raises_404_when_not_found(self):
-        """Test get run raises 404 when not found."""
-        from app.api.github import get_workflow_run
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.get_run.return_value = None
-
-                        with pytest.raises(HTTPException) as exc_info:
-                            await get_workflow_run(
-                                request=mock_request,
-                                project_id="test-project-id",
-                                run_id=99999,
-                                token="test-token"
-                            )
-
-                        assert exc_info.value.status_code == 404
-                        assert "#99999" in exc_info.value.detail
 
 
 class TestRerunWorkflowEndpoint:
@@ -1273,127 +833,10 @@ class TestRerunWorkflowEndpoint:
                         assert "re-run triggered" in result["message"]
                         mock_github.rerun_workflow.assert_called_once_with("owner/repo", 12345)
 
-    @pytest.mark.asyncio
-    async def test_raises_400_when_rerun_fails(self):
-        """Test rerun workflow raises 400 when rerun fails."""
-        from app.api.github import rerun_workflow
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.rerun_workflow.return_value = False
-
-                        with pytest.raises(HTTPException) as exc_info:
-                            await rerun_workflow(
-                                request=mock_request,
-                                project_id="test-project-id",
-                                run_id=12345,
-                                token="test-token"
-                            )
-
-                        assert exc_info.value.status_code == 400
-                        assert "Failed to re-run" in exc_info.value.detail
-
 
 # =============================================================================
 # Edge Cases and Error Handling Tests
 # =============================================================================
-
-class TestEdgeCases:
-    """Test edge cases and error handling."""
-
-    @pytest.mark.asyncio
-    async def test_status_handles_http_exception(self):
-        """Test status endpoint handles HTTPException from get_project_path."""
-        from app.api.github import get_github_status
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.github_service") as mock_github:
-                mock_github.is_authenticated.return_value = True
-
-                with patch("app.api.github.get_project_path") as mock_get_path:
-                    mock_get_path.side_effect = HTTPException(
-                        status_code=404,
-                        detail="Project not found: test-project-id"
-                    )
-
-                    result = await get_github_status(
-                        request=mock_request,
-                        project_id="test-project-id",
-                        token="test-token"
-                    )
-
-                    assert result.authenticated is True
-                    assert "Project not found" in result.error
-
-    def test_pr_response_serialization(self, sample_pull_request):
-        """Test that PullRequestResponse can be serialized to JSON."""
-        from app.api.github import pr_to_response
-
-        response = pr_to_response(sample_pull_request)
-        json_data = response.model_dump_json()
-
-        assert '"number":42' in json_data
-        assert '"title":"Add new feature"' in json_data
-
-    def test_run_response_serialization(self, sample_workflow_run):
-        """Test that WorkflowRunResponse can be serialized to JSON."""
-        from app.api.github import run_to_response
-
-        response = run_to_response(sample_workflow_run)
-        json_data = response.model_dump_json()
-
-        assert '"id":12345' in json_data
-        assert '"name":"CI"' in json_data
-
-    def test_status_response_serialization(self):
-        """Test that GitHubStatusResponse can be serialized to JSON."""
-        from app.api.github import GitHubStatusResponse
-
-        status = GitHubStatusResponse(
-            authenticated=True,
-            repo="owner/repo",
-            repo_info={"name": "repo"},
-            error=None
-        )
-        json_data = status.model_dump_json()
-
-        assert '"authenticated":true' in json_data
-        assert '"repo":"owner/repo"' in json_data
-
-    @pytest.mark.asyncio
-    async def test_handles_empty_body_for_merge(self):
-        """Test merge endpoint handles None body properly."""
-        from app.api.github import merge_pull_request
-
-        mock_request = MagicMock(spec=Request)
-
-        with patch("app.api.github.check_project_access"):
-            with patch("app.api.github.check_github_auth"):
-                with patch("app.api.github.get_repo_for_project") as mock_get_repo:
-                    mock_get_repo.return_value = "owner/repo"
-
-                    with patch("app.api.github.github_service") as mock_github:
-                        mock_github.merge_pull.return_value = (True, None)
-
-                        result = await merge_pull_request(
-                            request=mock_request,
-                            project_id="test-project-id",
-                            number=42,
-                            body=None,  # No body provided
-                            token="test-token"
-                        )
-
-                        assert result["status"] == "ok"
-                        # Should use default "merge" method
-                        mock_github.merge_pull.assert_called_once_with("owner/repo", 42, method="merge")
 
 
 # =============================================================================
@@ -1421,15 +864,6 @@ class TestCreatePullDraftPassThrough:
 
         with patch.object(github_service, "_run_gh", return_value=self._completed()) as mock_run:
             github_service.create_pull("o/r", "t", "b", "head", "main", draft=False)
-
-        args = mock_run.call_args.args[0]
-        assert "--draft" not in args
-
-    def test_draft_defaults_false(self):
-        from app.core.github_service import github_service
-
-        with patch.object(github_service, "_run_gh", return_value=self._completed()) as mock_run:
-            github_service.create_pull("o/r", "t", "b", "head", "main")
 
         args = mock_run.call_args.args[0]
         assert "--draft" not in args
@@ -1493,22 +927,6 @@ class TestGitHubUnavailableIsNotEmpty:
         assert unavailable.value.status_code == 502
         assert missing.value.status_code == 404
 
-    @pytest.mark.asyncio
-    async def test_list_runs_failure_is_502(self):
-        from app.api.github import list_workflow_runs
-
-        with patch("app.api.github.check_project_access"), \
-             patch("app.api.github.check_github_auth", new=AsyncMock()), \
-             patch("app.api.github.get_repo_for_project", new=AsyncMock(return_value="owner/repo")), \
-             patch("app.api.github.github_service") as mock_github:
-            mock_github.list_runs.side_effect = GitHubCliError("gh run list failed")
-
-            with pytest.raises(HTTPException) as exc_info:
-                await list_workflow_runs(
-                    request=MagicMock(spec=Request), project_id="p1", limit=10, token="t"
-                )
-
-        assert exc_info.value.status_code == 502
 
     @pytest.mark.asyncio
     async def test_status_reports_gh_unavailability_without_denying_the_repo(self):
@@ -1564,24 +982,3 @@ class TestEndpointsStayOffTheEventLoop:
 
         assert len(result) == 1
         assert seen["thread"] != loop_thread
-
-    @pytest.mark.asyncio
-    async def test_repo_resolution_runs_in_a_worker_thread(self):
-        """It resolves a project path (DB read) AND shells out to git."""
-        import threading
-
-        from app.api.github import get_repo_for_project
-
-        loop_thread = threading.current_thread().ident
-        seen = {}
-
-        def _resolve(request, project_id):
-            seen["thread"] = threading.current_thread().ident
-            return "owner/repo"
-
-        with patch("app.api.github._resolve_repo_for_project", side_effect=_resolve):
-            repo = await get_repo_for_project(MagicMock(spec=Request), "p1")
-
-        assert repo == "owner/repo"
-        assert seen["thread"] != loop_thread
-

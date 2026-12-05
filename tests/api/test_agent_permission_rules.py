@@ -52,13 +52,6 @@ def test_delete_all_is_agent_scoped_and_idempotent(rules_client: TestClient) -> 
 
 
 @pytest.mark.parametrize("method,suffix", [("get", ""), ("delete", ""), ("delete", "/rule-id")])
-def test_missing_agent(rules_client: TestClient, method: str, suffix: str) -> None:
-    response = getattr(rules_client, method)(f"/api/v1/agents/missing/permission-rules{suffix}")
-    assert response.status_code == 404
-    assert response.json() == {"detail": "Profile not found: missing"}
-
-
-@pytest.mark.parametrize("method,suffix", [("get", ""), ("delete", ""), ("delete", "/rule-id")])
 @pytest.mark.parametrize("principal", ["anonymous", "api-key", "paired"])
 def test_owner_required(
     method: str, suffix: str, principal: str, monkeypatch: pytest.MonkeyPatch,

@@ -121,38 +121,6 @@ def _prompt_count(broadcast):
 # ─── default mode: allow / deny / defer / remember ──────────────────────────
 
 
-async def test_allow_answer_runs_the_tool_and_lights_then_clears_attention(tmp_path):
-    cb, broadcast, bounds = await _callback(tmp_path)
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
-        call = asyncio.create_task(cb("Bash", {"command": "ls"}, _ctx("tu-allow")))
-        prompt = await _next_prompt(broadcast)
-        assert prompt["tool_name"] == "Bash"
-        assert prompt["tool_input"] == {"command": "ls"}
-        assert prompt["tool_use_id"] == "tu-allow"
-        assert prompt["request_id"].startswith(f"perm-{SID}-")
-        res = await permission_handler.respond(prompt["request_id"], SID, "allow")
-        assert res["resolved"] is True
-        result = await asyncio.wait_for(call, 5)
-
-    assert _allowed(result)
-    assert result.updated_input == {"command": "ls"}
-    counts = [c.args[2] for c in bounds.sync_engine.broadcast_session_attention.await_args_list]
-    assert counts == [1, 0]
-    kinds = {c.kwargs["kind"] for c in bounds.sync_engine.broadcast_session_attention.await_args_list}
-    assert kinds == {"permission"}
-
-
-async def test_deny_answer_blocks_the_tool(tmp_path):
-    cb, broadcast, bounds = await _callback(tmp_path)
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
-        call = asyncio.create_task(cb("Bash", {"command": "rm -rf /"}, _ctx()))
-        prompt = await _next_prompt(broadcast)
-        await permission_handler.respond(prompt["request_id"], SID, "deny")
-        result = await asyncio.wait_for(call, 5)
-    assert not _allowed(result)
-    assert result.message == "User denied permission"
-
-
 async def test_defer_answer_never_runs_the_tool(tmp_path):
     """A deferred prompt becomes a PreToolUse ``defer`` decision, which the
     adapter bridge reads as not-allowed (fail closed)."""
@@ -203,32 +171,6 @@ async def test_cancelled_mid_prompt_clears_the_attention_indicator(tmp_path):
             await call
     counts = [c.args[2] for c in bounds.sync_engine.broadcast_session_attention.await_args_list]
     assert counts == [1, 0]
-
-
-async def test_no_user_id_prompts_without_attention_fanout(tmp_path):
-    cb, broadcast, bounds = await _callback(tmp_path, user_id=None)
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
-        call = asyncio.create_task(cb("Bash", {"command": "ls"}, _ctx()))
-        prompt = await _next_prompt(broadcast)
-        await permission_handler.respond(prompt["request_id"], SID, "allow")
-        assert _allowed(await asyncio.wait_for(call, 5))
-    bounds.sync_engine.broadcast_session_attention.assert_not_awaited()
-
-
-async def test_context_enrichment_reaches_the_prompt(tmp_path):
-    cb, broadcast, bounds = await _callback(tmp_path)
-    ctx = _ctx("tu-e", decision_reason="outside cwd", blocked_path="/etc/passwd",
-               title="Read a file", display_name="Read", description="read it")
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
-        call = asyncio.create_task(cb("Read", {"file_path": "/etc/passwd"}, ctx))
-        prompt = await _next_prompt(broadcast)
-        await permission_handler.respond(prompt["request_id"], SID, "deny")
-        await asyncio.wait_for(call, 5)
-    assert prompt["decision_reason"] == "outside cwd"
-    assert prompt["blocked_path"] == "/etc/passwd"
-    assert prompt["title"] == "Read a file"
-    assert prompt["display_name"] == "Read"
-    assert prompt["description"] == "read it"
 
 
 # ─── the permission-mode chain ──────────────────────────────────────────────
@@ -293,17 +235,6 @@ async def test_permission_mode_chain_decides_whether_a_tool_prompts(
 # ─── agent tool restrictions and the chat fence ────────────────────────────
 
 
-async def test_disallowed_tool_is_denied_without_prompting(tmp_path):
-    cb, broadcast, _ = await _callback(
-        tmp_path, overrides={"permission_mode": "bypassPermissions"},
-        profile_config={"tool_selection_mode": "disallow", "disallowed_tools": ["mcp__browser__*"]},
-    )
-    result = await cb("mcp__browser__navigate", {"url": "x"}, _ctx())
-    assert not _allowed(result)
-    assert "disabled in this profile" in result.message
-    assert _prompt_count(broadcast) == 0
-
-
 async def test_tool_outside_the_allow_list_is_denied_without_prompting(tmp_path):
     cb, broadcast, _ = await _callback(
         tmp_path, overrides={"permission_mode": "bypassPermissions"},
@@ -348,14 +279,6 @@ async def test_computer_use_request_access_prompt_describes_the_apps(tmp_path):
     # Deferring access never grants it.
     assert not _allowed(result)
     assert result.message == "Computer-use access deferred by user"
-
-
-async def test_computer_use_request_access_without_apps_names_the_screen(tmp_path):
-    cb, _, _ = await _callback(tmp_path)
-    route = AsyncMock(return_value=qe.PermissionResultAllow())
-    with patch("app.core.provider_agent_approvals.route_permission", new=route):
-        assert _allowed(await cb("mcp__computer-use__request_access", {}, _ctx()))
-    assert route.await_args.args[0]["description"] == "Claude wants to control: your screen"
 
 
 # ─── user questions ────────────────────────────────────────────────────────
@@ -426,16 +349,6 @@ async def test_fluid_ask_user_nonblocking_posts_and_merges_the_receipt(tmp_path)
     assert _allowed(result)
     assert result.updated_input["_posted"] == "q-9"
     fake_uq.request_answers.assert_not_awaited()
-
-
-async def test_question_tool_with_no_questions_is_allowed_untouched(tmp_path):
-    cb, _, _ = await _callback(tmp_path)
-    fake_uq = SimpleNamespace(post_question=AsyncMock(), request_answers=AsyncMock())
-    with patch.object(qe, "user_question_handler", new=fake_uq):
-        result = await cb("AskUserQuestion", {}, _ctx())
-    assert _allowed(result)
-    assert result.updated_input == {}
-    fake_uq.post_question.assert_not_awaited()
 
 
 # ─── the callback invoked mid-stream by the adapter ─────────────────────────

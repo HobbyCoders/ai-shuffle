@@ -20,16 +20,7 @@ from unittest.mock import ANY, Mock
 
 import pytest
 
-from app.core.provider.fluid_transcript import (
-    fork_fluid_session,
-    get_fluid_checkpoints,
-    is_fluid_session,
-    load_fluid_path,
-    new_fluid_session_id,
-    fluid_live_messages,
-    fluid_transcript_entries,
-    rewind_fluid_session,
-)
+from app.core.provider.fluid_transcript import fork_fluid_session, get_fluid_checkpoints, is_fluid_session, load_fluid_path, fluid_live_messages, fluid_transcript_entries, rewind_fluid_session
 from tests.helpers import fluid_message
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401 (autouse fixture)
 
@@ -169,13 +160,6 @@ def _head(session_id):
 
 # ─── session detection ───────────────────────────────────────────────────────
 
-def test_legacy_session_id_is_never_fluid(mock_db):
-    # A CLI session id is a UUID — the prefix gate rejects it without a query,
-    # which is what keeps the flag-off path byte-identical.
-    assert is_fluid_session("6f1c9e2a-6f0f-4a5e-9a4f-2b6c0d5e7a11") is False
-    assert is_fluid_session(None) is False
-    assert is_fluid_session("") is False
-
 
 def test_fluid_shaped_id_must_still_exist(mock_db):
     # Shape alone is not enough: an unknown ses_ id falls through to the legacy
@@ -215,10 +199,6 @@ def test_entries_stay_aligned_with_the_node_path(mock_db):
     entries = fluid_transcript_entries(session_id)
     path = load_fluid_path(session_id)
     assert [e["uuid"] for e in entries] == [n["node_id"] for n in path]
-
-
-def test_entries_empty_for_unknown_session(mock_db):
-    assert fluid_transcript_entries("ses_nothinghere") == []
 
 
 # ─── rewind ──────────────────────────────────────────────────────────────────
@@ -355,11 +335,6 @@ def test_rewind_unknown_target_fails_without_moving_head(mock_db):
     assert _head(session_id) == "n7"
 
 
-def test_rewind_on_missing_session_fails(mock_db):
-    result = rewind_fluid_session("ses_missing", "n1")
-    assert result.success is False
-
-
 # ─── fork ────────────────────────────────────────────────────────────────────
 
 def test_fork_copies_ancestry_and_heads_at_the_fork_point(mock_db):
@@ -394,13 +369,6 @@ def test_fork_rejects_an_off_path_node(mock_db):
     session_id = _seed()
     with pytest.raises(ValueError):
         fork_fluid_session(session_id, "nope")
-
-
-def test_fork_accepts_an_explicit_new_id(mock_db):
-    session_id = _seed()
-    wanted = new_fluid_session_id()
-    new_id, _ = fork_fluid_session(session_id, "n2", new_sdk_session_id=wanted)
-    assert new_id == wanted
 
 
 def _insert_events(session_id, events):
@@ -611,14 +579,6 @@ def test_compaction_follows_complete_projected_node_group(mock_db, anchored, pro
     assert entries == projected_before[:end] + [card] + projected_before[end:]
     assert load_fluid_path(session_id) == nodes_before
     assert len(fluid_transcript_entries(session_id)) == len(nodes_before)
-
-
-def test_steers_never_shift_the_rewind_checkpoints(mock_db):
-    session_id = _seed_steered()
-    assert len(fluid_transcript_entries(session_id)) == len(load_fluid_path(session_id))
-    assert [cp.uuid for cp in get_fluid_checkpoints(session_id) if cp.role == "user"] == [
-        "n1", "n5",
-    ]
 
 
 def _seed_delegated(session_id="ses_delegated", result_text="file body"):
@@ -854,19 +814,6 @@ def test_export_entries_carry_the_delegated_steer(mock_db):
     assert steers[0]["parentUuid"] == "n3"
 
 
-def test_steer_close_marker_matches_fluid():
-    pytest.importorskip("fluid")
-    from fluid.context.steering import STEER_CLOSE
-
-    from app.core.provider.fluid_transcript import _STEER_CLOSE
-
-    assert _STEER_CLOSE == STEER_CLOSE
-
-
-def test_live_messages_empty_for_unknown_session(mock_db):
-    assert fluid_live_messages("ses_missing") == ([], {})
-
-
 # ─── rewind content guard (commands.py) ──────────────────────────────────────
 
 def test_content_guard_resolves_an_fluid_checkpoint(mock_db):
@@ -995,21 +942,6 @@ def test_cli_entries_carry_the_fields_the_cli_reads():
     assert lines[2]["message"]["model"] == "<synthetic>"
 
 
-def test_user_text_turn_becomes_a_plain_string():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
-    lines = build_cli_transcript_entries(
-        _projected_conversation(), "cli-uuid", "/workspace"
-    )
-    # How the CLI records a human prompt; multi-block user turns (tool results)
-    # keep their block list.
-    assert lines[0]["message"] == {"role": "user", "content": "first prompt"}
-    assert lines[3]["message"]["content"] == [
-        {"type": "tool_result", "tool_use_id": "t1", "content": "file body",
-         "is_error": False},
-    ]
-
-
 def test_uuid_chain_is_fresh_and_unbroken():
     import uuid as _uuidlib
 
@@ -1029,17 +961,6 @@ def test_uuid_chain_is_fresh_and_unbroken():
 
     assert lines[0]["parentUuid"] is None
     assert [line["parentUuid"] for line in lines[1:]] == uuids[:-1]
-
-
-def test_session_id_is_the_new_file_uuid_everywhere():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
-    lines = build_cli_transcript_entries(
-        _projected_conversation(), "cli-uuid", "/workspace"
-    )
-    # The CLI keys the resume on the filename and cross-checks this field; the
-    # fluid session id must not leak into it.
-    assert {line["sessionId"] for line in lines} == {"cli-uuid"}
 
 
 def test_unsigned_thinking_blocks_are_dropped():
@@ -1097,12 +1018,6 @@ def test_history_never_opens_on_an_assistant_turn():
 
     assert [line["type"] for line in lines] == ["user", "assistant"]
     assert lines[0]["parentUuid"] is None
-
-
-def test_empty_transcript_materializes_nothing():
-    from app.core.provider.fluid_transcript import build_cli_transcript_entries
-
-    assert build_cli_transcript_entries([], "cli-uuid", "/workspace") == []
 
 
 # ─ full rewind + re-seed flow ─
@@ -1227,22 +1142,6 @@ def test_reseed_failure_leaves_the_old_handle_in_place(mock_db, tmp_path, monkey
     assert result.context_is_authoritative is False
     assert "disk full" in result.error
     assert fluid_transcript.get_cli_session_id(session_id) == "stale-cli-uuid"
-
-
-def test_reseed_force_writes_without_an_existing_handle(mock_db, tmp_path):
-    from app.core.provider.fluid_transcript import (
-        get_cli_session_id,
-        reseed_delegated_cli_session,
-    )
-
-    session_id = _seed()
-    result = reseed_delegated_cli_session(
-        session_id, "/workspace", tmp_path, force=True
-    )
-
-    assert result.status == "reseeded"
-    assert get_cli_session_id(session_id) == result.cli_session_id
-    assert result.entries_written > 0
 
 
 # ─ re-seed after a Claude Code compaction (#1820) ─

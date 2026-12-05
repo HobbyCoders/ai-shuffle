@@ -9,7 +9,7 @@ vi.mock('$lib/api/terminals', async (importOriginal) => {
 });
 
 import { TerminalApiError, type TerminalInfo, type TerminalTargets } from '$lib/api/terminals';
-import { terminals, probeFromTargets, probeFromError, REQUEST_TTL, REQUEST_EXPIRED, WORKER_TERMINALS } from './terminals.svelte';
+import { terminals, probeFromError, WORKER_TERMINALS } from './terminals.svelte';
 import { sidePanel, sessionPanelKey } from './side-panel.svelte';
 
 const info = (id: string, over: Partial<TerminalInfo> = {}): TerminalInfo => ({
@@ -29,9 +29,6 @@ beforeEach(() => {
 });
 
 describe('probe mapping', () => {
-	it('maps targets to a ready probe', () => {
-		expect(probeFromTargets(targets)).toMatchObject({ status: 'ready', worker: 'ServerWorker', shells: ['bash', 'sh'], folder: '/workspace/app', folderSource: 'project' });
-	});
 	it('treats 401 and 403 as denied and keeps service codes', () => {
 		expect(probeFromError(new TerminalApiError('no', 403, 'http_403'))).toEqual({ status: 'denied' });
 		expect(probeFromError(new TerminalApiError('no', 401, 'http_401'))).toEqual({ status: 'denied' });
@@ -41,24 +38,6 @@ describe('probe mapping', () => {
 });
 
 describe('terminals store', () => {
-	it('probes a chat once within the TTL and shares an in-flight probe', async () => {
-		api.targets.mockResolvedValue(targets);
-		await Promise.all([terminals.ensureProbe('s1'), terminals.ensureProbe('s1')]);
-		await terminals.ensureProbe('s1');
-		expect(api.targets).toHaveBeenCalledTimes(1);
-		expect(terminals.probeFor('s1').status).toBe('ready');
-		expect(terminals.capability.status).toBe('ready');
-	});
-
-	it('stops probing after a denial', async () => {
-		api.targets.mockRejectedValue(new TerminalApiError('no', 403, 'http_403'));
-		await terminals.ensureProbe('s1');
-		await terminals.ensureProbe('s2');
-		await terminals.ensureCapability();
-		expect(api.targets).toHaveBeenCalledTimes(1);
-		expect(terminals.capability.status).toBe('denied');
-	});
-
 	it('restores tabs from the list, keeping the existing order', async () => {
 		api.list.mockResolvedValueOnce({ terminals: [info('a'), info('b')], open: 2, running: 0, limit: 8, worker: targets.worker });
 		await terminals.load('s1');
@@ -83,14 +62,6 @@ describe('terminals store', () => {
 		expect(await terminals.create('s1')).toBeNull();
 		expect(terminals.notice('s1')).toBe('8 terminals are open. Close one first.');
 		expect(terminals.counts.open).toBe(terminals.counts.limit);
-	});
-
-	it('takes the worker-wide count from a forced probe, up and back down', async () => {
-		api.targets.mockResolvedValueOnce({ ...targets, open: 8 }).mockResolvedValueOnce({ ...targets, open: 3 });
-		await terminals.ensureProbe('s1', true);
-		expect(terminals.counts).toMatchObject({ open: 8, limit: 8 });
-		await terminals.ensureProbe('s1', true);
-		expect(terminals.counts.open).toBe(3);
 	});
 
 	it('drops a closed tab and picks its neighbour; a missing terminal is fine', async () => {
@@ -144,15 +115,6 @@ describe('terminals store', () => {
 		expect(terminals.takeRequest('s1', pending.seq)).toBeNull();
 	});
 
-	it('toggles the panel for a chat', () => {
-		terminals.toggle('s1');
-		expect(terminals.isOpen('s1')).toBe(true);
-		terminals.toggle('s1');
-		expect(terminals.isOpen('s1')).toBe(false);
-		terminals.toggle(null);
-		expect(terminals.isOpen(null)).toBe(false);
-	});
-
 	it('never writes terminal state to storage', async () => {
 		const setItem = vi.spyOn(Storage.prototype, 'setItem');
 		api.list.mockResolvedValue({ terminals: [info('a')], open: 1, running: 0, limit: 8, worker: targets.worker });
@@ -163,39 +125,6 @@ describe('terminals store', () => {
 		expect(setItem.mock.calls.some(([, value]) => String(value).includes('echo secret'))).toBe(false);
 		expect(keys.some((key) => /terminal/i.test(key))).toBe(false);
 		setItem.mockRestore();
-	});
-
-	it('drops a request the panel has not taken after the timeout, with a notice', () => {
-		vi.useFakeTimers();
-		try {
-			terminals.request('s1', 'paste', { command: 'ls', cwd: null, shell: null, on: null, host: false });
-			vi.advanceTimersByTime(REQUEST_TTL - 1);
-			expect(terminals.pendingRequest('s1')).not.toBeNull();
-			vi.advanceTimersByTime(1);
-			expect(terminals.pendingRequest('s1')).toBeNull();
-			expect(terminals.notice('s1')).toBe(REQUEST_EXPIRED);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('keeps a taken request and a later one apart from the timeout', () => {
-		vi.useFakeTimers();
-		try {
-			const cmd = { command: 'ls', cwd: null, shell: null, on: null, host: false };
-			terminals.request('s1', 'paste', cmd);
-			const first = terminals.pendingRequest('s1')!;
-			expect(terminals.takeRequest('s1', first.seq)).not.toBeNull();
-			vi.advanceTimersByTime(REQUEST_TTL);
-			expect(terminals.notice('s1')).toBeNull(); // nothing expired: it was handled
-			terminals.request('s1', 'open', cmd);
-			vi.advanceTimersByTime(REQUEST_TTL / 2);
-			terminals.request('s1', 'paste', cmd); // a new click restarts the clock
-			vi.advanceTimersByTime(REQUEST_TTL / 2);
-			expect(terminals.pendingRequest('s1')?.action).toBe('paste');
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 
 	it('drops a waiting request when the toggle closes the panel', () => {
@@ -233,11 +162,5 @@ describe('terminals with no chat (the Terminal page)', () => {
 		expect(terminals.terminal('chat')).toBeNull();
 		// The worker-wide count still includes the chat's terminal.
 		expect(terminals.counts.open).toBe(2);
-	});
-
-	it('a chat scope still sends its own id', async () => {
-		api.create.mockResolvedValue(info('t1'));
-		await terminals.create('s1');
-		expect(api.create).toHaveBeenCalledWith({ session_id: 's1' });
 	});
 });

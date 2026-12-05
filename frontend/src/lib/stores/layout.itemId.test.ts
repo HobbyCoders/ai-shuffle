@@ -16,26 +16,6 @@ describe('layout store — one-shot deep-link itemId', () => {
 		vi.resetModules();
 	});
 
-	it('openFeaturePage stores the itemId in memory', async () => {
-		const { layout } = await import('./layout.svelte');
-		layout.openFeaturePage('profile', 'prof-1');
-		expect(layout.getState().activeView).toMatchObject({
-			type: 'profile',
-			itemId: 'prof-1'
-		});
-	});
-
-	it('does not persist the itemId to localStorage', async () => {
-		const { layout } = await import('./layout.svelte');
-		layout.openFeaturePage('profile', 'agent-9');
-
-		const raw = localStorage.getItem(STORAGE_KEY);
-		expect(raw).toBeTruthy();
-		const parsed = JSON.parse(raw!);
-		expect(parsed.activeView.type).toBe('profile');
-		expect('itemId' in parsed.activeView).toBe(false);
-	});
-
 	it('clearFeatureItemId consumes the itemId exactly once', async () => {
 		const { layout } = await import('./layout.svelte');
 		layout.openFeaturePage('profile', 'prof-2');
@@ -60,12 +40,6 @@ describe('layout store — one-shot deep-link itemId', () => {
 		expect(second.layout.getState().activeView?.itemId ?? null).toBeNull();
 	});
 
-	it('openFeaturePage without an itemId leaves it null', async () => {
-		const { layout } = await import('./layout.svelte');
-		layout.openFeaturePage('profile');
-		expect(layout.getState().activeView?.itemId ?? null).toBeNull();
-	});
-
 	it("migrates persisted ViewType 'chat' to 'session' on load", async () => {
 		localStorage.setItem(
 			STORAGE_KEY,
@@ -79,15 +53,6 @@ describe('layout store — one-shot deep-link itemId', () => {
 		expect(layout.getState().activeView).toMatchObject({
 			type: 'session',
 			sessionId: 'sess-1'
-		});
-	});
-
-	it("openChat writes ViewType 'session'", async () => {
-		const { layout } = await import('./layout.svelte');
-		layout.openChat('sess-2');
-		expect(layout.getState().activeView).toMatchObject({
-			type: 'session',
-			sessionId: 'sess-2'
 		});
 	});
 });

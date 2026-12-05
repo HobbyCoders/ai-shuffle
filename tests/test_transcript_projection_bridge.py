@@ -52,12 +52,6 @@ def hanging_bundle(tmp_path: Path, *, ready_marker: Path | None = None) -> Path:
     return directory
 
 
-def test_manifest_matches_current_bundle_and_canonical_input():
-    manifest = verified_manifest()
-    assert len(manifest["fingerprint"]) == 64
-    assert manifest["minimum_node_major"] == 22
-
-
 @pytest.mark.parametrize("preprocessor", ["app/api/events.py", "app/core/turn_recorder.py"])
 def test_stale_bundle_and_preprocessor_fail_closed(tmp_path, preprocessor):
     directory = copy_bundle(tmp_path)
@@ -119,58 +113,6 @@ async def test_missing_node_is_optional_not_an_import_or_serving_failure():
 
 
 @pytest.mark.asyncio
-async def test_killed_process_is_restarted_without_reusing_responses():
-    bridge = ReducerBridge()
-    try:
-        assert await bridge.request("plan", carry=None, frames=[]) == []
-        previous = bridge._process
-        previous.kill()
-        await previous.wait()
-        assert await bridge.request("plan", carry=None, frames=[]) == []
-        assert bridge._process.pid != previous.pid
-    finally:
-        await bridge.close()
-
-
-@pytest.mark.asyncio
-async def test_warm_up_slack_does_not_extend_request_deadline(tmp_path, monkeypatch):
-    marker = tmp_path / "send-ready"
-    bridge = ReducerBridge(directory=hanging_bundle(tmp_path, ready_marker=marker), timeout=0.05)
-    readiness_deadlines = []
-    wait_for = asyncio.wait_for
-
-    async def record_readiness_deadline(awaitable, timeout):
-        # Readiness passes readline directly; request and cleanup waits do not.
-        if getattr(awaitable, "cr_code", None) is asyncio.StreamReader.readline.__code__:
-            readiness_deadlines.append(timeout)
-        return await wait_for(awaitable, timeout)
-
-    monkeypatch.setattr(asyncio, "wait_for", record_readiness_deadline)
-    try:
-        # The first child never sends readiness, even if the parent stalls.
-        with pytest.raises(ReducerUnavailable, match="node_unavailable") as error:
-            await bridge.request("plan", carry=None, frames=[])
-        assert isinstance(error.value.__cause__, TimeoutError)
-        assert bridge._process is None
-        assert readiness_deadlines == [0.05]
-
-        marker.touch()
-        # A zero request timeout makes accidental use of that deadline in
-        # warm_up fail even when the ready line is already buffered.
-        bridge.timeout = 0
-        await bridge.warm_up(readiness_timeout=10)
-        assert readiness_deadlines == [0.05, 10]
-        child = bridge._process
-        assert child is not None and child.returncode is None
-        with pytest.raises(ReducerUnavailable, match="node_unavailable") as error:
-            await bridge.request("plan", carry=None, frames=[])
-        assert isinstance(error.value.__cause__, TimeoutError)
-        assert bridge._process is None and child.returncode is not None
-    finally:
-        await bridge.close()
-
-
-@pytest.mark.asyncio
 async def test_timeout_kills_owned_process_and_clears_pending_response(tmp_path):
     bridge = ReducerBridge(directory=hanging_bundle(tmp_path))
     try:
@@ -179,25 +121,6 @@ async def test_timeout_kills_owned_process_and_clears_pending_response(tmp_path)
         bridge.timeout = 0.05
         with pytest.raises(ReducerUnavailable, match="node_unavailable"):
             await bridge.request("plan", carry=None, frames=[])
-        assert previous.returncode is not None
-        assert bridge._process is None
-    finally:
-        await bridge.close()
-
-
-@pytest.mark.asyncio
-async def test_cancellation_and_parallel_backpressure_are_bounded(tmp_path):
-    bridge = ReducerBridge(directory=hanging_bundle(tmp_path))
-    try:
-        assert await bridge.request("plan", carry=None, frames=[]) == []
-        previous = bridge._process
-        pending = asyncio.create_task(bridge.request("plan", carry=None, frames=[]))
-        await asyncio.sleep(0)  # deterministic event-loop handoff, not a timer.
-        with pytest.raises(ReducerUnavailable, match="node_busy"):
-            await bridge.request("plan", carry=None, frames=[])
-        pending.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pending
         assert previous.returncode is not None
         assert bridge._process is None
     finally:

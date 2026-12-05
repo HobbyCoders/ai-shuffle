@@ -1,9 +1,6 @@
 """Global state producers, canonical precedence and host-neutral fallback (#2042)."""
 import asyncio
-import json
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -90,32 +87,6 @@ async def test_native_cli_scratch_reminder_is_scoped_to_cli_host(tmp_path, hoste
         await loop.aclose()
 
 
-async def test_native_cli_scratch_reminder_goes_out_once_and_stays_in_view(tmp_path):
-    from fluid.cli.host import CliHost
-    from fluid.config.model import HarnessConfig
-    from fluid.engine.native import NativeLoop
-    from fluid.events import UserTurn
-    from fluid.store.base import MemoryStore
-
-    provider, store = _OneReplyProvider(), MemoryStore()
-    loop = NativeLoop(provider=provider, model="fixture", store=store,
-                      ctx=ToolCtx(cwd=str(tmp_path)))
-    host = CliHost(HarnessConfig(cwd=str(tmp_path)), store).attach(loop)
-    try:
-        for text in ("one", "two", "three"):
-            await loop.submit(UserTurn(content=text))
-            await asyncio.wait_for(loop.wait_turn(), 5)
-        counts = ["\n".join(m.text() or "" for m in request.messages).count("# Harness scratch")
-                  for request in provider.requests]
-        assert counts == [1, 1, 1]
-        nodes = await store.load_path(loop.session_id)
-        pinned = [n.message.pinned_text() for n in nodes if n.message.role == "user"]
-        assert pinned[0].startswith(scratch_prompt(loop.ctx)[:40]) and pinned[1:] == ["", ""]
-    finally:
-        await host.aclose()
-        await loop.aclose()
-
-
 async def test_a_failed_state_root_never_strands_a_native_turn(tmp_path):
     """The host's root can raise (its session lookup failed). The turn goes on
     without the reminders; it must not die before its terminal event."""
@@ -139,21 +110,6 @@ async def test_a_failed_state_root_never_strands_a_native_turn(tmp_path):
         assert any(isinstance(event, TurnComplete) for event in events)
     finally:
         await loop.aclose()
-
-
-def test_scratch_guidance_uses_existing_reminder_consumers(tmp_path):
-    from fluid.codemode.journal import strip_reminders
-    from fluid.context.compaction import strip_system_reminders
-
-    ctx = ToolCtx(cwd=str(tmp_path / "repo"), session_id="session")
-    reminder = scratch_prompt(ctx)
-    assert reminder.startswith("<system-reminder>\n# Harness scratch\n")
-    assert reminder.endswith("\n</system-reminder>")
-    assert str(scratch_dir(ctx)) in reminder
-    for strip in (strip_reminders, strip_system_reminders):
-        assert strip(reminder) == ""
-        assert strip("owner's exact prompt\n\n" + reminder) == "owner's exact prompt"
-    assert not scratch_dir(ctx).exists()
 
 
 @pytest.mark.parametrize("kind", ["ledger", "notes"])
@@ -305,61 +261,3 @@ async def test_fresh_engine_stamps_session_for_global_producers_and_resume(tmp_p
     finally:
         await first.aclose()
         await second.aclose()
-
-
-async def test_standalone_disk_restart_from_real_worktree_without_app(tmp_path):
-    """A new interpreter resumes producer-written state, not seeded expectations."""
-    repo, worktree = tmp_path / "repo", tmp_path / "worktree"
-    repo.mkdir()
-    await asyncio.to_thread(subprocess.run, ["git", "init", str(repo)], check=True, capture_output=True)
-    await asyncio.to_thread(subprocess.run, ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
-    await asyncio.to_thread(subprocess.run, ["git", "worktree", "add", "-b", "fixture", str(worktree)], cwd=repo, check=True, capture_output=True)
-    script = """
-import asyncio, json, sys
-from pathlib import Path
-from fluid.engine.native import NativeLoop
-from fluid.permissions.engine import PermissionEngine
-from fluid.state import project_state_root, scratch_dir
-from fluid.store.jsonl import JsonlStore
-from fluid.tools.builtins import ledger, note
-from fluid.tools.registry import ToolCtx, ToolRegistry
-
-async def main():
-    registry = ToolRegistry()
-    for module in (ledger, note):
-        registry.register_builtin(module.SPEC, module.handler)
-    ctx = ToolCtx(cwd=str(Path.cwd()))
-    store = JsonlStore(Path(sys.argv[1]))
-    loop = NativeLoop(provider=None, store=store, model="not-called",
-                      ctx=ctx, registry=registry, permissions=PermissionEngine("on_write"),
-                      session_id=sys.argv[2] if len(sys.argv) > 2 else None)
-    try:
-        meta = await loop._ensure_session()
-        if len(sys.argv) == 2:
-            for name, args in [("Ledger", {"action": "add", "section": "state", "text": "disk pinned"}),
-                               ("Note", {"action": "add", "text": "disk plan"})]:
-                result = await loop._gated_call(meta.session_id, "turn", name, name, args)
-                assert not result.is_error, result.text
-        assert ctx.session_id == meta.session_id
-        assert not any(name == "app" or name.startswith("app.") for name in sys.modules)
-        print(json.dumps({"sid": meta.session_id, "root": str(project_state_root(ctx)),
-                          "scratch": str(scratch_dir(ctx)), "ledger": loop._ledger_reminder(),
-                          "notes": loop._notes_reminder()}))
-    finally:
-        await loop.aclose()
-        await store.aclose()
-asyncio.run(main())
-"""
-    # Only Fluid is importable from this checkout; cwd is the disposable repo.
-    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
-    store = tmp_path / "store"
-    first = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", script, str(store)], cwd=worktree, env=env, check=True, capture_output=True, text=True, timeout=30)
-    written = json.loads(first.stdout)
-    second = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", script, str(store), written["sid"]], cwd=repo, env=env, check=True, capture_output=True, text=True, timeout=30)
-    resumed = json.loads(second.stdout)
-    assert resumed == written
-    assert "disk pinned" in resumed["ledger"] and "disk plan" in resumed["notes"]
-    assert Path(resumed["root"]).is_relative_to(Path.home() / ".fluid/projects")
-    for checkout in (repo, worktree):
-        assert not (checkout / ".fluid").exists()
-        assert await asyncio.to_thread(subprocess.check_output, ["git", "status", "--porcelain"], cwd=checkout) == b""

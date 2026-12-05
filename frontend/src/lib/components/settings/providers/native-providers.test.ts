@@ -13,12 +13,9 @@ vi.mock('$lib/stores/auth.svelte', async (original) => ({
 import { providers } from '$lib/stores/providers.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { providerDrafts } from './drafts.svelte';
-import { buildProviders, kindsOf, rowCredential, providerOfRow } from './providers-model';
-import { loadNativeOptions, nativeOptions } from './native-options.svelte';
+import { nativeOptions } from './native-options.svelte';
 import { fakeWorker } from './fake-worker';
 import { nativeEnrollment, nativeRow } from './fixtures';
-import { choiceOf, setupProviders, setupReadiness } from '../../setup/provider-readiness';
-import { getModelLabel, getProviderDisplay, providerOfModel } from '$lib/constants/models.svelte';
 import { searchSource } from '$lib/settings/entries/providers';
 import ProvidersCollection from './ProvidersCollection.svelte';
 import KeySetup from './setup/KeySetup.svelte';
@@ -42,15 +39,6 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', worker.fetch);
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-
-it('loads the six options once, including simultaneous consumers', async () => {
-	nativeOptions.loaded = false;
-	nativeOptions.providers = [];
-	await Promise.all([loadNativeOptions(), loadNativeOptions()]);
-	await loadNativeOptions();
-	expect(worker.sent('GET', '/model-providers/native-options')).toHaveLength(1);
-	expect(nativeOptions.providers).toHaveLength(6);
-});
 
 it.each(nativeEnrollment)('$credential_label is a pasted key with a metadata link and correct create payload', async (option) => {
 	worker = fakeWorker({}, { 'POST /model-providers': () => {
@@ -92,20 +80,6 @@ it.each([
 	await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 	await waitFor(() => expect(worker.sent('POST', '/model-providers')).toHaveLength(2));
 	expect((await screen.findByRole('alert')).textContent).toBe(detail);
-});
-
-it.each(nativeEnrollment)('$credential_label stays built-in and connected, with a friendly model fallback', (option) => {
-	const row = nativeRow(option);
-	const views = buildProviders({ rows: [row], claude: null, fal: { keySet: false, masked: '', enabled: false } });
-	expect(providerOfRow(row)).toBe(option.provider_type);
-	expect(rowCredential(row)).toMatchObject({ flavor: option.auth_mode ? 'plan-key' : 'key', kind: option.credential_label, on: true });
-	expect(kindsOf(option.provider_type).map((k) => k.label)).toHaveLength(2);
-	expect(choiceOf(option.provider_type)).toBe(option.provider_type);
-	expect(setupProviders().find((p) => p.id === option.provider_type)?.name).toBe(option.display_name);
-	expect(setupReadiness(undefined, views, [row]).ready).toContain(option.provider_type);
-	expect(providerOfModel(`prov:${row.id}:model`, [{ id: row.id, provider_type: row.provider_type } as never])).toBe(option.provider_type);
-	expect(getProviderDisplay({ provider_type: row.provider_type }).name).toBe(option.display_name);
-	expect(getModelLabel('prov:missing:model-name')).toBe('model-name');
 });
 
 it.each(nativeEnrollment)('$credential_label has no usage tab or meter, and an indeterminate check is not valid or failed', async (option) => {

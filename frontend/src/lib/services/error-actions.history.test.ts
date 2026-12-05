@@ -10,7 +10,7 @@ vi.mock('$lib/api/client', () => ({ api: transport }));
 vi.mock('$lib/stores/auth.svelte', () => ({ auth: { current: { status: { authenticated: true } } } }));
 vi.mock('./fix-with-ai', () => ({ startFixChat: vi.fn() }));
 
-import { historyNotificationActions, serverNotificationActions } from './error-actions';
+import { historyNotificationActions } from './error-actions';
 import { notify, notificationHistory } from '$lib/stores/notifications';
 import { supportCaps, supportReportDialog } from '$lib/stores/support-report.svelte';
 
@@ -72,13 +72,5 @@ describe('hydrated api_error notifications', () => {
 		expect(supportCaps.status).toBe('forbidden');
 		expect(byId('err-1')).toBeDefined();
 		expect(byId('err-1')?.action).toBeUndefined();
-	});
-});
-
-describe('serverNotificationActions', () => {
-	it('is what the live event and history both use', () => {
-		expect(serverNotificationActions({ ...ERROR_ROW, severity: 'error' } as never).action?.label).toBe('Send report to support');
-		expect(serverNotificationActions(RATE_LIMIT_ROW as never)).toEqual({});
-		expect(serverNotificationActions(PLAIN_ROW as never)).toEqual({});
 	});
 });

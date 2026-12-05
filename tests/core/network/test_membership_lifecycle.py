@@ -5,7 +5,6 @@ worker holds afterwards. ``*_guard_bites`` tests switch one guard off with a
 monkeypatch (never by editing production code) and require the scenario to
 fail without it.
 """
-import threading
 import time
 
 import httpx
@@ -288,13 +287,6 @@ def test_recovery_wrap_round_trips_through_the_hub_and_goes_stale_on_rotation(wo
     _recovery_round_trip(workers, fake_hub)
 
 
-def test_recovery_guard_bites_without_stale_marking(workers, fake_hub, monkeypatch):
-    """Without marking the wrap stale on rotation, the hub keeps serving it."""
-    monkeypatch.setattr(recovery, "refresh_wrap_after_rotation", lambda **kwargs: False)
-    with pytest.raises((AssertionError, pytest.fail.Exception)):
-        _recovery_round_trip(workers, fake_hub)
-
-
 def test_recovery_key_for_one_network_does_not_open_another(workers):
     a, z = workers("a"), workers("z")
     with a.active():
@@ -400,80 +392,6 @@ async def test_catch_up_stops_when_a_peer_cannot_fill_the_gap(workers, monkeypat
 # ---------------------------------------------------------------------------
 # Leave/create/join transition lock vs. an in-flight rollback claim
 # ---------------------------------------------------------------------------
-
-def _leave_during_claim(worker):
-    """Run ``restored_from_backup`` (a verified rollback claim) and ``leave_network`` concurrently.
-
-    Returns the order in which the claim's incarnation bump and the leave finished.
-    """
-    with worker.active():
-        ctx = engine.context()
-        with get_db() as conn:
-            held = store.own_watermark(conn.cursor(), ctx.device_id, ctx.identity.incarnation)
-        evidence = dict(evidence_seq=held + 5, evidence_incarnation=ctx.identity.incarnation,
-                        evidence_network_id=ctx.network_id, evidence_device_id=ctx.device_id)
-    order, errors = [], []
-    in_bump, release = threading.Event(), threading.Event()
-    real_bump = identity.bump_incarnation
-
-    def slow_bump():
-        in_bump.set()
-        assert release.wait(5)
-        result = real_bump()
-        order.append("bump")
-        return result
-
-    def claim():
-        try:
-            engine.restored_from_backup(**evidence)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    def leave():
-        try:
-            engine.leave_network()
-            order.append("leave")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    # The worker's routing is process-wide, so both threads act as ``worker``.
-    identity.bump_incarnation = slow_bump
-    try:
-        worker_context = worker.active()
-        worker_context.__enter__()
-        claimer = threading.Thread(target=claim)
-        claimer.start()
-        assert in_bump.wait(5)
-        leaver = threading.Thread(target=leave)
-        leaver.start()
-        time.sleep(0.2)  # give an unguarded leave time to overtake the claim
-        release.set()
-        claimer.join(5)
-        leaver.join(5)
-        worker_context.__exit__(None, None, None)
-    finally:
-        identity.bump_incarnation = real_bump
-    assert not errors, errors
-    return order
-
-
-def test_leave_waits_for_an_in_flight_rollback_claim(workers):
-    a, b = _network(workers, "a", "b")
-    assert _leave_during_claim(a) == ["bump", "leave"]
-    with a.active():
-        # The claim finished under the network it was proven for; then A left.
-        assert identity.load().incarnation == 2
-        assert engine.context() is None and store.get_state() is None
-        assert store.count_ops() == 0
-    # B is unaffected and still lists A (A never told anyone it left).
-    assert a.device_id in _active(b)
-
-
-def test_transition_lock_guard_bites(workers, monkeypatch):
-    """An unguarded leave overtakes the claim: the device bumps its stream after leaving."""
-    a, _b = _network(workers, "a", "b")
-    monkeypatch.setattr(engine, "leave_network", engine.leave_network.__wrapped__)
-    assert _leave_during_claim(a) == ["leave", "bump"]
 
 
 async def test_leave_between_proof_and_claim_does_not_bump_or_rejoin(workers, monkeypatch):

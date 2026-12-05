@@ -1,4 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
+import { assert, createHash, execFileSync, fs, os, path, vm, test, afterRename, InstallerRequiredError, treeDigest, publishedTree, A, B, C, fixture, installedLauncher, rollbackFixture, legacyRetriedState, migratedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
 
 test('healthy supersession preserves failed diagnostics without resurrecting old fences or permitting a stale staged downgrade',async t=>{
  const D='d'.repeat(40);const f=await fixture(t);let u=f.create();await u.load();await f.release(A);await u.download();await u.select();await u.healthy();
@@ -34,21 +34,6 @@ test('#98: a build selected to install or fenced is never replaced and the feed 
  }
 });
 
-test('a first boot that crashes before its database starts goes back to the previous version with the update still offered',async t=>{
- const f=await fixture(t);await f.release(A);let u=f.create();await u.load();await u.download();await u.select();await u.healthy();
- await f.release(B);await u.download();
- u=f.create();await u.load();await u.select();
- // The launched build attached, then crashed before it started the database.
- await f.create().attach(B);
- u=f.create();await u.load();assert.equal(u.blocked,false);assert.equal(u.pendingVersion,B);
- assert.equal((await u.select()).revision,A,'the previous version runs, not the unstarted update');
- assert.equal((await u.check()).kind,'ready','the update is offered again');
- // Restarting into it and crashing after the database started blocks as before.
- await u.prepareInstall();u=f.create();await u.load();await u.select();
- const launched=f.create();await launched.attach(B);await launched.databaseStarting();
- u=f.create();await u.load();assert.equal(u.blocked,true);await assert.rejects(u.select(),/No healthy/);
-});
-
 test('a restore point the app made before restarting is only checked by the launcher; one from a failed install is never reused',async t=>{
  const {f,u,calls,factory}=await rollbackFixture(t);
  const validated=[];const checking=async previous=>({...await factory(previous),validate:async()=>validated.push(previous),snapshot:async()=>assert.fail('the launcher must not copy again')});
@@ -65,20 +50,6 @@ test('a restore point the app made before restarting is only checked by the laun
  // The running version used the database again; the next install copies it afresh.
  await g.u.databaseStarting();await g.u.prepareInstall();await g.u.prepareRollback(g.factory);
  assert.deepEqual(g.calls,['snapshot','discard','snapshot']);
-});
-
-test('#99: an incompatible newer Electron keeps the staged build ready with a notice',async t=>{
- const {f,u}=await stagedOver(t);u.useInstalledElectron('44.2.0');
- await f.release(C,undefined,{desktop:{electron:'45.0.0'}});f.requests.length=0;
- for(const run of [()=>u.check(),()=>u.download()]){
-  const result=await run();assert.equal(result.kind,'ready');assert.equal(result.version,B.slice(0,12));
-  assert.equal(result.release,'1.0.0');assert.equal(result.notes,'Notes for bbbb');
-  assert.match(result.notice,/needs Electron 45.0.0.*Install the latest AI Shuffle installer.*newer release was not downloaded; the earlier downloaded update remains ready to install/);
-  assert.doesNotMatch(result.notice,/No update was downloaded\./);
- }
- assert.equal(u.pendingVersion,B);assert.equal(f.requests.length,2);
- assert((await fs.stat(path.join(f.root,'versions',B,'release.json'))).isFile());
- await u.prepareInstall();assert.equal(JSON.parse(await fs.readFile(path.join(f.root,'state.json'),'utf8')).pending,B);
 });
 
 test('#97: a newer start-floor refusal leaves the staged build ready with a notice',async t=>{

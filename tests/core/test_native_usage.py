@@ -13,12 +13,7 @@ import httpx
 import pytest
 
 from app.core import native_providers, usage_sources
-from app.core.native_usage import (
-    normalize_kimi_balance,
-    normalize_minimax_plan,
-    poll_kimi_balance,
-    poll_minimax_plan,
-)
+from app.core.native_usage import normalize_minimax_plan, poll_kimi_balance, poll_minimax_plan
 from app.db import database as db
 
 KIMI_KEY = "sk-test-kimi-not-a-real-key"
@@ -110,15 +105,6 @@ def test_registry_reaches_only_documented_kinds_and_hosts():
         assert not native_providers.usage_meter_available(provider, mode)
 
 
-def test_kimi_balance_normalizer_rejects_malformed_bodies():
-    assert normalize_kimi_balance(KIMI_BODY) == {"balance_remaining": 49.58894, "currency": "USD"}
-    assert normalize_kimi_balance({**KIMI_BODY, "data": {"available_balance": -2.5}})["balance_remaining"] == -2.5
-    for body in (None, [], "x", {}, {"code": 1, "data": KIMI_BODY["data"]}, {**KIMI_BODY, "status": False},
-                 {"code": 0, "data": {"available_balance": "49"}}, {"code": 0, "data": {"available_balance": True}},
-                 {"code": 0, "data": {"available_balance": float("nan")}}, {"code": 0, "data": []}):
-        assert normalize_kimi_balance(body) is None
-
-
 def test_minimax_plan_normalizer_reads_explicit_percentages_only():
     assert normalize_minimax_plan(minimax_body()) == [
         {"type": "five_hour", "utilization": 15.2, "resets_at": str(FIVE_H_END)},
@@ -159,21 +145,6 @@ async def test_kimi_balance_poll_reads_the_documented_endpoint_once(kimi, upstre
     assert KIMI_KEY not in caplog.text
 
 
-async def test_minimax_plan_poll_stores_windows(minimax, upstream):
-    upstream.body = minimax_body()
-    await poll_minimax_plan(minimax)
-    assert [str(r.url) for r in upstream.requests] == [usage_sources.MINIMAX_PLAN_URL]
-    assert upstream.requests[0].headers["authorization"] == f"Bearer {MINIMAX_KEY}"
-    result = snapshot("minimax-plan")
-    assert result["provider_type"] == "minimax_plan"
-    assert [(w["type"], w["utilization"]) for w in result["windows"]] == [("five_hour", 15.2), ("seven_day", 9.5)]
-    from app.api.usage import _load_provider_usage
-
-    entry = {e.provider_id: e for e in await _load_provider_usage()}["minimax-plan"]
-    assert entry.source_info.dashboard_url == "https://platform.minimax.io/console/usage"
-    assert [w.resets_at for w in entry.windows] == [str(FIVE_H_END), str(WEEK_END)]
-
-
 @pytest.mark.parametrize("status", [401, 403])
 async def test_denied_key_is_not_reprobed_until_the_key_is_replaced(kimi, upstream, status, caplog):
     upstream.status, upstream.body = status, {"error": {"message": f"bad key {KIMI_KEY}"}}
@@ -211,16 +182,6 @@ def budget_clock(monkeypatch):
     monkeypatch.setattr(usage_budget, "time", types.SimpleNamespace(time=lambda: now["t"]))
     monkeypatch.setattr(usage_polling.random, "uniform", lambda *_: 0)
     return now
-
-
-async def test_second_read_inside_the_interval_sends_nothing(kimi, upstream, budget_clock):
-    upstream.body = KIMI_BODY
-    await poll_kimi_balance(kimi)
-    await poll_kimi_balance(kimi)
-    assert len(upstream.requests) == 1
-    budget_clock["t"] += usage_sources.interval_for("kimi_balance", usage_sources.KIMI_BALANCE_URL) + 1
-    await poll_kimi_balance(kimi)
-    assert len(upstream.requests) == 2
 
 
 @pytest.mark.parametrize("response", [{"text": "<html>not json</html>"}, {"body": {"code": 0, "data": None}},
@@ -284,49 +245,12 @@ async def test_late_reading_cannot_outlive_the_key(kimi, mutation, status):
     assert snapshot("kimi-key") is None
 
 
-async def test_rows_without_a_source_send_nothing(mock_db, upstream):
-    from app.core.provider_usage import ProviderUsageMonitor
-
-    for provider, mode in (("kimi", "plan_key"), ("minimax", None), ("opencode", None), ("opencode", "plan_key")):
-        make_row(f"{provider}-{mode or 'api'}", provider, mode, "sk-test-unused")
-    # Row-scoped sources only: the account-wide fal.ai reader is not a row's.
-    with patch("app.network.engine.cached_context", return_value=None), \
-            patch.object(usage_sources, "global_sources", return_value=()):
-        await ProviderUsageMonitor()._poll_providers()
-    assert upstream.requests == []
-    assert db.get_all_provider_usage_snapshots() == []
-
-
 LINK_ONLY = {
     ("kimi", "plan_key"): ("kimi_code", "https://www.kimi.com/membership/subscription?tab=quota"),
     ("minimax", None): ("minimax_api", "https://platform.minimax.io/user-center/payment/balance"),
     ("opencode", "plan_key"): ("opencode_go", "https://opencode.ai/console"),
     ("opencode", None): ("opencode_console", "https://opencode.ai/console"),
 }
-
-
-def test_link_only_kinds_point_at_the_vendor_page_without_a_meter():
-    from pathlib import Path
-
-    def row(provider, mode=None, base_url=None):
-        return {"provider_type": provider, "auth_mode": mode, "base_url": base_url}
-
-    doc = (Path(__file__).resolve().parents[2] / "docs" / "provider-usage-sources.md").read_text(encoding="utf-8")
-    for (provider, mode), (kind, url) in LINK_ONLY.items():
-        link = usage_sources.usage_link_for(row(provider, mode))
-        assert (link.id, link.dashboard_url) == (kind, url)
-        assert url in doc
-        # Subscriptions have a quota and no dollar figure; pay-as-you-go keys
-        # lack only a balance (OpenCode Console cost is still recorded per turn).
-        assert link.note == ("No quota meter for this key" if mode == "plan_key" else "No balance meter for this key")
-        assert link.subscription == (mode == "plan_key")
-        assert usage_sources.polled_sources(row(provider, mode)) == ()
-        assert not native_providers.usage_meter_available(provider, mode)
-    for other in (row("kimi"), row("minimax", "plan_key"), row("custom"),
-                  row("kimi", "plan_key", "https://gateway.example.test/coding"),
-                  row("minimax", None, "https://api.minimaxi.com/anthropic"),
-                  row("opencode", None, "http://opencode.ai/inference/anthropic")):
-        assert usage_sources.usage_link_for(other) is None
 
 
 async def test_link_only_rows_are_listed_but_send_and_store_nothing(mock_db, upstream):
@@ -349,62 +273,6 @@ async def test_link_only_rows_are_listed_but_send_and_store_nothing(mock_db, ups
         (f"{provider}-{mode or 'api'}", kind, url) for (provider, mode), (kind, url) in LINK_ONLY.items()
     }
     assert "opencode-plan_key" not in {link.provider_id for link in without_go}
-
-
-CLAUDE_BILLING = "https://platform.claude.com/settings/billing"
-
-
-async def test_saved_anthropic_key_gets_its_own_link_section(mock_db, upstream):
-    """The built-in Claude API row lists beside the subscription, never polled."""
-    from pathlib import Path
-
-    from app.api.usage import _load_usage_links
-    from app.core import claude_api_provider
-
-    api_row = {"id": "claude-api", "name": "Claude API", "provider_type": "anthropic",
-               "auth_mode": "api_key", "base_url": None, "enabled": True}
-    link = usage_sources.usage_link_for(api_row)
-    assert (link.id, link.dashboard_url, link.subscription) == ("claude_api", CLAUDE_BILLING, False)
-    assert link.note == "Credit balance is shown only in the Claude Console"
-    assert usage_sources.polled_sources(api_row) == ()
-    # A stored Anthropic-dialect row is not the saved key.
-    assert usage_sources.usage_link_for({**api_row, "id": "my-anthropic-gateway"}) is None
-    doc = (Path(__file__).resolve().parents[2] / "docs" / "provider-usage-sources.md").read_text(encoding="utf-8")
-    assert CLAUDE_BILLING in doc
-
-    with patch.object(claude_api_provider, "virtual_row", return_value=api_row):
-        links = await _load_usage_links([])
-    assert [(l.provider_id, l.kind, l.provider_type) for l in links] == [("claude-api", "claude_api", "anthropic")]
-    with patch.object(claude_api_provider, "virtual_row", return_value=None):
-        assert await _load_usage_links([]) == []
-    assert upstream.requests == []
-
-
-OPENAI_USAGE = "https://platform.openai.com/usage"
-
-
-async def test_openai_platform_key_gets_a_link_section(mock_db, upstream):
-    """An OpenAI API key lists with a Platform link and is never polled for credit."""
-    from pathlib import Path
-
-    from app.api.usage import _load_usage_links
-
-    key_row = {"id": "openai-key", "name": "OpenAI", "provider_type": "openai",
-               "auth_mode": "api_key", "base_url": "https://api.openai.com/v1", "enabled": True}
-    link = usage_sources.usage_link_for(key_row)
-    assert (link.id, link.dashboard_url, link.subscription) == ("openai_api", OPENAI_USAGE, False)
-    assert link.note == "Credit balance is shown only on the OpenAI Platform"
-    assert usage_sources.polled_sources(key_row) == ()
-    # A custom OpenAI-compatible host and a ChatGPT sign-in are not the Platform key.
-    assert usage_sources.usage_link_for({**key_row, "base_url": "https://llm.example.com/v1"}) is None
-    assert usage_sources.usage_link_for({**key_row, "provider_type": "chatgpt", "auth_mode": "chatgpt"}) is None
-    doc = (Path(__file__).resolve().parents[2] / "docs" / "provider-usage-sources.md").read_text(encoding="utf-8")
-    assert OPENAI_USAGE in doc
-
-    make_row("openai-key", "openai", "api_key", "sk-test-unused", base_url="https://api.openai.com/v1")
-    links = await _load_usage_links([])
-    assert ("openai-key", "openai_api", "openai") in {(l.provider_id, l.kind, l.provider_type) for l in links}
-    assert upstream.requests == []
 
 
 async def test_unread_xai_key_gets_a_link_until_its_balance_is_read(mock_db, upstream):

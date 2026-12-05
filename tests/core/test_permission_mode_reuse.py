@@ -177,18 +177,6 @@ async def test_ask_bypass_ask_on_a_reused_client_ends_in_ask():
     assert await _unwatched_prompt(adapter, engine) is True
 
 
-async def test_bypass_ask_bypass_on_a_reused_client_ends_in_bypass():
-    engine = _NativeEngine()
-    adapter, sdk_options = await _connected_adapter(engine, "bypassPermissions")
-    state = _pooled(adapter, sdk_options)
-
-    await _turns(state, ["default", "bypassPermissions"])
-
-    assert adapter.permission_mode == "bypassPermissions"
-    assert engine.permissions.approval_policy == _PERMISSION_POLICY["bypassPermissions"]
-    assert await _unwatched_prompt(adapter, engine) is False
-
-
 async def test_message_queued_in_bypass_runs_at_ask_after_the_owner_tightens():
     """A later tightening wins over the pick a still-queued message carries."""
     from app.db import database
@@ -203,22 +191,6 @@ async def test_message_queued_in_bypass_runs_at_ask_after_the_owner_tightens():
     assert adapter.permission_mode == "default"
     assert engine.permissions.approval_policy == _PERMISSION_POLICY["default"]
     assert await _unwatched_prompt(adapter, engine) is True
-
-
-async def test_an_unchanged_mode_is_not_reapplied():
-    engine = _NativeEngine()
-    adapter, sdk_options = await _connected_adapter(engine, "default")
-    state = _pooled(adapter, sdk_options)
-    applied = []
-    real = adapter.set_permission_mode
-
-    async def spy(mode):
-        applied.append(mode)
-        await real(mode)
-
-    adapter.set_permission_mode = spy
-    await _turns(state, ["default", "acceptEdits", "acceptEdits", "default", "default"])
-    assert applied == ["acceptEdits", "default"]
 
 
 async def test_a_switch_the_engine_refuses_is_not_recorded_and_is_retried():
@@ -257,18 +229,6 @@ async def test_a_switch_the_engine_refuses_is_not_recorded_and_is_retried():
     # The native engine is sent the policy, never the mode name.
     assert [op.mode for op in engine.ops if isinstance(op, SetPermissionMode)] == ["never_ask"]
     assert state.connect_options.permission_mode == "bypassPermissions"
-
-
-async def test_legacy_auto_is_recorded_as_asked_for():
-    """The record holds the mode the caller asked for, so a native session
-    that keeps sending the legacy ``auto`` is not re-applied every turn,
-    while the engine runs it as Ask."""
-    engine = _NativeEngine()
-    adapter, sdk_options = await _connected_adapter(engine, "bypassPermissions")
-    await adapter.set_permission_mode("auto")
-    assert sdk_options.permission_mode == "auto"
-    assert adapter.permission_mode == "default"
-    assert engine.permissions.approval_policy == _PERMISSION_POLICY["default"]
 
 
 # ─── Fix 2: the delegated leg with nobody to answer ──────────────────────

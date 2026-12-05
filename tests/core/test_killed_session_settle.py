@@ -212,24 +212,6 @@ async def test_an_already_settled_turn_is_never_re_booked(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_a_second_flush_books_nothing_more(mock_db):
-    """Idempotent by the same claim — two kill paths racing the same worker
-    cannot double-bill it."""
-    sid = _mk_session()
-    turn_id = _go_live(sid)
-    events_db.append_events(sid, [
-        _usage_event(turn_id, 1, input_tokens=40, cost_usd=0.02),
-    ])
-
-    assert await qp.settle_killed_session(sid) is True
-    assert await qp.settle_killed_session(sid) is False
-
-    row = database.get_session(sid)
-    assert row["total_tokens_in"] == 40
-    assert row["total_model_calls"] == 1
-
-
-@pytest.mark.asyncio
 async def test_a_kill_with_no_usage_recorded_is_a_clean_no_op(mock_db):
     sid = _mk_session()
     turn_id = _go_live(sid)

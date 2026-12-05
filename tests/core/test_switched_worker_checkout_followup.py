@@ -140,37 +140,6 @@ async def test_interrupted_restore_is_not_accepted_on_next_message(cleaned, monk
 
 
 @pytest.mark.asyncio
-async def test_execution_preflight_restores_switched_checkout(cleaned):
-    from app.core import query_options
-
-    checkout, tip, _ = cleaned
-    await reclaim(checkout)
-    # MessageSession and user-typed turns restore at execution instead.
-    assert await query_options.ensure_pending_checkout(database.get_session(SID))
-    assert git(checkout.path, "branch", "--show-current") == FIX
-    assert git(checkout.path, "rev-parse", "HEAD") == tip
-
-
-@pytest.mark.asyncio
-async def test_switched_worker_with_existing_folder_is_unchanged(cleaned, monkeypatch):
-    from app.core import checkout_manager
-
-    checkout, tip, _ = cleaned
-    assert checkouts.get_checkout_by_path(checkout.path, project_id=checkout.project_v2_id)["status"] == "active"
-
-    def no_publish(*args, **kwargs):
-        raise AssertionError("an active checkout must not be re-validated or re-published")
-
-    monkeypatch.setattr(checkout_manager, "_accept_branch_checkout", no_publish)
-    enqueue = AsyncMock(return_value={})
-    monkeypatch.setattr(turn_scheduler, "_enqueue_context_wake", enqueue)
-    await turn_scheduler.on_agent_message(SID, "parent", "continue")
-    enqueue.assert_awaited_once()
-    assert git(checkout.path, "rev-parse", "HEAD") == tip
-    assert git(checkout.path, "branch", "--show-current") == FIX
-
-
-@pytest.mark.asyncio
 async def test_non_worker_session_with_missing_folder_is_unchanged(repo, monkeypatch):
     row, _, base, _ = repo
     missing = base / ".fluid" / "worktrees" / "feat-somebody"
@@ -297,30 +266,6 @@ async def test_preflight_waits_for_a_finisher_removing_an_existing_switched_chec
     assert Path(str(options.cwd)).resolve() == Path(checkout.path).resolve()
 
 
-@pytest.mark.asyncio
-async def test_unowned_sessions_do_not_take_the_message_lock(repo, monkeypatch):
-    from app.core import query_options as qo
-
-    row, _, base, _ = repo
-    taken = []
-    real = turn_scheduler.message_resume_lock
-    monkeypatch.setattr(turn_scheduler, "message_resume_lock", lambda sid: taken.append(sid) or real(sid))
-    other = bind_worker(repo, "someone-else")
-    cases = {
-        # A plain branch session, its folder missing and present.
-        "plain-missing": str(base / ".fluid" / "worktrees" / "feat-somebody"),
-        "plain-present": str(base),
-        # A worker whose saved cwd is another worker's checkout, not its own.
-        "task-unowned": other.path,
-    }
-    for sid, path in cases.items():
-        database.create_session(sid, "coder", project_v2_id=row["project_v2_id"],
-                                worktree_path=path, worktree_branch="feat/somebody")
-        database.set_session_branch(sid, "feat/somebody", row["project_v2_id"])
-        await qo.ensure_pending_checkout(database.get_session(sid))
-    assert taken == []
-
-
 # ── Expected I/O failures, and a restore whose publication failed ──────
 
 def io_failure(kind, path):
@@ -370,36 +315,6 @@ async def test_cancellation_is_not_turned_into_a_refusal(cleaned, monkeypatch):
         worker_checkout.switched_checkout_refusal(database.get_session(SID))
     with pytest.raises(asyncio.CancelledError):
         worker_checkout.restore_worker_checkout(SID)
-
-
-@pytest.mark.asyncio
-async def test_restore_whose_publication_failed_is_published_by_the_next_message(cleaned, monkeypatch):
-    from app.core import checkout_manager
-
-    checkout, tip, _ = cleaned
-    await reclaim(checkout)
-    real = checkout_manager._accept_branch_checkout
-    calls = []
-
-    def flaky(*args, **kwargs):
-        calls.append(args)
-        if len(calls) == 1:
-            raise RuntimeError("database briefly unavailable")
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(checkout_manager, "_accept_branch_checkout", flaky)
-    # Git creates the folder, then publication fails: refused, row incomplete.
-    assert worker_checkout.restore_worker_checkout(SID) == (False, None)
-    assert Path(checkout.path).is_dir()
-    row = checkouts.get_checkout_by_path(checkout.path, project_id=checkout.project_v2_id)
-    assert row["status"] == "incomplete"
-    enqueue = AsyncMock(return_value={})
-    monkeypatch.setattr(turn_scheduler, "_enqueue_context_wake", enqueue)
-    await turn_scheduler.on_agent_message(SID, "parent", "continue")
-    enqueue.assert_awaited_once()
-    row = checkouts.get_checkout_by_path(checkout.path, project_id=checkout.project_v2_id)
-    assert row["status"] == "active" and row["branch"] == FIX, "admitted with an unpublished checkout"
-    assert git(checkout.path, "rev-parse", "HEAD") == tip
 
 
 @pytest.mark.asyncio

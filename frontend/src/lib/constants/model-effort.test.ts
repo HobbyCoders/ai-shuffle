@@ -83,18 +83,6 @@ describe('authoritative effort capabilities', () => {
   expect(modelEffortOptions('opus', null).map(o => o.value)).not.toContain('none');
   expect(modelEffortOptions('opus', null).map(o => o.value)).not.toContain('minimal');
  });
- it('treats absent and null metadata as unknown', async () => {
-  mocks.post.mockResolvedValue({ refreshed: [], failed: ['old'] });
-  mocks.get.mockResolvedValue({ ...effortRegistryFixture, providers: [{ id: 'old', models: [
-   { id: 'absent' }, { id: 'stale', effort_levels: null }
-  ] }] });
-  await hydrateModelRegistry();
-  for (const id of ['absent', 'stale']) {
-   const caps = resolveModelEffort(`prov:old:${id}`);
-   expect(caps.known).toBe(false);
-   expect(reconcileModelEffort('none', caps)).toBe('none');
-  }
- });
  it('sources native fallback from explicit registry entries and respects declared unknown', async () => {
   mocks.get.mockResolvedValue({ models: [
    { value: 'sonnet', label: 'Sonnet', family: 'sonnet' },

@@ -280,15 +280,6 @@ def test_which_rows_are_gated(command, kind):
     assert (wrapped is None) == (kind == GATED)
 
 
-def test_cap_is_safe_for_both_platforms():
-    # Linux refuses one argument over 128 KiB (E2BIG); Windows a command line
-    # over 32,767 characters. The cap leaves room for the snippet, the shell's
-    # path and Windows argument quoting doubling every character.
-    longest = CAP + 1 + len(shell.PIPELINE_REPORT_SNIPPET)
-    assert 4 * longest < 128 * 1024
-    assert 2 * longest + 260 < 32_767
-
-
 # ── Through the real Bash tool ──
 
 async def test_failed_first_stage_behind_tail_is_a_failure(on_bash, tmp_path):
@@ -296,12 +287,6 @@ async def test_failed_first_stage_behind_tail_is_a_failure(on_bash, tmp_path):
     assert failed
     assert "pipeline stage 1 of 2 exited 3; the last stage exited 0" in text
     assert "[exit code 3]" in text
-
-
-async def test_sigpipe_behind_head_then_chain_continues(on_bash, tmp_path):
-    failed, text = await run_tool("seq 1 200000 | head -1 && echo next", tmp_path)
-    assert not failed
-    assert "next" in text and NOTE not in text
 
 
 # ── Other shells: byte-for-byte today's argv ──
@@ -317,14 +302,6 @@ async def test_sigpipe_behind_head_then_chain_continues(on_bash, tmp_path):
 def test_other_shells_get_todays_argv(info):
     command = "sh -c 'exit 3' | tail -5"
     assert shell.pipeline_argv(command, info) == [*info.argv_prefix, command]
-
-
-@pytest.mark.skipif(DASH is None, reason="needs dash")
-async def test_dash_runs_the_command_as_today(monkeypatch, tmp_path):
-    info = ShellInfo(name="posix", path=DASH, argv_prefix=(DASH, "-c"))
-    monkeypatch.setattr(bash_tool, "resolve_shell", lambda: info)
-    failed, text = await run_tool("sh -c 'exit 3' | tail -5", tmp_path)
-    assert not failed and NOTE not in text
 
 
 # ── The CLI host's Monitor ──

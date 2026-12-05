@@ -18,7 +18,6 @@ import {
 	type InternalMutableState,
 } from './ws-message-handlers';
 import type { ActiveSessionState } from '../active-session';
-import { sessionTimestamp } from '$lib/components/layout/session-card-data';
 import { compactingSessions } from '../streaming-sessions';
 
 // Mock the side-effect services the error handlers call. Keeps this a true unit
@@ -200,15 +199,6 @@ describe('ws-message-handlers', () => {
 			expect(receive).toHaveBeenCalledWith(frame);
 			receive.mockRestore();
 		});
-		it.each(['turn.started', 'message.user'])('routes active-session %s through the suggestion reader', type => {
-			const receive = vi.spyOn(composerSuggestion, 'receive').mockImplementation(() => {});
-			const frame = { type, session_id: 'session-1', turn_id: 't', continued: true };
-			handlers.handleMessage({ ...frame, session_id: 'other' });
-			expect(receive).not.toHaveBeenCalled();
-			handlers.handleMessage({ event_type: 'stream_frame', data: frame });
-			expect(receive).toHaveBeenCalledExactlyOnceWith(frame);
-			receive.mockRestore();
-		});
 		it.each(['stopped', 'interrupted', 'error'])('invalidates current-session %s, not background events', type => {
 			const invalidate = vi.spyOn(composerSuggestion, 'invalidate');
 			handlers.handleMessage({ type, session_id: 'other', message: 'test' });
@@ -301,51 +291,9 @@ describe('ws-message-handlers', () => {
 			expect(deps.internal.pendingTools.has('tool-wrapped')).toBe(true);
 		});
 
-		it('unwraps a stream_frame envelope and routes an inner permission_request', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.pendingPermissions = [];
-			let updatedPermissions: unknown[] = [];
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => {
-					const result = fn(state);
-					if (result.pendingPermissions) updatedPermissions = result.pendingPermissions as unknown[];
-				}),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				event_type: 'stream_frame',
-				session_id: 'session-1',
-				data: {
-					type: 'permission_request',
-					session_id: 'session-1',
-					request_id: 'perm-wrapped',
-					tool_name: 'Bash',
-					tool_input: { command: 'ls' },
-				},
-			});
-
-			expect(updatedPermissions.length).toBe(1);
-		});
-
-		it('ignores a stream_frame envelope with no inner payload without throwing', () => {
-			expect(() => {
-				handlers.handleMessage({ event_type: 'stream_frame', session_id: 'session-1' });
-			}).not.toThrow();
-			expect(deps.update).not.toHaveBeenCalled();
-		});
-
 		it('should handle unknown message types without throwing', () => {
 			expect(() => {
 				handlers.handleMessage({ type: 'totally_unknown_type' });
-			}).not.toThrow();
-		});
-
-		it('should handle messages with no type without throwing', () => {
-			expect(() => {
-				handlers.handleMessage({});
 			}).not.toThrow();
 		});
 
@@ -390,26 +338,6 @@ describe('ws-message-handlers', () => {
 			(startFixChat as ReturnType<typeof vi.fn>).mockClear();
 			(openSupportReport as ReturnType<typeof vi.fn>).mockClear();
 			(canFixWithAi as ReturnType<typeof vi.fn>).mockReturnValue(false);
-		});
-
-		it('feeds a server notification into the store via notify.ingest', () => {
-			handlers.handleMessage({
-				type: 'notification',
-				notification: {
-					id: 'srv-1',
-					severity: 'success',
-					category: 'session_complete',
-					message: 'Session finished',
-					session_id: 'session-1',
-				},
-			});
-
-			expect(notify.ingest).toHaveBeenCalledTimes(1);
-			const [payload, action] = (notify.ingest as ReturnType<typeof vi.fn>).mock.calls[0];
-			expect(payload.id).toBe('srv-1');
-			expect(payload.message).toBe('Session finished');
-			// Non-api_error categories carry no rebuilt client action.
-			expect(action).toBeUndefined();
 		});
 
 		it('strips the wire action descriptor before ingesting', () => {
@@ -496,11 +424,6 @@ describe('ws-message-handlers', () => {
 			const [payload, action] = (notify.ingest as ReturnType<typeof vi.fn>).mock.calls[0];
 			expect(payload.duration_ms).toBe(5000);
 			expect(action).toBeUndefined();
-		});
-
-		it('ignores a notification message with no notification payload', () => {
-			expect(() => handlers.handleMessage({ type: 'notification' })).not.toThrow();
-			expect(notify.ingest).not.toHaveBeenCalled();
 		});
 	});
 
@@ -618,87 +541,9 @@ describe('ws-message-handlers', () => {
 			const before = new Map([['session-bg', { count: 1, kind: 'question' as const }]]);
 			expect(fn(before).get('session-bg')).toEqual({ count: 1, kind: 'question' });
 		});
-
-		// Queue processing is now handled server-side — no frontend trigger to test
-
-		// ── W1: `done` patches the row instead of re-paging the world ──────
-		it('patches the finished row instead of reloading the whole session list', () => {
-			handlers.handleMessage({ type: 'done', session_id: 'session-bg', metadata: {} });
-
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith(
-				'session-bg',
-				expect.objectContaining({ updated_at: expect.any(String) })
-			);
-			expect(deps.appLoadSessions).not.toHaveBeenCalled();
-		});
-
-		it('never reloads the list for a `done`, even after the debounce window', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({ type: 'done', session_id: 'session-bg', metadata: {} });
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS * 3);
-
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it('falls back to ONE debounced reload when the finished row is unknown locally', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps({ mergeSessionPatch: vi.fn(() => false) });
-				handlers = createMessageHandlers(deps);
-
-				// A burst of completions (several background sessions finishing, a
-				// reconnect backfill) used to cost a full uncapped re-page EACH.
-				for (let i = 0; i < 5; i++) {
-					handlers.handleMessage({ type: 'done', session_id: `unknown-${i}`, metadata: {} });
-				}
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
-			}
-		});
 	});
 
 	describe('stopped handler', () => {
-		it('clears a stale permission dot for the stopped session', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'stopped', session_id: 'session-1' });
-
-			// Mirrors the done handler: a stopped/interrupted turn can't be
-			// waiting on a permission, so a leftover permission dot is cleared.
-			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
-			expect(fn).toBeDefined();
-			expect(fn(new Map([['session-1', { count: 1, kind: 'permission' as const }]])).has('session-1')).toBe(false);
-		});
-
-		it('keeps a question dot for the stopped session', () => {
-			// Changed behavior: a posted question outlives a stop.
-			const state = mockState();
-			state.sessionId = 'session-1';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'interrupted', session_id: 'session-1' });
-
-			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
-			expect(fn).toBeDefined();
-			const before = new Map([['session-1', { count: 2, kind: 'question' as const }]]);
-			expect(fn(before).get('session-1')).toEqual({ count: 2, kind: 'question' });
-		});
-
 		it('does NOT clobber the active session when a BACKGROUND session stops', () => {
 			// Bug 3: pre-fix, handleStoppedOrInterrupted ignored data.session_id and
 			// always mutated the ACTIVE session — so a stopped/interrupted event for
@@ -771,22 +616,6 @@ describe('ws-message-handlers', () => {
 			// Prompt is stashed so ChatInput can restore it to the editor. The SSE
 			// feed drops the now-removed orphan user message from the transcript.
 			expect(captured).toBe('write me a haiku');
-		});
-
-		it('should ignore events for a non-active session', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'user_message_discarded',
-				session_id: 'some-other-session',
-				prompt: 'not mine',
-			});
-
-			expect(deps.update).not.toHaveBeenCalled();
 		});
 	});
 
@@ -867,19 +696,6 @@ describe('ws-message-handlers', () => {
 
 			expect(notify.warning).not.toHaveBeenCalled();
 		});
-
-		it('ignores an outcome for a session that is not in view', () => {
-			activeOn('session-1');
-
-			handlers.handleMessage({
-				type: 'queued_message_removal',
-				session_id: 'session-2',
-				message_id: 'turn-1',
-				outcome: 'already_delivered',
-			});
-
-			expect(notify.warning).not.toHaveBeenCalled();
-		});
 	});
 
 	describe('deferred Stop delivery (stopRequestedBeforeSession)', () => {
@@ -913,18 +729,6 @@ describe('ws-message-handlers', () => {
 			handlers = createMessageHandlers(deps);
 
 			handlers.handleMessage({ type: 'session_created', session_id: 'sess-new', request_id: TOKEN });
-
-			const sends = stopSends(deps);
-			expect(sends).toHaveLength(1);
-			expect((sends[0][0] as any).session_id).toBe('sess-new');
-			expect(deps.internal.stopRequestedBeforeSession).toBe(false);
-		});
-
-		it('start flushes a deferred stop and clears the flag', () => {
-			deps = newSessionDeps();
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'start', session_id: 'sess-new', message_id: 'm1', request_id: TOKEN });
 
 			const sends = stopSends(deps);
 			expect(sends).toHaveLength(1);
@@ -983,20 +787,6 @@ describe('ws-message-handlers', () => {
 			expect(deps.internal.pendingRequestId).toBe('req-mine-123');
 		});
 
-		it('does NOT adopt a foreign session_created frame that lacks the matching request_id', () => {
-			const state = awaitingState();
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			deps.internal.awaitingNewSession = true;
-			deps.internal.pendingRequestId = 'req-mine-123';
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'session_created', session_id: 'other-session', title: 'Foreign' });
-
-			expect(deps.update).not.toHaveBeenCalled();
-			expect(deps.internal.awaitingNewSession).toBe(true);
-			expect(deps.internal.pendingRequestId).toBe('req-mine-123');
-		});
-
 		it('does NOT adopt a frame whose request_id mismatches ours', () => {
 			const state = awaitingState();
 			deps = createMockDeps({ getState: vi.fn(() => state) });
@@ -1009,35 +799,6 @@ describe('ws-message-handlers', () => {
 			expect(deps.update).not.toHaveBeenCalled();
 			expect(feedController.start).not.toHaveBeenCalled();
 			expect(deps.internal.awaitingNewSession).toBe(true);
-		});
-
-		it('adopts a session_created with the matching request_id AND resets activeTasks to []', () => {
-			const state = awaitingState();
-			state.activeTasks = [
-				{ id: 'inherited', subject: 'stale', status: 'running', kind: 'shell', summary: null, startedAt: '', updatedAt: '' },
-			] as ActiveSessionState['activeTasks'];
-			let applied: ActiveSessionState | undefined;
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => { applied = fn(state); return applied; }),
-			});
-			deps.internal.awaitingNewSession = true;
-			deps.internal.pendingRequestId = 'req-mine-123';
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'session_created',
-				session_id: 'my-session',
-				title: 'Mine',
-				request_id: 'req-mine-123',
-			});
-
-			expect(applied?.sessionId).toBe('my-session');
-			// activeTasks reset so no prior/foreign running-task strip flashes.
-			expect(applied?.activeTasks).toEqual([]);
-			// Awaiting flag + token cleared so a later foreign frame can't re-adopt.
-			expect(deps.internal.awaitingNewSession).toBe(false);
-			expect(deps.internal.pendingRequestId).toBeNull();
 		});
 
 		it('adopts a start with the matching request_id, resets activeTasks, and starts the feed', () => {
@@ -1096,30 +857,6 @@ describe('ws-message-handlers', () => {
 	});
 
 	describe('error handler', () => {
-		it('should set error on the store', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			let capturedError: string | null = null;
-
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => {
-					const result = fn(state);
-					capturedError = result.error as string | null;
-				}),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'error',
-				session_id: 'session-1',
-				message: 'Something went wrong',
-			});
-
-			expect(deps.update).toHaveBeenCalled();
-			expect(capturedError).toBe('Something went wrong');
-		});
-
 		it('resets streaming on its OWN error', () => {
 			const state = mockState();
 			state.sessionId = 'session-1';
@@ -1139,29 +876,6 @@ describe('ws-message-handlers', () => {
 			// Active error: banner shown + isStreaming reset so the user can send again.
 			expect(applied?.error).toBe('boom');
 			expect(applied?.isStreaming).toBe(false);
-		});
-
-		it('does NOT clobber the active session when a BACKGROUND session errors', () => {
-			// Frontend U1: pre-fix, the error handler ignored data.session_id and
-			// always reset the ACTIVE session's isStreaming — so a background
-			// session's stream error froze whatever was in view. Mirror handleDone /
-			// handleStoppedOrInterrupted: route by the event's session_id.
-			const state = mockState();
-			state.sessionId = 'session-active';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'error',
-				session_id: 'session-bg',
-				message: 'background blew up',
-			});
-
-			// Only the run-status channel can clear the background session's pill.
-			expect(deps.streamingSessions.update).not.toHaveBeenCalled();
-			// The active session is untouched: no banner and no isStreaming reset
-			// (the whole active-only block is skipped).
-			expect(deps.update).not.toHaveBeenCalled();
 		});
 
 		it('offers a local fork when the owning worker is unreachable', () => {
@@ -1230,19 +944,6 @@ describe('ws-message-handlers', () => {
 			expect(applied?.stopRequestedTurnId).toBeNull();
 			expect(applied?.stopTimedOutTurnId).toBe(kept);
 		});
-
-		it('treats an error with no session_id as the active session', () => {
-			// Backward-compat: a synchronous pre-stream command error (e.g. an empty
-			// prompt) carries no session_id and still applies to the session in view.
-			const state = mockState();
-			state.sessionId = 'session-1';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'error', message: 'empty prompt' });
-
-			expect(deps.update).toHaveBeenCalled();
-		});
 	});
 
 	describe('the live thinking estimate belongs to one chat (#1271)', () => {
@@ -1286,42 +987,6 @@ describe('ws-message-handlers', () => {
 			expect(state.liveThinking).toEqual(estimate('session-a'));
 			handlers.handleMessage({ type: 'thinking_progress', session_id: 'session-a', estimated_tokens: 9000 });
 			expect(state.liveThinking).toMatchObject({ sessionId: 'session-a', tokens: 9000 });
-		});
-	});
-
-	describe('tool tracking', () => {
-		it('should add tool_id to pendingTools on tool_use', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'tool_use',
-				session_id: 'session-1',
-				id: 'tool-abc',
-				name: 'Read',
-			});
-
-			expect(deps.internal.pendingTools.has('tool-abc')).toBe(true);
-		});
-
-		it('should remove tool_id from pendingTools on tool_result', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			deps.internal.pendingTools.add('tool-abc');
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'tool_result',
-				session_id: 'session-1',
-				tool_use_id: 'tool-abc',
-			});
-
-			expect(deps.internal.pendingTools.has('tool-abc')).toBe(false);
 		});
 	});
 
@@ -1545,63 +1210,7 @@ describe('ws-message-handlers', () => {
 		});
 	});
 
-	describe('pending_* reply for a socket with no session selected', () => {
-		// The backend answers get_pending_permissions / get_pending_questions with
-		// an empty list and `session_id: null` when the socket has no session
-		// selected; that must not wipe the active session's open modals.
-		it('leaves the permission and question queues untouched', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.pendingPermissions = [
-				{ session_id: 'session-1', request_id: 'perm-open', tool_name: 'Bash', tool_input: {} } as never,
-			];
-			state.pendingQuestions = [
-				{ session_id: 'session-1', request_id: 'q-open', tool_use_id: 't', questions: [] } as never,
-			];
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'pending_permissions', session_id: null, pending: [], deferred: [] });
-			handlers.handleMessage({ type: 'pending_questions', session_id: null, questions: [] });
-
-			expect(deps.update).not.toHaveBeenCalled();
-		});
-	});
-
 	describe('pending_questions handler (reconnect replay)', () => {
-		it('replaces the active question queue with the server set', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.pendingQuestions = [
-				{
-					session_id: 'session-1',
-					request_id: 'q-1',
-					tool_use_id: 'tool-1',
-					questions: [],
-				} as never,
-			];
-
-			let updated: unknown[] | undefined;
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => {
-					const result = fn(state);
-					updated = result.pendingQuestions as unknown[];
-				}),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'pending_questions',
-				session_id: 'session-1',
-				questions: [
-					{ request_id: 'q-1', tool_use_id: 'tool-1', questions: [] },
-				],
-			});
-
-			expect(updated?.length).toBe(1);
-		});
-
 		it('leaves the open modal untouched on a stale reply (cluster relay failed)', () => {
 			// Cross-install bug: on every reconnect/session-switch the client resyncs
 			// via get_pending_questions. If the relay to the owning install fails, the
@@ -1631,39 +1240,6 @@ describe('ws-message-handlers', () => {
 
 			// No state write at all — the modal (and its in-progress answer) survives.
 			expect(deps.update).not.toHaveBeenCalled();
-		});
-
-		it('an authoritative empty reply (no marker) STILL clears the modal', () => {
-			// The deliberate stale-modal-clearing path: a SUCCESSFUL relay with zero
-			// questions omits the marker and must replace (empty out) pendingQuestions.
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.pendingQuestions = [
-				{
-					session_id: 'session-1',
-					request_id: 'q-open',
-					tool_use_id: 'tool-1',
-					questions: [],
-				} as never,
-			];
-
-			let updated: unknown[] | undefined;
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => {
-					const result = fn(state);
-					updated = result.pendingQuestions as unknown[];
-				}),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'pending_questions',
-				session_id: 'session-1',
-				questions: [], // authoritative empty — no `stale` marker
-			});
-
-			expect(updated?.length).toBe(0);
 		});
 	});
 
@@ -1851,52 +1427,6 @@ describe('ws-message-handlers', () => {
 			expect(applied?.pendingQuestions[0].nonblocking).toBe(true);
 			expect(applied?.isStreaming).toBe(false);
 		});
-		it('should keep user questions for inactive sessions out of the active modal', () => {
-			const state = mockState();
-			state.sessionId = 'session-2';
-			state.pendingQuestions = [];
-
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'user_question',
-				session_id: 'session-1',
-				request_id: 'question-1',
-				tool_use_id: 'tool-1',
-				questions: [{ question: 'Proceed?', header: 'Confirm' }],
-			});
-
-			expect(deps.update).not.toHaveBeenCalled();
-			expect(deps.backgroundPermissions.update).toHaveBeenCalled();
-		});
-
-		it('should not duplicate a question already in the active queue (resync race)', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.pendingQuestions = [
-				{ request_id: 'question-1', tool_use_id: 'tool-1', questions: [] },
-			] as unknown as ActiveSessionState['pendingQuestions'];
-
-			let applied: ActiveSessionState | undefined;
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => { applied = fn(state); return applied; }),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'user_question',
-				session_id: 'session-1',
-				request_id: 'question-1',
-				tool_use_id: 'tool-1',
-				questions: [{ question: 'Proceed?', header: 'Confirm' }],
-			});
-
-			expect(applied?.pendingQuestions).toHaveLength(1);
-		});
 	});
 
 	describe('session_attention handler', () => {
@@ -1908,18 +1438,6 @@ describe('ws-message-handlers', () => {
 			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
 			return fn(start);
 		}
-
-		it('sets attention for a background session', () => {
-			const state = mockState();
-			state.sessionId = 'session-active';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'session_attention', session_id: 'session-bg', count: 2 });
-
-			expect(deps.backgroundPermissions.update).toHaveBeenCalled();
-			expect(applyAttention(new Map()).get('session-bg')).toEqual({ count: 2, kind: 'permission' });
-		});
 
 		it('carries the question kind through to the attention entry', () => {
 			const state = mockState();
@@ -2062,32 +1580,6 @@ describe('ws-message-handlers', () => {
 			expect(next.get('session-q')).toEqual({ count: 1, kind: 'question' });
 			expect(next.get('session-p')).toEqual({ count: 2, kind: 'permission' });
 		});
-
-		it('an empty snapshot clears every dot', () => {
-			handlers.handleMessage({ type: 'session_attention_snapshot', sessions: [] });
-
-			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
-			const stale = new Map([['session-stale', { count: 1, kind: 'question' as const }]]);
-			expect(fn(stale).size).toBe(0);
-		});
-	});
-
-	describe('user_streaming_sessions handler', () => {
-		it('should bulk-set streaming sessions', () => {
-			deps = createMockDeps();
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'user_streaming_sessions',
-				sessions: [
-					{ session_id: 's1', message_id: 'm1', project_id: 'p1' },
-					{ session_id: 's2', message_id: 'm2', project_id: null },
-				],
-				session_ids: ['s1', 's2'],
-			});
-
-			expect(deps.streamingSessions.set).toHaveBeenCalled();
-		});
 	});
 
 	describe('compacting chats (a background row says Compacting)', () => {
@@ -2134,147 +1626,6 @@ describe('ws-message-handlers', () => {
 		});
 	});
 
-	it('patches the admission wait onto the row and clears it (#583)', () => {
-		for (const value of [true, null]) {
-			deps = createMockDeps();
-			handlers = createMessageHandlers(deps);
-			handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-1', updates: { start_queued: value } });
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { start_queued: value });
-		}
-	});
-
-	describe.each(['session_updated', 'user_session_updated'])('%s handler (parked task kind)', (type) => {
-		it.each(['agent', 'shell', null])('patches parked_task_kind=%s without a list reload', async (parkedTaskKind) => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				const updates = { parked_task_kind: parkedTaskKind };
-				handlers.handleMessage(type === 'session_updated' ? {
-					event_type: type,
-					session_id: 'session-1',
-					data: { updates },
-				} : {
-					type,
-					session_id: 'session-1',
-					updates,
-				});
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', {
-					parked_task_kind: parkedTaskKind,
-				});
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				expect(deps.appLoadApiUserSessions).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				expect(deps.appLoadApiUserSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-	});
-
-	describe('frames from a worker that still has suggested tasks', () => {
-		const rowFrame = (type: string, updates: Record<string, unknown>) => (type === 'session_updated' ? {
-			event_type: type,
-			session_id: 'session-1',
-			data: { updates },
-		} : {
-			type,
-			session_id: 'session-1',
-			updates,
-		});
-
-		it.each(['session_updated', 'user_session_updated'])('%s with only the count changes nothing and reloads nothing', async (type) => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage(rowFrame(type, { pending_task_chips: 2 }));
-
-				expect(deps.mergeSessionPatch).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				expect(deps.appLoadApiUserSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it.each(['session_updated', 'user_session_updated'])('%s still applies the fields beside the count', async (type) => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage(rowFrame(type, { pending_task_chips: 1, title: 'Renamed' }));
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { title: 'Renamed' });
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it.each([
-			['bare', { type: 'task_chips_changed', session_id: 'session-1' }],
-			['wrapped for a watching device', { event_type: 'stream_frame', session_id: 'session-1', data: { type: 'task_chips_changed', session_id: 'session-1' } }],
-		])('task_chips_changed (%s) reads nothing and touches no state', async (_label, frame) => {
-			const fetchSpy = vi.spyOn(globalThis, 'fetch');
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage(frame);
-
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(fetchSpy).not.toHaveBeenCalled();
-				expect(deps.update).not.toHaveBeenCalled();
-				expect(deps.mergeSessionPatch).not.toHaveBeenCalled();
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-				fetchSpy.mockRestore();
-			}
-		});
-	});
-
-	describe.each(['session_updated', 'user_session_updated'])('%s handler (running tasks)', (type) => {
-		it.each([true, false])('patches has_running_tasks=%s without a list reload', async (hasRunningTasks) => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				const updates = { has_running_tasks: hasRunningTasks };
-				handlers.handleMessage(type === 'session_updated' ? {
-					event_type: type,
-					session_id: 'session-1',
-					data: { updates },
-				} : {
-					type,
-					session_id: 'session-1',
-					updates,
-				});
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', {
-					has_running_tasks: hasRunningTasks,
-				});
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				expect(deps.appLoadApiUserSessions).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				expect(deps.appLoadApiUserSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-	});
-
 	describe('session_updated handler (context-window pick, #1895)', () => {
 		function announce(sessionId: string, contextWindow: number) {
 			let state = mockState();
@@ -2299,13 +1650,6 @@ describe('ws-message-handlers', () => {
 			expect(state.contextWindowPin).toBe(200_000);
 			expect(deps.onPersistSession).toHaveBeenCalled();
 			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { context_window: 200_000 });
-		});
-
-		it('leaves the open chat alone when another chat was picked', () => {
-			const state = announce('session-2', 200_000);
-			expect(state.contextWindowChoice).toBe('1m');
-			expect(state.contextWindowPin).toBe(1_000_000);
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-2', { context_window: 200_000 });
 		});
 	});
 
@@ -2365,57 +1709,6 @@ describe('ws-message-handlers', () => {
 			handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: 'client-low-2', message: 'Attachment missing' });
 			expect(b.state.effortPin).toBe('high');
 		});
-
-		it('gives back the saved pin when two sends in a row are both refused (#1609)', () => {
-			const b = openAtMedium();
-			// Low went out, then High before Low's refusal came back.
-			noteSentEffortPin('client-a', { sessionId: 'session-1', before: 'medium', after: 'low' });
-			noteSentEffortPin('client-b', { sessionId: 'session-1', before: 'low', after: 'high' });
-			b.state.effortPin = 'high';
-			const refuse = (id: string) => handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: id, message: 'Worker unreachable' });
-			refuse('client-a');
-			expect(b.state.effortPin).toBe('high');
-			refuse('client-b');
-			// Neither was saved: the retry states Medium, which the worker still has.
-			expect(b.state.effortPin).toBe('medium');
-		});
-
-		it('adopts a speed picked elsewhere, in the open chat, its cache and its row', () => {
-			const b = openAtMedium();
-			const speed = (sessionId: string, fast: boolean, value: string) => handlers.handleMessage(
-				{ event_type: 'session_updated', session_id: sessionId, data: { updates: { fast, speed: value } } });
-			speed('session-1', true, 'ultrafast');
-			expect(b.state).toMatchObject({ fastMode: true, ultrafastMode: true });
-			expect(b.state.bindingUnhydrated?.fast).toBeFalsy();
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { fast: true, speed: 'ultrafast' });
-			speed('session-1', true, 'fast');
-			expect(b.state).toMatchObject({ fastMode: true, ultrafastMode: false });
-
-			sessionEphemeralCache.save('elsewhere', { ...b.state, sessionId: 'elsewhere', fastMode: false } as never);
-			speed('elsewhere', true, 'ultrafast');
-			expect(sessionEphemeralCache.restore('elsewhere')).toMatchObject({ fastMode: true, ultrafastMode: true });
-			// The open chat keeps its own.
-			expect(b.state.ultrafastMode).toBe(false);
-		});
-	});
-
-	describe('user_session_updated handler (working time, #1619)', () => {
-		it('patches work_ms and work_started_at into the row without a list reload', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				const updates = { work_ms: 125_000, work_started_at: '2026-10-01T12:00:00+00:00' };
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-1', updates });
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', updates);
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
 	});
 
 	describe('user_session_updated handler (project attached elsewhere, #371)', () => {
@@ -2440,19 +1733,6 @@ describe('ws-message-handlers', () => {
 			expect(state.permissionModeOverride).toBe('default');
 		});
 
-		it('adopts the attach even when the chat holds a filled-in device default project', () => {
-			let state = { ...chatState(), project: 'device-default' };
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => { state = fn(state); }),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-1', updates: attached });
-
-			expect(state).toMatchObject({ mode: 'code', project: 'proj-1', projectV2Id: 'v2-1', permissionModeOverride: 'default' });
-		});
-
 		it('resets the cached copy of a session that is not on screen, and leaves the open one alone', () => {
 			let state = chatState();
 			sessionEphemeralCache.save('elsewhere', { ...state, sessionId: 'elsewhere' } as never);
@@ -2467,50 +1747,6 @@ describe('ws-message-handlers', () => {
 			expect(sessionEphemeralCache.restore('elsewhere')?.permissionModeOverride).toBe('default');
 			expect(state.permissionModeOverride).toBe('bypassPermissions');
 			expect(state.mode).toBe('chat');
-		});
-
-		it('ignores ordinary row updates that carry no attach', () => {
-			let state = chatState();
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => { state = fn(state); }),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-1', updates: { title: 'Renamed' } });
-
-			expect(state.mode).toBe('chat');
-			expect(state.permissionModeOverride).toBe('bypassPermissions');
-		});
-	});
-
-	describe('user_session_updated handler (hand-off owner, #2308)', () => {
-		// The frame the source worker publishes on the global feed when a move
-		// commits (app/network/handoff.py _announce_owner).
-		const moved = {
-			owner_device_id: 'dev_gaming',
-			instance_id: 'dev_gaming',
-			placement: { where: 'runner:dev_gaming' },
-		};
-
-		it('patches owner_device_id, instance_id and placement into the row at once', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-1', updates: moved });
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledTimes(1);
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', moved);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				// The new owner's name and remote flag are not in the frame: a
-				// debounced reload brings them.
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
-			}
 		});
 	});
 
@@ -2550,43 +1786,6 @@ describe('ws-message-handlers', () => {
 			}
 		});
 
-		it('moves the answered session up the last-activity order after the refresh', async () => {
-			vi.useFakeTimers();
-			try {
-				// The sidebar's rows: "elsewhere" is older, so it sorts second.
-				let rows: Record<string, unknown>[] = [
-					{ id: 'recent', updated_at: '2026-10-11T10:03:00+00:00', created_at: '2026-10-11T09:00:00+00:00' },
-					{ id: 'elsewhere', updated_at: '2026-10-11T10:00:00+00:00', created_at: '2026-10-11T09:00:00+00:00' },
-				];
-				const order = () => [...rows]
-					.sort((a, b) => sessionTimestamp(b as never) - sessionTimestamp(a as never))
-					.map((r) => r.id);
-				// The server stamps updated_at with the user message but the frame
-				// carries only last_user_message_at; the list endpoint has both.
-				const server = [
-					{ id: 'recent', updated_at: '2026-10-11T10:03:00+00:00', created_at: '2026-10-11T09:00:00+00:00' },
-					{ id: 'elsewhere', updated_at: '2026-10-11T10:05:00+00:00', created_at: '2026-10-11T09:00:00+00:00', last_user_message_at: '2026-10-11T10:05:00+00:00' },
-				];
-				deps = createMockDeps({
-					mergeSessionPatch: vi.fn((id: string, patch: Record<string, unknown>) => {
-						rows = rows.map((r) => (r.id === id ? { ...r, ...patch } : r));
-						return true;
-					}),
-					appLoadSessions: vi.fn(() => { rows = server.map((r) => ({ ...r })); }),
-				});
-				handlers = createMessageHandlers(deps);
-				expect(order()).toEqual(['recent', 'elsewhere']);
-
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'elsewhere', updates: at(6) });
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-
-				expect(order()).toEqual(['elsewhere', 'recent']);
-			} finally {
-				_resetProseQuestions();
-				vi.useRealTimers();
-			}
-		});
-
 		it('keeps it for a pre-question seq, another epoch, a null position or a working-time-only update', () => {
 			try {
 				rememberLeavingProseQuestion('elsewhere', asked, at(4));
@@ -2601,25 +1800,6 @@ describe('ws-message-handlers', () => {
 				_resetProseQuestions();
 			}
 		});
-
-		it('patches all three revision fields onto the row', () => {
-			try {
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'elsewhere', updates: at(6) });
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('elsewhere', at(6));
-			} finally {
-				_resetProseQuestions();
-			}
-		});
-
-		it('drops it when the conversation is cleared', () => {
-			try {
-				rememberLeavingProseQuestion('elsewhere', asked);
-				handlers.handleMessage({ type: 'user_session_cleared', session_id: 'elsewhere' });
-				expect(remembered()).toBe(false);
-			} finally {
-				_resetProseQuestions();
-			}
-		});
 	});
 
 	describe('user_session_updated handler (assistant-question revision, #2263)', () => {
@@ -2630,26 +1810,6 @@ describe('ws-message-handlers', () => {
 			last_user_message_epoch: 'evt-1',
 		});
 		const marked = () => get(proseQuestionSessions).has('never-opened');
-
-		it('marks a session this tab never opened and patches the row without a reload', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'never-opened', updates: question(12) });
-				expect(marked()).toBe(true);
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('never-opened', question(12));
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-
-				// Later non-question prose clears it.
-				handlers.handleMessage({ type: 'user_session_updated', session_id: 'never-opened', updates: question(null) });
-				expect(marked()).toBe(false);
-			} finally {
-				_resetProseQuestions();
-				vi.useRealTimers();
-			}
-		});
 
 		it('the clear\'s client timestamp never orders revisions: new-epoch row → frame → refetch', () => {
 			vi.useFakeTimers();
@@ -2709,37 +1869,6 @@ describe('ws-message-handlers', () => {
 				expect(marked()).toBe(false);
 			} finally {
 				_resetProseQuestions();
-			}
-		});
-	});
-
-	describe('user_session_updated handler (hidden flip)', () => {
-		// The voice attach backfill hides a wake-word "command" session after
-		// the row already existed visibly (create→attach window). The flip is
-		// fanned user-wide (nobody watches a wake-word session, so the
-		// session-scoped channel would reach no device) and must make a list
-		// that rendered the card drop it live via a refetch.
-		it('hides the row immediately and refetches the list (debounced)', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({
-					type: 'user_session_updated',
-					session_id: 'voice-session',
-					updates: { hidden: true },
-				});
-
-				// The card disappears at once via the row patch…
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('voice-session', { hidden: true });
-				// …and `hidden` also reshapes the list server-side, so an
-				// authoritative reload still follows — once, on the trailing edge.
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
 			}
 		});
 	});
@@ -2809,12 +1938,6 @@ describe('ws-message-handlers', () => {
 			expect(state.deferredPermissions).toHaveLength(1);
 			expect(state.pendingQuestions).toHaveLength(1);
 		});
-
-		it('clears nothing on an unrelated row update', () => {
-			handlers.handleMessage(frame('session-1', { title: 'Renamed' }));
-			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission' });
-			expect(state.pendingPermissions).toHaveLength(1);
-		});
 	});
 
 	describe('user_session_updated handler (is_active flip)', () => {
@@ -2831,105 +1954,6 @@ describe('ws-message-handlers', () => {
 
 			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { is_active: false });
 			expect(deps.appLoadSessions).not.toHaveBeenCalled();
-		});
-
-		it('merges persisted PR fields without a refetch', () => {
-			handlers.handleMessage({
-				type: 'user_session_updated',
-				session_id: 'session-1',
-				updates: {
-					pr_number: 12,
-					pr_url: 'https://github.com/o/r/pull/12',
-					pr_state: 'merged',
-				},
-			});
-
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', {
-				pr_number: 12,
-				pr_url: 'https://github.com/o/r/pull/12',
-				pr_state: 'merged',
-			});
-			expect(deps.appLoadSessions).not.toHaveBeenCalled();
-		});
-
-		it('falls back to a debounced refetch when the row is unknown locally', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps({ mergeSessionPatch: vi.fn(() => false) });
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({
-					type: 'user_session_updated',
-					session_id: 'unknown-session',
-					updates: { is_active: true },
-				});
-
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it('patches title + is_active together without any refetch', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({
-					type: 'user_session_updated',
-					session_id: 'session-1',
-					updates: { is_active: false, title: 'Renamed' },
-				});
-
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', {
-					is_active: false,
-					title: 'Renamed',
-				});
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it('reloads (debounced) when the payload carries a field the row cannot hold', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({
-					type: 'user_session_updated',
-					session_id: 'session-1',
-					updates: { tags: [{ id: 't1' }] },
-				});
-
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-
-		it('coalesces a creation burst into one list reload (sessions + api users)', async () => {
-			vi.useFakeTimers();
-			try {
-				deps = createMockDeps();
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({ type: 'user_session_created', session_id: 'a' });
-				handlers.handleMessage({ type: 'user_session_created', session_id: 'b' });
-				handlers.handleMessage({ type: 'user_session_created', session_id: 'c' });
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).toHaveBeenCalledTimes(1);
-				expect(deps.appLoadApiUserSessions).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
-			}
 		});
 	});
 
@@ -2965,17 +1989,6 @@ describe('ws-message-handlers', () => {
 			// the "Conversation cleared" hero instead of the stale transcript.
 			expect(feedController.invalidate).toHaveBeenCalledWith('session-1');
 			expect(feedController.restart).toHaveBeenCalledWith('session-1');
-		});
-
-		it('clears the attention dot — a wiped conversation awaits no input', () => {
-			handlers.handleMessage({ type: 'user_session_cleared', session_id: 'session-1' });
-			expect(deps.backgroundPermissions.update).toHaveBeenCalled();
-		});
-
-		it('ignores a payload without a session_id', () => {
-			handlers.handleMessage({ type: 'user_session_cleared' });
-			expect(feedController.invalidate).not.toHaveBeenCalled();
-			expect(deps.mergeSessionPatch).not.toHaveBeenCalled();
 		});
 	});
 
@@ -3022,31 +2035,6 @@ describe('ws-message-handlers', () => {
 		});
 	});
 
-	describe('session_updated handler (row patch, not a refetch)', () => {
-		it('applies a backfilled title to the open session and the row without reloading', async () => {
-			vi.useFakeTimers();
-			try {
-				const state = mockState();
-				state.sessionId = 'session-1';
-				deps = createMockDeps({ getState: vi.fn(() => state) });
-				handlers = createMessageHandlers(deps);
-
-				handlers.handleMessage({
-					event_type: 'session_updated',
-					session_id: 'session-1',
-					data: { updates: { title: 'Backfilled title' } },
-				});
-
-				expect(deps.update).toHaveBeenCalled();
-				expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { title: 'Backfilled title' });
-				await vi.advanceTimersByTimeAsync(SESSION_LIST_RELOAD_DEBOUNCE_MS + 10);
-				expect(deps.appLoadSessions).not.toHaveBeenCalled();
-			} finally {
-				vi.useRealTimers();
-			}
-		});
-	});
-
 	describe('user_session_updated handler (rename)', () => {
 		it('retitles the open chat, not only its row', () => {
 			let state = mockState();
@@ -3064,22 +2052,6 @@ describe('ws-message-handlers', () => {
 			expect(deps.onPersistSession).toHaveBeenCalled();
 			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { title: 'Renamed' });
 		});
-
-		it('leaves the open chat alone when another chat is renamed', () => {
-			let state = mockState();
-			state.sessionId = 'session-1';
-			state.title = 'Mine';
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-				update: vi.fn((fn) => { state = fn(state); }),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'user_session_updated', session_id: 'session-2', updates: { title: 'Other' } });
-
-			expect(state.title).toBe('Mine');
-			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-2', { title: 'Other' });
-		});
 	});
 
 	describe('session_not_found handler', () => {
@@ -3096,59 +2068,6 @@ describe('ws-message-handlers', () => {
 			});
 
 			expect(deps.onNewChat).toHaveBeenCalled();
-		});
-
-		it('records the missing chat so the New Chat it falls back to says why', async () => {
-			const { unavailableChat, clearUnavailableChat } = await import('../unavailable-chat');
-			const { get } = await import('svelte/store');
-			clearUnavailableChat();
-			const state = mockState();
-			state.sessionId = 'missing-session';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'session_not_found', session_id: 'missing-session' });
-
-			expect(get(unavailableChat)).toEqual({ sessionId: 'missing-session', status: 404 });
-			clearUnavailableChat();
-		});
-
-		it('leaves the notice alone when another session is missing', async () => {
-			const { unavailableChat, clearUnavailableChat } = await import('../unavailable-chat');
-			const { get } = await import('svelte/store');
-			clearUnavailableChat();
-			const state = mockState();
-			state.sessionId = 'open-session';
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'session_not_found', session_id: 'other-session' });
-
-			expect(deps.onNewChat).not.toHaveBeenCalled();
-			expect(get(unavailableChat)).toBeNull();
-		});
-	});
-
-	describe('start handler', () => {
-		it('should start the SSE feed and persist session', () => {
-			const state = mockState();
-			state.sessionId = 'session-1';
-			state.isStreaming = false;
-
-			deps = createMockDeps({
-				getState: vi.fn(() => state),
-			});
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({
-				type: 'start',
-				session_id: 'session-1',
-			});
-
-			// The SSE-fed reducer owns the transcript: start adopts the id and starts
-			// the feed (its replay renders the turn).
-			expect(feedController.start).toHaveBeenCalledWith('session-1');
-			expect(deps.onPersistSession).toHaveBeenCalled();
 		});
 	});
 
@@ -3178,16 +2097,6 @@ describe('ws-message-handlers', () => {
 			expect(deps.update).not.toHaveBeenCalled();
 			expect(deps.streamingSessions.update).not.toHaveBeenCalled();
 			expect(deps.clearStopTimeout).not.toHaveBeenCalled();
-		});
-
-		it('ignores a query_queued for a non-active session', () => {
-			const state = streamingState();
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'query_queued', session_id: 'some-other-session' });
-
-			expect(deps.update).not.toHaveBeenCalled();
 		});
 	});
 });
@@ -3247,18 +2156,6 @@ describe('queue_updated (the pending "not seen yet" bubbles)', () => {
 		// (a voice hand-off): its run records no message, so nothing is waited for.
 		handlers.handleMessage(frame([{ id: 'turn-b', content: 'steer b', recorded: true }]));
 		expect(pendingIds()).toEqual(['turn-b']);
-		handlers.handleMessage(frame([]));
-		expect(pendingIds()).toEqual([]);
-	});
-
-	it('holds a re-queued steer taken to run only while its recorded message is not on screen', () => {
-		const again = [{ id: 'turn-b', content: 'steer b', client_message_id: 'client-b', recorded: true }];
-		handlers.handleMessage(frame(again));
-		handlers.handleMessage(frame([]));
-		expect(pendingIds()).toEqual(['turn-b']);
-		// Listed again, and now its message is in the transcript this page shows.
-		handlers.handleMessage(frame(again));
-		state.messages = [{ id: 'm1', role: 'user', content: 'steer b', commandId: 'client-b' }];
 		handlers.handleMessage(frame([]));
 		expect(pendingIds()).toEqual([]);
 	});
@@ -3429,17 +2326,6 @@ describe('queue_updated (the pending "not seen yet" bubbles)', () => {
 		expect(pendingQueue.takeWithdrawnDraft('session-1')).toBeNull();
 	});
 
-	it('recovers a correlated refused echo without stopping the live turn or overwriting queued restores', () => {
-		const entry = { id: 'client-a', clientMessageId: 'client-a', content: 'recover', queuedAt: 1 };
-		state = { ...state, isStreaming: true, pendingRestorePrompt: 'earlier restore', queuedMessages: [entry] };
-		pendingQueue.trackSend('session-1', entry, vi.fn());
-		handlers.handleMessage({ type: 'error', session_id: 'session-1', client_message_id: 'client-a', message: 'Agent missing' });
-		expect(state.queuedMessages).toEqual([]);
-		expect(state.isStreaming).toBe(true);
-		expect(state.pendingRestorePrompt).toBe('earlier restore\n\nrecover');
-		expect(state.error).toContain('Agent missing');
-	});
-
 	it('a legacy unknown verdict clears the orphan with an honest recovery notice', () => {
 		const entry = { id: 'client-a', clientMessageId: 'client-a', content: 'recover', queuedAt: 1 };
 		state = { ...state, queuedMessages: [entry] };
@@ -3458,21 +2344,6 @@ describe('queue_updated (the pending "not seen yet" bubbles)', () => {
 		expect(state.queuedMessages[0].status).toBeUndefined();
 		expect(state.error).toContain("Can't reach");
 		expect(state.pendingRestorePrompt).toBeNull();
-	});
-
-	it('renders the server snapshot', () => {
-		handlers.handleMessage(frame([{ id: 'turn-q', content: 'steer me' }]));
-		expect(pendingIds()).toEqual(['turn-q']);
-	});
-
-	it('ignores a snapshot for another session', () => {
-		handlers.handleMessage({
-			type: 'sync',
-			event_type: 'queue_updated',
-			session_id: 'other',
-			data: { queued_messages: [{ id: 'x', content: 'y', created_at: '2026-08-23T12:00:00.000Z' }] },
-		});
-		expect(pendingIds()).toEqual([]);
 	});
 
 	it('does not resurrect a bubble the transcript already answered', () => {

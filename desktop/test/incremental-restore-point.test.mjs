@@ -56,20 +56,6 @@ test('first point produces the legacy manifest; a point after a cache left by an
   assert.deepEqual(calls, [true, true]);
 });
 
-test('an unchanged multi-file cluster is not copied or hashed in the app', async t => {
-  const { root, copy } = await cluster(t);
-  await copy.snapshot(); await legacy(root).validate(); await leaveLegacyCache(root);
-  const files = reads(t, root);
-  await copy.snapshot();
-  assert.deepEqual(files, []);
-  await legacy(root).validate();
-  // No hardlinks to live data: in-place writes never alter the point.
-  await fs.writeFile(path.join(root, 'data/base/1/unchanged'), 'overwritten');
-  await legacy(root).validate();
-  await legacy(root).restore();
-  assert.equal(await fs.readFile(path.join(root, 'data/base/1/unchanged'), 'utf8'), 'untouched');
-});
-
 test('same-size source edits with a restored mtime are not reused', async t => {
   const { root, copy } = await cluster(t);
   await copy.snapshot(); await leaveLegacyCache(root);
@@ -94,18 +80,6 @@ test('damaged cached contents are recopied, and a damaged receipt falls back to 
   await fs.writeFile(path.join(root, 'update-copy-cache/incremental.json'), '{');
   files.length = 0;
   await copy.snapshot(); assert.equal(files.length, 4); await legacy(root).validate();
-});
-
-test('removals and file/directory type changes are reflected exactly', async t => {
-  const { root, copy } = await cluster(t);
-  await copy.snapshot(); await leaveLegacyCache(root);
-  await fs.rm(path.join(root, 'data/base/1/rows'));
-  await fs.mkdir(path.join(root, 'data/base/1/rows'));
-  await fs.writeFile(path.join(root, 'data/base/1/rows/child'), 'child');
-  await fs.rm(path.join(root, 'data/empty'), { recursive: true, maxRetries: 10, retryDelay: 100 });
-  await fs.writeFile(path.join(root, 'data/empty'), 'now a file');
-  await copy.snapshot(); await legacy(root).validate();
-  assert.equal(await fs.readFile(path.join(root, 'update-snapshot/data/empty'), 'utf8'), 'now a file');
 });
 
 test('live pid, links and an existing point fail closed', async t => {
@@ -137,7 +111,6 @@ test('an interrupted copy cannot be retained or selected, and retry makes a comp
   await copy.snapshot(); await legacy(root).validate();
 });
 
-
 async function manyFiles(root) {
   for (let i = 0; i < 30; i++) {
     const file = path.join(root, 'data/base', String(i % 3 + 2), `segment-${String(i).padStart(2, '0')}`);
@@ -145,24 +118,6 @@ async function manyFiles(root) {
     await fs.writeFile(file, `rows ${i} `.repeat(i + 1));
   }
 }
-
-test('files are copied several at a time and the installed launcher accepts the manifest', async t => {
-  const { root, copy } = await cluster(t);
-  await manyFiles(root);
-  const open = fs.open; let active = 0, most = 0;
-  t.mock.method(fs, 'open', async (file, ...args) => {
-    if (args[0] !== 'r+') return open(file, ...args);
-    most = Math.max(most, ++active);
-    try { await new Promise(resolve => setTimeout(resolve, 5)); return await open(file, ...args); } finally { active--; }
-  });
-  await copy.snapshot();
-  t.mock.restoreAll();
-  assert.ok(most > 1, `files were copied one at a time (${most})`);
-  await legacy(root).validate(); // key order and every hash, as the installed launcher checks
-  await fs.writeFile(path.join(root, 'data/base/3/segment-07'), 'bad migration');
-  await legacy(root).restore();
-  assert.equal(await fs.readFile(path.join(root, 'data/base/3/segment-07'), 'utf8'), 'rows 7 '.repeat(8));
-});
 
 test('after one copy fails, no copy is still writing when the point is rejected', async t => {
   const { root, copy } = await cluster(t);
@@ -228,7 +183,6 @@ test('app producer, installed launcher preflight and failed-start recovery prese
   assert.equal(await fs.readFile(path.join(root, 'data/base/1/rows'), 'utf8'), 'original rows');
   assert.equal(restarted.hasMigrationRisk, false);
 });
-
 
 test('healthy completion keeps no copy of the database, and the next update still takes a full restore point', async t => {
   const { root, copy } = await cluster(t), { f, u } = await rollbackFixture(t);

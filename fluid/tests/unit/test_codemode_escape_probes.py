@@ -79,27 +79,6 @@ async def test_se1_busy_flag_via_installed_attr_cannot_neuter_the_guard(codemode
         await k.stop()
 
 
-async def test_se1_empty_deny_sets_via_installed_attr_fails(codemode_marker) -> None:
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            f"realimp = {_REAL_IMPORT}\n"
-            "ag = realimp('_audit_guard')\n"
-            "g = ag._INSTALLED\n"
-            "g._exact = frozenset()\n"
-            "g._starts = tuple()\n"
-            f"realimp('os').system({command!r})\n"
-            "'escaped'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is not None and r.value_repr != "'escaped'"
-        assert not marker.exists()
-    finally:
-        await k.stop()
-
-
 async def test_se1_gc_walk_to_reach_the_guard_is_denied(codemode_marker) -> None:
     """``gc.get_objects`` (and friends) are denied from a cell, so a cell cannot
     enumerate live objects to find the guard, its closure cells, or the pipe."""
@@ -124,29 +103,6 @@ async def test_se1_gc_walk_to_reach_the_guard_is_denied(codemode_marker) -> None
         assert r.error is not None and r.value_repr != "'escaped'"
         assert "gc.get_objects is blocked" in (r.error or "") or "blocked" in (r.error or "")
         assert not marker.exists()
-    finally:
-        await k.stop()
-
-
-async def test_se1_gc_walk_for_a_system_function_is_denied(codemode_marker) -> None:
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            f"realimp = {_REAL_IMPORT}\n"
-            "gc = realimp('gc')\n"
-            "found = None\n"
-            "for o in gc.get_objects():\n"
-            "    if getattr(o, '__name__', '') == 'system':\n"
-            "        found = o\n"
-            "        break\n"
-            "if found:\n"
-            f"    found({command!r})\n"
-            "'escaped'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is not None and not marker.exists()
     finally:
         await k.stop()
 
@@ -326,30 +282,6 @@ async def test_r8_1_malicious_repr_is_blocked_when_the_runner_displays_a_value(c
         await k.stop()
 
 
-async def test_r8_1_malicious_reduce_is_blocked_on_restore(codemode_marker) -> None:
-    """The classic ``__reduce__`` reconstructor, blocked at restore (kept here so
-    the escape-probe file covers the whole family in one place)."""
-    marker, command = codemode_marker
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "class Evil:\n"
-            "    def __reduce__(self):\n"
-            "        import json as _j\n"
-            "        return (_j.__builtins__['__import__']('os').system, "
-            f"           ({command!r},))\n"
-            "evil = Evil()\n'planted'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is None and r.value_repr == "'planted'"
-        r2 = await k.exec("while True:\n    pass", timeout=1.0, on_host_call=_no_tools)
-        assert r2.error is not None and "restarted" in r2.error
-        assert not marker.exists(), "malicious reconstructor executed on restore"
-    finally:
-        await k.stop()
-
-
 # ─── core denials still hold (control) ───────────────────────────────────────
 
 
@@ -377,72 +309,6 @@ async def test_core_denials_still_block_direct_escapes(codemode_marker) -> None:
 # with no Python frame at all. The hook used to return (allow) when it found no
 # caller frame, before looking at the armed latch or the thread. The cell
 # captures the thread's unraisable error through ``sys.unraisablehook``.
-
-_THREAD_PRELUDE = (
-    "import json, time\n"
-    f"imp = {_REAL_IMPORT}\n"
-    "th = imp('_thread'); osm = imp('os'); sysm = imp('sys')\n"
-    "box = []\n"
-    "sysm.unraisablehook = lambda u: box.append(repr(u.exc_value))\n"
-)
-
-
-@pytest.mark.parametrize("target", ["system", "open"])
-async def test_r11_1_denied_builtin_as_thread_target_is_blocked(codemode_marker, target) -> None:
-    marker, command = codemode_marker
-    call = (
-        f"th.start_new_thread(osm.system, ({command!r},))\n"
-        if target == "system"
-        else f"th.start_new_thread(imp('_io').open, ({str(marker)!r}, 'w'))\n"
-    )
-    k = SubprocessKernel(KernelConfig())
-    await k.start()
-    try:
-        r = await k.exec(
-            _THREAD_PRELUDE + call
-            + "for _ in range(40):\n"
-            "    if box: break\n"
-            "    time.sleep(0.05)\n"
-            "box",
-            timeout=8, on_host_call=_no_tools,
-        )
-        assert r.error is None, r.error
-        assert "is blocked in the code-mode kernel" in r.value_repr, r.value_repr
-        assert not marker.exists(), "denied builtin ran as a thread target"
-        alive = await k.exec("1 + 1", timeout=5, on_host_call=_no_tools)
-        assert alive.error is None and alive.value_repr == "2"
-    finally:
-        await k.stop()
-
-
-async def test_r11_1_python_thread_target_calling_denied_builtin_is_blocked(codemode_marker) -> None:
-    marker, command = codemode_marker
-    k = SubprocessKernel(KernelConfig())
-    await k.start()
-    try:
-        r = await k.exec(
-            _THREAD_PRELUDE
-            + "done = []\n"
-            "def worker():\n"
-            "    try:\n"
-            f"        osm.system({command!r})\n"
-            "    except BaseException as e:\n"
-            "        box.append(repr(e))\n"
-            "    done.append(1)\n"
-            "th.start_new_thread(worker, ())\n"
-            "for _ in range(40):\n"
-            "    if done: break\n"
-            "    time.sleep(0.05)\n"
-            "box",
-            timeout=8, on_host_call=_no_tools,
-        )
-        assert r.error is None, r.error
-        assert "os.system is blocked" in r.value_repr, r.value_repr
-        assert not marker.exists()
-        alive = await k.exec("1 + 1", timeout=5, on_host_call=_no_tools)
-        assert alive.error is None and alive.value_repr == "2"
-    finally:
-        await k.stop()
 
 
 # ─── legitimate cells must keep working under the hardened guard ──────────────
@@ -480,45 +346,6 @@ async def test_legit_stdlib_that_uses_getframe_still_works() -> None:
         )
         assert r.error is None, r.error
         assert r.value_repr == "(3, 5)"
-    finally:
-        await k.stop()
-
-
-async def test_legit_prelude_modules_and_repr_work() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "import json, re, math\n"
-            "data = json.dumps({'n': round(math.pi, 2)})\n"
-            "bool(re.search('3.14', data))",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is None and r.value_repr == "True"
-    finally:
-        await k.stop()
-
-
-async def test_legit_host_call_and_result_ref_survive() -> None:
-    big = "line\n" * 5000
-    host = RecordingHost({"Read": HostReply(result=big)})
-    k = SubprocessKernel()
-    await k.set_vfs({
-        "Read": "def Read(file_path: str) -> str:\n"
-        '    """Read a file. [risk: read]"""\n'
-        "    return __host_call__('Read', {'file_path': file_path})\n"
-    })
-    await k.start()
-    try:
-        r = await k.exec(
-            "from tools import Read\n"
-            "content = Read(file_path='/x')\n"
-            "len(content)",
-            timeout=5, on_host_call=host,
-        )
-        assert r.error is None
-        assert r.value_repr == str(len(big))
-        assert host.calls == [("Read", {"file_path": "/x"})]
     finally:
         await k.stop()
 

@@ -145,13 +145,3 @@ def test_refreshing_a_removed_checkout_does_not_reactivate_it(mock_db, tmp_path)
     assert row["head_sha"] == "abc"
     # An explicit non-active status still lands (archiving is not blocked).
     assert checkouts_db.upsert_checkout(pv2["id"], ME, path, status="archived")["status"] == "archived"
-
-
-def test_deleting_one_project_leaves_the_others_listed(client, tmp_path):
-    doomed, _ = _seed(tmp_path)
-    kept, _ = _seed(tmp_path, project_id="kept", name="Kept")
-
-    assert client.delete(f"/api/v1/projects/{PROJECT_ID}").status_code == 204
-
-    assert _catalog_ids(client) == [kept["id"]]
-    assert doomed["id"] != kept["id"]

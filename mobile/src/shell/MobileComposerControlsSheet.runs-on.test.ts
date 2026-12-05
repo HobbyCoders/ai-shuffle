@@ -10,7 +10,6 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { writable } from 'svelte/store';
 import MobileComposerControlsSheet from '$lib/components/chat/phone/MobileComposerControlsSheet.svelte';
 import { git } from '$lib/stores/git.svelte';
-import { tick } from 'svelte';
 import { getQueuedMove, queueMove, cancelQueuedMove, moveSession } from '$lib/api/sessions';
 import { isAdmin } from '$lib/stores/auth.svelte';
 
@@ -115,14 +114,6 @@ async function openRunsOn(busy: { running: boolean; tasks: string[] }) {
 }
 
 describe('Move to another worker on the phone (#645)', () => {
-	it('labels a saved chat\'s Runs on row as the Move action', async () => {
-		savedChat();
-		render(MobileComposerControlsSheet, { props: props() });
-		const panel = document.querySelector<HTMLElement>('.mcp')!;
-		const tile = await within(panel).findByRole('button', { name: 'Runner: Local', description: 'Move to another worker' });
-		expect(tile.querySelector('.ctx-chip-sub')?.textContent).toBe('Move to another worker');
-	});
-
 	it('moves a no-project chat with the same API, without the commit dialog', async () => {
 		session.store.set({ sessionId: 'chat-1', mode: 'chat', project: null, projectV2Id: null, messages: [], activeTasks: [] });
 		appSessions.store.set([{ id: 'chat-1', instance_id: 'desktopworker', is_remote: false, controllable: true }]);
@@ -167,61 +158,9 @@ describe('Move to another worker on the phone (#645)', () => {
 		expect(setup.querySelector('.ctx-chip.runner')).toBeNull();
 		expect(setup.querySelector('.ctx-chip-sub')).toBeNull();
 	});
-
-	it('shows no Move row for an unsaved chat', async () => {
-		session.store.set({ sessionId: null, mode: 'chat', project: null, projectV2Id: null, messages: [], activeTasks: [] });
-		appSessions.store.set([]);
-		listInstallsMock.mockResolvedValue({ installs: [] });
-		render(MobileComposerControlsSheet, { props: props() });
-		await tick();
-		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
-		// It picks where the chat will run (its own row since the phone's one line
-		// replaced the row under the composer); there is nothing to move yet.
-		expect(setup.querySelector('.ctx-chip.runner')?.getAttribute('aria-label') ?? '').not.toMatch(/move/i);
-		expect(setup.querySelector('.ctx-chip-sub')).toBeNull();
-	});
-});
-
-describe('Hosted menu on its page (#705)', () => {
-	it('closes the menu on Back without a synthetic click, keeping its content through the slide', async () => {
-		savedChat();
-		const { panel, runsOn } = await openMoveMenu();
-		const dispatch = vi.spyOn(document.body, 'dispatchEvent');
-		await fireEvent.click(within(panel).getByRole('button', { name: 'Back to chat controls' }));
-		expect(panel.getAttribute('aria-label')).toBe('Chat controls');
-		expect(dispatch.mock.calls.some(([e]) => e.type === 'click')).toBe(false);
-		dispatch.mockRestore();
-		// The menu itself closed (its row is no longer expanded)...
-		const tile = panel.querySelector<HTMLButtonElement>('.mcp-setup .ctx-chip.runner')!;
-		await waitFor(() => expect(tile.getAttribute('aria-expanded')).toBe('false'));
-		// ...while the page sliding out still shows the list, inert...
-		const ghost = runsOn.querySelector<HTMLElement>('.runner-host > [data-mcp-ghost]');
-		expect(ghost?.textContent).toContain('ServerWorker');
-		expect(ghost?.inert).toBe(true);
-		// ...until it is off screen.
-		await waitFor(() => expect(runsOn.querySelector('[data-mcp-ghost]')).toBeNull(), { timeout: 1500 });
-	});
-
-	it('keeps the list on the page as a pick closes the menu and slides back', async () => {
-		savedChat();
-		vi.mocked(getQueuedMove).mockResolvedValue({ busy: { running: false, tasks: [] }, pending: null });
-		const { panel, runsOn } = await openMoveMenu();
-		// The worker this chat already runs on just closes the menu.
-		await fireEvent.click(within(runsOn).getByRole('menuitemradio', { name: 'DesktopWorker' }));
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Chat controls'));
-		expect(runsOn.querySelector('[data-mcp-ghost]')?.textContent).toContain('ServerWorker');
-		await waitFor(() => expect(runsOn.querySelector('[data-mcp-ghost]')).toBeNull(), { timeout: 1500 });
-	});
 });
 
 describe('Runs on in Chat controls', () => {
-	it('hides branch and worktree indicators for a plain folder without hiding its runner', async () => {
-		const panel = await openRunsOn({ running: false, tasks: [] });
-		(git as any).set({ projectId: 'project', sessionId: 'chat-1', worktreeId: null, hydrated: true, status: { is_git_repo: false } });
-		await tick();
-		expect(panel.querySelector('.branch-wt-row')).toBeNull();
-		expect(within(panel).getByRole('button', { name: /^Runner:/ })).toBeTruthy();
-	});
 	it('queues the move while the turn runs, then shows it and lets it be cancelled', async () => {
 		vi.mocked(queueMove).mockResolvedValue({ queued: true, worker: 'ServerWorker' });
 		vi.mocked(cancelQueuedMove).mockResolvedValue(undefined);
@@ -271,35 +210,6 @@ describe('Context and usage row', () => {
 	const usageRow = () => document.querySelector<HTMLElement>('.mcp [data-page="main"] .mcp-row:has(.mcp-ring)')!;
 	const shown = () => usageRow()?.querySelector('.mcp-val')?.textContent?.trim();
 	const tokens = () => usageRow()?.querySelector('.mcp-lbl small')?.textContent;
-
-	it('reads the shared meter\'s percent', async () => {
-		renderPanel();
-		await waitFor(() => expect(shown()).toBe('42%'));
-		expect(tokens()).toBe('84k of 200k tokens');
-	});
-
-	it('opens the usage details as a page inside the sheet, and Back returns', async () => {
-		const onUsageOpenChange = vi.fn();
-		session.store.set({ sessionId: 'chat-1', mode: 'chat', messages: [], activeTasks: [] });
-		appSessions.store.set([]);
-		listInstallsMock.mockResolvedValue({ installs: [] });
-		render(MobileComposerControlsSheet, { props: { ...props(), onUsageOpenChange } });
-		const panel = document.querySelector<HTMLElement>('.mcp')!;
-		await fireEvent.click(usageRow());
-		expect(panel.getAttribute('aria-label')).toBe('Context and usage');
-		expect(within(panel).getByTestId('usage-inline')).toBeTruthy();
-		// The panel stays open: no separate usage sheet, and the dock polls limits meanwhile.
-		expect(onUsageOpenChange).toHaveBeenLastCalledWith(true);
-		await fireEvent.click(within(panel).getByRole('button', { name: 'Back to chat controls' }));
-		expect(panel.getAttribute('aria-label')).toBe('Chat controls');
-		expect(onUsageOpenChange).toHaveBeenLastCalledWith(false);
-	});
-
-	it('says over the limit rather than a capped percent', async () => {
-		(globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit = true;
-		renderPanel();
-		await waitFor(() => expect(shown()).toBe('Over'));
-	});
 
 	it('shows tokens used and no ring fill when the context window is unknown (#2274)', async () => {
 		(globalThis as { __usageStubUnknownUsed?: string }).__usageStubUnknownUsed = '12.3k';

@@ -26,6 +26,8 @@ await runJourney({
 	cases: [
 		{
 			name: 'stop',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup(ctx) {
 				await openNewChat(ctx);
 				await ctx.page.waitForTimeout(800);

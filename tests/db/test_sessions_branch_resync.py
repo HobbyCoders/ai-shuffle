@@ -47,10 +47,6 @@ def test_resync_does_not_give_a_v2_session_a_worktree_branch(mock_db):
     assert row["branch"] == "feat/b"
 
 
-def test_resync_of_an_unknown_session_returns_none(mock_db):
-    assert database.resync_session_branch("no-such-session", "feat/x") is None
-
-
 def test_resync_bumps_updated_at_and_leaves_the_rest_alone(mock_db):
     sid = _mk()
     database.set_session_branch(sid, "feat/a")

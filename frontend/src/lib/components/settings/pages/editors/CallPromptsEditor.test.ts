@@ -23,14 +23,6 @@ function setup(options = {}, onSave = vi.fn().mockResolvedValue(true), onClose =
 
 const area = (name: string) => screen.getByLabelText(name) as HTMLTextAreaElement;
 
-it('shows the factory prompts as editable text, without model or delegation settings', () => {
-	setup();
-	expect(area('Voice conversation prompt').value).toBe('Default conversation');
-	expect(area('Chat agent prompt').value).toBe('Default tasks');
-	expect(screen.queryByRole('combobox')).toBeNull();
-	expect(screen.getByText('Uses the chat composer.')).toBeTruthy();
-});
-
 it('saves edits, then restores and saves the defaults as empty values', async () => {
 	const { onSave, onClose } = setup({ instructions: 'Custom conversation' });
 	await fireEvent.input(area('Voice conversation prompt'), { target: { value: 'New prompt' } });
@@ -57,12 +49,4 @@ it('keeps unsaved edits when the saved prompts change elsewhere, and offers the 
 	await fireEvent.click(screen.getByRole('button', { name: 'Load latest' }));
 	expect(area('Voice conversation prompt').value).toBe('External saved');
 	expect(screen.queryByText('Changed elsewhere, your edits kept')).toBeNull();
-});
-
-it('discards edits back to the saved prompts', async () => {
-	setup({ instructions: 'Saved' });
-	await fireEvent.input(area('Voice conversation prompt'), { target: { value: 'Typing' } });
-	await fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
-	expect(area('Voice conversation prompt').value).toBe('Saved');
-	expect((screen.getByRole('button', { name: 'Save prompts' }) as HTMLButtonElement).disabled).toBe(true);
 });

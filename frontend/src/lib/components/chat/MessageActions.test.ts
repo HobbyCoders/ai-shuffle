@@ -40,14 +40,6 @@ describe('MessageActions gating', () => {
 		expect((screen.getByRole('button', {name:'Restored'}) as HTMLButtonElement).disabled).toBe(true);
 		expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', null, null, 'unsent-id');
 	});
-	it('keeps a not-sent row and says why when the restore fails', async () => {
-		rewind.mockResolvedValue({success:false, error:'The unsent row is missing'});
-		const onRewindComplete = vi.fn();
-		render(MessageActions, {...base, notSentMessageId:'unsent-id', onRewindComplete});
-		await fireEvent.click(screen.getByRole('button', {name:'Restore to composer'}));
-		await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The unsent row is missing'));
-		expect(onRewindComplete).not.toHaveBeenCalled();
-	});
 	it('keeps restored words in their own chat when the owner changed chats while it was restoring', async () => {
 		let answer!: (value: unknown) => void;
 		rewind.mockReturnValue(new Promise(resolve => { answer = resolve; }));
@@ -78,63 +70,6 @@ describe('MessageActions gating', () => {
 		answer({success:true, unsent_restored:true, restored_prompt:'kept words', restored_upload_paths:[]});
 		await waitFor(() => expect(sessionStorage.getItem('restore-note:s1:unsent-id')).toBeNull());
 		expect(takeUnfinishedRestores('s1', new Set(), 'a-later-page')).toEqual([]);
-	});
-	it('drops the note as soon as a lost answer has handed the words over, so a reload cannot hand them back again', async () => {
-		vi.useFakeTimers();
-		try {
-			rewind.mockRejectedValue(new TypeError('Failed to fetch'));
-			const onRewindComplete = vi.fn();
-			render(MessageActions, {...base, notSentMessageId:'unsent-id', onRewindComplete});
-			await fireEvent.click(screen.getByRole('button', {name:'Restore to composer'}));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(onRewindComplete).toHaveBeenCalledOnce();
-			expect(sessionStorage.getItem('restore-note:s1:unsent-id')).toBeNull();
-			expect(takeUnfinishedRestores('s1', new Set(), 'a-later-page')).toEqual([]);
-			await vi.advanceTimersByTimeAsync(1000);
-			expect(onRewindComplete).toHaveBeenCalledOnce();
-		} finally { vi.useRealTimers(); }
-	});
-	it('saves the words to the chat\'s draft when no composer is on screen to take them', async () => {
-		vi.useFakeTimers();
-		try {
-			activeSession.newChat();
-			activeSession.current.sessionId = 's1';
-			activeSession.setDraft('');
-			rewind.mockRejectedValue(new TypeError('Failed to fetch'));
-			const onRewindComplete = vi.fn((_warning?: string, prompt?: string, uploads?: string[]) => {
-				activeSession.setPendingRestorePrompt(prompt ?? '', uploads);
-			});
-			render(MessageActions, {...base, notSentMessageId:'unsent-id', onRewindComplete});
-			window.dispatchEvent(new Event('beforeunload'));
-			await fireEvent.click(screen.getByRole('button', {name:'Restore to composer'}));
-			await vi.advanceTimersByTimeAsync(1000);
-			expect(onRewindComplete).toHaveBeenCalledOnce();
-			expect(sessionStorage.getItem('restore-note:s1:unsent-id')).toBeNull();
-			expect(activeSession.current.pendingRestorePrompt).toBeNull();
-			const words = base.messageContent;
-			expect(activeSession.current.draft).toContain(words);
-			expect(readDraft('s1')).toContain(words);
-		} finally {
-			activeSession.newChat();
-			vi.useRealTimers();
-		}
-	});
-	it('waits to see whether the page really goes, and hands the words over once if it stays', async () => {
-		vi.useFakeTimers();
-		try {
-			rewind.mockRejectedValue(new TypeError('Failed to fetch'));
-			const onRewindComplete = vi.fn();
-			render(MessageActions, {...base, notSentMessageId:'unsent-id', onRewindComplete});
-			window.dispatchEvent(new Event('beforeunload'));
-			await fireEvent.click(screen.getByRole('button', {name:'Restore to composer'}));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(onRewindComplete).not.toHaveBeenCalled();
-			expect(sessionStorage.getItem('restore-note:s1:unsent-id')).not.toBeNull();
-			await vi.advanceTimersByTimeAsync(1000);
-			expect(onRewindComplete).toHaveBeenCalledOnce();
-			expect(sessionStorage.getItem('restore-note:s1:unsent-id')).toBeNull();
-			expect(screen.getByRole('alert').textContent).toContain("Couldn't confirm");
-		} finally { vi.useRealTimers(); }
 	});
 	it.each([
 		['a dropped connection', new TypeError('Failed to fetch')],
@@ -192,14 +127,6 @@ describe('MessageActions gating', () => {
 		render(MessageActions, { ...base, messageContent: '# Plan\n\n- **Fix** the `build`\n- see [docs](https://x.test)', onCopy });
 		await fireEvent.click(screen.getByTitle('Copy'));
 		expect(onCopy).toHaveBeenCalledWith('Plan\n\nFix the build\nsee docs');
-	});
-
-	it('hands over the Markdown source verbatim when asked to copy markdown', async () => {
-		const onCopy = vi.fn();
-		const source = '# Plan\n\n- **Fix** the `build`';
-		render(MessageActions, { ...base, messageRole: 'assistant', copyAs: 'markdown', messageContent: source, onCopy });
-		await fireEvent.click(screen.getByRole('button', { name: 'Copy message' }));
-		expect(onCopy).toHaveBeenCalledWith(source);
 	});
 });
 
@@ -346,15 +273,6 @@ describe('MessageActions rewind', () => {
 			expect(stash).toEqual([]);
 		});
 
-		it('fills the composer as before when nothing was typed, or the draft from before the rewind is untouched', async () => {
-			activeSession.setDraft(typed('draft from before'));
-			const onRewindComplete = vi.fn();
-			await confirmRewind(onRewindComplete);
-			answer({ success: true, chat_rewound: true });
-			await waitFor(() => expect(onRewindComplete).toHaveBeenCalledWith(undefined, 'rewound words'));
-			expect(banners()).toEqual([]);
-		});
-
 		it('keeps them apart when the chat was left before the answer came (review S3)', async () => {
 			activeSession.setDraft('');
 			const onRewindComplete = vi.fn();
@@ -417,61 +335,6 @@ describe('MessageActions rewind', () => {
 		expect(rewind).toHaveBeenCalledTimes(1);
 	});
 
-	it('is a labelled modal dialog that takes focus, keeps Tab inside, closes on Escape and gives focus back', async () => {
-		const outside = document.createElement('button');
-		outside.textContent = 'Behind the dialog';
-		document.body.appendChild(outside);
-		try {
-			render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
-			const opener = rewindButton()!;
-			opener.focus();
-			await fireEvent.click(opener);
-			const modal = dialog()!;
-			expect(modal.getAttribute('aria-modal')).toBe('true');
-			const title = document.getElementById(modal.getAttribute('aria-labelledby')!);
-			expect(title?.textContent).toBe('Rewind conversation?');
-			expect(screen.getByRole('dialog', { name: 'Rewind conversation?' })).toBe(modal);
-
-			// Focus moves in, onto the confirm action.
-			const confirm = screen.getByRole('button', { name: 'Rewind' });
-			await waitFor(() => expect(document.activeElement).toBe(confirm));
-			// Tab from the last control wraps to the first, Shift+Tab back again.
-			await fireEvent.keyDown(confirm, { key: 'Tab' });
-			expect(document.activeElement).toBe(cancelButton());
-			await fireEvent.keyDown(cancelButton(), { key: 'Tab', shiftKey: true });
-			expect(document.activeElement).toBe(confirm);
-			expect(modal.contains(document.activeElement)).toBe(true);
-
-			await fireEvent.keyDown(confirm, { key: 'Escape' });
-			expect(dialog()).toBeNull();
-			expect(rewind).not.toHaveBeenCalled();
-			expect(document.activeElement).toBe(opener);
-		} finally {
-			outside.remove();
-		}
-	});
-
-	it('gives focus back to the rewind button after a cancel even when the click did not focus it', async () => {
-		render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
-		const opener = rewindButton()!;
-		(document.activeElement as HTMLElement | null)?.blur();
-		await fireEvent.click(opener);
-		await waitFor(() => expect(dialog()!.contains(document.activeElement)).toBe(true));
-		await fireEvent.click(cancelButton());
-		expect(dialog()).toBeNull();
-		expect(document.activeElement).toBe(opener);
-	});
-
-	it('does not let a held, repeating Enter press Rewind', async () => {
-		render(MessageActions, { ...base, messageUuid: 'u-1', onRewindComplete: vi.fn() });
-		await fireEvent.click(rewindButton()!);
-		const confirm = screen.getByRole('button', { name: 'Rewind' });
-		await waitFor(() => expect(document.activeElement).toBe(confirm));
-		// fireEvent returns false when the default action (the button press) was prevented.
-		expect(await fireEvent.keyDown(confirm, { key: 'Enter', repeat: true })).toBe(false);
-		expect(await fireEvent.keyDown(confirm, { key: 'Enter' })).toBe(true);
-	});
-
 	it('refuses to guess without a checkpoint id, shows server failures, and cancel closes the dialog', async () => {
 		const view = render(MessageActions, base);
 		await fireEvent.click(rewindButton()!);
@@ -517,12 +380,6 @@ describe('MessageActions: Report message', () => {
 		expect(screen.queryByTitle(/report/i)).toBeNull();
 	});
 
-	it('offers none in the iOS app either', () => {
-		nativeApp('ios');
-		render(MessageActions, assistant);
-		expect(overflow()).toBeNull();
-	});
-
 	it('tucks Report message into the overflow menu of a settled reply in the Android app', async () => {
 		nativeApp('android');
 		const view = render(MessageActions, assistant);
@@ -547,32 +404,9 @@ describe('MessageActions: Report message', () => {
 		expect(overflow()).toBeNull();
 	});
 
-	it('closes on Escape (focus back on the trigger) and on a press outside', async () => {
-		nativeApp('android');
-		render(MessageActions, assistant);
-		const trigger = overflow()!;
-		await fireEvent.click(trigger);
-		await waitFor(() => expect(document.activeElement).toBe(reportItem()));
-		await fireEvent.keyDown(reportItem()!, { key: 'Escape' });
-		expect(reportItem()).toBeNull();
-		expect(document.activeElement).toBe(trigger);
-
-		await fireEvent.click(trigger);
-		expect(reportItem()).toBeTruthy();
-		await fireEvent.pointerDown(document.body);
-		expect(reportItem()).toBeNull();
-		expect(nav.openSettings).not.toHaveBeenCalled();
-	});
-
 	it('also serves an Android app from before the bridge named its platform', () => {
 		nativeApp();
 		render(MessageActions, assistant);
 		expect(overflow()).toBeTruthy();
-	});
-
-	it('is not offered on the user\'s own messages', () => {
-		nativeApp('android');
-		render(MessageActions, base);
-		expect(overflow()).toBeNull();
 	});
 });

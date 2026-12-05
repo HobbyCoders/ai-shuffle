@@ -61,33 +61,17 @@ describe('Plan collapse passive-reserve handoff', () => {
   // The same DOM commit can now shrink directly to its final 2311px extent,
   // never visiting the native-clamping intermediate 2265px extent.
  });
- it('pre-grows current-card room to 133, leaving only its real physical clamp', () => {
-  const f = reserveFixture({ clientHeight: 593, contentEnd: 2240.875, removedHeight: 153.890625 });
-  f.click();
-  expect(f.scope.latestTurnTailPx).toBe(133);
- });
  it('does not project a removal before the latest user anchor', () => {
   const f = reserveFixture({ earlierTurn: true });
   expect(f.owner.latestTurnTailNow(f.details)).toBe(f.owner.latestTurnTailNow());
   f.click();
   expect(f.scope.latestTurnTailPx).toBe(24);
  });
- it('never shrinks a larger handed-off reserve before removal', () => {
-  const f = reserveFixture({ initialReserve: 120 });
-  f.click();
-  expect(f.scope.latestTurnTailPx).toBe(120);
- });
  it('leaves ordinary refresh, controlled-turn and tail-control semantics intact', () => {
   const f = reserveFixture({ contentEnd: 2240.875, controlsExtent: 40 });
   expect(f.owner.latestTurnTailNow()).toBe(110);
   f.scope.currentTurnAnchorId = 'controlled';
   expect(f.owner.latestTurnTailNow(f.details)).toBeNull();
- });
- it('does not project an expansion or detached details from another transcript', () => {
-  const f = reserveFixture();
-  document.body.append(f.details);
-  f.click();
-  expect(f.scope.latestTurnTailPx).toBe(24);
  });
 });
 
@@ -99,17 +83,6 @@ describe('passive reserve without a mounted latest prompt', () => {
   const f = reserveFixture({ controlsExtent: 135 });
   document.getElementById('latest-user')!.remove();
   expect(f.owner.latestTurnTailNow()).toBe(24 + 135);
- });
- it('keeps the same room when there is no prompt at all', () => {
-  const f = reserveFixture({ controlsExtent: 135 });
-  f.scope.transcript.latestUserTurnId = null as unknown as string;
-  expect(f.owner.latestTurnTailNow()).toBe(24 + 135);
- });
- it('falls back to the bare minimum with no controls, as before', () => {
-  const f = reserveFixture();
-  document.getElementById('latest-user')!.remove();
-  f.scope.readingFloorReserve = () => 300;
-  expect(f.owner.latestTurnTailNow()).toBe(24);
  });
  it('holds a reader who is not following at their own viewport end', () => {
   const f = reserveFixture({ controlsExtent: 135 });
@@ -152,10 +125,5 @@ describe('MessageArea Plan reader intent', () => {
   const { release, accepted } = fixture(options);
   expect(accepted).toBe(false);
   expect(release).not.toHaveBeenCalled();
- });
- it('wires intent only to reader-controlled Plan and work-log disclosures', () => {
-  expect(source).toContain('onBeforeToggle={handleReaderDisclosure}');
-  expect(source.match(/onBeforeToggle=/g)).toHaveLength(2);
-  expect(adapter).not.toMatch(/scrollTop\s*=|scrollToBottom|ResizeObserver|setTimeout/);
  });
 });

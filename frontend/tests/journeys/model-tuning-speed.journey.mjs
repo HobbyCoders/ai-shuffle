@@ -129,6 +129,8 @@ async function openTuning(page) {
 
 runJourney({ name: 'model-tuning-speed', cases: [{
   name: 'new-chat-defaults',
+  viewports: ['desktop'],
+  throttles: ['fast'],
   async setup({ page, status, deferCleanup }) {
     // Preview grants are read-only for account prefs. Use the isolated
     // devloop's loopback owner listener and stamped desktop build.

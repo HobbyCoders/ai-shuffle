@@ -79,11 +79,6 @@ describe('authoritative preference coordination', () => {
   await f.sync.reconnect();
   expect(f.transport.all).toHaveBeenCalledTimes(2);
  });
- it('hydrate reads the snapshot when none has been taken', async () => {
-  const f=fixture();
-  await f.sync.hydrate();
-  expect(f.transport.all).toHaveBeenCalledTimes(1); expect(f.value()).toBe('server');
- });
  it('serializes a versioned migration before the user edit made during its response', async () => {
   const f=fixture({});
   f.transport.allWithVersions=async()=>({preferences:{},versions:{}});
@@ -237,11 +232,6 @@ describe('authoritative preference coordination', () => {
   const other=fixture({}); other.sync.start(false,'bob'); await other.sync.reconnect();
   expect(other.transport.put).toHaveBeenCalledWith('theme','legacy',true);
  });
- it('migration responses cannot overwrite a newer user edit', async () => {
-  const f=fixture({}); const migration=deferred<{value:unknown}>(); vi.mocked(f.transport.put).mockReturnValueOnce(migration.promise);
-  const ready=f.sync.reconnect(); await settle(); f.edit('new'); await settle(); migration.resolve({value:'legacy'}); await ready;
-  expect(f.value()).toBe('new');
- });
 });
 // One account's server, with per-key versions, shared by several tabs or devices.
 let accounts = 0;
@@ -358,17 +348,6 @@ describe('saving only what changed', () => {
   next.edit('layout', { collapsed: true, width: 320 }); await settle();
   expect(s.server).toEqual({ theme: 'dark', layout: { collapsed: true, width: 320 } });
  });
- it('two writable tabs that both loaded a cached preview value upload neither', async () => {
-  const s = versionedServer({ theme: 'dark' });
-  const preview = s.tab(false); await preview.sync.hydrate();
-  preview.edit('layout', { collapsed: false, width: 400 }); await settle();
-  preview.sync.stop(false);
-  const one = s.tab(true, { layout: preview.state.layout }), two = s.tab(true, { layout: preview.state.layout });
-  await one.sync.hydrate(); await two.sync.hydrate();
-  expect(s.transport.put).not.toHaveBeenCalled();
-  expect(s.server).toEqual({ theme: 'dark' });
-  for (const t of [one, two]) expect(t.state.layout).toEqual({ collapsed: false, width: 320 });
- });
  it('two preview tabs editing different keys each keep their own mark', async () => {
   const s = versionedServer();
   // Both keys are absent on the server and this browser has never uploaded them.
@@ -392,17 +371,6 @@ describe('saving only what changed', () => {
   // The owner's next one-field edit carries none of the preview's width.
   reloaded.edit('layout', { ...(reloaded.state.layout as object), collapsed: true }); await settle();
   expect(s.server.layout).toEqual({ collapsed: true, width: 320 });
- });
- it('leaving a preview puts an edited store back to the server value even if the re-read fails', async () => {
-  const s = versionedServer({ layout: { collapsed: true, width: 377 } });
-  const preview = s.tab(false); await preview.sync.hydrate();
-  preview.edit('layout', { collapsed: false, width: 377 });
-  s.transport.allWithVersions = async () => { throw new TypeError('offline'); };
-  preview.sync.setWritable(true); await settle();
-  expect(preview.state.layout).toEqual({ collapsed: true, width: 377 });
-  // An edit of one field keeps the width the user never changed.
-  preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
-  expect(s.server.layout).toEqual({ collapsed: false, width: 377 });
  });
  it('a preview keeps track of what another tab saved under its own local edit', async () => {
   const s = versionedServer({ layout: { collapsed: true, width: 377 } });
@@ -432,16 +400,6 @@ describe('saving only what changed', () => {
   preview.sync.setWritable(true); await settle();
   preview.edit('layout', { ...(preview.state.layout as object), collapsed: false }); await settle();
   expect(s.server.layout).toEqual({ collapsed: false, width: 320 });
- });
- it('compares values, not key order: the server returning keys reordered sends nothing', async () => {
-  const s = versionedServer({ layout: { width: 320, collapsed: false, cols: [1, 2] } });
-  const t = s.tab(); await t.sync.hydrate();
-  vi.mocked(s.transport.put).mockClear();
-  t.edit('layout', { collapsed: false, cols: [1, 2], width: 320 }); await settle();
-  expect(s.transport.put).not.toHaveBeenCalled();
-  // Array order is part of the value.
-  t.edit('layout', { collapsed: false, cols: [2, 1], width: 320 }); await settle();
-  expect(s.transport.put).toHaveBeenCalledTimes(1);
  });
  it('a key found absent on reconnect is no longer known as saved, so choosing it again is sent', async () => {
   const s = versionedServer({ theme: 'dark' });

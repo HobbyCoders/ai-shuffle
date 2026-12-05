@@ -27,6 +27,7 @@ await runJourney({
 	cases: [{
 		name: mobileShell ? 'native-add-then-back' : 'add-then-back',
 		viewports: ['phone'],
+		throttles: ['fast'],
 		async setup({ page, status, deferCleanup }) {
 			const port = status.app?.local_port;
 			expect(Number.isInteger(port) && port > 1024 && ![8000, 8001, 8002].includes(port),

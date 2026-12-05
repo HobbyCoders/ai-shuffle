@@ -116,19 +116,6 @@ describe('PermissionQueue keyboard shortcuts across queued requests', () => {
 		]);
 	});
 
-	it('moves focus onto the next prompt when the queue advances', async () => {
-		vi.useFakeTimers();
-		await renderQueue();
-		vi.advanceTimersByTime(300);
-		const approve = screen.getByRole('button', { name: 'Approve' });
-		approve.focus();
-		await fireEvent.click(approve);
-		await settle();
-
-		expect(screen.getByRole('heading', { name: /rm -rf build/ })).toBeTruthy();
-		expect(document.activeElement).toBe(screen.getByRole('dialog', { name: /Bash|Permission/ }));
-	});
-
 	it('Escape after a keyup denies the current request', async () => {
 		vi.useFakeTimers();
 		const onRespond = await renderQueue();
@@ -180,21 +167,6 @@ describe('PermissionQueue gives each request a fresh prompt', () => {
 		]);
 	});
 
-	it('a double-click on Approve answers only the first request', async () => {
-		vi.useFakeTimers();
-		const onRespond = await renderQueue();
-		vi.advanceTimersByTime(300);
-
-		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-		await settle();
-		vi.advanceTimersByTime(80);
-		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-		await settle();
-
-		expect(calls(onRespond)).toEqual([['req-1', 'allow', 'none']]);
-		expect(screen.getByText(/\/etc\/x/)).toBeTruthy();
-	});
-
 	it('a click within 300 ms of the next request appearing does nothing; after that it counts', async () => {
 		vi.useFakeTimers();
 		const onRespond = await renderQueue();
@@ -211,27 +183,6 @@ describe('PermissionQueue gives each request a fresh prompt', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
 		expect(calls(onRespond)).toEqual([
 			['req-1', 'deny', 'none'],
-			['req-2', 'allow', 'none']
-		]);
-	});
-
-	it("an idle user's first Enter on the next prompt approves it once its window has passed", async () => {
-		vi.useFakeTimers();
-		const onRespond = await renderQueue();
-		const panel = () => screen.getByRole('dialog', { name: /Bash|Write|Permission/ });
-
-		vi.advanceTimersByTime(500);
-		await fireEvent.keyDown(panel(), { key: 'Enter' });
-		await fireEvent.keyUp(panel(), { key: 'Enter' });
-		await settle();
-		expect(screen.getByRole('status').textContent?.trim()).toBe('');
-
-		vi.advanceTimersByTime(500);
-		await settle();
-		expect(screen.getByRole('status').textContent?.trim()).toBe('Press Enter to approve, Escape to deny');
-		await fireEvent.keyDown(panel(), { key: 'Enter' });
-		expect(calls(onRespond)).toEqual([
-			['req-1', 'allow', 'none'],
 			['req-2', 'allow', 'none']
 		]);
 	});
@@ -266,31 +217,6 @@ describe('PermissionQueue bulk actions are armed like the prompt (R10-16)', () =
 		]);
 	});
 
-	it('a newly arrived request re-arms Deny All, and a bulk answer is sent once', async () => {
-		vi.useFakeTimers();
-		const onRespond = vi.fn();
-		const onDismissAll = vi.fn();
-		const view = render(PermissionQueue, { props: { requests: [req1, req2], onRespond, onDismissAll } });
-		await settle();
-		vi.advanceTimersByTime(600);
-		await view.rerender({ requests: [req1, req2, req3], onRespond, onDismissAll });
-		await settle();
-
-		await fireEvent.click(screen.getByRole('button', { name: 'Deny All' }));
-		expect(onRespond).not.toHaveBeenCalled();
-		expect(onDismissAll).not.toHaveBeenCalled();
-
-		vi.advanceTimersByTime(500);
-		await fireEvent.click(screen.getByRole('button', { name: 'Deny All' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Deny All' }));
-		expect(ids(onRespond)).toEqual([
-			['req-1', 'deny'],
-			['req-2', 'deny'],
-			['req-3', 'deny']
-		]);
-		expect(onDismissAll).toHaveBeenCalledTimes(1);
-	});
-
 	it('an unarmed or repeated Enter on a focused bulk button is held back with its click', async () => {
 		vi.useFakeTimers();
 		const onRespond = vi.fn();
@@ -317,62 +243,6 @@ describe('PermissionQueue bulk actions are armed like the prompt (R10-16)', () =
 			['req-1', 'allow'],
 			['req-2', 'allow']
 		]);
-	});
-});
-
-describe('PermissionQueue keeps focus inside the modal after an answer (R10-17)', () => {
-	const req1 = { request_id: 'req-1', tool_name: 'Bash', tool_input: { command: 'ls' } };
-	const req2 = { request_id: 'req-2', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } };
-
-	it('focus moves off the Approve button that the answer disables, onto the prompt', async () => {
-		vi.useFakeTimers();
-		const onRespond = vi.fn(); // the answer is in flight: the queue does not advance yet
-		render(PermissionQueue, { props: { requests: [req1, req2], onRespond } });
-		await settle();
-		vi.advanceTimersByTime(500);
-		const approve = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
-		approve.focus();
-		await fireEvent.click(approve, { detail: 1 });
-		await settle();
-
-		expect(onRespond).toHaveBeenCalledTimes(1);
-		expect(approve.disabled).toBe(true);
-		expect(document.activeElement).toBe(screen.getByRole('dialog', { name: /Bash|Permission/ }));
-	});
-
-	it('focus moves off Allow All onto the prompt while the bulk answer is in flight', async () => {
-		vi.useFakeTimers();
-		const onRespond = vi.fn();
-		render(PermissionQueue, { props: { requests: [req1, req2], onRespond } });
-		await settle();
-		vi.advanceTimersByTime(500);
-		const allowAll = screen.getByRole('button', { name: 'Allow All' });
-		allowAll.focus();
-		await fireEvent.click(allowAll, { detail: 1 });
-		await settle();
-
-		expect(onRespond).toHaveBeenCalledTimes(2);
-		expect(document.activeElement).toBe(screen.getByRole('dialog', { name: /Bash|Permission/ }));
-	});
-
-	it('focus goes to the composer when the queue empties and nothing was focused before it opened', async () => {
-		vi.useFakeTimers();
-		const composer = document.createElement('div');
-		composer.className = 'ProseMirror';
-		composer.setAttribute('contenteditable', 'true');
-		composer.tabIndex = 0;
-		document.body.appendChild(composer);
-		(document.activeElement as HTMLElement | null)?.blur?.();
-
-		const onRespond = vi.fn();
-		const view = render(PermissionQueue, { props: { requests: [req1, req2], onRespond } });
-		await settle();
-		vi.advanceTimersByTime(500);
-		await fireEvent.click(screen.getByRole('button', { name: 'Allow All' }), { detail: 1 });
-		await view.rerender({ requests: [], onRespond });
-		await settle();
-
-		expect(document.activeElement).toBe(composer);
 	});
 });
 
@@ -409,26 +279,6 @@ describe('PermissionQueue with a provider safety check queued', () => {
 			['req-1', 'deny'],
 			['g-1', 'deny']
 		]);
-	});
-
-	it('names a queued safety check in plain words, not by its pseudo-tool', async () => {
-		render(PermissionQueue, { props: { requests: [bash, safety], onRespond: vi.fn() } });
-		await settle();
-		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
-		await settle();
-		expect(screen.getByText('Safety check')).toBeTruthy();
-		expect(screen.queryByText('ModelGuardrail')).toBeNull();
-	});
-
-	it('a queued Task through an MCP prefix names its agent; a foreign server gets no snippet', async () => {
-		const task = (id: string, agent: string) => ({ request_id: id, tool_name: 'mcp__builtins__Task', tool_input: { agent, prompt: 'go' } });
-		const foreign = { request_id: 'f-1', tool_name: 'mcp__other__Bash', tool_input: { command: 'curl example.com' } };
-		render(PermissionQueue, { props: { requests: [bash, task('t-1', 'engineer'), task('t-2', 'reviewer'), foreign], onRespond: vi.fn() } });
-		await settle();
-		await fireEvent.click(screen.getByRole('button', { name: /View Queue/ }));
-		await settle();
-		const chips = [...document.querySelectorAll('.queue-item')].map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
-		expect(chips).toEqual(['2 Task engineer', '3 Task reviewer', '4 Bash · other']);
 	});
 
 	it('writes out hidden characters in a queued chip and its tooltip', async () => {

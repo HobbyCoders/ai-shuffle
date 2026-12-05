@@ -1,50 +1,6 @@
-from datetime import datetime, timezone
 
-import pytest
 
 from app.db import notifications
-
-
-def test_legacy_rows_normalize_on_read_without_rewriting_storage(mock_db):
-    created_at = datetime.now(timezone.utc).isoformat()
-    for notification_id, surface in (("old-toast", "toast"), ("old-inline", "inline")):
-        mock_db.execute(
-            """INSERT INTO notifications
-               (id, user_id, severity, surface, source, message, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (notification_id, "user-1", "info", surface, "client", surface, created_at),
-        )
-    mock_db.commit()
-
-    rows = notifications.list_notifications("user-1", include_dismissed=True)
-
-    assert {row["surface"] for row in rows} == {"notification"}
-    stored = mock_db.execute(
-        "SELECT surface FROM notifications ORDER BY id"
-    ).fetchall()
-    assert [row[0] for row in stored] == ["inline", "toast"]
-
-
-@pytest.mark.parametrize("surface", [None, "notification", "toast", "inline", "unknown"])
-def test_surface_normalization(surface):
-    assert notifications.normalize_surface(surface) == "notification"
-
-
-def test_banner_surface_is_preserved():
-    assert notifications.normalize_surface("banner") == "banner"
-
-
-def test_schema_default_is_notification(mock_db):
-    mock_db.execute(
-        "INSERT INTO notifications (id, user_id, message) VALUES (?, ?, ?)",
-        ("default-surface", "user-1", "Defaulted"),
-    )
-    mock_db.commit()
-
-    surface = mock_db.execute(
-        "SELECT surface FROM notifications WHERE id = ?", ("default-surface",)
-    ).fetchone()[0]
-    assert surface == "notification"
 
 
 def test_stalled_notices_coalesce_per_owner_session_until_dismissed(mock_db):

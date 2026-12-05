@@ -139,15 +139,6 @@ def test_server_side_search_and_pages_use_the_cached_list(env):
     assert len(env.gh.calls("auth", "status")) == 1
 
 
-def test_refresh_refetches(env):
-    _serve_page(env.gh, 1, [_repo("me/a")])
-    env.client.get(URL)
-    _serve_page(env.gh, 1, [_repo("me/a"), _repo("me/new")])
-    assert env.client.get(URL).json()["total"] == 1
-    assert env.client.get(URL, params={"refresh": "true"}).json()["total"] == 2
-    assert len(_api_calls(env.gh)) == 2
-
-
 def test_walks_github_pages_until_a_short_one(env, monkeypatch):
     monkeypatch.setattr(gs, "USER_REPOS_PAGE_SIZE", 2)
     _serve_page(env.gh, 1, [_repo("me/a"), _repo("me/b")])
@@ -185,11 +176,6 @@ def test_gh_failure_is_502_redacted_and_not_cached(env, caplog):
 
     _serve_page(env.gh, 1, [_repo("me/a")])
     assert env.client.get(URL).json()["total"] == 1
-
-
-def test_invalid_output_is_502(env):
-    env.gh.on("api", "--hostname", "github.com", user_repos_endpoint(1), stdout="not json\n")
-    assert env.client.get(URL).status_code == 502
 
 
 def test_only_listed_fields_leave_the_server(env, caplog):

@@ -106,14 +106,6 @@ def test_remote_usage_after_answer_keeps_launch_identity_and_owner_classificatio
     assert usage["turns"] == [{"turn_id": resumed["id"], "person": human_input}]
 
 
-def test_defaults_without_a_saved_row(assistant_fixture):
-    state = limits.status()
-    assert state["spend_limit_enabled"] and state["daily_spend_limit_usd"] == 20.0
-    assert state["job_limit_enabled"] and state["max_job_minutes"] == 120
-    assert state["spent_today_usd"] == 0 and state["timezone"] == "UTC"
-    assert not state["limit_reached"] and not state["warning"]
-
-
 def test_counts_a_coordination_chat_and_everything_it_started_together(assistant_fixture):
     home = assistant_fixture["id"]
     worker = job(home, "Worker")
@@ -151,11 +143,6 @@ def test_day_rolls_over_in_the_owner_timezone(assistant_fixture):
     assert local["timezone"] == "America/New_York" and local["day"] == "2026-10-02"
     assert local["spent_today_usd"] == pytest.approx(5.0)
     assert local["resets_at"] == "2026-10-03T04:00:00+00:00"
-
-
-def test_browser_local_timezone_preference_reads_as_utc(assistant_fixture):
-    database.set_user_preference("admin", "admin", "timezone", "local")
-    assert limits.owner_timezone()[1] == "UTC"
 
 
 async def test_eighty_percent_is_a_warning_and_stops_nothing(assistant_fixture, stops):

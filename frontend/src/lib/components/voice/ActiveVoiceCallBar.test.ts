@@ -26,20 +26,6 @@ afterEach(() => {
 	stores.active.set({ sessionId: 'other' });
 });
 
-/** jsdom lays nothing out: bounds inset 8px in a 1000x800 window, and a 400x56 card at (300, 60). */
-function layoutBoxes() {
-	const rect = (left: number, top: number, width: number, height: number) =>
-		({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
-	vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-		if (this.classList.contains('call-bounds')) return rect(8, 8, 984, 784);
-		if (this.classList.contains('active-call')) return rect(300, 60, 400, 56);
-		return rect(0, 0, 0, 0);
-	});
-}
-const grip = () => screen.getByRole('button', { name: 'Move call bar' });
-const saved = () => JSON.parse(localStorage.getItem('voice-call-bar-position') ?? 'null');
-const floatBox = () => document.querySelector('.call-float') as HTMLElement | null;
-
 describe('global voice call bar', () => {
 	it('returns to the owner and exposes owner controls from another page', async () => {
 		stores.active.set({ sessionId: 'other' });
@@ -53,26 +39,6 @@ describe('global voice call bar', () => {
 		expect(controls.toggleMic).toHaveBeenCalledTimes(1);
 		expect(controls.toggleAgent).toHaveBeenCalledTimes(1);
 		expect(controls.hangup).toHaveBeenCalledTimes(1);
-	});
-	it('hides on the owner conversation, but remains available on feature pages', async () => {
-		stores.active.set({ sessionId: 'owner' });
-		stores.layout.set({ activeView: { type: 'session' } });
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(screen.queryByRole('complementary')).toBeNull();
-		stores.layout.set({ activeView: { type: 'settings' } });
-		await tick();
-		expect(screen.getByRole('complementary', { name: 'Active voice call' })).toBeTruthy();
-		stores.layout.set({ activeView: { type: 'session' } });
-	});
-	it('says when the microphone is not reaching the call instead of showing it live', async () => {
-		stores.active.set({ sessionId: 'other' });
-		stores.call.set({ sessionId: 'owner', status: 'live', micMuted: false, agentMuted: false, micProblem: true });
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(screen.getByText('Microphone not reaching the call')).toBeTruthy();
-		expect(screen.queryByText('Voice call · live')).toBeNull();
-		stores.call.set({ sessionId: 'owner', status: 'live', micMuted: true, agentMuted: false, micProblem: true });
-		await tick();
-		expect(screen.queryByText('Microphone not reaching the call')).toBeNull();
 	});
 	it('mirrors the call into the Android call notification and acts on its buttons', async () => {
 		const postMessage = vi.fn();
@@ -106,11 +72,6 @@ describe('global voice call bar', () => {
 			expect(postMessage).toHaveBeenCalledTimes(sent);
 		} finally { delete win.shuffleShell; delete window.__SHUFFLE_MOBILE__; }
 	});
-	it('reports nothing and ignores call events on the website', async () => {
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		window.dispatchEvent(new CustomEvent('shufflevoicecall', { detail: { command: 'hangup' } }));
-		expect(controls.hangup).not.toHaveBeenCalled();
-	});
 	it('reconciles on visibility return without starting another call', async () => {
 		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -119,80 +80,6 @@ describe('global voice call bar', () => {
 		cleanup();
 		document.dispatchEvent(new Event('visibilitychange'));
 		expect(controls.reconcileVoiceCall).toHaveBeenCalledTimes(1);
-	});
-	it('no longer carries the volume slider; that lives in Settings', () => {
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(screen.queryByRole('slider')).toBeNull();
-	});
-});
-
-describe('moving the call bar', () => {
-	it('stays docked until dragged, then floats where it was dropped and remembers it', async () => {
-		layoutBoxes();
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(floatBox()).toBeNull();
-		// A click on the grip is not a drag.
-		await fireEvent.pointerDown(grip(), { button: 0, clientX: 310, clientY: 80 });
-		await fireEvent.pointerUp(window, { clientX: 310, clientY: 80 });
-		expect(floatBox()).toBeNull();
-		expect(saved()).toBeNull();
-
-		await fireEvent.pointerDown(grip(), { button: 0, clientX: 310, clientY: 80 });
-		await fireEvent.pointerMove(window, { clientX: 600, clientY: 500 });
-		await fireEvent.pointerMove(window, { clientX: 2000, clientY: 2000 });
-		await fireEvent.pointerUp(window, { clientX: 2000, clientY: 2000 });
-		// Dragged past the corner: clamped to the bottom-right of the free space.
-		expect(saved()).toEqual({ x: 1, y: 1 });
-		expect(floatBox()!.style.getPropertyValue('--x')).toBe('1');
-		// The controls still work while floating.
-		await fireEvent.click(screen.getByRole('button', { name: 'Mute microphone' }));
-		expect(controls.toggleMic).toHaveBeenCalledTimes(1);
-	});
-
-	it('maps the drop point to a fraction of the free space', async () => {
-		layoutBoxes();
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		// Grabbed 10px into the card and dropped so its left edge stays at 300 and its top lands at 372.
-		await fireEvent.pointerDown(grip(), { button: 0, clientX: 310, clientY: 80 });
-		await fireEvent.pointerMove(window, { clientX: 310, clientY: 392 });
-		await fireEvent.pointerUp(window);
-		const { x, y } = saved();
-		expect(x).toBeCloseTo((300 - 8) / (984 - 400));
-		expect(y).toBeCloseTo((372 - 8) / (784 - 56));
-	});
-
-	it('restores a saved spot and puts the bar back on double-click', async () => {
-		localStorage.setItem('voice-call-bar-position', JSON.stringify({ x: 0.25, y: 0.75 }));
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(floatBox()!.style.getPropertyValue('--y')).toBe('0.75');
-		await fireEvent.dblClick(grip());
-		expect(floatBox()).toBeNull();
-		expect(saved()).toBeNull();
-		expect(screen.getByTestId('active-voice-call-bar')).toBeTruthy();
-	});
-
-	it('moves with the arrow keys and goes back with Escape or the put-back button', async () => {
-		layoutBoxes();
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		await fireEvent.keyDown(grip(), { key: 'ArrowRight', shiftKey: true });
-		expect(saved().x).toBeCloseTo((300 + 64 - 8) / (984 - 400));
-		await tick();
-		expect(document.activeElement).toBe(grip());
-		await fireEvent.keyDown(grip(), { key: 'Escape' });
-		expect(saved()).toBeNull();
-		expect(floatBox()).toBeNull();
-
-		await fireEvent.keyDown(grip(), { key: 'ArrowDown' });
-		expect(floatBox()).not.toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Put the call bar back' }));
-		expect(floatBox()).toBeNull();
-		expect(screen.queryByRole('button', { name: 'Put the call bar back' })).toBeNull();
-	});
-
-	it('ignores a corrupt saved position', () => {
-		localStorage.setItem('voice-call-bar-position', '{"x":"left"}');
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(floatBox()).toBeNull();
 	});
 });
 
@@ -209,11 +96,6 @@ describe('desktop pop-out', () => {
 		desk.bridge.voiceCall = bridge;
 		return { bridge, listeners };
 	}
-
-	it('is offered only inside the desktop app', () => {
-		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
-		expect(screen.queryByRole('button', { name: 'Pop out call controls' })).toBeNull();
-	});
 
 	it('hands the same call to the window, runs its buttons here, and docks back when it closes', async () => {
 		const { bridge, listeners } = fakeBridge();

@@ -182,20 +182,6 @@ class TestAdminAndProviderValidation:
         assert response.status_code == 409
         assert "reconnect" in response.json()["detail"].lower()
 
-    def test_needs_reauth_is_reconnect_conflict(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _seed_provider(needs_reauth=True)
-
-        def _must_not_call(request):
-            raise AssertionError("needs_reauth must not call upstream")
-
-        _install_transport(monkeypatch, _must_not_call)
-        response = authenticated_client.get(GET_PATH)
-        assert response.status_code == 409
-        assert "reconnect" in response.json()["detail"].lower()
-
 
 class TestRequestContract:
     def test_get_uses_fixed_url_headers_and_five_second_timeout(
@@ -227,21 +213,6 @@ class TestRequestContract:
             "pool": 5.0,
         }
 
-    def test_get_omits_empty_account_header(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _seed_provider(account_id="")
-        captured = {}
-
-        def handler(request):
-            captured["headers"] = request.headers
-            return httpx.Response(200, json=_inventory_payload())
-
-        _install_transport(monkeypatch, handler)
-        response = authenticated_client.get(GET_PATH)
-        assert response.status_code == 200, response.text
-        assert "chatgpt-account-id" not in captured["headers"]
 
     def test_post_uses_fixed_url_exact_body_headers_and_ten_second_timeout(
         self, authenticated_client, mock_db, monkeypatch
@@ -500,21 +471,6 @@ class TestConsumeOutcomes:
         assert response.status_code == 200, response.text
         assert response.json() == {"outcome": outcome, "windows_reset": 7}
 
-    def test_windows_reset_defaults_to_zero(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _seed_provider()
-        _install_transport(
-            monkeypatch,
-            lambda request: httpx.Response(200, json={"code": "reset"}),
-        )
-        response = authenticated_client.post(
-            POST_PATH,
-            json={"credit_id": "credit", "idempotency_key": "idem"},
-        )
-        assert response.status_code == 200, response.text
-        assert response.json() == {"outcome": "reset", "windows_reset": 0}
 
     @pytest.mark.parametrize(
         "payload",

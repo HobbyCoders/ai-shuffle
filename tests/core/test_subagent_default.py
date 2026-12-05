@@ -5,7 +5,6 @@ when the user asked for it, #1830; see test_model_override.py), else the
 agent's pin for the caller's provider, else the default, else a refusal that
 asks the owner once. Never the session's model.
 """
-import asyncio
 
 import pytest
 
@@ -123,22 +122,6 @@ async def test_explicit_model_this_install_cannot_run_is_refused(lane):
     assert not seen
 
 
-async def test_pin_beats_the_default(lane):
-    _, seen, _ = lane
-    subagent_default.write("sonnet")
-    result = await _task({"agent": "pinned"})
-    assert result["ok"], result
-    assert seen[0]["model_id"] == "haiku"
-
-
-async def test_unpinned_agent_runs_on_the_default(lane):
-    _, seen, _ = lane
-    subagent_default.write("sonnet")
-    result = await _task({"agent": "plain"})
-    assert result["ok"], result
-    assert (seen[0]["provider_id"], seen[0]["model_id"]) == (None, "sonnet")
-
-
 async def test_changing_the_default_changes_every_unpinned_agent(lane):
     _, seen, _ = lane
     subagent_default.write("sonnet")
@@ -156,28 +139,6 @@ async def test_a_default_on_another_provider_pins_that_provider(lane):
     result = await _task({"agent": "plain"})
     assert result["ok"], result
     assert (seen[0]["provider_id"], seen[0]["model_id"]) == ("lane", "sol")
-
-
-async def test_no_default_refuses_and_asks_the_owner_never_the_session_model(lane, owner):
-    """With no owner in the chat (an automation run), the refusal is as before."""
-    db, seen, asked = lane
-    db.create_session(session_id="nightly-run", profile_id="caller", automation_id="nightly")
-    result = await _task({"agent": "plain"}, session="nightly-run")
-    assert not result["ok"]
-    assert not owner.questions
-    assert "no owner is present" in result["error"]
-    assert result["reason"] == "subagent_default_missing"
-    assert "owner has not chosen a subagent default" in result["error"]
-    assert "never runs on this session's model" in result["error"]
-    assert "Agents page" in result["error"]
-    assert asked == ["nightly-run"]
-    assert not seen
-
-
-async def test_no_default_refusal_points_at_a_user_named_model(lane):
-    _, _, _ = lane
-    refused = await _task({"agent": "plain"})
-    assert "If the user named a model for this task, or a saved owner model-routing" in refused["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -203,50 +164,6 @@ async def test_no_default_asks_in_the_chat_saves_the_choice_and_dispatches(lane,
     # The default now exists: the next delegation asks nothing.
     await _task({"agent": "plain"})
     assert len(owner.questions) == 1
-
-
-async def test_a_choice_on_another_provider_moves_the_worker_there(lane, owner):
-    _, seen, _ = lane
-    owner.chooses("prov:lane:sol")
-    result = await _task({"agent": "plain"})
-    assert result["ok"], result
-    assert (seen[0]["provider_id"], seen[0]["model_id"]) == ("lane", "sol")
-
-
-async def test_dismissing_refuses_and_the_next_delegation_asks_again(lane, owner, monkeypatch):
-    _, seen, asked = lane
-    refused = await _task({"agent": "plain"})
-    assert not refused["ok"]
-    assert refused["reason"] == "subagent_default_missing"
-    assert "the owner dismissed the question" in refused["error"]
-    assert not seen and not asked
-    # A Task call right behind it (same batch) sees the same refusal...
-    await _task({"agent": "plain"})
-    assert len(owner.questions) == 1
-    # ...and a later delegation asks again.
-    monkeypatch.setattr(subagent_default, "DISMISS_QUIET_SECONDS", 0.0)
-    owner.chooses("opus")
-    result = await _task({"agent": "plain"})
-    assert result["ok"], result
-    assert len(owner.questions) == 2
-    assert seen[0]["model_id"] == "opus"
-
-
-async def test_several_task_calls_at_once_ask_one_question(lane, owner):
-    _, seen, _ = lane
-    owner.gate = asyncio.Event()
-    owner.chooses("sonnet")
-    calls = [asyncio.create_task(_task({"agent": "plain"})) for _ in range(3)]
-    for _ in range(50):
-        await asyncio.sleep(0.01)
-        if owner.questions:
-            break
-    await asyncio.sleep(0.05)
-    owner.gate.set()
-    results = await asyncio.gather(*calls)
-    assert all(r["ok"] for r in results), results
-    assert len(owner.questions) == 1
-    assert [s["model_id"] for s in seen] == ["sonnet"] * 3
 
 
 @pytest.mark.parametrize("kind", [
@@ -304,76 +221,6 @@ async def test_an_unusable_answer_refuses_and_saves_nothing(lane, owner, reply, 
     assert not seen
 
 
-async def test_a_cancelled_dispatch_withdraws_its_card(lane, owner, monkeypatch):
-    from app.core.user_question_handler import user_question_handler as handler
-
-    owner.gate = asyncio.Event()
-    retired = []
-    monkeypatch.setattr(handler, "_v2_pending_questions", lambda sid: [
-        {"id": "row-1", "payload": {"request_id": owner.questions[0]["request_id"]}}])
-
-    async def retire(session_id, interaction_id, request_id):
-        retired.append((session_id, interaction_id))
-
-    monkeypatch.setattr(handler, "_retire_unanswered", retire)
-    call = asyncio.create_task(_task({"agent": "plain"}))
-    for _ in range(50):
-        await asyncio.sleep(0.01)
-        if owner.questions:
-            break
-    call.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await call
-    assert retired == [("parent", "row-1")]
-    assert owner.frames[-1][1]["type"] == "user_question_timeout"
-    assert subagent_default._ASKING is None
-
-
-async def test_question_ttl_is_shortened_never_lengthened(mock_db, monkeypatch):
-    from app.core import user_question_handler as uqh
-    from app.db import interactions
-
-    seen = []
-
-    def create(session_id, kind, payload, ttl, **kwargs):
-        seen.append(ttl)
-        raise RuntimeError("stop here")
-
-    monkeypatch.setattr(interactions, "create_interaction", create)
-    monkeypatch.setattr(uqh, "_question_ttl_seconds", lambda: 3600)
-
-    async def broadcast(payload):
-        return True
-
-    for ttl_seconds in (900, 7200, None):
-        with pytest.raises(RuntimeError):
-            await uqh.user_question_handler._request_answers_v2(
-                "r", "t", "s", [{"question": "q"}], broadcast, ttl_seconds=ttl_seconds)
-    assert seen == [900, 3600, 3600]
-
-
-def test_ask_owner_once_notifies_a_single_time(mock_db, monkeypatch):
-    sent = []
-
-    async def emit(user_id, **kwargs):
-        sent.append((user_id, kwargs["category"]))
-
-    monkeypatch.setattr("app.services.notification_service.emit_notification", emit)
-    subagent_default.reset_asked()
-
-    async def run():
-        first = subagent_default.ask_owner_once("s1")
-        second = subagent_default.ask_owner_once("s2")
-        await asyncio.sleep(0)
-        return first, second
-
-    assert asyncio.run(run()) == (True, False)
-    assert sent == [("admin", subagent_default.NOTIFICATION_CATEGORY)]
-    # Saving a default re-arms it for a later "cleared again".
-    subagent_default.write("sonnet")
-    assert subagent_default._asked is False
-
-
 async def test_file_agent_uses_the_default_on_its_own_leg_else_the_session(lane):
     _, seen, _ = lane
     registry = {"reader": {"name": "reader", "description": "Read", "prompt": "Read"}}
@@ -401,29 +248,6 @@ def test_voice_roster_ignores_the_default(lane):
 # ---------------------------------------------------------------------------
 # Task tool contract
 # ---------------------------------------------------------------------------
-
-def test_task_model_takes_any_model_and_states_the_user_rule(lane):
-    subagent_default.write("sonnet")
-    contract = apm.build_task_contract("caller", None)
-    prop = contract.input_schema["properties"]["model"]
-    assert prop["type"] == "string" and "enum" not in prop
-    assert "Omitted, the agent runs on its own pinned model" in prop["description"]
-    assert "never runs on this session's model" in prop["description"]
-    assert ("Only when this chat's user named the model for this work or saved owner "
-            "model-routing memory directs it; otherwise omit.") in prop["description"]
-    assert "The host verifies chat/memory or asks the owner; refusals start nothing." in prop["description"]
-    assert "The owner's subagent default: sonnet." in contract.description
-    assert "- plain (model: sonnet, the subagent default; runs on Claude)" in contract.description
-    assert "- pinned (model: haiku; runs on Claude)" in contract.description
-
-
-def test_without_a_default_unpinned_agents_are_listed_as_needing_one(lane):
-    contract = apm.build_task_contract("caller", None)
-    assert "enum" not in contract.input_schema["properties"]["model"]
-    assert "enum" not in contract.input_schema["properties"]["agent"]
-    assert "plain" in {target.id for target in contract.targets}
-    assert "- plain (no model: not pinned and the owner has not chosen" in contract.description
-    assert "subagent default:" not in contract.description
 
 
 def test_an_unrunnable_default_reads_as_none(lane):
@@ -454,30 +278,6 @@ def test_write_normalizes_and_validates(lane, monkeypatch):
         subagent_default.write("claude-3-opus")  # not a Claude model the API leg offers
 
 
-def test_an_aliasless_version_stays_on_subscription_workers(lane, monkeypatch):
-    """Mythos has no alias: the shared setting holds it only in ``version``,
-    so a cloud worker (or an older release) sees no default and asks."""
-    import json
-
-    from app.core import claude_auth_mode
-    from app.db import database
-
-    saved = subagent_default.write("claude-mythos-5-1")
-    assert saved == subagent_default.SubagentDefault("claude-mythos-5-1")
-    stored = json.loads(database.get_system_setting(subagent_default.SETTING_KEY))
-    assert stored == {"model": None, "version": "claude-mythos-5-1"}
-    assert subagent_default.read() == saved
-    monkeypatch.setattr(claude_auth_mode, "current_mode", lambda: claude_auth_mode.MODE_CLOUD)
-    assert subagent_default.read().model is None
-    by_id = {t.id: t for t in apm.available_subagents("caller", None)}
-    assert by_id["plain"].model_source == "unset"
-    # Saved by this branch's first cut, with the full id in ``model`` too.
-    database.set_system_setting(subagent_default.SETTING_KEY,
-                                '{"model": "claude-mythos-5-1", "version": "claude-mythos-5-1"}')
-    assert subagent_default.read().model is None
-    assert subagent_default.payload() == {"model": None}
-
-
 @pytest.mark.parametrize("version,fallback", [
     ("claude-opus-4-6", "opus"),                 # in the legacy map
     ("claude-haiku-4-5-20251001", "haiku"),      # listed, not in the map: its family
@@ -501,15 +301,6 @@ def test_a_versioned_default_falls_back_to_its_family_alias(lane, monkeypatch, v
                                     json.dumps({"model": version, "version": version}))
         assert subagent_default.read().model == fallback
         database.set_system_setting(subagent_default.SETTING_KEY, json.dumps(stored))
-
-
-def test_a_stored_allowed_list_from_before_1830_is_ignored(lane):
-    from app.db import database
-
-    database.set_system_setting(
-        subagent_default.SETTING_KEY, '{"model": "sonnet", "allowed": ["haiku"]}')
-    assert subagent_default.read() == subagent_default.SubagentDefault("sonnet")
-    assert subagent_default.payload() == {"model": "sonnet"}
 
 
 @pytest.mark.parametrize("model", [

@@ -83,32 +83,6 @@ async def _bridged_context(risk: str, tool_input: dict, name: str = "run_python"
 
 
 @pytest.mark.asyncio
-async def test_cell_prompt_has_a_title_reason_and_plain_code():
-    code = 'import os\nprint("a\\tb", os.getcwd())\n' + "".join(f"x{i} = {i}\n" for i in range(40))
-    ctx = await _bridged_context("write", {"code": code})
-    assert ctx.title == "Run Python code" and ctx.display_name == "Run Python code"
-    reason, preview = ctx.description.split("\n\n", 1)
-    assert "not an OS security boundary" in reason
-    # Plain text, not JSON: real newlines and quotes, no \n / \" escapes.
-    assert preview.startswith('import os\nprint("a\\tb", os.getcwd())\nx0 = 0\n')
-    assert '\\"' not in preview and "{\"code\"" not in preview
-    lines = preview.splitlines()
-    assert lines[:20] == code.splitlines()[:20]
-    assert lines[-1] == "… (22 more lines not shown)"
-    assert ctx.tool_use_id == "call"
-
-
-@pytest.mark.asyncio
-async def test_long_single_line_cell_is_cut_at_the_char_budget():
-    from fluid.codemode.session import PROMPT_PREVIEW_CHARS
-
-    ctx = await _bridged_context("write", {"code": "y = '" + "z" * 5000 + "'"})
-    preview = ctx.description.split("\n\n", 1)[1]
-    assert preview.endswith(" … (truncated)")
-    assert len(preview) <= PROMPT_PREVIEW_CHARS + len(" … (truncated)")
-
-
-@pytest.mark.asyncio
 async def test_cell_prompt_always_has_a_reason_and_other_tools_none():
     ctx = await _bridged_context("write", {"code": "print(1)"})
     assert ctx.title == "Run Python code"

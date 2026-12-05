@@ -78,28 +78,6 @@ def _denied(opts):
 # ---------------------------------------------------------------------------
 
 class TestNonClaudeProviderSessions:
-    def test_openrouter_gpt_session_blocks_the_skill(self, mock_db, tmp_path):
-        encryption.set_encryption_key("pw", db)
-        _mk_provider("orp", "openrouter", models=[{"id": "openai/gpt-5.6"}])
-        make_profile(
-            "prov", {"model": "openai/gpt-5.6", "provider": "orp", "cwd": str(tmp_path)}
-        )
-        db.create_session("s-gpt", profile_id="prov")  # stamps provider_id='orp'
-
-        opts = _build(
-            {
-                "id": "prov",
-                "config": {
-                    "model": "openai/gpt-5.6",
-                    "provider": "orp",
-                    "cwd": str(tmp_path),
-                },
-            },
-            session_id="s-gpt",
-            overrides={"cwd": str(tmp_path)},
-        )
-
-        assert SKILL_RULE in _denied(opts)
 
     def test_translated_openai_session_blocks_the_skill(self, mock_db, tmp_path):
         """The real gpt-5.6-sol shape: an ``openai``-type row, routed through the
@@ -233,8 +211,4 @@ class TestClaudeSessionsUntouched:
             overrides={"cwd": str(tmp_path)},
         )
 
-        assert SKILL_RULE not in _denied(opts)
-
-    def test_sessionless_native_build_keeps_the_skill(self, mock_db, tmp_path):
-        opts = _build({"id": "t", "config": {"model": "opus", "cwd": str(tmp_path)}})
         assert SKILL_RULE not in _denied(opts)

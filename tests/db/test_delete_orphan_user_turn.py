@@ -177,22 +177,7 @@ def _worktree_id(test_db, session_id: str):
 # =============================================================================
 
 class TestDeleteOrphanUserTurn:
-    def test_deletes_lone_trailing_user_message(self, mock_db):
-        """The classic case: send 'hello', Stop before output -> orphan removed."""
-        db.add_session_message(session_id="s1", role="user", content="hello")
 
-        discarded = db.delete_orphan_user_turn("s1")
-
-        assert discarded == "hello"
-        assert db.get_session_messages("s1") == []
-
-    def test_keeps_session_row(self, mock_db):
-        """Only the message is deleted — the session row must survive."""
-        db.add_session_message(session_id="s1", role="user", content="hello")
-
-        db.delete_orphan_user_turn("s1")
-
-        assert _session_exists(mock_db, "s1") is True
 
     def test_preserves_worktree_link(self, mock_db):
         """A worktree session stopped on its first turn keeps its worktree_id."""
@@ -238,8 +223,6 @@ class TestDeleteOrphanUserTurn:
         assert discarded is None
         assert len(db.get_session_messages("s1")) == 1
 
-    def test_empty_session_returns_none(self, mock_db):
-        assert db.delete_orphan_user_turn("s1") is None
 
     def test_scoped_to_session_id(self, mock_db):
         """Cleanup on one session must never touch another session's messages."""

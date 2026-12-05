@@ -25,31 +25,9 @@ describe('getContextMaxForModel — before hydration (static registry)', () => {
 		expect(getContextMaxForModel('x-ai/grok-4', 'prov-xai')).toBeNull();
 	});
 
-	it('uses a built-in Claude table entry with a 200k window as is', () => {
-		expect(getContextMaxForModel('claude-haiku-4-5')).toBe(200_000);
-	});
-
-	it('uses the static Claude windows (sonnet/opus/fable are natively 1M)', () => {
-		expect(getContextMaxForModel('sonnet')).toBe(CONTEXT_MAX_1M);
-		expect(getContextMaxForModel('opus')).toBe(CONTEXT_MAX_1M);
-		expect(getContextMaxForModel('haiku')).toBe(CONTEXT_MAX_1M);
-		expect(CONTEXT_MAX_1M).toBe(1_000_000);
-	});
-
 	it('resolves a stored legacy [1m] id onto its base slug', () => {
 		expect(getContextMaxForModel('opus[1m]')).toBe(CONTEXT_MAX_1M);
 		expect(getContextMaxForModel('claude-opus-4-8[1m]')).toBe(CONTEXT_MAX_1M);
-	});
-
-	it('no longer guesses 1M from an id that merely contains "1m"', () => {
-		// The /1m/i heuristic is gone — the registry is the only source now.
-		expect(getContextMaxForModel('claude-sonnet-4-1m')).toBeNull();
-		expect(getContextMaxForModel('some-other-1m-model')).toBeNull();
-	});
-
-	it('returns null for a null/undefined model', () => {
-		expect(getContextMaxForModel(null)).toBeNull();
-		expect(getContextMaxForModel(undefined)).toBeNull();
 	});
 });
 

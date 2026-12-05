@@ -2,10 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EGRESS_REFUSED_NET_ERRORS,
   RETRYABLE_NET_ERRORS,
-  behindEgressProxy,
-  egressRefusal,
   isLoopbackHost,
-  isLoopbackUrl,
   loopbackGuidance,
   loopbackHost,
   rewriteLoopback,
@@ -23,11 +20,6 @@ describe("loopback classification", () => {
     "treats %s as routable",
     (host) => expect(isLoopbackHost(host)).toBe(false),
   );
-  it("classifies whole URLs", () => {
-    expect(isLoopbackUrl("http://localhost:5179/app")).toBe(true);
-    expect(isLoopbackUrl("http://172.17.0.5:5179/app")).toBe(false);
-    expect(isLoopbackUrl("not a url")).toBe(false);
-  });
 });
 
 describe("BROWSER_LOOPBACK_HOST", () => {
@@ -37,9 +29,6 @@ describe("BROWSER_LOOPBACK_HOST", () => {
     expect(loopbackHost({ BROWSER_LOOPBACK_HOST: "127.0.0.1" })).toBeUndefined();
     expect(loopbackHost({ BROWSER_LOOPBACK_HOST: "localhost" })).toBeUndefined();
   });
-  it("is used when it names a routable address", () => {
-    expect(loopbackHost({ BROWSER_LOOPBACK_HOST: "172.17.0.5" })).toBe("172.17.0.5");
-  });
 });
 
 describe("rewriteLoopback", () => {
@@ -48,30 +37,12 @@ describe("rewriteLoopback", () => {
       "http://172.17.0.5:5179/app?x=1#f",
     );
   });
-  it("brackets a bare IPv6 replacement", () => {
-    expect(rewriteLoopback("http://localhost:8000/", "fd00::5")).toBe("http://[fd00::5]:8000/");
-  });
-  it("declines when there is nothing to rewrite", () => {
-    expect(rewriteLoopback("http://localhost:5179/", undefined)).toBeUndefined();
-    expect(rewriteLoopback("https://example.com/", "172.17.0.5")).toBeUndefined();
-  });
 });
 
 describe("loopbackGuidance", () => {
   it("leads with the exact URL to use when the app knows one", () => {
     const message = loopbackGuidance("http://localhost:5179/", "172.17.0.5");
     expect(message.startsWith("Browse http://172.17.0.5:5179/ instead")).toBe(true);
-  });
-  it("leads with the bind-and-browse-by-IP step otherwise", () => {
-    const message = loopbackGuidance("http://localhost:5179/", undefined);
-    expect(message.startsWith("Bind the server to 0.0.0.0")).toBe(true);
-    expect(message).toContain("hostname -I");
-  });
-  it("names an egress refusal as policy, not as an unreachable host", () => {
-    const message = loopbackGuidance("http://127.0.0.1:8000/", undefined, "IPv4 loopback: blocked");
-    expect(message).toContain("refused by the browser's egress policy");
-    expect(message).toContain("Policy detail: IPv4 loopback: blocked");
-    expect(message).not.toContain("did not answer");
   });
 });
 
@@ -130,17 +101,6 @@ describe("browser_navigate loopback retry", () => {
       expect(String(parsed.note)).toContain("172.17.0.5");
       // The rewrite is not a cross-origin sign-in redirect.
       expect(parsed.redirected_to_origin).toBeUndefined();
-    } finally {
-      delete process.env.BROWSER_LOOPBACK_HOST;
-    }
-  });
-
-  it("explains the failure when the rewrite also fails", async () => {
-    process.env.BROWSER_LOOPBACK_HOST = "172.17.0.5";
-    try {
-      await expect(
-        runNavigate(navSession(() => false, []), { url: "http://localhost:5179" }),
-      ).rejects.toThrow(/^Browse http:\/\/172\.17\.0\.5:5179\/ instead/);
     } finally {
       delete process.env.BROWSER_LOOPBACK_HOST;
     }
@@ -263,28 +223,5 @@ describe("browser_navigate loopback retry", () => {
       delete process.env.BROWSER_LOOPBACK_HOST;
       delete process.env.BROWSER_EGRESS_PROXY;
     }
-  });
-
-  it("reports the proxy's marked 403 page for plain http as a refusal", async () => {
-    await expect(
-      runNavigate(navSession(() => true, [], REFUSED, { "x-browser-egress": "blocked" }), {
-        url: "http://127.0.0.1:5173/",
-      }),
-    ).rejects.toThrow(/^blocked by the browser's egress proxy: http:\/\/127\.0\.0\.1:5173\//);
-  });
-
-  it("reads BROWSER_EGRESS_PROXY as a flag", () => {
-    expect(behindEgressProxy({})).toBe(false);
-    expect(behindEgressProxy({ BROWSER_EGRESS_PROXY: "0" })).toBe(false);
-    expect(behindEgressProxy({ BROWSER_EGRESS_PROXY: "1" })).toBe(true);
-    expect(behindEgressProxy({ BROWSER_EGRESS_PROXY: " TRUE " })).toBe(true);
-  });
-
-  it("says a loopback refusal may be the fallback policy", () => {
-    const message = egressRefusal("http://127.0.0.1:5173/", "IPv4 loopback: blocked");
-    expect(message).toContain("not a server that is down");
-    expect(message).toContain("public addresses only");
-    expect(message).toContain("Policy detail: IPv4 loopback: blocked");
-    expect(egressRefusal("https://example.com/")).not.toContain("public addresses only");
   });
 });

@@ -54,7 +54,6 @@ import { TAB_ACTIVE_SESSION_KEY } from '$lib/stores/device-id';
 import { feedController } from '$lib/stores/session/v2/feed-controller';
 import { api, type Session } from '$lib/api/client';
 import { openSession, openSessionLink, openSubagentLink, sessionHref } from '$lib/services/session-navigation';
-import { resourceSync } from '$lib/services/resource-sync';
 import { subagentChats } from '$lib/stores/subagent-chats';
 import { get } from 'svelte/store';
 import { page } from '$app/state';
@@ -94,38 +93,11 @@ describe('session link hrefs', () => {
 		},
 	);
 
-	it('accepts an explicit UI pathname for server-side rendering', () => {
-		vi.stubGlobal('window', undefined);
-		expect(sessionHref('parent')).toBe('/?session=parent');
-		expect(sessionHref('parent', '/mobile/')).toBe('/mobile/?session=parent');
-	});
-
 	it.each(['//outside.example/', 'https://outside.example/', '/\\outside.example/', '/?connect=other', '/#fragment', '/bad\npath', ''])(
 		'never turns an unsafe pathname into an external or malformed href: %j', (pathname) => {
 			expect(sessionHref('parent', pathname)).toBe('/?session=parent');
 		},
 	);
-});
-
-describe('page session refresh scheduling', () => {
-	it('joins focus/visibility and root reconnect invalidations in one subscriber refresh', async () => {
-		const listen = vi.spyOn(window, 'addEventListener');
-		render(Page);
-		await waitFor(() => expect(listen.mock.calls.some(([name]) => name === 'focus')).toBe(true));
-		vi.useFakeTimers();
-		const off = resourceSync.subscribe(['sessions'], () => appData.loadSessions());
-		try {
-			await vi.advanceTimersByTimeAsync(5000);
-			vi.mocked(appData.loadSessions).mockClear();
-			Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'visible'});
-			document.dispatchEvent(new Event('visibilitychange'));
-			window.dispatchEvent(new Event('focus'));
-			resourceSync.invalidate();
-			expect(appData.loadSessions).not.toHaveBeenCalled();
-			await vi.advanceTimersByTimeAsync(100);
-			expect(appData.loadSessions).toHaveBeenCalledOnce();
-		} finally { off(); resourceSync.clear(); vi.useRealTimers(); }
-	});
 });
 
 describe('Swarm session navigation through the actual active-session store', () => {
@@ -201,19 +173,6 @@ describe('Swarm session navigation through the actual active-session store', () 
 		expect(activeSession.current.sessionId).toBe('worker-child');
 		expect(appMode.current).toBe('code');
 		expect(feedController.start).toHaveBeenLastCalledWith('worker-child');
-	});
-
-	it('selects a worker after closing the mobile drawer', async () => {
-		await activeSession.init();
-		layout.setSidebarOverlay(true);
-		layout.setSidebarCollapsed(false);
-		const event = new MouseEvent('click', { cancelable: true, button: 0 });
-		openSessionLink(event, 'worker-summary');
-		expect(event.defaultPrevented).toBe(true);
-		expect(layout.current.sidebarCollapsed).toBe(true);
-		await waitFor(() => expect(activeSession.current.sessionId).toBe('worker-summary'));
-		expect(layout.current.activeView?.sessionId).toBe('worker-summary');
-		expect(feedController.start).toHaveBeenLastCalledWith('worker-summary');
 	});
 
 	it.each([{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }])(

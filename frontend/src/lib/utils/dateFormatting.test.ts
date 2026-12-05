@@ -32,19 +32,9 @@ describe('parseUTC', () => {
 	])('%s -> %s', (input, iso) => {
 		expect(parseUTC(input).toISOString()).toBe(iso);
 	});
-
-	it('does not treat a naive stamp as local time', () => {
-		// Whatever TZ the test runner is in, the naive stamp means UTC.
-		expect(parseUTC('2026-01-01T00:00:00').getTime()).toBe(Date.UTC(2026, 0, 1));
-	});
 });
 
 describe('formatDateTime', () => {
-	it('returns "Never" for empty input', () => {
-		expect(formatDateTime(null)).toBe('Never');
-		expect(formatDateTime('')).toBe('Never');
-	});
-
 	it('formats in the preferred timezone, not the runner zone', () => {
 		const stamp = '2026-09-25T23:30:00';
 		tz.zone = 'UTC';

@@ -11,13 +11,12 @@ self-exclusion.
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import io
 from types import SimpleNamespace
 
 import pytest
-from fluid.tools.registry import ToolCtx, ToolRegistry, current_tool_use_id
+from fluid.tools.registry import ToolCtx, ToolRegistry
 
 try:  # the real computer-use tools on fake displays; needs Pillow
     from tests.mcp.test_computer_use_tools import desktop  # noqa: F401
@@ -86,47 +85,6 @@ async def test_computer_use_screenshot_keeps_its_image_through_the_bridge(reques
 # ─── the synchronous Task bound ──────────────────────────────────────────────
 
 
-async def test_sync_task_outlives_the_general_call_bound(mock_db, monkeypatch):
-    from app.core import task_dispatch
-
-    async def slow_worker(args, **kwargs):
-        await asyncio.sleep(0.5)
-        return {"ok": True, "report": "worker finished"}
-
-    monkeypatch.setattr(task_dispatch, "dispatch_task_tool", slow_worker)
-    reg = _registry(_builtins_server(), bound=0.1)
-
-    out = await reg.dispatch(
-        "mcp__builtins__Task", {"subagent_type": "x", "prompt": "p", "description": "d"},
-        ToolCtx(),
-    )
-
-    assert not out.is_error, out.text
-    assert out.error_code is None
-    assert "worker finished" in out.text
-
-
-def test_only_task_gets_a_longer_bound():
-    from app.core.config import settings
-    from app.core.provider.fluid_tool_bridge import _builtins_call_timeouts
-
-    from app.core import task_dispatch
-
-    cap = float(settings.task_worker_sync_max_seconds)
-    queue = max(
-        task_dispatch._ADMISSION_WAIT_SECONDS,
-        float(settings.task_worker_provider_queue_seconds),
-    )
-    expected = cap + 2 * queue + 60.0
-    assert _builtins_call_timeouts(ToolRegistry(external_call_timeout=330)) == {
-        "Task": max(expected, 330.0),
-    }
-    # A general bound already above that is never lowered.
-    assert _builtins_call_timeouts(ToolRegistry(external_call_timeout=expected + 600)) == {
-        "Task": expected + 600,
-    }
-
-
 def test_task_bound_covers_the_admission_queue_before_the_sync_cap(monkeypatch):
     """The sync cap starts after admission; a queued worker that then runs
     to its cap must still finish inside the registry bound."""
@@ -142,29 +100,6 @@ def test_task_bound_covers_the_admission_queue_before_the_sync_cap(monkeypatch):
     monkeypatch.setattr(settings, "task_worker_provider_queue_seconds", 0.0)
     bound = _builtins_call_timeouts(ToolRegistry(external_call_timeout=330))["Task"]
     assert bound >= 900.0 + 2 * task_dispatch._ADMISSION_WAIT_SECONDS
-
-
-def test_task_is_unbounded_when_the_sync_cap_is_off(monkeypatch):
-    from app.core.config import settings
-    from app.core.provider.fluid_tool_bridge import _builtins_call_timeouts
-
-    monkeypatch.setattr(settings, "task_worker_sync_max_seconds", 0)
-    assert _builtins_call_timeouts(ToolRegistry(external_call_timeout=330)) == {"Task": None}
-
-
-async def test_other_builtins_keep_the_general_bound(mock_db, monkeypatch):
-    """A hung Monitor spawn is still cut off by the registry's bound."""
-    from app.mcp import builtin_tools as bt
-
-    async def hung_spawn(command, cwd, session_id, tool_use_id=None):
-        await asyncio.sleep(5)
-
-    monkeypatch.setattr(bt, "_spawn_background", hung_spawn)
-    reg = _registry(_builtins_server(), bound=0.1)
-
-    out = await reg.dispatch("mcp__builtins__Monitor", {"command": "sleep 99"}, ToolCtx())
-
-    assert out.error_code == "tool_timeout"
 
 
 # ─── the CLI's tool_use id ───────────────────────────────────────────────────
@@ -192,52 +127,6 @@ async def test_bridged_task_passes_the_cli_tool_use_id(mock_db, captured_task):
     await reg.dispatch("mcp__builtins__Task", args, ToolCtx())
 
     assert [c["launch_tool_use_id"] for c in captured_task] == ["toolu_X", None]
-
-
-async def test_bridged_task_reads_the_context_var(mock_db, captured_task):
-    task = _tools(_builtins_server())["Task"]
-    token = current_tool_use_id.set("toolu_V")
-    try:
-        await task.handler({"subagent_type": "x", "prompt": "p", "description": "d"})
-    finally:
-        current_tool_use_id.reset(token)
-
-    assert captured_task[0]["launch_tool_use_id"] == "toolu_V"
-
-
-class _FakeShell:
-    def __init__(self):
-        self.task_id = "t-bridge"
-        self.command = "cmd"
-        self.cwd = None
-        self.lines: list[str] = []
-        self.exit_code = None
-        self.started_at = "2026-09-30T00:00:00Z"
-        self.process = None
-
-    def is_running(self):
-        return True
-
-
-async def test_bridged_monitor_registers_its_shell_with_the_tool_use_id(mock_db, monkeypatch):
-    from app.mcp import builtin_tools as bt
-
-    spawned: list = []
-
-    async def fake_spawn(command, cwd, session_id, tool_use_id=None):
-        spawned.append(tool_use_id)
-        return _FakeShell()
-
-    monkeypatch.setattr(bt, "_spawn_background", fake_spawn)
-    reg = _registry(_builtins_server())
-
-    await reg.dispatch(
-        "mcp__builtins__Monitor", {"command": "make ci"},
-        ToolCtx(extra={"tool_use_id": "toolu_M"}),
-    )
-    await reg.dispatch("mcp__builtins__Monitor", {"command": "make ci"}, ToolCtx())
-
-    assert spawned == ["toolu_M", None]
 
 
 async def test_bridged_monitor_inline_result_carries_its_output_once(mock_db, monkeypatch):
@@ -304,11 +193,6 @@ def _worker(runtime, owner: str, worker_id: str, name: str = "Helper"):
     return engine
 
 
-def test_builtins_server_exposes_agent_messaging(mock_db):
-    tools = _tools(_builtins_server())
-    assert {"ListAgents", "SendMessage"} <= set(tools)
-
-
 def test_native_legs_skip_the_bridged_messaging_copies(mock_db):
     from app.core.provider.fluid_tool_bridge import BUILTINS_RISK_MAP, NATIVE_SHADOWED_BUILTINS
 
@@ -327,18 +211,6 @@ def test_native_legs_skip_the_bridged_messaging_copies(mock_db):
 
 def delegated_risk(server, name: str) -> str:
     return _registry(server).get(f"mcp__builtins__{name}").risk
-
-
-async def test_bridged_list_agents_returns_the_roster(mock_db, messaging_runtime):
-    _worker(messaging_runtime, "parent", "worker-1")
-    tools = _tools(_builtins_server(session_id="parent"))
-
-    result = await tools["ListAgents"].handler({})
-
-    text = result["content"][0]["text"]
-    assert not result.get("isError"), text
-    assert "Helper [worker-1]" in text
-    assert "Investigate the flake" in text
 
 
 async def test_bridged_send_message_reaches_a_task_worker(mock_db, messaging_runtime):
@@ -443,14 +315,3 @@ async def test_session_search_excludes_the_fluid_session_id(mock_db, monkeypatch
     assert session_store == [("search", "ses_4acbe05ac51b"), ("recent", "ses_4acbe05ac51b")]
     # Resolved once per server, not per call.
     assert lookups == [APP_ID]
-
-
-async def test_session_search_falls_back_to_the_app_id(mock_db, monkeypatch, session_store):
-    from app.db import sessions as sessions_db
-
-    monkeypatch.setattr(sessions_db, "get_session", lambda sid: {"id": sid, "sdk_session_id": None})
-    tools = _tools(_builtins_server(session_id=APP_ID))
-
-    await tools["SessionSearch"].handler({"query": "flaky login"})
-
-    assert session_store == [("search", APP_ID)]

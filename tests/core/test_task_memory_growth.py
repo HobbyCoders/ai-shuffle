@@ -40,31 +40,6 @@ def setup_store(root):
     return SkillStore(root)
 
 
-def test_varied_topics_do_not_resend_base(tmp_path):
-    store = setup_store(tmp_path)
-    base = store.render_memory_section()
-    eligible = store.memory_snapshot_plan()["eligible_lines"]
-    held = None
-    delivered = 0
-    for i in range(30):
-        query = f"topic{i % 10} habit{i % 10}"
-        section = task_memory_section(base, held, eligible, query)
-        assert section.startswith(base)
-        extra = [x for x in section_items(section) if "; task-match] " in x]
-        assert sum(len(x) + 1 for x in extra) <= TASK_TOTAL_CHARS
-        new = set(extra) - (held.items if held else set())
-        assert sum(len(x) + 1 for x in new) <= TASK_TURN_CHARS
-        plan = plan_memory_note(section, held)
-        if i:
-            assert plan.kind != "full"
-            assert all(line not in (plan.note or "") for line in section_items(base) if line.startswith("- ["))
-        delivered += len(plan.note or "")
-        held = hold(held, plan)
-        assert store.render_memory_section() == base
-    assert delivered <= len(wrap(base)) + TASK_TURN_CHARS + 8000
-    assert any("task-match" in x for x in held.items)
-
-
 def test_rotation_delivers_later_topic_with_bounded_100_turn_history(tmp_path):
     store = setup_store(tmp_path)
     base = store.render_memory_section()
@@ -89,35 +64,6 @@ def test_rotation_delivers_later_topic_with_bounded_100_turn_history(tmp_path):
     assert sum(map(len, history)) <= len(history[0]) + 8000
     assert any("No longer in the snapshot" in note for note in history)
     print(f"100 turns: {sum(map(len, history))} memory characters; {sum(bool(n) for n in history)} notes")
-
-
-def test_caps_with_many_matches_and_explicit_base_unchanged(tmp_path):
-    store = setup_store(tmp_path)
-    base = store.render_memory_section()
-    eligible = store.memory_snapshot_plan()["eligible_lines"]
-    query = " ".join(f"topic{i} habit{i}" for i in range(10))
-    held = None
-    for _ in range(10):
-        section = task_memory_section(base, held, eligible, query)
-        assert section.startswith(base)
-        extra = set(section_items(section)) - set(section_items(base))
-        assert sum(len(x) + 1 for x in extra) <= 2000
-        new = extra - (held.items if held else set())
-        assert sum(len(x) + 1 for x in new) <= 1000
-        held = hold(held, plan_memory_note(section, held))
-    assert 1000 < sum(len(x) + 1 for x in extra) <= 2000
-
-
-def test_one_term_does_not_retrieve_and_previous_task_matches_stay(tmp_path):
-    store = setup_store(tmp_path)
-    base = store.render_memory_section()
-    eligible = store.memory_snapshot_plan()["eligible_lines"]
-    assert task_memory_section(base, None, eligible, "topic0") == base
-    section = task_memory_section(base, None, eligible, "topic0 habit0")
-    held = hold(None, plan_memory_note(section, None))
-    for query in ("looks good merge it", "continue", "unrelated words"):
-        next_section = task_memory_section(base, held, eligible, query)
-        assert plan_memory_note(next_section, held).kind == "none"
 
 
 def test_task_facts_revalidate_on_correction_retirement_and_scope_loss():

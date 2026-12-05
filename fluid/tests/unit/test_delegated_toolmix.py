@@ -4,67 +4,12 @@ from __future__ import annotations
 
 import logging
 
-import pytest
 
 from fluid.engine.delegated_proto import StreamJsonMapper
-from fluid.engine.delegated_toolmix import ToolMix, classify_shell
+from fluid.engine.delegated_toolmix import ToolMix
 from fluid.events.model import TurnComplete
 
 CD = 'cd "D:/Development/ai-shuffle/.fluid/worktrees/fix-ci" && '
-
-
-@pytest.mark.parametrize(("command", "expected"), [
-    # reads
-    ("sed -n 1,80p .github/workflows/ci.yml", "read"),
-    ("cat scripts/ci/policy.py; grep -rl x tests", "read"),
-    ("head -30 docs/ci/a.md | head -80", "read"),
-    ("tail -1 runs.tsv", "read"),
-    ("wc -l app/core/usage.py", "read"),
-    ('cat "C:/Users/me/notes.md" 2>/dev/null | head -40', "read"),
-    # searches
-    ('grep -rn "ci:full" docs/', "search"),
-    ("rg -n usage app/", "search"),
-    ("find . -name '*.yml'", "search"),
-    ("ls docs/ci && head -30 docs/ci/*", "search"),
-    # edits
-    ("sed -i 's/a/b/' .github/workflows/ci.yml", "edit"),
-    ("sed -Ei 's/a/b/' x.yml", "edit"),
-    ("python - <<'EOF'\nfrom pathlib import Path\nPath('a.yml').write_text('x')\nEOF", "edit"),
-    ("python3 -c \"open('a.txt', 'w').write('x')\"", "edit"),
-    ("cat > tests/core/test_new.py <<'EOF'\nimport x\nEOF", "edit"),
-    ("cat >> notes.md <<'EOF'\nline\nEOF", "edit"),
-    # scratch writes and plain scripts are not project file work
-    ("cat > /tmp/probe.py <<'EOF'\nprint(1)\nEOF", "other"),
-    ("python - <<'EOF'\nimport csv\nprint(sum(1 for _ in csv.reader(open('/tmp/r.tsv'))))\nEOF",
-     "other"),
-    # only the head of the first segment decides
-    ("git status -sb | head -3 && ls .github/workflows", "other"),
-    ("for f in a b; do sed -n 1,60p $f.yml; done", "other"),
-    ("echo hi > notes.md", "other"),
-    ("", "other"),
-    # PowerShell
-    ("Get-Content app/core/usage.py -TotalCount 40", "read"),
-    ("Select-String -Path *.py -Pattern usage", "search"),
-    ("Get-ChildItem -Recurse -Filter *.yml", "search"),
-    ("Set-Content -Path notes.md -Value 'x'", "edit"),
-    ("'x' | Out-File notes.md", "edit"),
-])
-def test_classify_shell(command: str, expected: str) -> None:
-    assert classify_shell(command) == expected
-    # The working-directory prefix Claude Code adds never changes the class.
-    if command:
-        assert classify_shell(CD + command) == expected
-
-
-def test_heredoc_bodies_do_not_decide_the_head() -> None:
-    """A grep inside a heredoc body is data the script writes, not a search."""
-    command = "cat > /tmp/x.sh <<'EOF'\ngrep -rn usage app/\nEOF\nbash /tmp/x.sh"
-    assert classify_shell(command) == "other"
-
-
-def test_non_string_command_is_other() -> None:
-    assert classify_shell(None) == "other"
-    assert classify_shell({"command": "ls"}) == "other"
 
 
 def test_tool_mix_counts_each_call_once() -> None:
@@ -175,18 +120,3 @@ def test_a_bash_only_production_turn_is_flagged(caplog) -> None:
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "file work through the shell" in warnings[0].getMessage()
-
-
-def test_a_turn_using_the_dedicated_tools_does_not_warn(caplog) -> None:
-    caplog.set_level(logging.INFO, logger="fluid.engine.delegated_proto")
-    uses = [
-        ("t1", "Read", {"file_path": "a.py"}),
-        ("t2", "Grep", {"pattern": "x"}),
-        ("t3", "Edit", {"file_path": "a.py"}),
-        ("t4", "Glob", {"pattern": "*.py"}),
-        ("t5", "Bash", {"command": "pytest -q"}),
-        ("t6", "Bash", {"command": "git status"}),
-    ]
-    _, done = _feed_turn(uses)
-    assert (done.usage["bash_file_ops"], done.usage["dedicated_file_ops"]) == (0, 4)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

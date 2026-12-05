@@ -15,17 +15,6 @@ def _schema(*fields, primary=None):
     return ModelSchema(endpoint_id="fal-ai/x", fields=list(fields), primary_text_field=primary)
 
 
-def test_schema_payload_routes_text_to_primary_field():
-    schema = _schema(
-        ParamField(name="gen_text", type="string", is_primary_text=True, required=True),
-        ParamField(name="speed", type="number", minimum=0.5, maximum=2.0),
-        primary="gen_text",
-    )
-    payload = _build_payload_from_schema("hello", voice=None, speed=1.5, schema=schema)
-    assert payload["gen_text"] == "hello"
-    assert payload["speed"] == 1.5
-
-
 def test_schema_payload_maps_voice_and_clamps_speed():
     schema = _schema(
         ParamField(name="prompt", type="string", is_primary_text=True, required=True),

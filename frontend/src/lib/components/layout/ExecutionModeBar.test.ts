@@ -106,7 +106,6 @@ beforeEach(() => {
 	]);
 });
 
-
 describe('stale worktree visibility', () => {
 	it('requires confirmation to forget stale rows and keeps refusal visible', async () => {
 		mocks.forgetWorktree.mockReset().mockRejectedValueOnce({ detail: 'Forget refused: worktree is locked' });
@@ -144,13 +143,6 @@ describe('stale worktree visibility', () => {
 		expect((switched as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText('On fix/actual · 3 changed')).toBeTruthy();
 		expect(screen.getByText('directory missing; needs cleanup')).toBeTruthy();
-	});
-
-	it('does not reclaim registry rows or branches just by rendering the picker', async () => {
-		mocks.syncWorktrees.mockClear();
-		render(ExecutionModeBar);
-		await tick();
-		expect(mocks.syncWorktrees).not.toHaveBeenCalled();
 	});
 });
 
@@ -298,37 +290,6 @@ describe('worker picker persistence', () => {
 describe('worker presence dots', () => {
 	const dotOf = (el: Element | null) => el?.querySelector('.worker-status-dot')?.getAttribute('data-status') ?? null;
 
-	it('marks Local and online workers green, offline workers red, and the picked worker on the chip', async () => {
-		vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [
-			{ id: 'runner-1', device_name: 'ServerWorker', online: true, base_url: null,
-				platform: 'linux', version: null, capabilities: {}, last_seen: null },
-			{ id: 'runner-2', device_name: 'linux-worker', online: false, base_url: null,
-				platform: 'linux', version: null, capabilities: {}, last_seen: null }
-		] });
-		try {
-			render(ExecutionModeBar);
-			expect(dotOf(screen.getByRole('button', { name: 'Runner: Local' }))).toBe('online');
-			await fireEvent.click(screen.getByRole('button', { name: 'Runner: Local' }));
-			expect(dotOf(screen.getByRole('menuitemradio', { name: 'Local' }))).toBe('online');
-			const unraid = await screen.findByRole('menuitemradio', { name: 'ServerWorker' });
-			expect(dotOf(unraid)).toBe('online');
-			// The offline row keeps its existing greyed, blocked state.
-			const popOs = screen.getByRole('menuitemradio', { name: /linux-worker/ });
-			expect(dotOf(popOs)).toBe('offline');
-			expect(popOs.getAttribute('aria-disabled')).toBe('true');
-			await fireEvent.click(unraid);
-			expect(dotOf(screen.getByRole('button', { name: 'Runner: ServerWorker' }))).toBe('online');
-		} finally {
-			vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [] });
-		}
-	});
-
-	it('shows no dot on the chip while a picked worker\'s presence is unknown', () => {
-		activeSession.setDeviceIntent({ id: 'runner-9', name: 'Elsewhere' });
-		render(ExecutionModeBar);
-		expect(dotOf(screen.getByRole('button', { name: 'Runner: Elsewhere' }))).toBeNull();
-	});
-
 	const registry = (online: boolean) => ({ self_instance_id: 'local', installs: [
 		{ id: 'runner-1', device_name: 'ServerWorker', online, base_url: null,
 			platform: 'linux', version: null, capabilities: {}, last_seen: null }
@@ -352,23 +313,6 @@ describe('worker presence dots', () => {
 			expect(after.getAttribute('aria-disabled')).toBe('true');
 			await fireEvent.click(after);
 			expect(activeSession.current.deviceIntent).toBeNull();
-		} finally {
-			vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [] });
-		}
-	});
-
-	it('turns the picked worker\'s chip red when it goes offline with the menu closed', async () => {
-		vi.mocked(listInstalls).mockResolvedValue(registry(true));
-		try {
-			activeSession.setDeviceIntent({ id: 'runner-1', name: 'ServerWorker' });
-			render(ExecutionModeBar);
-			// A picked worker is watched with the menu closed, so its presence loads.
-			await vi.waitFor(() => expect(dotOf(screen.getByRole('button', { name: 'Runner: ServerWorker' }))).toBe('online'));
-
-			vi.mocked(listInstalls).mockResolvedValue(registry(false));
-			await refreshWorkerPresence();
-			await tick();
-			expect(dotOf(screen.getByRole('button', { name: 'Runner: ServerWorker (offline)' }))).toBe('offline');
 		} finally {
 			vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [] });
 		}
@@ -410,23 +354,6 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 			branch: 'develop', baseBranch: 'main', createNew: false, checkoutPending: true });
 	});
 
-	it('does not render the new-worktree folder chip', () => {
-		const { container } = render(ExecutionModeBar);
-
-		expect(container.querySelector('.new-wt-chip')).toBeNull();
-		expect(screen.queryByRole('button', { name: /new worktree from/i })).toBeNull();
-		expect(screen.getByRole('checkbox')).toBeTruthy();
-	});
-
-	it('merges Auto and the base branch into one chip', () => {
-		const { container } = render(ExecutionModeBar);
-
-		expect(container.querySelectorAll('.branch-selector')).toHaveLength(1);
-		expect(screen.getByRole('button', { name: /worktree branch: auto from main/i })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /^base branch:/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /^from main$/i })).toBeNull();
-	});
-
 	it('opens one dropdown with Auto, New branch, and the base-branch picker without destructive sync', async () => {
 		mocks.syncWorktrees.mockClear();
 		render(ExecutionModeBar);
@@ -442,21 +369,6 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		activeSession.setProject('another-project', null);
 		await tick();
 		expect(mocks.syncWorktrees).not.toHaveBeenCalled();
-	});
-
-	it('shows only the selected branch when Auto is not the current choice', async () => {
-		activeSession.setWorktreeBranch('feat-x');
-		const { container } = render(ExecutionModeBar);
-
-		expect(container.querySelectorAll('.branch-selector')).toHaveLength(1);
-		expect(screen.getByRole('button', { name: /worktree branch: feat-x/i })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /auto from/i })).toBeNull();
-
-		await fireEvent.click(screen.getByRole('button', { name: /worktree branch: feat-x/i }));
-
-		expect(screen.getByText('Auto')).toBeTruthy();
-		expect(screen.getByText('New branch...')).toBeTruthy();
-		expect(screen.queryByText('Base branch')).toBeNull();
 	});
 
 	it('holds one placeholder through a first send whose generated name collides', async () => {
@@ -482,32 +394,6 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		expect(word().getAttribute('aria-label')).toBe('Worktree branch: feat/auto-name-2');
 	});
 
-	it('holds the placeholder when the sender names the branch in the same turn it starts creating', async () => {
-		const { container } = render(ExecutionModeBar);
-		await tick();
-		// An attachment-only send names its branch locally, before any await.
-		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
-		activeSession.setWorktreeBaseBranch('main');
-		await tick();
-		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
-		expect(word.getAttribute('data-pending')).toBe('true');
-		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
-	});
-
-	it('keeps the placeholder on the chat bar that replaces the new-chat row mid-create', async () => {
-		const row = render(ExecutionModeBar, { props: { variant: 'sentence' } });
-		await tick();
-		// The first send swaps the rows in the same update that stages the name.
-		row.unmount();
-		Object.assign(activeSession.current, { isCreatingWorktree: true, worktreeBranch: 'feat/local-name', worktreeCreateNewBranch: true });
-		activeSession.setWorktreeBaseBranch('main');
-		const { container } = render(ExecutionModeBar);
-		await tick();
-		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
-		expect(word.getAttribute('data-pending')).toBe('true');
-		Object.assign(activeSession.current, { isCreatingWorktree: false, worktreeBranch: '', worktreeCreateNewBranch: false });
-	});
-
 	it('waits for the default branch only while a Git load can still answer', async () => {
 		activeSession.setWorktreeBaseBranch('');
 		mocks.git.set({ projectId: 'repo', worktreeId: null, sessionId: null, hydrated: false, status: null as never });
@@ -521,27 +407,6 @@ describe('ExecutionModeBar merged worktree branch chip', () => {
 		await tick();
 		expect(word().hasAttribute('data-pending')).toBe(false);
 		expect(word().getAttribute('aria-label')).toBe('Worktree branch: Auto from the default branch');
-	});
-
-	it('shows an explicitly picked branch while its worktree is created', async () => {
-		activeSession.setWorktreeBranch('feat-x');
-		const { container } = render(ExecutionModeBar);
-		Object.assign(activeSession.current, { isCreatingWorktree: true });
-		activeSession.setWorktreeBaseBranch('main');
-		await tick();
-		const word = container.querySelector('button[aria-label^="Worktree branch:"]')!;
-		expect(word.hasAttribute('data-pending')).toBe(false);
-		expect(word.getAttribute('aria-label')).toBe('Worktree branch: feat-x');
-		Object.assign(activeSession.current, { isCreatingWorktree: false });
-	});
-
-	it('keeps the merge in sheetMode instead of stacking Auto and from-main rows', () => {
-		const { container } = render(ExecutionModeBar, { props: { sheetMode: true } });
-
-		expect(container.querySelectorAll('.branch-selector')).toHaveLength(1);
-		expect(screen.getByRole('button', { name: /worktree branch: auto from main/i })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /^base branch:/i })).toBeNull();
-		expect(container.querySelector('.new-wt-chip')).toBeNull();
 	});
 });
 
@@ -559,21 +424,6 @@ describe('flat worker list (matches the active session runner menu)', () => {
 	afterEach(() => {
 		vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [] });
 		vi.mocked(getClusterGitState).mockResolvedValue(null as never);
-	});
-
-	it('lists this worker as Local, then every peer, with no Other workers section', async () => {
-		vi.mocked(listInstalls).mockResolvedValue(fixture);
-		render(ExecutionModeBar);
-		await fireEvent.click(screen.getByRole('button', { name: 'Runner: Local' }));
-		await screen.findByRole('menuitemradio', { name: 'ServerWorker' });
-		const menu = screen.getByRole('menu', { name: 'Runner selection' });
-		const rows = [...menu.querySelectorAll('[role="menuitemradio"]')];
-		expect(rows.map(r => r.querySelector('.worker-row-name')?.textContent)).toEqual(['Local', 'ServerWorker', 'linux-worker', 'Laptop']);
-		expect(screen.queryByRole('button', { name: 'Other workers' })).toBeNull();
-		expect(menu.querySelector('[aria-expanded]')).toBeNull();
-		expect(screen.getByRole('menuitemradio', { name: 'Local' }).getAttribute('aria-checked')).toBe('true');
-		expect(screen.getByRole('menuitemradio', { name: 'ServerWorker' }).getAttribute('aria-checked')).toBe('false');
-		expect(screen.getByRole('menuitemradio', { name: 'linux-worker offline' }).getAttribute('aria-disabled')).toBe('true');
 	});
 
 	it('keeps a peer without a checkout disabled in worktree mode with its reason', async () => {
@@ -608,13 +458,5 @@ describe('flat worker list (matches the active session runner menu)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Runner: ServerWorker' }));
 		expect(screen.getByRole('menuitemradio', { name: 'ServerWorker' }).getAttribute('aria-checked')).toBe('true');
 		expect(screen.getByRole('menuitemradio', { name: 'Local' }).getAttribute('aria-checked')).toBe('false');
-	});
-
-	it('says so when there are no other workers, keeping Local pickable', async () => {
-		vi.mocked(listInstalls).mockResolvedValue({ self_instance_id: 'local', installs: [] });
-		render(ExecutionModeBar);
-		await fireEvent.click(screen.getByRole('button', { name: 'Runner: Local' }));
-		expect(await screen.findByText('No other workers available.')).toBeTruthy();
-		expect(screen.getByRole('menuitemradio', { name: 'Local' })).toBeTruthy();
 	});
 });

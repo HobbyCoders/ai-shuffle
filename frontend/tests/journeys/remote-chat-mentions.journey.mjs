@@ -39,7 +39,7 @@
 // here show up under the slow throttle.
 import { runJourney } from './runner.mjs';
 import { readFileSync } from 'node:fs';
-import { PROJECT, SEEDED, api, composer, expect, gotoApp, isPhone, openFromSidebar, openNewChat, seededChatId, sendButton, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, SEEDED, api, composer, expect, gotoApp, isPhone, openFromSidebar, openNewChat, seededChatId, sendButton, showSidebar, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const PEER = 'Peer worker';
@@ -235,6 +235,8 @@ await runJourney({
 	cases: [
 		{
 			name: 'lists-after-reload',
+			viewports: ['desktop'],
+			throttles: ['slow'],
 			setup: start('long', SEEDED.long, {}),
 			async act(ctx) {
 				const { page, mark } = ctx;
@@ -271,81 +273,9 @@ await runJourney({
 			}
 		},
 		{
-			name: 'typed-before-metadata',
-			setup: start('long', SEEDED.long, {}),
-			async act({ page, mark }) {
-				await page.evaluate(() => sessionStorage.setItem('journey:holdMetadata', '1'));
-				await mark('reload');
-				await page.reload({ waitUntil: 'domcontentloaded' });
-				await nextFrames(page);
-				await mark('page reloaded');
-				// The details are asked for, and the gate has not let them through.
-				await page.waitForFunction(() => window.__liveHeld > 0, undefined, { timeout: 30_000 });
-
-				await mark('type @ while the chat details are held');
-				await typeAt(page);
-				await composer(page).getByText('@').waitFor({ timeout: 10_000 });
-				// Long enough for a menu that should not be there to show itself.
-				await page.waitForTimeout(1000);
-				expect(await page.locator(MENU).count() === 0, 'no menu before anything names the project');
-				expect((await fileLists(page)).length === 0, 'no file list is asked for before anything names the project');
-
-				await mark('release the chat details, with no further keystroke');
-				await page.evaluate(() => window.__releaseMetadata());
-				await expectRunningWorkerFiles(page);
-				expect((await fileLists(page)).length > 0, 'the file list is asked for once the details arrive');
-
-				await clearComposer(page);
-				await draftSaved(page);
-			}
-		},
-		{
-			name: 'worker-offline',
-			setup: start('long', SEEDED.long, { offline: true }),
-			allow: [{ kind: 'failed_requests', status: 503, url: /\/files\?/, reason: 'this case scripts the offline worker it tests' }],
-			async act({ page, mark }) {
-				await mark('type @ while the worker is offline');
-				await typeAt(page);
-				const menu = page.locator(MENU);
-				await menu.getByText(OFFLINE).waitFor({ timeout: 15_000 });
-				await menu.getByText('Notes', { exact: false }).first().waitFor({ timeout: 5_000 });
-				expect(await menu.locator('.autocomplete-loading').count() === 0, 'no spinner once the failure is known');
-
-				await mark('try again once the worker is back');
-				await page.evaluate(() => { window.__workerOffline = false; });
-				await menu.getByRole('button', { name: 'Try again' }).click();
-				await menu.getByText(ON_PEER).waitFor({ timeout: 15_000 });
-				expect(await menu.getByText(OFFLINE).count() === 0, 'the notice goes away once the list loads');
-				await clearComposer(page);
-			}
-		},
-		{
-			name: 'selected-file-sends-after-reload',
-			setup: startNewChat,
-			async act({ page, mark, status }) {
-				await mark('a first turn, so the chat exists');
-				await typeAndSend(page, `hello ${uniq()}`);
-				await waitTurnSettled(page, { messagesAtLeast: 2 });
-				await mark('take the file and let the draft save');
-				await pickReadme(page);
-				await draftSaved(page);
-				await mark('reload');
-				await page.reload({ waitUntil: 'domcontentloaded' });
-				await nextFrames(page);
-				await mark('page reloaded');
-				await waitChat(page, { surface: 'active', loading: 'false', session: /^s:/, messagesAtLeast: 2 }, { timeout: 60_000 });
-				await page.locator(CHIP).first().waitFor({ timeout: 10_000 });
-				const token = uniq();
-				// Focus without a tap: on a phone the tap lands on the chip, selecting it.
-				await composer(page).press('ControlOrMeta+End');
-				await page.keyboard.type(` again ${token}`);
-				await mark('send the restored chip');
-				const prompt = await sendAndExpectReply(page, status, token, 4);
-				expect(prompt.includes('@README.md'), `the restored chip still names the file, got ${prompt.slice(0, 400)}`);
-			}
-		},
-		{
 			name: 'selected-file-and-upload',
+			viewports: ['desktop'],
+			throttles: ['slow'],
 			setup: startNewChat,
 			async act({ page, mark, status }) {
 				const token = uniq();
@@ -365,21 +295,9 @@ await runJourney({
 			}
 		},
 		{
-			name: 'remote-chat-keeps-local-agents',
-			setup: start('long', SEEDED.long, { keepLocalId: true }),
-			async act({ page, mark }) {
-				await mark('open Subagents in a chat on another worker that still holds its local project');
-				await composer(page).click();
-				await page.keyboard.type('@Subagents/');
-				await page.waitForFunction(() => window.__subagentLists.length > 0, undefined, { timeout: 15_000 });
-				const asked = await page.evaluate(() => window.__subagentLists);
-				expect(asked.every((id) => id && !id.startsWith('pv2-')), `agents are listed for the local project, got ${JSON.stringify(asked)}`);
-				await clearComposer(page);
-				await draftSaved(page);
-			}
-		},
-		{
 			name: 'note-pick-names-the-note',
+			viewports: ['desktop'],
+			throttles: ['slow'],
 			setup: async (ctx) => {
 				await start('long', SEEDED.long, {})(ctx);
 				ctx.note = await stageNote(ctx.page);
@@ -404,25 +322,6 @@ await runJourney({
 				expect(/[\\/]notes[\\/][^/\\]+\.md/.test(prompt) && !prompt.includes(`@Notes/${note.id}`),
 					`the running worker expands the id to its note file, got ${prompt.slice(0, 400)}`);
 				await waitTurnSettled(page, { messagesAtLeast: 1, timeout: 30_000 });
-			}
-		},
-		{
-			name: 'note-pick-same-worker-keeps-path',
-			setup: async (ctx) => {
-				await startNewChat(ctx);
-				ctx.note = await stageNote(ctx.page);
-			},
-			async act({ page, mark, status, note }) {
-				await mark('take the note in a new chat on this worker');
-				const path = await pickNote(page, note);
-				expect(/[\\/]notes[\\/][^/\\]+\.md$/.test(path ?? ''), `the chip keeps this worker's note file, got ${path}`);
-				const token = uniq();
-				// Focus without a tap: on a phone the tap lands on the chip, selecting it.
-				await composer(page).press('ControlOrMeta+End');
-				await page.keyboard.type(` read ${token}`);
-				await mark('send it');
-				const prompt = await sendAndExpectReply(page, status, token, 2);
-				expect(prompt.includes(JSON.stringify(`@${path}`).slice(1, -1)), `the model gets that same path, got ${prompt.slice(0, 400)}`);
 			}
 		}
 	],

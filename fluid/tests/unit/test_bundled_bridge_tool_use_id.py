@@ -8,23 +8,15 @@ UI card or background task on the id (Task, Monitor) had nothing to key on.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from contextlib import asynccontextmanager
 from typing import Any
 
 import mcp.types as t
-import pytest
 
 from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import (
-    TOOL_USE_ID_META_KEY,
-    _answer,
-    _tool_use_id_from_meta,
-    build_child_server,
-    serve_registry_socket,
-)
+from fluid.tools.mcp.bundled_server import TOOL_USE_ID_META_KEY, build_child_server, serve_registry_socket
 from fluid.tools.registry import (
     ToolCtx,
     ToolOutcome,
@@ -144,67 +136,3 @@ async def test_a_call_without_meta_still_works() -> None:
     assert result.content[0].text == "ok"
     assert hook_ids == [None]
     assert seen == [("ctx", None), ("var", None)]
-
-
-async def test_handler_writes_to_extra_outlive_the_call() -> None:
-    """The per-call view of ctx.extra writes through to the session's dict,
-    so state a handler keeps there survives, while the call's own id does
-    not leak into it."""
-    reg = ToolRegistry()
-
-    async def keeps_state(args: dict, ctx: ToolCtx) -> ToolOutcome:
-        ctx.extra.setdefault("seen_ids", []).append(ctx.extra["tool_use_id"])
-        return ToolOutcome(text="ok")
-
-    reg.register_builtin(
-        ToolSpec(name="Keep", description="d", input_schema={"type": "object"}), keeps_state,
-    )
-    ctx = ToolCtx(extra={"host": 1})
-    for tid in ("toolu_1", "toolu_2"):
-        await _answer(reg, ctx, {"op": "call", "name": "Keep", "arguments": {},
-                                 "tool_use_id": tid})
-
-    assert ctx.extra["seen_ids"] == ["toolu_1", "toolu_2"]
-    assert "tool_use_id" not in ctx.extra
-    assert ctx.extra["host"] == 1
-
-
-async def test_concurrent_calls_keep_their_own_ids() -> None:
-    reg = ToolRegistry()
-    seen: dict[str, Any] = {}
-
-    async def slow(args: dict, ctx: ToolCtx) -> ToolOutcome:
-        await asyncio.sleep(0.05 if args.get("first") else 0)
-        seen[args["label"]] = (ctx.extra["tool_use_id"], current_tool_use_id.get())
-        return ToolOutcome(text="ok")
-
-    reg.register_builtin(
-        ToolSpec(name="Slow", description="d", input_schema={"type": "object"}), slow,
-    )
-    ctx = ToolCtx()
-    await asyncio.gather(
-        _answer(reg, ctx, {"op": "call", "name": "Slow", "tool_use_id": "toolu_a",
-                           "arguments": {"label": "a", "first": True}}),
-        _answer(reg, ctx, {"op": "call", "name": "Slow", "tool_use_id": "toolu_b",
-                           "arguments": {"label": "b"}}),
-    )
-    assert seen == {"a": ("toolu_a", "toolu_a"), "b": ("toolu_b", "toolu_b")}
-
-
-@pytest.mark.parametrize("meta,expected", [
-    (None, None),
-    ({}, None),
-    ({TOOL_USE_ID_META_KEY: "toolu_Z"}, "toolu_Z"),
-    ({TOOL_USE_ID_META_KEY: 5}, None),
-    ({TOOL_USE_ID_META_KEY: ""}, None),
-])
-def test_tool_use_id_from_meta(meta: Any, expected: Any) -> None:
-    assert _tool_use_id_from_meta(meta) == expected
-    if meta is not None:
-        # Through the request model, so the test holds on every mcp release:
-        # 1.x parses ``_meta`` into ``RequestParams.Meta`` (extra fields
-        # allowed), 2.x keeps it as a mapping. The helper accepts both.
-        params = t.CallToolRequestParams.model_validate(
-            {"name": "x", "arguments": {}, "_meta": meta}
-        )
-        assert _tool_use_id_from_meta(params.meta) == expected

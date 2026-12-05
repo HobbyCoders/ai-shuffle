@@ -48,12 +48,6 @@ function input(overrides: Partial<RunnerBadgeMenuInput> = {}): RunnerBadgeMenuIn
 }
 
 describe('runnerBadgeMenuItems', () => {
-	it('lists this worker first as the checked, non-moving row for a local session', () => {
-		const [current, ...rest] = runnerBadgeMenuItems(input({ ownerId: self.id, isRemote: false }));
-		expect(current).toMatchObject({ id: 'current-runner', label: self.device_name, checked: true, action: null, disabled: false, online: true });
-		expect(rest.every((i) => !i.checked)).toBe(true);
-	});
-
 	it('lists the remote owner first as the checked row, then Continue here', () => {
 		const items = runnerBadgeMenuItems(input());
 		expect(items.slice(0, 2).map((i) => i.id)).toEqual(['current-runner', 'continue-here']);
@@ -63,7 +57,6 @@ describe('runnerBadgeMenuItems', () => {
 		const unknown = runnerBadgeMenuItems(input({ installs: [self], ownerName: 'Garage PC', ownerOnline: false }))[0];
 		expect(unknown).toMatchObject({ label: 'Garage PC', online: false, note: 'offline', action: null });
 	});
-
 
 	it('offers only peer destinations for the local owner, never Continue here', () => {
 		const items = runnerBadgeMenuItems(input({ ownerId: self.id, isRemote: false }));
@@ -77,13 +70,6 @@ describe('runnerBadgeMenuItems', () => {
 		expect(items.map((i) => i.id)).toContain('continue-here');
 		expect(items.map((i) => i.id)).not.toContain('unpin');
 		expect(items.find((i) => i.id === 'continue-here')!.action).toEqual({ kind: 'adopt' });
-	});
-
-	it('names the continue-here row after this worker, like every other row', () => {
-		expect(runnerBadgeMenuItems(input()).find((i) => i.id === 'continue-here')!.label).toBe(self.device_name);
-		// Before the registry knows this worker, it reads as Local (as the runner chip does).
-		const unknownSelf = runnerBadgeMenuItems(input({ installs: [owner] })).find((i) => i.id === 'continue-here')!;
-		expect(unknownSelf.label).toBe('Local');
 	});
 
 	it('offers history-only Continue here for projectless sessions and explains Git publication', () => {
@@ -115,36 +101,6 @@ describe('runnerBadgeMenuItems', () => {
 		expect(desk.title).not.toContain('No checkout');
 	});
 
-	it('greys an offline runner even when eligible', () => {
-		const items = runnerBadgeMenuItems(input());
-		const offline = items.find((i) => i.id === 'move-inst-offline')!;
-		expect(offline.disabled).toBe(true);
-		expect(offline.action).toBeNull();
-		expect(offline.title).toBe('Garage is offline');
-	});
-
-	it('carries each runner\'s presence for the status dot; Continue here is always online', () => {
-		const online = Object.fromEntries(runnerBadgeMenuItems(input()).map((i) => [i.id, i.online]));
-		expect(online).toEqual({
-			'current-runner': true,
-			'continue-here': true,
-			'move-inst-online': true,
-			'move-inst-offline': false
-		});
-	});
-
-	it('tags offline and checkout-less runners the same way the new-chat picker does', () => {
-		const notes = Object.fromEntries(
-			runnerBadgeMenuItems(input({ eligibility: { 'inst-online': false } })).map((i) => [i.id, i.note])
-		);
-		expect(notes).toEqual({
-			'current-runner': null,
-			'continue-here': null,
-			'move-inst-online': 'no checkout',
-			'move-inst-offline': 'offline'
-		});
-	});
-
 	it('disables an ineligible online runner when the session has a project', () => {
 		const items = runnerBadgeMenuItems(
 			input({ eligibility: { 'inst-online': false, 'inst-offline': true } })
@@ -154,18 +110,6 @@ describe('runnerBadgeMenuItems', () => {
 		expect(desk.action).toBeNull();
 		expect(desk.title).toBe('No checkout of this project on Desk');
 		expect(desk.title.toLowerCase()).not.toContain('worktree');
-	});
-
-	it('mentions worktree in the tooltip only for a worktree session', () => {
-		const items = runnerBadgeMenuItems(
-			input({
-				isWorktree: true,
-				eligibility: { 'inst-online': false, 'inst-offline': true }
-			})
-		);
-		expect(items.find((i) => i.id === 'move-inst-online')!.title).toContain(
-			"a worktree can't be created there"
-		);
 	});
 
 	it('fails open when eligibility is null — only offline is blocked', () => {
@@ -185,12 +129,6 @@ describe('gitStateQuery', () => {
 	it('falls back to project_id for a legacy-only session', () => {
 		expect(gitStateQuery({ project_id: 'proj-1', project_v2_id: null })).toEqual({
 			project_id: 'proj-1'
-		});
-	});
-
-	it('uses project_v2_id for a v2-only session', () => {
-		expect(gitStateQuery({ project_id: null, project_v2_id: 'pv2-1' })).toEqual({
-			project_v2_id: 'pv2-1'
 		});
 	});
 

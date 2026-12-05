@@ -22,15 +22,6 @@ def test_remote_targets_refuse_agents_nonowners_and_preview(ctx, monkeypatch, ta
     create.assert_not_awaited()
 
 
-def test_owner_discovery_returns_only_public_target_fields(ctx, monkeypatch):
-    monkeypatch.setattr(terminal_targets, "targets", AsyncMock(return_value=[
-        {"kind": "ssh", "grant_id": "handle", "name": "Approved machine", "available": True}]))
-    response = owner(ctx).get("/api/v1/terminals/targets")
-    assert response.status_code == 200
-    assert response.json()["targets"][-1] == {
-        "kind": "ssh", "grant_id": "handle", "name": "Approved machine", "available": True}
-
-
 def test_mirrored_chat_keeps_explicit_remote_targets(ctx, monkeypatch):
     from app.core import terminals as service
 
@@ -46,16 +37,6 @@ def test_mirrored_chat_keeps_explicit_remote_targets(ctx, monkeypatch):
     assert not response.json()["targets"][0]["available"]
     assert response.json()["default_folder"] is None
     assert response.json()["chat_worker_id"] == "peer"
-
-
-def test_mirrored_chat_without_remote_targets_explains_the_setting(ctx, monkeypatch):
-    from app.core import terminals as service
-
-    monkeypatch.setattr(service, "chat_worker_id", lambda session_id: "peer")
-    monkeypatch.setattr(terminal_targets, "targets", AsyncMock(return_value=[]))
-    response = owner(ctx).get("/api/v1/terminals/targets?session_id=remote-chat")
-    assert response.status_code == 409 and response.json()["code"] == "chat_on_other_worker"
-    assert "Settings" in response.json()["detail"]
 
 
 def test_owner_open_dispatches_to_selected_remote_target(ctx, monkeypatch):

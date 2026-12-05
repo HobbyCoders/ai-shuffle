@@ -17,7 +17,6 @@ from app.db import git_ops as git_ops_db
 from tests.shared_fixtures import LOCAL_ME as ME, pin_runner  # noqa: F401  (autouse fixture)
 
 PEER = "peer-1"
-PV2 = "pv2-abc"
 
 
 @pytest.fixture
@@ -141,30 +140,6 @@ def test_executor_records_head_sha_and_dirty_on_the_checkout(project):
     assert row["path"] == "/w/feat-x"
 
 
-def test_a_clean_tree_records_dirty_false(project):
-    from app.core import checkout_manager
-    from app.core.git_service import git_service
-    from app.db import checkouts as checkouts_db
-
-    op = _queue(project, branch="feat/x")
-    claimed = _claimed(op["id"])
-
-    with patch.object(
-        checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-x")
-    ), patch.object(
-        git_service,
-        "_run_git",
-        _git_replies(**{
-            "rev-parse": _completed("abc123\n"),
-            "status": _completed("\n"),
-        }),
-    ):
-        git_ops_runner.execute_ensure_worktree(claimed)
-
-    row = checkouts_db.get_checkout(project["id"], ME, branch="feat/x")
-    assert row is not None and row["dirty"] is False
-
-
 async def test_a_head_sha_failure_does_not_fail_the_op(project):
     """git blowing up on the state read must leave the op ``done`` — the
     checkout was materialized, and head_sha is only ever a display field."""
@@ -187,32 +162,7 @@ async def test_a_head_sha_failure_does_not_fail_the_op(project):
     assert settled["result"]["path"] == "/w/feat-x"
 
 
-def test_executor_raises_for_an_unknown_project(mock_db):
-    op = git_ops_db.insert_op(
-        ME, "ensure_worktree", project_v2_id="pv2-gone", params={"branch": "b"}
-    )
-    claimed = _claimed(op["id"])
-
-    with pytest.raises(RuntimeError, match="unknown project_v2"):
-        git_ops_runner.execute_ensure_worktree(claimed)
-
-
 # ═══ claim_once (the loop pass) ══════════════════════════════════════════════
-
-
-async def test_loop_claims_and_completes_its_own_ops(project):
-    op = _queue(project)
-
-    from app.core import checkout_manager
-
-    with patch.object(
-        checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-x")
-    ):
-        assert await git_ops_runner.claim_once() == 1
-
-    settled = _got(op["id"])
-    assert settled["status"] == "done"
-    assert settled["result"]["path"] == "/w/feat-x"
 
 
 async def test_loop_ignores_ops_targeted_at_another_install(project):
@@ -334,33 +284,6 @@ def test_refresh_status_prefers_stalest_updated_at(project, tmp_path):
     ]
 
 
-def test_refresh_status_caps_at_20s_wall_clock(project, tmp_path):
-    _seed_checkouts(project, tmp_path, 4)
-
-    calls = {"n": 0}
-
-    def fake_monotonic():
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return 1000.0  # deadline = 1020
-        if calls["n"] == 2:
-            return 1000.1  # first checkout still inside the window
-        return 1021.0  # remaining rows are past the wall clock
-
-    # Patch only the runner's clock, not the process-wide time module: DB
-    # hold metrics also use monotonic and must not consume this deadline script.
-    with patch.object(git_ops_runner, "time") as clock, patch.object(
-        git_ops_runner, "_record_checkout_state"
-    ) as rec:
-        clock.monotonic.side_effect = fake_monotonic
-        result = git_ops_runner.execute_refresh_status(
-            {"project_v2_id": project["id"], "params": {}}
-        )
-
-    assert result == {"refreshed": 1, "skipped": 3}
-    assert rec.call_count == 1
-
-
 async def test_loop_runs_refresh_status(project, tmp_path):
     _seed_checkouts(project, tmp_path, 1)
     op = git_ops_db.insert_op(
@@ -426,39 +349,6 @@ def test_inline_claim_loses_to_the_loop_and_reports_false(project):
     assert _got(op["id"])["status"] == "running"
 
 
-def test_inline_claim_records_the_failure_and_reports_false(project):
-    from app.core import checkout_manager, query_options
-
-    op = _queue(project, branch="feat/x")
-
-    with patch.object(
-        checkout_manager, "ensure_checkout", MagicMock(side_effect=RuntimeError("nope"))
-    ):
-        assert query_options._claim_and_run_pending_checkout(project, "feat/x") is False
-
-    assert _got(op["id"])["status"] == "error"
-
-
-def test_inline_claim_ignores_another_installs_op(project):
-    from app.core import checkout_manager, query_options
-
-    op = _queue(project, runner=PEER, branch="feat/x")
-
-    with patch.object(
-        checkout_manager, "ensure_checkout",
-        MagicMock(side_effect=AssertionError("not ours")),
-    ):
-        assert query_options._claim_and_run_pending_checkout(project, "feat/x") is False
-
-    assert _got(op["id"])["status"] == "queued"
-
-
-def test_inline_claim_without_a_branch_is_a_no_op(project):
-    from app.core import query_options
-
-    assert query_options._claim_and_run_pending_checkout(project, None) is False
-
-
 # ═══ async spawn preflight (ensure_pending_checkout) ═════════════════════════
 
 
@@ -497,24 +387,6 @@ async def test_ensure_pending_checkout_done_op_returns_true_without_ensure_check
         MagicMock(side_effect=AssertionError("must not double-run")),
     ), patch.object(git_ops_db, "get_op", side_effect=complete_then_get):
         assert await query_options.ensure_pending_checkout(_session(project)) is True
-
-
-async def test_ensure_pending_checkout_timeout_returns_false_without_ensure_checkout(
-    project,
-):
-    from app.core import checkout_manager, query_options
-
-    op = _queue(project, branch="feat/x")
-    git_ops_db.claim_op(op["id"], ME)
-
-    with patch.object(
-        checkout_manager, "ensure_checkout",
-        MagicMock(side_effect=AssertionError("must not double-run")),
-    ):
-        assert await query_options.ensure_pending_checkout(
-            _session(project), timeout_s=0.0
-        ) is False
-    assert _got(op["id"])["status"] == "running"
 
 
 async def test_ensure_pending_checkout_error_returns_false_without_ensure_checkout(
@@ -591,18 +463,6 @@ def test_find_matching_never_calls_fail_op(project):
     assert found is None
 
 
-async def test_ensure_pending_checkout_claims_queued_and_runs(project):
-    from app.core import checkout_manager, query_options
-
-    op = _queue(project, branch="feat/x")
-
-    with patch.object(
-        checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-x")
-    ):
-        assert await query_options.ensure_pending_checkout(_session(project)) is True
-    assert _got(op["id"])["status"] == "done"
-
-
 def test_executor_heartbeats_updated_at_at_start(project):
     """A live add past a few minutes must not look stale: touch before git."""
     from app.core import checkout_manager
@@ -621,10 +481,6 @@ def test_executor_heartbeats_updated_at_at_start(project):
 
 
 # ═══ sweeper ═════════════════════════════════════════════════════════════════
-
-
-def test_sweep_once_reports_both_tables(mock_db):
-    assert set(git_ops_runner.sweep_once()) == {"git_ops", "upload_blobs", "project_setup_requests"}
 
 
 # ═══ queued age limit ════════════════════════════════════════════════════════

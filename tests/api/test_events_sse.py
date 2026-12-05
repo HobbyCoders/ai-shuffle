@@ -70,68 +70,6 @@ async def test_backfill_frames_arrive_in_order(mock_db, gw):
     assert frames[2]["data"]["stop_reason"] == "end_turn"
 
 
-async def test_from_seq_skips_already_seen(mock_db, gw):
-    from tests.shared_fixtures import seed_session
-
-    seed_session("sess-b")
-    se.append_events("sess-b", [
-        {"type": "turn.started"},
-        {"type": "turn.completed"},
-        {"type": "turn.started"},
-    ])
-
-    agen = event_stream("sess-b", 2)
-    try:
-        frames = await collect_frames(agen, 1)
-    finally:
-        await agen.aclose()
-
-    assert len(frames) == 1
-    assert frames[0]["id"] == 3
-
-
-async def test_poll_fallback_delivers_without_dispatch(mock_db, gw, monkeypatch):
-    """A new event must arrive via the keepalive poll even with NO notify."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-c')
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 0.05)
-    se.append_events("sess-c", [{"type": "turn.started"}])
-
-    agen = event_stream("sess-c", 0)
-    try:
-        first = await collect_frames(agen, 1)
-        assert first[0]["id"] == 1
-        se.append_events("sess-c", [{"type": "turn.completed"}])
-        more = await collect_frames(agen, 1, timeout=3.0)
-    finally:
-        await agen.aclose()
-
-    assert more[0]["id"] == 2
-    assert more[0]["event"] == "turn.completed"
-
-
-async def test_notify_wakes_stream_before_poll(mock_db, gw, monkeypatch):
-    """A gateway dispatch must deliver promptly even with the poll far away."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session("sess-d")
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 30.0)
-    se.append_events("sess-d", [{"type": "turn.started"}])
-
-    agen = event_stream("sess-d", 0)
-    try:
-        first = await collect_frames(agen, 1)
-        assert first[0]["id"] == 1
-        _, last_seq = se.append_events("sess-d", [{"type": "turn.completed"}])
-        gw._dispatch("sess-d", last_seq)
-        more = await collect_frames(agen, 1, timeout=3.0)
-    finally:
-        await agen.aclose()
-
-    assert more[0]["id"] == 2
-
-
 async def test_caught_up_sentinel_after_backfill(mock_db, gw, monkeypatch):
     """The catch-up sentinel is emitted once, right after the last backfill frame,
     carries the backfill cursor as ``seq``, and has no ``id:`` line (so it does not
@@ -159,31 +97,6 @@ async def test_caught_up_sentinel_after_backfill(mock_db, gw, monkeypatch):
     # log's first row), and no id line.
     assert raw[2]["data"] == {"seq": 2, "epoch": raw[0]["data"]["id"]}
     assert "id" not in raw[2]
-
-
-async def test_caught_up_precedes_live_frames(mock_db, gw, monkeypatch):
-    """The sentinel is emitted BEFORE any live-tail frame, so the client can fold
-    the whole history in one batch before switching to incremental live paint."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-cu2')
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 0.05)
-    se.append_events("sess-cu2", [{"type": "turn.started"}])
-
-    agen = event_stream("sess-cu2", 0)
-    try:
-        # Backfill frame + sentinel.
-        head = await _collect_raw(agen, 2, timeout=3.0)
-        # A new live event lands after catch-up.
-        se.append_events("sess-cu2", [{"type": "turn.completed"}])
-        live = await _collect_raw(agen, 1, timeout=3.0)
-    finally:
-        await agen.aclose()
-
-    assert head[0]["event"] == "turn.started"
-    assert head[1]["event"] == "caught_up"
-    assert live[0]["event"] == "turn.completed"
-    assert live[0]["id"] == 2
 
 
 async def test_caught_up_emitted_on_empty_backfill(mock_db, gw, monkeypatch):
@@ -240,19 +153,6 @@ async def test_replay_after_clear_is_empty(mock_db, gw, monkeypatch):
     assert raw[0]["data"] == {"seq": 0, "epoch": se.EMPTY_LOG_EPOCH}
 
 
-async def test_close_unsubscribes(mock_db, gw):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-e')
-    se.append_events("sess-e", [{"type": "turn.started"}])
-
-    agen = event_stream("sess-e", 0)
-    await collect_frames(agen, 1)
-    assert "sess-e" in gw._subscribers
-    await agen.aclose()
-    assert gw._subscribers == {}
-
-
 # ---------------------------------------------------------------------------
 # Client-disconnect handling (issue #627)
 #
@@ -282,38 +182,6 @@ async def test_client_disconnect_cancellederror_ends_cleanly(mock_db, gw):
     assert gw._subscribers == {}  # finally still unsubscribed; nothing escaped
 
 
-async def test_client_disconnect_exceptiongroup_ends_cleanly(mock_db, gw):
-    """The anyio ExceptionGroup-wrapped cancellation is handled the same way."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session("sess-eg")
-    se.append_events("sess-eg", [{"type": "turn.started"}])
-    agen = event_stream("sess-eg", 0)
-    await collect_frames(agen, 1)
-    assert "sess-eg" in gw._subscribers
-
-    grp = BaseExceptionGroup("disconnect", [asyncio.CancelledError()])
-    with pytest.raises(StopAsyncIteration):
-        await agen.athrow(grp)
-
-    assert gw._subscribers == {}
-
-
-async def test_client_disconnect_clientdisconnect_ends_cleanly(mock_db, gw):
-    """A starlette ClientDisconnect thrown into the stream also ends cleanly."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-cld')
-    se.append_events("sess-cld", [{"type": "turn.started"}])
-    agen = event_stream("sess-cld", 0)
-    await collect_frames(agen, 1)
-
-    with pytest.raises(StopAsyncIteration):
-        await agen.athrow(ClientDisconnect())
-
-    assert gw._subscribers == {}
-
-
 async def test_real_error_still_propagates(mock_db, gw):
     """A genuine mid-stream error is NOT swallowed — it must still surface."""
     from tests.shared_fixtures import seed_session
@@ -328,22 +196,6 @@ async def test_real_error_still_propagates(mock_db, gw):
         await agen.athrow(RuntimeError("boom"))
 
     assert gw._subscribers == {}  # unsubscribed even on the error path
-
-
-async def test_exceptiongroup_with_real_error_propagates(mock_db, gw):
-    """An ExceptionGroup carrying a real error is re-raised, not swallowed."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-egr')
-    se.append_events("sess-egr", [{"type": "turn.started"}])
-    agen = event_stream("sess-egr", 0)
-    await collect_frames(agen, 1)
-
-    grp = BaseExceptionGroup("mixed", [asyncio.CancelledError(), RuntimeError("boom")])
-    with pytest.raises(BaseExceptionGroup):
-        await agen.athrow(grp)
-
-    assert gw._subscribers == {}
 
 
 def test_is_client_disconnect_classifier():

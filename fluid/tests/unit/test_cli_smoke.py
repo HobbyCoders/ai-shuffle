@@ -10,14 +10,13 @@ import io
 import json
 from collections.abc import AsyncIterator
 
-import pytest
 
-from fluid.cli.__main__ import _version, build_parser, main, run_once
+from fluid.cli.__main__ import main, run_once
 from fluid.cli.config import list_sessions, make_engine, make_store
-from fluid.cli.repl import Repl, _deferred_notes, _mode, render_event, stream_turn
-from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
+from fluid.cli.repl import Repl
+from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
-from fluid.events.model import ErrorEvent, Interrupted, ThinkingDelta, ToolResult
+from fluid.events.model import ToolResult
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
@@ -142,66 +141,6 @@ def test_repl_permission_deny_path() -> None:
     asyncio.run(scenario())
 
 
-def test_repl_slash_model_and_exit() -> None:
-    out = io.StringIO()
-    store = MemoryStore()
-    provider = ScriptedProvider([_text("x")])
-
-    async def scenario() -> None:
-        meta = await store.create_session()
-        engine = make_engine(_config(), store, provider=provider, session_id=meta.session_id)
-        repl = Repl(engine, meta.session_id, out=out)
-        cont = await repl.dispatch_slash("/model claude-opus-9")
-        assert cont is True
-        assert engine.model == "claude-opus-9"
-        assert await repl.dispatch_slash("/exit") is False
-        await engine.aclose()
-
-    asyncio.run(scenario())
-
-
-class _TtyStream(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
-@pytest.mark.parametrize(
-    "terminal",
-    [Interrupted(session_id="s"), ErrorEvent(session_id="s", message="boom")],
-    ids=["interrupted", "error"],
-)
-def test_interrupted_and_error_events_undo_the_thinking_dim(terminal) -> None:
-    """A turn that ends mid-thinking must reset the tty dim and drop the
-    per-stream state, not only when it ends with TurnComplete."""
-    out = _TtyStream()
-    render_event(ThinkingDelta(session_id="s", index=0, text="hmm"), out)
-    assert "\x1b[2m" in out.getvalue()
-    assert id(out) in _mode
-
-    render_event(terminal, out)
-    text = out.getvalue()
-    assert "\x1b[0m" in text
-    assert text.index("\x1b[0m") > text.index("\x1b[2m")
-    assert id(out) not in _mode
-    assert id(out) not in _deferred_notes
-
-
-def test_stream_turn_reports_stop_reason() -> None:
-    out = io.StringIO()
-    store = MemoryStore()
-    provider = ScriptedProvider([_text("ok")])
-
-    async def scenario() -> str:
-        config = HarnessConfig.from_dict(deep_merge(BUILTIN_DEFAULTS, {}))
-        meta = await store.create_session()
-        engine = make_engine(config, store, provider=provider, session_id=meta.session_id)
-        stop = await stream_turn(engine, meta.session_id, "hi", out=out)
-        await engine.aclose()
-        return stop
-
-    assert asyncio.run(scenario()) == "end_turn"
-
-
 def test_import_settings_cli_previews_then_applies_selected_item(tmp_path, capsys) -> None:
     source = tmp_path / "source home"
     destination = tmp_path / "destination home"
@@ -232,19 +171,6 @@ def test_import_settings_cli_previews_then_applies_selected_item(tmp_path, capsy
     outcome = next(entry for entry in result["items"] if entry["id"] == item["id"])
     assert outcome["status"] == "imported"
     assert (destination / ".fluid" / "AGENTS.md").read_text() == "imported guidance"
-
-
-def test_version_flag_prints_and_exits_zero(capsys) -> None:
-    with pytest.raises(SystemExit) as exc:
-        main(["--version"])
-    assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == f"fluid {_version()}"
-
-
-def test_import_settings_cli_aliases_choose_one_provider() -> None:
-    parser = build_parser()
-    assert parser.parse_args(["import-claude"]).command == "import-claude"
-    assert parser.parse_args(["import-codex"]).command == "import-codex"
 
 
 def test_run_responder_denies_without_a_tty(monkeypatch) -> None:

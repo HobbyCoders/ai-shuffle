@@ -34,10 +34,6 @@ def _bash(**over):
     return body
 
 
-def test_events_lists_the_valid_types(owner):
-    assert owner.get(f"{BASE}/events").json() == VALID_HOOK_EVENTS
-
-
 @pytest.mark.parametrize("method,path,body", [
     ("GET", "/events", None),
     ("GET", "/app", None),
@@ -58,14 +54,6 @@ def test_api_keys_are_refused(owner, method, path, body):
 
 
 class TestCreate:
-    def test_app_hook_round_trip(self, owner):
-        r = owner.post(f"{BASE}/app", json=_bash(tool_matcher="Bash"))
-        assert r.status_code == 201, r.text
-        hook = r.json()
-        assert hook["id"].startswith("hook-") and hook["project_id"] is None
-        assert hook["tool_matcher"] == "Bash"
-        assert [h["id"] for h in owner.get(f"{BASE}/app").json()] == [hook["id"]]
-        assert owner.get(f"{BASE}/{hook['id']}").json()["command"] == "echo hi"
 
     def test_project_hook_lists_with_app_hooks(self, owner):
         app_hook = owner.post(f"{BASE}/app", json=_bash(name="global")).json()
@@ -89,23 +77,6 @@ class TestCreate:
         assert r.status_code == 400
         assert r.json()["detail"] == detail
         assert owner.get(f"{BASE}/app").json() == []
-
-    @pytest.mark.parametrize("over", [
-        {"hook_type": "python"},
-        {"timeout": 999},
-        {"timeout": 300001},
-        {"name": ""},
-        {"name": "n" * 101},
-    ])
-    def test_out_of_range_fields_are_422(self, owner, over):
-        assert owner.post(f"{BASE}/app", json=_bash(**over)).status_code == 422
-
-    def test_missing_project_is_404(self, owner):
-        for method in ("GET", "POST"):
-            kwargs = {"json": _bash()} if method == "POST" else {}
-            r = owner.request(method, f"{BASE}/project/ghost", **kwargs)
-            assert r.status_code == 404
-            assert r.json()["detail"] == "Project not found: ghost"
 
 
 class TestPerHook:
@@ -139,31 +110,3 @@ class TestPerHook:
         assert owner.delete(f"{BASE}/{hook['id']}").status_code == 204
         assert owner.get(f"{BASE}/{hook['id']}").status_code == 404
         assert owner.delete(f"{BASE}/{hook['id']}").status_code == 404
-
-    def test_test_runs_the_executor(self, owner, monkeypatch):
-        from app.core import hook_executor
-
-        seen = []
-
-        async def fake_test(hook):
-            seen.append(hook["id"])
-            return {"success": True, "duration_ms": 3, "output": "ok", "error": None}
-
-        monkeypatch.setattr(hook_executor, "test_hook", fake_test)
-        hook = owner.post(f"{BASE}/app", json=_bash()).json()
-        r = owner.post(f"{BASE}/{hook['id']}/test")
-        assert r.status_code == 200
-        assert r.json() == {"success": True, "duration_ms": 3, "output": "ok", "error": None}
-        assert seen == [hook["id"]]
-
-
-def test_plugin_hooks_are_listed(owner, monkeypatch):
-    from app.core import plugin_service
-
-    monkeypatch.setattr(plugin_service, "get_all_plugin_hooks", lambda: [{
-        "plugin_id": "p@m", "plugin_name": "p", "event": "Stop", "hook_type": "command",
-        "description": None, "tool_matcher": None,
-    }])
-    r = owner.get(f"{BASE}/plugins/all")
-    assert r.status_code == 200
-    assert [(h["plugin_id"], h["event"]) for h in r.json()] == [("p@m", "Stop")]

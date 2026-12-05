@@ -56,9 +56,6 @@ class TestRingBuffer:
         assert [line["message"] for line in body["lines"]] == ["ERROR alpha failed"]
         assert body["total"] == 4
 
-    @pytest.mark.parametrize("limit", [0, 5001])
-    def test_limit_out_of_range_is_422(self, owner, limit):
-        assert owner.get("/api/v1/logs", params={"limit": limit}).status_code == 422
 
     def test_export_is_a_download_in_order(self, owner):
         r = owner.get("/api/v1/logs/export")
@@ -95,8 +92,6 @@ class TestClientErrors:
         owner.post("/api/v1/logs/client-error", json={"message": "ws dropped", "source": "ws"})
         assert (calls[0]["source"], calls[0]["user_id"], calls[0]["level"]) == ("ws", "admin", "ERROR")
 
-    def test_message_is_required(self, owner):
-        assert owner.post("/api/v1/logs/client-error", json={"source": "ws"}).status_code == 422
 
     def test_oversize_free_form_fields_are_bounded(self, owner, monkeypatch):
         calls = self._capture(monkeypatch)

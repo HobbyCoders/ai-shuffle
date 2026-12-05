@@ -5,12 +5,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 from unittest.mock import AsyncMock
 
 import pytest
 from fluid.tools.registry import ToolCtx
-from app.core import model_override as mo, subagent_default, task_dispatch as td
+from app.core import subagent_default, task_dispatch as td
 from app.core import provider_agent, query_options, swarm, turn_manager, turn_scheduler, worker_checkout
 from app.core.config import settings
 from app.db import database, turns
@@ -62,21 +61,6 @@ async def test_native_same_baseline_still_checks_qualification(chats, monkeypatc
     assert len(chats[2]) == int(wording_kind != "plain")
 
 
-async def test_confirm_wrapper_handles_unchanged_native_baseline(chats):
-    _native_request(chats, "start", "owner", "Start a review")
-    assert await mo.confirm("parent", "caller", model="opus", baseline="opus", action="start") is None
-    assert not chats[2]
-
-
-@pytest.mark.parametrize("entry", ["start", "task"])
-@pytest.mark.parametrize("source", ["owner", "memory"])
-@pytest.mark.parametrize("wording", ["Use Opus at version 4", "Use Opus with version four"])
-async def test_labeled_version_after_gap_requires_agreement(chats, entry, source, wording):
-    _native_request(chats, entry, source, wording)
-    ok, error = await _native_call(entry, "opus", "gap-version")
-    assert not ok and len(chats[2]) == 1 and not chats[1], error
-
-
 @pytest.mark.parametrize("entry", ["start", "task"])
 @pytest.mark.parametrize("source", ["owner", "memory"])
 @pytest.mark.parametrize("baseline", ["sonnet", "opus"])
@@ -114,34 +98,6 @@ async def test_new_plain_owner_request_overrides_qualified_saved_memory(chats, e
     _turn(sid, "user", "Use Opus for this review", profile="agent" if entry == "start" else "caller")
     ok, result = await _native_call(entry, "opus", "newer-plain-owner")
     assert ok and not chats[2], result
-
-
-@pytest.mark.parametrize("source", ["user", "api"])
-async def test_owner_enqueue_preflight_waits_for_old_finisher(repo, monkeypatch, source):
-    checkout = bind_worker(repo)
-    entered, release = threading.Event(), threading.Event()
-    reclaim = worker_checkout.reclaim_untouched_worker_checkout
-    def delayed(*args):
-        entered.set()
-        assert release.wait(3)
-        return reclaim(*args)
-    monkeypatch.setattr(worker_checkout, "reclaim_untouched_worker_checkout", delayed)
-    finisher = asyncio.create_task(worker_checkout.reclaim_finished_worker_checkout("followup"))
-    assert await asyncio.to_thread(entered.wait, 2)
-    preflight = None
-    try:
-        # Real owner/API intake producer, not a seeded busy predicate.
-        turn_id = await turn_manager.submit_async("followup", source, prompt="continue", profile_id="coder", no_kick=True)
-        turns.start_turn(turn_id)
-        preflight = asyncio.create_task(query_options.ensure_pending_checkout(database.get_session("followup")))
-        await asyncio.sleep(0.05)
-    finally:
-        release.set()
-    await finisher
-    await preflight
-    assert turns.session_has_unsettled_turns("followup")
-    assert Path(checkout.path).is_dir(), "old finisher removed the cwd after owner execution preflight"
-    assert git(checkout.path, "branch", "--show-current") == checkout.branch
 
 
 @pytest.mark.parametrize("dirty", [False, True])

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { promises as fs, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -27,29 +26,6 @@ const matchingEndif = (lines, start) => {
   }
   assert.fail(`no \${endif} closes ${lines[start]}`);
 };
-
-test('real builder config loading keeps diagnostics off the runner event pipe', () => {
-  // A plain process exposes ONLY the dependency's output, never TAP or test
-  // events. This fails without the sink redirect regardless of pipe timing.
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import assert from 'node:assert/strict';
-    import { getConfig, validateConfiguration } from './test/helpers/builder-config.mjs';
-    for (const filename of ['electron-builder.yml', 'electron-builder.preview.yml']) {
-      const config = await getConfig(process.cwd(), filename, null);
-      await validateConfiguration(config, { isEnabled: false });
-      assert.equal(config.afterPack, 'scripts/verify-packaged-runtime.cjs');
-    }
-    // Only the stable installer offers the channel page; previews never update.
-    assert.equal((await getConfig(process.cwd(), 'electron-builder.yml', null)).nsis.include, 'build/installer-channel.nsh');
-    assert.equal((await getConfig(process.cwd(), 'electron-builder.preview.yml', null)).nsis.include, undefined);
-    await assert.rejects(() => validateConfiguration({ unknownConfigurationKey: true }, { isEnabled: false }));
-  `], { cwd: desktop, encoding: 'utf8', timeout: 30000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, '', 'builder logs must not share stdout with serialized test events');
-  assert.match(result.stderr, /loaded configuration.*electron-builder\.yml/);
-  assert.match(result.stderr, /loaded configuration.*electron-builder\.preview\.yml/);
-});
 
 test('the channel page writes the file the installed app reads, under the name Electron uses', async () => {
   // electron-builder defines APP_PACKAGE_NAME as package.json's name. Electron

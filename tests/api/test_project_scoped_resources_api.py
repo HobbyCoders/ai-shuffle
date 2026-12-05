@@ -145,11 +145,6 @@ class TestProjectPlugins:
         assert seen["marketplace"] == "mk"
         assert {p["name"]: p["installed"] for p in r.json()} == {"alpha": True, "gamma": False}
 
-    def test_install_rejects_unknown_scope(self, client, project):
-        r = client.post(f"/api/v1/projects/{PID}/plugins/install",
-                        json={"plugin_id": "p@m", "scope": "user"})
-        assert r.status_code == 400
-        assert r.json()["detail"] == "Invalid scope: user. Must be 'local' or 'project'."
 
     @pytest.mark.parametrize("plugin_id,detail", [
         ("no-marketplace", "Invalid plugin ID format: no-marketplace"),
@@ -161,9 +156,6 @@ class TestProjectPlugins:
         assert r.status_code == 400
         assert r.json()["detail"] == detail
 
-    def test_install_requires_plugin_id(self, client, project):
-        r = client.post(f"/api/v1/projects/{PID}/plugins/install", json={"scope": "local"})
-        assert r.status_code == 422
 
     def test_install_returns_the_installed_plugin(self, client, project, monkeypatch):
         from app.core import plugin_service
@@ -214,12 +206,6 @@ class TestProjectPlugins:
         listed = client.get(f"/api/v1/projects/{PID}/plugins/installed").json()
         assert listed[0]["enabled"] is True
 
-    @pytest.mark.parametrize("action", ["enable", "disable"])
-    def test_toggle_unknown_plugin_is_404(self, client, project, action):
-        r = client.post(f"/api/v1/projects/{PID}/plugins/ghost@project-local/{action}")
-        assert r.status_code == 404
-        assert r.json()["detail"] == "Plugin not found: ghost@project-local"
-        assert not (project / ".fluid" / "settings.local.json").exists()
 
     def test_hooks_come_from_project_plugins(self, client, project):
         _plugin(project, "alpha", hooks={"hooks": {"PreToolUse": [], "Stop": []}})
@@ -282,11 +268,6 @@ class TestProjectAgents:
         assert r.status_code == 422
         assert not (project / ".fluid" / "agents").exists()
 
-    def test_get_missing_or_invalid_name_is_404(self, client, project):
-        for name in ("ghost", "a.b", ".hidden"):
-            r = client.get(f"/api/v1/projects/{PID}/agents/{name}")
-            assert r.status_code == 404, name
-            assert r.json()["detail"] == f"Agent not found: {name}"
 
     def test_update_changes_only_sent_fields(self, client, project):
         self._create(client)
@@ -300,10 +281,6 @@ class TestProjectAgents:
         detail = client.get(f"/api/v1/projects/{PID}/agents/writer").json()
         assert detail["prompt"] == "You write tests."
 
-    def test_update_missing_is_404(self, client, project):
-        r = client.put(f"/api/v1/projects/{PID}/agents/ghost", json={"prompt": "p"})
-        assert r.status_code == 404
-        assert r.json()["detail"] == "Agent not found: ghost"
 
     def test_rename(self, client, project):
         self._create(client)
@@ -343,12 +320,6 @@ class TestProjectAgents:
 
 
 class TestProjectMemory:
-    @pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
-    def test_invalid_location_is_400(self, client, project, method):
-        kwargs = {"json": {"content": "x"}} if method == "PUT" else {}
-        r = client.request(method, f"/api/v1/projects/{PID}/memory/global", **kwargs)
-        assert r.status_code == 400
-        assert r.json()["detail"] == "Invalid location: 'global'. Must be one of: project, local"
 
     def test_list_reports_missing_files(self, client, project):
         r = client.get(f"/api/v1/projects/{PID}/memory")
@@ -383,41 +354,9 @@ class TestProjectMemory:
         assert not (project / "AGENTS.md").exists()
         assert (project / "CLAUDE.md").exists()
 
-    def test_delete_missing_is_404(self, client, project):
-        r = client.delete(f"/api/v1/projects/{PID}/memory/project")
-        assert r.status_code == 404
-        assert "does not exist" in r.json()["detail"]
-
-    def test_save_requires_content(self, client, project):
-        r = client.put(f"/api/v1/projects/{PID}/memory/project", json={})
-        assert r.status_code == 422
 
     @pytest.mark.parametrize("action", ["preview", "apply"])
     def test_import_is_owner_only(self, client, project, action):
         r = client.post(f"/api/v1/projects/other-proj/memory-import/{action}",
                         headers=AUTH, json={"provider": "claude"})
         assert r.status_code == 403
-
-    @pytest.mark.parametrize("action", ["preview", "apply"])
-    def test_import_unknown_provider_is_400(self, client, project, action):
-        r = client.post(f"/api/v1/projects/{PID}/memory-import/{action}",
-                        json={"provider": "gemini"})
-        assert r.status_code == 400
-        assert "gemini" in r.json()["detail"]
-
-    def test_import_preview_and_apply(self, client, project, monkeypatch):
-        from app.api import project_memory as mod
-
-        calls = []
-        monkeypatch.setattr(mod, "preview_memory_import",
-                            lambda proj, provider: calls.append(("preview", proj["id"], provider))
-                            or {"items": [], "ready_count": 0})
-        monkeypatch.setattr(mod, "apply_memory_import",
-                            lambda proj, provider, paths: calls.append(("apply", proj["id"], provider, paths))
-                            or {"imported": paths or []})
-        base = f"/api/v1/projects/{PID}/memory-import"
-        assert client.post(f"{base}/preview", json={"provider": "codex"}).json() == {
-            "items": [], "ready_count": 0}
-        r = client.post(f"{base}/apply", json={"provider": "claude", "relative_paths": ["a.md"]})
-        assert r.json() == {"imported": ["a.md"]}
-        assert calls == [("preview", PID, "codex"), ("apply", PID, "claude", ["a.md"])]

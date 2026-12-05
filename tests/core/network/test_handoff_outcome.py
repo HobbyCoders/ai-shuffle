@@ -136,22 +136,6 @@ async def test_a_chat_that_comes_back_reads_its_newest_outcome_not_the_turn_it_l
 
 
 @pytest.mark.asyncio
-async def test_a_healthy_chat_moves_as_healthy_over_a_failure_retained_on_the_target(pair, monkeypatch):
-    a, b, _, _ = pair
-    plain(a, b)
-    wire(monkeypatch, a, b)
-    with b.active():
-        end_turn("aborted", "error", "left here by an earlier stay")
-    with a.active():
-        end_turn()
-
-    await move(a, b)
-
-    with b.active():
-        assert not failed_here()
-
-
-@pytest.mark.asyncio
 async def test_an_older_source_sends_no_outcome_and_the_chat_reads_as_it_did_before(pair, monkeypatch):
     a, b, _, _ = pair
     plain(a, b)

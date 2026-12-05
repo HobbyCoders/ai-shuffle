@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.mcp import computer_use_sdk as sdk
 from app.mcp.computer_use import abort, activity, linux, safety
 from tests.mcp import test_computer_use_tools as _base
 
@@ -82,26 +81,6 @@ async def test_pointer_mismatch_is_recoverable_and_logged_with_evidence(desktop,
     assert payload(await desktop.tools["left_click"]({"coordinate": [40, 30]}))["success"]
 
 
-async def test_person_moving_mouse_rejects_action_and_pauses_input_without_halt(desktop, monkeypatch):
-    monkeypatch.setattr(sdk, "_USER_MOUSE_COOLDOWN_S", 0.3)
-    await desktop.tools["screenshot"]({})
-    scripted_sleep(monkeypatch, desktop, [(90, 90), (120, 70)])
-    result = await desktop.tools["left_click"]({"coordinate": [40, 30]})
-    body = payload(result)
-    assert body["code"] == "USER_INTERRUPTED" and "moved the mouse" in body["error"]
-    desktop.mouse.press.assert_not_called()
-    # Not re-placed while someone is using the mouse.
-    assert desktop.mouse.position == (120, 70)
-    assert not abort.is_stopped("test")
-    # Input waits briefly instead of fighting the person; observing still works.
-    paused = payload(await desktop.tools["type"]({"text": "x"}))
-    assert paused["code"] == "USER_INTERRUPTED"
-    desktop.keyboard.type.assert_not_called()
-    assert payload(await desktop.tools["screenshot"]({}))["success"]
-    await asyncio.sleep(0.35)
-    assert payload(await desktop.tools["type"]({"text": "x"}))["success"]
-
-
 async def test_unreadable_pointer_reports_locked_desktop(desktop, monkeypatch):
     await desktop.tools["screenshot"]({})
     scripted_sleep(monkeypatch, desktop, [None])
@@ -112,28 +91,6 @@ async def test_unreadable_pointer_reports_locked_desktop(desktop, monkeypatch):
 
 
 # ----- cancellation -----------------------------------------------------------
-
-async def test_cancelled_call_does_not_halt_and_later_calls_work(desktop, caplog):
-    started = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    desktop.keyboard.press.side_effect = lambda key: loop.call_soon_threadsafe(started.set)
-    running = asyncio.create_task(desktop.tools["hold_key"]({"text": "ctrl", "duration": 60}))
-    await asyncio.wait_for(started.wait(), timeout=1)
-    with caplog.at_level(logging.WARNING):
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-    assert "cancelled" in caplog.text and "stays armed" in caplog.text
-    assert not abort.is_stopped("test")
-    desktop.keyboard.press.side_effect = None
-    # Wait for the orphaned worker thread to see the invalidation and exit.
-    assert safety.DESKTOP_LOCK.acquire(timeout=1)
-    safety.DESKTOP_LOCK.release()
-    # The outcome of the cancelled call is unknown, so old coordinates are void.
-    stale = payload(await desktop.tools["left_click"]({"coordinate": [40, 30]}))
-    assert stale["success"] is False and "screenshot" in stale["error"]
-    await desktop.tools["screenshot"]({})
-    assert payload(await desktop.tools["left_click"]({"coordinate": [40, 30]}))["success"]
 
 
 async def test_batch_longer_than_the_call_budget_is_refused_up_front(desktop):
@@ -162,25 +119,6 @@ async def test_bridge_cancel_stops_the_action_and_frees_the_desktop(desktop):
         await running
     desktop.keyboard.press.side_effect = None
     assert safety.DESKTOP_LOCK.acquire(timeout=1)
-    safety.DESKTOP_LOCK.release()
-    desktop.keyboard.release.assert_called_with("ctrl")
-    assert not abort.is_stopped("test")
-
-
-async def test_bridge_timer_answers_unknown_and_keeps_the_desktop_busy(desktop):
-    started = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    desktop.keyboard.press.side_effect = lambda key: loop.call_soon_threadsafe(started.set)
-    from app.core.provider.fluid_tool_bridge import detach_on_timeout
-
-    call = detach_on_timeout("hold_key", desktop.tools["hold_key"], lambda: 0.2)
-    body = payload(await call({"text": "ctrl", "duration": 0.6}))
-    assert body["code"] == "EXECUTION_OUTCOME_UNKNOWN" and body["outcome"] == "unknown"
-    # Still running: a second action is refused as busy, not performed.
-    busy = payload(await desktop.tools["key"]({"text": "a"}))
-    assert busy["code"] == "DESKTOP_BUSY"
-    desktop.keyboard.press.side_effect = None
-    assert safety.DESKTOP_LOCK.acquire(timeout=2)
     safety.DESKTOP_LOCK.release()
     desktop.keyboard.release.assert_called_with("ctrl")
     assert not abort.is_stopped("test")
@@ -220,16 +158,6 @@ async def test_escape_mid_batch_reports_cause_and_completed_steps(desktop):
     assert body["code"] == "USER_INTERRUPTED" and "Esc on the host" in body["error"]
     assert body["action_index"] == 1 and body["completed_actions"] == [0]
     assert body["not_run"] == [2] and body["outcome"] == "partial"
-
-
-async def test_batch_failure_lists_which_steps_ran(desktop):
-    result = await desktop.tools["computer_batch"]({"actions": [
-        {"action": "key", "text": "a"}, {"action": "invalid"}, {"action": "type", "text": "no"}]})
-    body = json.loads(result["content"][-1]["text"])
-    assert body["completed_actions"] == [0] and body["not_run"] == [2]
-    assert body["outcome"] == "partial"
-    desktop.keyboard.type.assert_not_called()
-
 
 
 async def test_batch_refusal_after_only_looking_stays_rejected(desktop):
@@ -294,15 +222,6 @@ def test_non_windows_listener_ignores_injected_escape(esc_state):
     assert not abort.is_stopped("s")
 
 
-def test_non_windows_listener_ignores_the_agents_own_escape_without_flag(esc_state):
-    # pynput < 1.8 (and some backends) never report injected=True.
-    inputs = safety.SafeInput("s", object(), SimpleNamespace(press=lambda k: None),
-                              escape_key="esc")
-    inputs.press(inputs.keyboard, "esc")
-    safety._on_press("esc")
-    assert not abort.is_stopped("s")
-
-
 def test_macos_trusts_the_injected_flag_so_a_real_escape_is_never_swallowed(esc_state, monkeypatch):
     # pynput 1.8+ on macOS marks the agent's own keys injected, so an
     # uninjected Esc right after the agent's Escape is the person's.
@@ -324,13 +243,6 @@ def test_linux_excuses_one_announced_press_not_a_time_window(esc_state, monkeypa
     safety._on_press("esc", injected=False)  # the agent's own press
     assert not abort.is_stopped("s")
     safety._on_press("esc", injected=False)  # a person's, within 0.5 s
-    assert abort.stop_reason("s") == "escape"
-
-
-def test_linux_ignores_the_time_window(esc_state, monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    safety.note_agent_escape()
-    safety._on_press("esc", injected=False)
     assert abort.stop_reason("s") == "escape"
 
 

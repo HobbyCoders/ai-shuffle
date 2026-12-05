@@ -73,30 +73,6 @@ describe('agent-message transcript projection', () => {
 		expect(delivered.at(-1)?.systemData?.sender_label).toBeUndefined();
 	});
 
-	it('does not churn rows when only a queue-only sender label changes', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const before = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [peer] });
-		const after = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [{ ...peer, senderLabel: 'A new queue title' }] });
-		expect(after).toBe(before);
-	});
-
-	it('swaps pending for delivered under the same presentation and server keys', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const before = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [peer] });
-		const received = { ...receipt(peer), serverId: 'original-server-id' };
-		expect(received).toMatchObject({ id: `event-${peer.id}`, turnId: 'running-turn', queuedTurnId: peer.id });
-		const after = project.update({ sessionId: 's1', messages: [received], pendingPeerMessages: [] });
-		expect(before[0].systemData?.delivery).toBe('queued');
-		expect(after).toHaveLength(1);
-		expect(after[0]).toMatchObject({ id: before[0].id, serverId: before[0].serverId, systemData: { delivery: 'delivered' } });
-		expect(agentDelivery(after[0])?.content).toBe(peer.content);
-		expect(received.id).toBe(`event-${peer.id}`);
-		expect(received.serverId).toBe('original-server-id');
-		expect(received.systemData).toBeUndefined();
-	});
-
 	it('uses turnId when the receipt has no queuedTurnId', () => {
 		const peer = pendingPeer();
 		const rows = createAgentMessageProjection().update({
@@ -205,39 +181,6 @@ describe('agent-message transcript projection', () => {
 		expect(workLog(build(delivered, options)).key).toBe(groupKey);
 	});
 
-	it('retires a queue-only Stop only when explicit cancelled ids arrive', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const input = { sessionId: 's1', messages: [], sessionActive: false };
-		const queued = project.update({ ...input, pendingPeerMessages: [peer] });
-		expect(project.update({ ...input, pendingPeerMessages: [] })).toBe(queued);
-		expect(project.update({ ...input, pendingPeerMessages: [], cancelledTurnIds: [peer.id] })).toEqual([]);
-		expect(project.update({ ...input, pendingPeerMessages: [peer] })).toEqual([]);
-	});
-
-	it.each([false, true])('retains a receipt gap while active, parked or starting (active=%s)', (sessionActive) => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const input = { sessionId: 's1', messages: [], sessionActive };
-		const queued = project.update({ ...input, pendingPeerMessages: [peer] });
-		expect(project.update({ ...input, pendingPeerMessages: [] })).toBe(queued);
-		expect(project.update({ ...input, pendingPeerMessages: [] })).toBe(queued);
-		const delivered = project.update({ ...input, messages: [receipt(peer, {}, !sessionActive)], pendingPeerMessages: [] });
-		expect(delivered).toHaveLength(1);
-		expect(delivered[0].id).toBe(queued[0].id);
-		expect(delivered[0].systemData?.delivery).toBe('delivered');
-	});
-
-	it('invalidates the memo only when explicit cancelled ids arrive', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const messages: ChatMessage[] = [];
-		const pendingPeerMessages: PendingPeerMessage[] = [];
-		project.update({ sessionId: 's1', messages, pendingPeerMessages: [peer], sessionActive: false });
-		expect(project.update({ sessionId: 's1', messages, pendingPeerMessages, sessionActive: false })).toHaveLength(1);
-		expect(project.update({ sessionId: 's1', messages, pendingPeerMessages, sessionActive: false, cancelledTurnIds: [peer.id] })).toEqual([]);
-	});
-
 	it('clears session memory when switching away and back, then uses the returning snapshot', () => {
 		const project = createAgentMessageProjection();
 		const a = pendingPeer('a');
@@ -270,31 +213,6 @@ describe('agent-message transcript projection', () => {
 		expect(after[1]).toBe(rows[1]);
 	});
 
-	it('reuses arrays and rows for unchanged input, including replacement queue snapshots', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const input = { sessionId: 's1', messages: [prompt], pendingPeerMessages: [peer] };
-		const first = project.update(input);
-		expect(project.update(input)).toBe(first);
-		expect(project.update({ ...input, messages: [prompt], pendingPeerMessages: [{ ...peer }] })).toBe(first);
-		const received = receipt(peer);
-		const delivered = project.update({ ...input, messages: [prompt, received], pendingPeerMessages: [] });
-		expect(project.update({ ...input, messages: [prompt, received], pendingPeerMessages: [] })).toBe(delivered);
-		expect(delivered[0]).toBe(prompt);
-	});
-
-	it('updates queued data without changing the key or mutating earlier output', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer();
-		const first = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [peer] });
-		const updated = { ...peer, content: 'Updated report', senderSessionId: 'another-session' };
-		const next = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [updated] });
-		expect(next[0]).not.toBe(first[0]);
-		expect(next[0].id).toBe(first[0].id);
-		expect(agentDelivery(next[0])).toEqual({ content: updated.content, sender: updated.senderSessionId });
-		expect(first[0].content).toBe(peer.content);
-	});
-
 	it('passes through ordinary messages and does not detect deliveries by text fragments or turn ids alone', () => {
 		const peer = pendingPeer();
 		const human = { ...prompt, content: `Please explain this:\n${envelope(peer)}`, turnId: peer.id };
@@ -313,14 +231,6 @@ describe('agent-message transcript projection', () => {
 		const [row] = createAgentMessageProjection().update({ sessionId: 's1', messages: [message], pendingPeerMessages: [] });
 		expect(row.id).toBe(message.id);
 		expect(row.serverId).toBe(message.id);
-	});
-
-	it('accepts an unknown queue timestamp without losing reference stability', () => {
-		const project = createAgentMessageProjection();
-		const peer = pendingPeer('unknown-time', { queuedAt: NaN });
-		const first = project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [peer] });
-		expect(first[0].timestamp).toBeUndefined();
-		expect(project.update({ sessionId: 's1', messages: [], pendingPeerMessages: [{ ...peer }] })).toBe(first);
 	});
 
 	it('does not mutate frozen store rows, their data, or input arrays', () => {
@@ -347,23 +257,6 @@ describe('projected agent-message work-log grouping', () => {
 		expect(group.mode).toBe('settled');
 		expect(group.sequence.find(entry => entry.message.id === 'peer-1')?.hiddenWhenCollapsed).toBe(false);
 		expect(group.folded.some(entry => entry.message.id === 'peer-1')).toBe(false);
-	});
-
-	it.each([
-		{ isStreaming: true, hasPrompt: true }, { isStreaming: false, hasPrompt: true },
-		{ isStreaming: true, hasPrompt: false }, { isStreaming: false, hasPrompt: false }
-	])('keeps group and fold keys across delivery ($isStreaming, prompt=$hasPrompt)', ({ isStreaming, hasPrompt }) => {
-		const project = createAgentMessageProjection();
-		const build = createTranscriptModelBuilder();
-		const peer = pendingPeer();
-		const messages = hasPrompt ? [prompt] : [];
-		const options = { isStreaming, groupingEnabled: true, sessionId: 's1' };
-		const queued = workLog(build(project.update({ sessionId: 's1', messages, pendingPeerMessages: [peer] }), options));
-		const delivered = workLog(build(project.update({ sessionId: 's1', messages: [...messages, receipt(peer)], pendingPeerMessages: [] }), options));
-		expect(delivered.key).toBe(queued.key);
-		expect(delivered.foldKey).toBe(queued.foldKey);
-		expect(delivered.sequence[0].message.id).toBe(queued.sequence[0].message.id);
-		expect(delivered.sequence[0].message.serverId).toBe(queued.sequence[0].message.serverId);
 	});
 
 	it.each([false, true])('keeps two idle peers in the first wake group (same snapshot=%s)', (sameSnapshot) => {

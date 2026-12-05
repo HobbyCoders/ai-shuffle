@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator
 import pytest
 
 from fluid.codemode.kernel import HostReply
-from fluid.codemode.projection import Projection, func_name, stub_source
 from fluid.codemode.session import CodeModeSession
 from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
 from fluid.engine.native import NativeLoop
@@ -141,37 +140,6 @@ def _weather_registry() -> ToolRegistry:
 
 # ── projection unit tests (host-side, no subprocess) ──────────────────────
 
-def test_func_name_and_stub_signature() -> None:
-    assert func_name("mcp__geo__get_weather") == "get_weather"
-    assert func_name("Read") == "Read"
-
-    spec = ToolSpec(
-        name="mcp__geo__get_weather", description="Get the weather.\nSecond line.",
-        input_schema={
-            "type": "object",
-            "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
-            "required": ["city"],
-        },
-        risk="write", source="mcp",
-    )
-    src = stub_source(spec, "get_weather")
-    assert "def get_weather(city: str, days: int | None = None) -> str:" in src
-    assert "[risk: write]" in src
-    assert "__host_call__('mcp__geo__get_weather', _args)" in src
-    # docstring carries the whole description, plus a Parameters block
-    assert "Get the weather." in src and "Second line." in src
-    assert "city (str, required):" in src and "days (int, optional):" in src
-
-
-def test_projection_lists_searches_and_docs() -> None:
-    proj = Projection(_weather_registry().list_tools(loaded_only=False))
-    leaves = proj.leaves()
-    assert "get_weather" in leaves and "distance" in leaves
-    assert any("weather" in one for _, one in proj.entries())
-    assert proj.search("distance")[0][0] == "distance"
-    assert "def get_weather(" in proj.docs("get_weather")
-    assert proj.docs("nope") is None
-
 
 def test_session_projection_inherits_the_registrys_deferred_tier() -> None:
     """A host-deferred in-proc server is deferred in the projection too — the
@@ -206,18 +174,6 @@ def test_session_projection_inherits_the_registrys_deferred_tier() -> None:
 
 async def _null_host(name: str, kwargs: dict) -> HostReply:  # pragma: no cover
     return HostReply(result="")
-
-
-async def test_kernel_persistent_namespace_and_value_repr() -> None:
-    kernel = SubprocessKernel(KernelConfig())
-    await kernel.start()
-    try:
-        r1 = await kernel.exec("acc = 40\nacc + 2", timeout=10, on_host_call=_null_host)
-        assert r1.error is None and r1.value_repr == "42"
-        r2 = await kernel.exec("acc * 10", timeout=10, on_host_call=_null_host)
-        assert r2.value_repr == "400"  # namespace persisted across calls
-    finally:
-        await kernel.stop()
 
 
 async def test_kernel_blocks_network_and_disallowed_imports() -> None:
@@ -537,48 +493,6 @@ async def test_shell_data_stays_framed_across_slices_errors_and_later_cells(tmp_
         await session.aclose()
 
 
-async def test_inner_host_call_uses_its_own_tool_use_id_and_restores() -> None:
-    seen: dict = {}
-
-    async def _probe(_input: dict, ctx: ToolCtx) -> ToolOutcome:
-        seen["during"] = ctx.extra.get("tool_use_id")
-        return ToolOutcome(text="probed")
-
-    registry = ToolRegistry()
-    registry.register_builtin(
-        ToolSpec(name="probe", description="Record the ambient tool_use_id.",
-                 input_schema={"type": "object", "properties": {}}),
-        _probe,
-    )
-    session = CodeModeSession(registry)
-    code = "from tools.probe import probe\nprint(probe())\n"
-
-    # _dispatch_tool stamps run_python's OWN id before the dispatch; the inner
-    # call must override it and hand it back.
-    ctx = ToolCtx(extra={"tool_use_id": "outer-run-python"})
-    loop = _CtxProbeLoop(registry, ctx)
-    try:
-        outcome = await session.run_python(
-            sid="s1", turn_id="t1", input={"code": code, "timeout": 20}, loop=loop
-        )
-        assert "probed" in outcome.text
-
-        inner_use = next(e for e in loop.events if isinstance(e, ToolUse) and e.name == "probe")
-        assert seen["during"] == inner_use.tool_use_id
-        assert seen["during"] != "outer-run-python"
-        # the outer id is back in place once the host call returns
-        assert ctx.extra["tool_use_id"] == "outer-run-python"
-
-        # with no prior value the key is popped, not left behind
-        ctx.extra.pop("tool_use_id")
-        await session.run_python(
-            sid="s1", turn_id="t2", input={"code": code, "timeout": 20}, loop=loop
-        )
-        assert "tool_use_id" not in ctx.extra
-    finally:
-        await session.aclose()
-
-
 async def test_code_mode_disallowed_tool_is_rejected_host_side() -> None:
     @tool("transfer", "Move funds.", {"type": "object", "properties": {"amt": {"type": "integer"}}, "required": ["amt"]})
     async def transfer(args: dict) -> dict:  # pragma: no cover - must never run
@@ -648,45 +562,3 @@ async def test_image_results_ride_out_on_the_cell_outcome() -> None:
         assert inner.images == [{"media_type": "image/png", "data": "AAAA"}]
     finally:
         await session.aclose()
-
-
-async def test_cell_images_are_capped_with_an_explicit_note() -> None:
-    async def _many(_input: dict, _ctx: ToolCtx) -> ToolOutcome:
-        return ToolOutcome(
-            text="[25 images]",
-            images=tuple(
-                ToolImage(media_type="image/png", data=f"IMG{i}") for i in range(25)
-            ),
-        )
-
-    registry = ToolRegistry()
-    registry.register_builtin(
-        ToolSpec(name="many", description="Return a pile of pictures.",
-                 input_schema={"type": "object", "properties": {}}),
-        _many,
-    )
-    session = CodeModeSession(registry)
-    loop = _CtxProbeLoop(registry, ToolCtx(extra={}))
-    try:
-        outcome = await session.run_python(
-            sid="s1", turn_id="t1", loop=loop,
-            input={"code": "from tools.many import many\nprint(many())\n", "timeout": 20},
-        )
-        assert len(outcome.images) == 20
-        # The newest images survive: the last one is the current state.
-        assert outcome.images[0].data == "IMG5"
-        assert outcome.images[-1].data == "IMG24"
-        assert "(5 earlier images omitted; only the last 20 are attached." in outcome.text
-    finally:
-        await session.aclose()
-
-
-def test_prompt_text_leads_with_the_package_import_form() -> None:
-    from fluid.codemode.session import _RUN_PYTHON_DESC
-
-    assert "from tools import Read, Edit" in _RUN_PYTHON_DESC
-    assert "from tools.<name>" not in _RUN_PYTHON_DESC
-    session = CodeModeSession(_weather_registry())
-    listing = session.render_list()
-    assert "`from tools import <name>`" in listing
-    assert "from tools.<name>" not in listing

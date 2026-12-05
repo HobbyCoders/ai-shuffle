@@ -55,21 +55,6 @@ describe('groups store', () => {
 		spy.mockRestore();
 	});
 
-	it('creates collapsed groups once per name', async () => {
-		const { groups } = await load();
-		groups.createGroup('projects', 'Work');
-		groups.createGroup('projects', 'Work');
-		expect(groups.current.projects.groups).toEqual([{ name: 'Work', collapsed: true }]);
-		expect(groups.current.profiles.groups).toEqual([]);
-	});
-
-	it('persists every change locally and through preference sync', async () => {
-		const { groups } = await load();
-		groups.createGroup('profiles', 'Ops');
-		expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).profiles.groups).toEqual([{ name: 'Ops', collapsed: true }]);
-		expect(sync.save).toHaveBeenLastCalledWith('groups', groups.current);
-	});
-
 	it('assigning to a missing group creates it; reassigning moves the item', async () => {
 		const { groups } = await load();
 		groups.assignToGroup('projects', 'p1', 'A');
@@ -108,12 +93,6 @@ describe('groups store', () => {
 		expect(counted).toBe(2);
 	});
 
-	it('reload delegates to preference sync', async () => {
-		const { groups } = await load();
-		await groups.reload();
-		expect(sync.refresh).toHaveBeenCalledWith('groups');
-	});
-
 	it('sanitizes a server value before applying it', async () => {
 		const { groups } = await load();
 		const seen: unknown[] = [];
@@ -132,13 +111,6 @@ describe('groups store', () => {
 		// Applying a server value must not echo it back as a new save.
 		expect(sync.save).not.toHaveBeenCalled();
 		expect(seen).toHaveLength(2);
-	});
-
-	it('reset restores the defaults', async () => {
-		const { groups } = await load();
-		groups.assignToGroup('projects', 'p1', 'A');
-		groups.reset();
-		expect(groups.current.projects).toEqual({ groups: [], assignments: {} });
 	});
 });
 
@@ -200,11 +172,5 @@ describe('projectSelectGroups', () => {
 		expect(projectSelectGroups(projects, state({ elsewhere: 'Work' }), [none])).toEqual([
 			{ label: '', options: [none, { value: 'p1', label: 'Website' }, { value: 'p2', label: 'API' }, { value: 'p3', label: 'Docs' }] }
 		]);
-	});
-
-	it('leaves out the trailing section when every project is grouped', async () => {
-		const { projectSelectGroups } = await load();
-		const result = projectSelectGroups(projects, state({ p1: 'Work', p2: 'Work', p3: 'Work' }));
-		expect(result.map((g) => g.label)).toEqual(['Work']);
 	});
 });

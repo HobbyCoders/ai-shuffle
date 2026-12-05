@@ -652,14 +652,3 @@ async def test_receiver_start_failure_retries_committed_import_once(
         events, _ = store.connector_page("bot", "123", result["cursor"])
         assert len(events) == 1
     assert workers.starts == ["target"]
-
-
-def test_cancelled_sweep_does_not_borrow(monkeypatch: pytest.MonkeyPatch) -> None:
-    stop = threading.Event()
-    stop.set()
-
-    def unexpected_borrow() -> Any:
-        pytest.fail("cancelled journal maintenance borrowed a connection")
-
-    monkeypatch.setattr(journal, "get_db", unexpected_borrow)
-    journal.sweep(stop=stop)

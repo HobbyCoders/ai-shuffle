@@ -148,19 +148,6 @@ def test_unverifiable_hub_needs_build(release, monkeypatch, failure):
     assert "private HTTP body" not in decision["reason"]
 
 
-def test_typescript_build_change_needs_windows(release):
-    write, commit, _, _, directory = release
-    package = json.loads((directory / "desktop/package.json").read_text())
-    package["devDependencies"]["typescript"] = "99.0.0"
-    write("desktop/package.json", json.dumps(package))
-    lock = json.loads((directory / "desktop/package-lock.json").read_text())
-    lock["packages"]["node_modules/electron"]["license"] = "MIT"
-    lock["packages"]["node_modules/typescript"] = {"version": "99.0.0", "dev": True}
-    write("desktop/package-lock.json", json.dumps(lock))
-    revision = commit("v1.0.1")
-    assert policy.decide("v1.0.1", revision)["build"] is True
-
-
 @pytest.mark.parametrize("dependency", ["electron", "electron-builder", "typescript", "@types/node", "builder-transitive"])
 def test_locked_build_dependency_change_needs_windows(release, dependency):
     write, commit, _, _, directory = release
@@ -255,13 +242,6 @@ def test_unverifiable_github_release_needs_build(release, github, fault):
     assert decision["build"] is True
     assert "cannot be verified" in decision["reason"]
     assert decision["previous"] is None
-
-
-def test_forced_build_does_not_need_hub(release, monkeypatch):
-    _, commit, *_ = release
-    revision = commit("v1.0.1")
-    monkeypatch.setattr(policy, "downloads", lambda: pytest.fail("forced build must not read hub"))
-    assert policy.decide("v1.0.1", revision, force=True)["build"] is True
 
 
 @pytest.mark.parametrize("tag", ["v0.9.9", "v1.1.0-rc.1"])

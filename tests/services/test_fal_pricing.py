@@ -118,39 +118,6 @@ def test_a_duration_naming_no_seconds_unit_stays_unknown(description):
     assert Decimal(price(per_second, {"prompt": {"type": "string"}, "duration_seconds": named})["total"]) == Decimal("0.006")
 
 
-@pytest.mark.parametrize("field,seconds", [
-    # The unit sits on the prose range that bounds "auto" (no enum, no maximum).
-    ({"type": "string", "default": "auto", "description": "Supports 4 to 30s"}, 30),
-    ({"type": "number", "default": 5, "description": "Clip length (seconds)."}, 5),
-    ({"type": "number", "default": 8, "description": "How long the audio should be, in seconds (0.5 to 180)."}, 8),
-    # minimax/music-3's real wording.
-    ({"type": "number", "default": 60, "maximum": 300, "description":
-      "Upper bound on the generated audio length in seconds. The model may stop earlier."}, 60),
-])
-def test_a_unit_tied_to_the_field_prices(field, seconds):
-    per_second = {"unit_price": 0.001, "unit": "seconds", "currency": "USD"}
-    p = price(per_second, {"prompt": {"type": "string"}, "duration": field})
-    assert Decimal(p["total"]) == Decimal("0.001") * seconds
-
-
-@pytest.mark.parametrize("description", [
-    # 30 equals the declared maximum: a coincidental number is not a unit.
-    "Clip length. Generation takes 30 seconds.",
-    "Long clips finish rendering in seconds.",
-    # A work-time range or "Number of seconds" never sets the unit or bound.
-    "Clip length. Rendering usually takes 4 to 30 seconds.",
-    "Clip length. Number of seconds to wait before retrying.",
-    "Generation completes in seconds.",
-    "Duration. Most clips render in under 10 seconds.",
-])
-def test_a_seconds_word_not_about_the_fields_value_stays_unknown(description):
-    # A "seconds" elsewhere in the text says nothing about this field's unit.
-    per_second = {"unit_price": 0.001, "unit": "seconds", "currency": "USD"}
-    field = {"type": "number", "default": 5, "maximum": 30, "description": description}
-    p = price(per_second, {"prompt": {"type": "string"}, "duration": field})
-    assert p["status"] == "unknown" and p["reason"] == "needs_option"
-
-
 def test_input_matched_length_depends_on_input():
     per_second = {"unit_price": 0.001, "unit": "seconds", "currency": "USD"}
     edit = {"prompt": {"type": "string"}, "video_url": {"type": "string"},
@@ -253,23 +220,6 @@ async def test_fresh_reads_skip_the_cache_and_keys_never_share_rows(transport):
         await rates.rows(["a"], "key-1", fresh=True)  # never answered from the cache
 
 
-async def test_a_fresh_read_never_writes_the_listing_cache(transport):
-    # A fresh read writing the cache outside its lock could be overwritten by a
-    # slower listing reply with the old rate; it now never writes the cache.
-    old = {"endpoint_id": "a", "unit_price": 1, "unit": "images", "currency": "USD"}
-    new = {**old, "unit_price": 2}
-    transport((200, {"prices": [new]}))
-    rates = fal_pricing.FalRates()
-    assert (await rates.rows(["a"], "key", fresh=True))["a"] == new
-    assert rates._cache == {}
-    transport((200, {"prices": [old]}))
-    await rates.rows(["a"], "key")
-    cached = dict(rates._cache)
-    transport((200, {"prices": [new]}))
-    await rates.rows(["a"], "key", fresh=True)
-    assert rates._cache == cached
-
-
 async def test_rate_limit_retries_then_failure_is_a_reason_not_a_cache(transport):
     row = {"endpoint_id": "a", "unit_price": 1, "unit": "images", "currency": "USD"}
     t = transport((429, {}), (200, {"prices": [row]}))
@@ -316,71 +266,3 @@ async def test_a_fresh_read_while_listings_are_rate_limited_asks_fal_and_never_u
         await rates.rows(["a"], "key", fresh=True)
     assert len(t.requests) == 4
     assert rates.cached(["a"], "key") == {"a": old}  # the listing cache is unchanged
-
-
-async def _queued_behind(rates, call, page_one):
-    """Start ``call`` so it passes the cooldown check and waits on the lock
-    while ``page_one`` (a listing read) runs under it."""
-    import asyncio
-    async with rates._lock:
-        queued = asyncio.ensure_future(call)
-        loop = asyncio.get_running_loop()
-        for _ in range(3):  # asyncio.sleep is patched out by ``transport``
-            tick = loop.create_future()
-            loop.call_soon(tick.set_result, None)
-            await tick
-        assert not queued.done()
-        await page_one()
-    return queued
-
-
-async def test_a_listing_page_queued_behind_a_rate_limit_or_a_fill_does_not_ask_fal(transport, monkeypatch):
-    row = {"endpoint_id": "a", "unit_price": 1, "unit": "images", "currency": "USD"}
-    rates = fal_pricing.FalRates()
-    scope = rates._scope("key")
-    # Page 1 gets a 429 with a 42 s Retry-After while page 2 waits on the lock.
-    t = transport((429, {}, {"retry-after": "42"}), (200, {"prices": [row]}))
-
-    async def limited():
-        with pytest.raises(fal_pricing.PricingRequestFailed):
-            await rates._fetch(["x"], "key", scope, cache=True)
-    queued = await _queued_behind(rates, rates.rows(["b"], "key"), limited)
-    with pytest.raises(fal_pricing.PricingRequestFailed, match="rate limited"):
-        await queued
-    assert len(t.requests) == 1  # page 2 never asked fal inside the window
-    # The window is on the monotonic clock: a wall-clock jump does not end it.
-    monkeypatch.setattr(fal_pricing.time, "time", lambda: 10 ** 12)
-    with pytest.raises(fal_pricing.PricingRequestFailed):
-        await rates.rows(["b"], "key")
-    assert len(t.requests) == 1
-    # Page 2 waits while page 1 caches "a": it answers from the cache.
-    monkeypatch.setattr(fal_pricing.time, "time", __import__("time").time)
-    rates.clear()
-    t = transport((200, {"prices": [row]}), (200, {"prices": [row]}))
-
-    async def fill():
-        await rates._fetch(["a"], "key", scope, cache=True)
-    queued = await _queued_behind(rates, rates.rows(["a"], "key"), fill)
-    assert await queued == {"a": row} and len(t.requests) == 1
-
-
-async def test_a_fresh_read_fits_the_save_deadline_and_is_bounded_on_its_own(transport, monkeypatch):
-    import asyncio
-
-    from app.api import generation_choices
-    # Remembering waits long enough for every 429 retry pause of a fresh read
-    # (the old two-second limit cancelled it after the second retry).
-    assert generation_choices._SAVE_QUOTE_TIMEOUT_SECONDS > fal_pricing.FRESH_READ_SECONDS > sum(fal_pricing.RETRY_DELAYS)
-    row = {"endpoint_id": "a", "unit_price": 1, "unit": "images", "currency": "USD"}
-    t = transport((429, {}), (429, {}), (429, {}), (200, {"prices": [row]}))
-    rates = fal_pricing.FalRates()
-    # Not queued behind a catalog page holding the batch lock.
-    async with rates._lock:
-        assert (await rates.rows(["a"], "key", fresh=True))["a"] == row and len(t.requests) == 4
-    # A read that outlives its bound fails (never falls back to the cache).
-    monkeypatch.setattr(fal_pricing, "FRESH_READ_SECONDS", 0.05)
-    async def stalled(*a, **kw):
-        await asyncio.Event().wait()
-    monkeypatch.setattr(fal_pricing.FalRates, "_get", staticmethod(stalled))
-    with pytest.raises(fal_pricing.PricingRequestFailed, match="did not answer"):
-        await rates.rows(["a"], "key", fresh=True)

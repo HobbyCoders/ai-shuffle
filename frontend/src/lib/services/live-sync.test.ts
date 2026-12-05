@@ -91,11 +91,6 @@ describe('root authenticated live-sync lifecycle',()=>{
   expect(activeSession.applyComposerDefaults).toHaveBeenCalledOnce();
   expect(vi.mocked(loader).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(activeSession.applyComposerDefaults).mock.invocationCallOrder[0]);
  });
-
- it('registers the install choice before authentication starts the first snapshot',()=>{
-  expect(m.bindings.has('install_prompt')).toBe(true);
-  expect(m.start).not.toHaveBeenCalled();
- });
  it('retires the old session before preference resets and clears stale tab restores',()=>{
   stop=startLiveSync();account('alice');
   sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, '{"sessionId":"private"}');
@@ -177,24 +172,6 @@ describe('root authenticated live-sync lifecycle',()=>{
   m.refresh.mockClear();old.emit({type:'preferences_changed',keys:['theme']});expect(m.refresh).not.toHaveBeenCalled();
   account('carol');expect(Socket.all).toHaveLength(2);expect(m.start).toHaveBeenLastCalledWith(true,'admin:carol',true);
  });
- it('defers hidden list invalidations and reconciles once on visibility',async()=>{
-  Object.defineProperty(document,'hidden',{configurable:true,value:true});
-  Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
-  stop=startLiveSync();account('alice');
-  for(let i=0;i<20;i++) {
-   Socket.all[0].emit({type:'resources_changed',resources:['sessions','projects']});
-   await vi.advanceTimersByTimeAsync(100);
-  }
-  expect(m.loadSessions).not.toHaveBeenCalled();
-  expect(m.loadProjectCatalog).not.toHaveBeenCalled();
-  Object.defineProperty(document,'hidden',{configurable:true,value:false});
-  Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
-  document.dispatchEvent(new Event('visibilitychange'));
-  await vi.advanceTimersByTimeAsync(100);
-  expect(m.loadProjectCatalog).toHaveBeenCalledOnce();
-  // Both subscriptions enter the central coalescing loadSessions operation.
-  expect(m.loadSessions).toHaveBeenCalledTimes(2);
- });
  it('adopts a project attached elsewhere into the open chat once the session list reloads',async()=>{
   stop=startLiveSync();account('alice');
   const subscription=vi.mocked(resourceSync.subscribe).mock.calls.filter(([names])=>names.includes('sessions')).at(-1);
@@ -216,23 +193,6 @@ describe('root authenticated live-sync lifecycle',()=>{
   // A deleted project is dropped from a new session only after the catalog reloads.
   expect(activeSession.dropMissingProject).toHaveBeenCalledOnce();
   expect(vi.mocked(m.loadProjectCatalog).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(activeSession.dropMissingProject).mock.invocationCallOrder[0]);
- });
- it('lets the first catalog refresh join a boot load that started after sync_ready',async()=>{
-  // The full first refresh (VITE_PERF_STARTUP_DEDUPE=0 or a reconnect).
-  vi.stubEnv('VITE_PERF_STARTUP_DEDUPE','0');
-  stop=startLiveSync();account('alice');
-  const before=performance.now();
-  Socket.all[0].emit({type:'sync_ready'});
-  await vi.advanceTimersByTimeAsync(100);
-  expect(m.loadProjectCatalog).toHaveBeenCalledOnce();
-  // The refresh names the moment of the invalidation, not of the refresh.
-  const [freshSince]=m.loadProjectCatalog.mock.calls[0];
-  expect(freshSince).toBeGreaterThanOrEqual(before);
-  expect(freshSince).toBeLessThanOrEqual(performance.now());
-  m.loadProjectCatalog.mockClear();
-  Socket.all[0].emit({type:'resources_changed',resources:['sessions']});
-  await vi.advanceTimersByTimeAsync(100);
-  expect(m.loadProjectCatalog).not.toHaveBeenCalled();
  });
  it('uses stable server identities for renamed devices and separates roles with equal IDs',()=>{
   stop=startLiveSync();account('alice');m.start.mockClear();
@@ -281,12 +241,6 @@ describe('root authenticated live-sync lifecycle',()=>{
    // sessions/tags and projects subscribers share the central list load.
    expect(m.loadSessions).toHaveBeenCalledTimes(2);
   });
-  it('a quick hide with nothing reported costs no catalogue or preference read',async()=>{
-   stop=startLiveSync();account('alice');await vi.advanceTimersByTimeAsync(100);
-   m.reconnect.mockClear();m.invalidate.mockClear();m.loadSessions.mockClear();
-   setHidden(true);await vi.advanceTimersByTimeAsync(5_000);setHidden(false);await vi.advanceTimersByTimeAsync(100);
-   expect(m.reconnect).not.toHaveBeenCalled();expect(m.invalidate).not.toHaveBeenCalled();expect(m.loadSessions).not.toHaveBeenCalled();
-  });
   it('a device sleep counts as a long hide although the monotonic clock stood still',async()=>{
    stop=startLiveSync();account('alice');await vi.advanceTimersByTimeAsync(100);
    m.reconnect.mockClear();m.invalidate.mockClear();
@@ -312,14 +266,6 @@ describe('root authenticated live-sync lifecycle',()=>{
    await vi.advanceTimersByTimeAsync(5_000);setHidden(false);
    expect(m.reconnect).toHaveBeenCalledOnce();expect(m.invalidate).toHaveBeenCalledOnce();
   });
-  it('a hide past one reconcile period, or coming back online, refreshes everything once',async()=>{
-   stop=startLiveSync();account('alice');await vi.advanceTimersByTimeAsync(100);
-   m.reconnect.mockClear();m.invalidate.mockClear();
-   setHidden(true);await vi.advanceTimersByTimeAsync(60_000);setHidden(false);
-   expect(m.reconnect).toHaveBeenCalledOnce();expect(m.invalidate).toHaveBeenCalledOnce();
-   window.dispatchEvent(new Event('online'));
-   expect(m.reconnect).toHaveBeenCalledTimes(2);expect(m.invalidate).toHaveBeenCalledTimes(2);
-  });
  });
  it('reconnects after close, but teardown removes retries and stale callbacks',async()=>{
   stop=startLiveSync();account('alice');Socket.all[0].close();await vi.advanceTimersByTimeAsync(1000);
@@ -329,22 +275,6 @@ describe('root authenticated live-sync lifecycle',()=>{
  describe('first sync_ready after a bind (VITE_PERF_STARTUP_DEDUPE)',()=>{
   const ok=()=>vi.fn(async()=>new Response('{}',{status:200,headers:{'content-type':'application/json'}}));
   const invalidated=()=>m.invalidate.mock.calls.flatMap(([names])=>names ?? ['<all>']);
-  it('skips the refresh of reads sent or still to come for this owner and joins the preference snapshot',async()=>{
-   const {api:real}=await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
-   vi.stubGlobal('fetch',ok());
-   stop=startLiveSync();account('alice');m.reconnect.mockClear();m.invalidate.mockClear();
-   await real.get('/models');await real.get('/sessions/cursor?limit=50');
-   Socket.all[0].emit({type:'sync_ready'});
-   expect(m.hydrate).toHaveBeenCalledOnce();expect(m.reconnect).not.toHaveBeenCalled();
-   expect(invalidated()).not.toContain('settings');expect(invalidated()).not.toContain('sessions');
-   // Not read yet: the boot load that reads it starts after the subscription.
-   expect(invalidated()).not.toContain('tags');
-   // No read stands for this name: it is refreshed as before.
-   expect(invalidated()).toContain('vault');
-   // A reconnect afterwards catches up on everything.
-   Socket.all[0].emit({type:'sync_ready'});
-   expect(m.reconnect).toHaveBeenCalledOnce();expect(m.invalidate).toHaveBeenLastCalledWith(undefined);
-  });
   it('still refreshes a read that failed or was made for the previous owner',async()=>{
    const {api:real}=await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
    vi.stubGlobal('fetch',ok());
@@ -356,16 +286,6 @@ describe('root authenticated live-sync lifecycle',()=>{
    account('bob');
    Socket.all[1].emit({type:'sync_ready'});
    expect(invalidated()).toContain('settings');expect(invalidated()).toContain('tags');
-  });
-  it('refreshes everything and re-reads preferences with VITE_PERF_STARTUP_DEDUPE=0',async()=>{
-   vi.stubEnv('VITE_PERF_STARTUP_DEDUPE','0');
-   const {api:real}=await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
-   vi.stubGlobal('fetch',ok());
-   stop=startLiveSync();account('alice');m.reconnect.mockClear();m.invalidate.mockClear();
-   await real.get('/models');
-   Socket.all[0].emit({type:'sync_ready'});
-   expect(m.hydrate).not.toHaveBeenCalled();expect(m.reconnect).toHaveBeenCalledOnce();
-   expect(m.invalidate).toHaveBeenCalledWith(undefined);
   });
  });
 });

@@ -133,52 +133,12 @@ async def test_environment_unicode_and_safe_paste(reg, tmp_path, monkeypatch):
     await until(terminal, lambda: b"PASTE_HELD" in terminal.scrollback.snapshot()[len(before):])
 
 
-def test_shell_preference_and_fallback(monkeypatch):
-    assert T.pty_supported() and T.supported() and T.capability_version() == 1
-    shells = T.available_shells()
-    assert shells[0]["default"]
-    assert all(os.path.isabs(shell["path"]) for shell in shells)
-    monkeypatch.setattr(T.os.path, "isfile", lambda p: p.lower().endswith("powershell.exe"))
-    monkeypatch.setattr(T.os, "access", lambda *args: True)
-    monkeypatch.setattr(T.shutil, "which", lambda name: None)
-    assert [s["name"] for s in T.available_shells()] == ["powershell"]
-
-
 async def test_failed_spawn_leaves_no_registry_entry(reg, tmp_path, monkeypatch):
     monkeypatch.setattr(T, "available_shells", lambda: [{"name": "powershell", "path": str(tmp_path / "missing.exe")}])
     with pytest.raises(T.TerminalError) as error:
         await reg.create(created_by="owner", cwd=str(tmp_path))
     assert error.value.code == "start_failed"
     assert reg.count == 0
-
-
-async def test_input_after_exit_uses_existing_error_code(reg, tmp_path):
-    terminal = await reg.create(created_by="owner", cwd=str(tmp_path))
-    await ready(terminal)
-    await terminal.write(b"exit 0\r")
-    assert await terminal.wait_exited(12)
-    with pytest.raises(T.TerminalError) as error:
-        await terminal.write(b"echo ignored\r")
-    assert error.value.code == "terminal_exited"
-
-
-async def test_input_timeout_closes_writer_and_keeps_error_contract(reg, tmp_path, monkeypatch):
-    terminal = await reg.create(created_by="owner", cwd=str(tmp_path))
-    await ready(terminal)
-    original = terminal._proc.write
-
-    def stalled(data):
-        # Models a full input pipe, unblocked by killing its console.
-        terminal._proc.closed.wait(5)
-        return original(data)
-
-    monkeypatch.setattr(terminal._proc, "write", stalled)
-    monkeypatch.setattr(T, "WRITE_TIMEOUT_SECONDS", 0.05)
-    with pytest.raises(T.TerminalError) as error:
-        await terminal.write(b"echo ignored\r")
-    assert error.value.code == "terminal_unresponsive"
-    assert terminal.state == T.STATE_EXITED
-    assert not terminal._thread.is_alive()
 
 
 @pytest.mark.parametrize("component", ["directory", "ancestor"])

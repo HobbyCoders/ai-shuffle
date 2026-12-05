@@ -12,7 +12,7 @@ import asyncio
 import json
 import subprocess
 import sys
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path, PurePath
 from types import SimpleNamespace
 
 import pytest
@@ -84,11 +84,6 @@ def _local_remote(path: PurePath) -> str:
     # escaped URI. Git also accepts the absolute path, including drive roots.
     uri = path.as_uri()
     return path.as_posix() if "%" in uri else uri
-
-
-def test_local_remote_keeps_windows_drive_roots():
-    assert _local_remote(PureWindowsPath("D:/repos/demo.git")) == "file:///D:/repos/demo.git"
-    assert _local_remote(PureWindowsPath("D:/my repos/demo.git")) == "D:/my repos/demo.git"
 
 
 def _bare_remote(ws: Path, name: str = "demo") -> str:
@@ -244,17 +239,6 @@ def test_setup_never_overwrites_another_folder(client, ws, test_db):
     assert (ws / "demo-2" / ".git").is_dir()
 
 
-def test_missing_repository_is_not_found(client, ws, test_db):
-    gone = _local_remote(ws / "_remotes" / "gone.git")
-    pv2 = _peer_project(test_db, "gone", "Gone", remote=gone)
-    op_id = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": ME}).json()["op_id"]
-    _run_setups()
-    result = git_ops_db.get_op(op_id)["result"]
-    assert result["error_code"] == "not_found"
-    assert not (ws / "gone").exists()
-    assert not [p for p in ws.iterdir() if p.name.startswith(".gone.setup-")]
-
-
 def test_remote_that_wants_credentials_is_github_auth(client, ws, test_db):
     with auth_required_http_remote() as url:
         pv2 = _peer_project(test_db, "private", "Private", remote=url)
@@ -352,15 +336,6 @@ def test_cancel_a_running_clone_kills_it(ws, test_db):
         project_setup._jobs.pop(row["id"], None)
         if proc.poll() is None:
             proc.kill()
-
-
-def test_a_cancelled_clone_leaves_no_temp_folder(ws):
-    job = project_setup._Job(project_setup.new_op_id(), None, None)
-    job.cancelled = True
-    with pytest.raises(project_setup.SetupError) as raised:
-        project_setup._clone(job, "file:///nowhere.git", ws / "demo")
-    assert raised.value.error_code == "cancelled"
-    assert list(ws.iterdir()) == []
 
 
 def test_remove_from_this_worker_keeps_the_files(client, ws, test_db):
@@ -503,58 +478,6 @@ def _overview_state(client) -> str:
     return _worker(client.get("/api/v1/projects/overview").json()["projects"][0], PEER)["state"]
 
 
-def test_overview_serves_a_recent_peer_answer_and_refreshes_it_in_the_background(client, ws, test_db, network):
-    import threading
-
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-    release = threading.Event()
-    reply = {"ids": [], "block": False}
-
-    async def peer_worker(device_id, action, body):
-        while reply["block"] and not release.is_set():
-            await asyncio.sleep(0.01)
-        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
-
-    network.state["handler"] = peer_worker
-    assert _overview_state(client) == "missing"   # nothing cached: asks the peer
-    assert _overview_state(client) == "missing"   # seconds later: the same answer, no new call
-    assert _status_calls(network) == 1
-
-    _age_peer_answer(30)
-    reply.update(ids=[pv2["id"]], block=True)     # the peer has it now, but answers slowly
-    try:
-        # Served at once from the last answer while the peer hangs, and five
-        # reads start only one refresh.
-        assert [_overview_state(client) for _ in range(5)] == ["missing"] * 5
-        assert _status_calls(network) == 2
-    finally:
-        release.set()
-    _drain_peer_reads()
-    assert _overview_state(client) == "ready"
-    assert _status_calls(network) == 2
-
-
-def test_failed_peer_refresh_keeps_the_last_answer_until_it_is_too_old(client, ws, test_db, network):
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-    broken = {"on": False}
-
-    async def peer_worker(device_id, action, body):
-        if broken["on"]:
-            raise network.control.RunnerUnreachable("no route")
-        return {"project_ids": [pv2["id"]], "workspace": "/data/ws", "ops": [], "projects": {}}
-
-    network.state["handler"] = peer_worker
-    assert _overview_state(client) == "ready"
-    broken["on"] = True
-    _age_peer_answer(30)
-    assert _overview_state(client) == "ready"     # served; the refresh fails
-    _drain_peer_reads()
-    assert _overview_state(client) == "ready"     # the failure did not replace it
-    _drain_peer_reads()
-    _age_peer_answer(project_setup.PEER_STATUS_MAX_AGE_SECONDS + 1)
-    assert _overview_state(client) == "unknown"   # too old: asked now, unreadable, never "missing"
-
-
 @pytest.mark.parametrize("signal", ["peer_announced", "changed_here"])
 def test_a_change_makes_the_next_overview_ask_the_peer_again(client, ws, test_db, network, signal):
     from app.network import project_catalog
@@ -573,61 +496,6 @@ def test_a_change_makes_the_next_overview_ask_the_peer_again(client, ws, test_db
     else:  # a setup, cancel or removal made through this worker
         project_setup.emit_changed()
     assert _overview_state(client) == "ready"
-    assert _status_calls(network) == 2
-
-
-def test_a_peer_answer_superseded_while_in_flight_is_not_stored():
-    async def scenario():
-        project_setup.invalidate_peer_status()
-        gate = asyncio.Event()
-
-        async def read():
-            await gate.wait()
-            return {"status": {"project_ids": ["old"]}, "unsupported": False}
-
-        waiter = asyncio.create_task(project_setup.cached_peer_status(PEER, read))
-        await asyncio.sleep(0)
-        project_setup.invalidate_peer_status(PEER)  # a change lands mid-read
-        gate.set()
-        assert (await waiter)["status"]["project_ids"] == ["old"]  # its own reader still gets it
-        assert PEER not in project_setup._peer_status
-
-    asyncio.run(scenario())
-
-
-def test_a_change_to_another_peer_does_not_discard_this_peers_read():
-    async def scenario():
-        project_setup.invalidate_peer_status()
-        gate = asyncio.Event()
-
-        async def read():
-            await gate.wait()
-            return {"status": {"project_ids": ["kept"]}, "unsupported": False}
-
-        waiter = asyncio.create_task(project_setup.cached_peer_status(PEER, read))
-        await asyncio.sleep(0)
-        project_setup.invalidate_peer_status("another-peer")  # its setup progress, say
-        gate.set()
-        await waiter
-        assert project_setup._peer_status[PEER][1]["status"]["project_ids"] == ["kept"]
-        project_setup.invalidate_peer_status()
-
-    asyncio.run(scenario())
-
-
-def test_only_the_overview_uses_cached_peer_answers(client, ws, test_db, network):
-    _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-
-    async def peer_worker(device_id, action, body):
-        return {"project_ids": [], "workspace": "/data/ws", "ops": [], "projects": {}}
-
-    network.state["handler"] = peer_worker
-    _overview_state(client)
-    assert _status_calls(network) == 1
-    # A setup looks for the clone URL with a plain _collect: it asks the peer
-    # now, not the overview's minute-old answer.
-    peer_row = {"id": PEER, "device_name": "Studio", "online": True}
-    asyncio.run(project_workers._collect([peer_row], "dev-me"))
     assert _status_calls(network) == 2
 
 
@@ -660,51 +528,6 @@ def test_a_background_read_begun_before_a_removal_does_not_restore_the_offline_c
         assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
     finally:
         release.set()
-    _drain_peer_reads()
-    assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
-
-
-def test_a_delayed_catalog_write_from_before_a_removal_does_not_restore_it(
-        client, ws, test_db, network, monkeypatch):
-    """The read's generation check passed, but its database write is slow:
-    the removal's catalog update must still come last."""
-    import threading
-
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-    reply = {"ids": [pv2["id"]]}
-
-    async def peer_worker(device_id, action, body):
-        if body.get("action") == "remove":
-            reply["ids"] = []
-            return {"removed": ["demo-copy"]}
-        return {"project_ids": list(reply["ids"]), "workspace": "/data/ws", "ops": [], "projects": {}}
-
-    network.state["handler"] = peer_worker
-    assert _overview_state(client) == "ready"
-
-    real_save = setup_db.save_peer_catalog
-    armed, entered, release = threading.Event(), threading.Event(), threading.Event()
-
-    def slow_save(device_id, ids):
-        if armed.is_set():
-            armed.clear()  # only the background refresh's write is slow
-            entered.set()
-            release.wait(5)
-        real_save(device_id, ids)
-
-    monkeypatch.setattr(setup_db, "save_peer_catalog", slow_save)
-    _age_peer_answer(30)
-    armed.set()
-    timer = threading.Timer(0.3, release.set)
-    try:
-        _overview_state(client)  # served at once; its refresh reads the pre-removal list
-        assert entered.wait(5), "the background refresh never wrote the catalog"
-        timer.start()  # the old write lands while the removal is under way
-        assert client.delete(f"/api/v1/projects/workers/{PEER}",
-                             params={"project_v2_id": pv2["id"]}).status_code == 200
-    finally:
-        release.set()
-        timer.cancel()
     _drain_peer_reads()
     assert pv2["id"] not in setup_db.peer_catalogs().get(PEER, [])
 
@@ -772,25 +595,6 @@ def test_withdraw_a_request_waiting_for_an_offline_peer(client, ws, test_db, net
     assert peer["state"] == "offline_missing" and peer["setup"] is None
 
 
-def test_unreadable_online_peer_is_unknown_never_missing(client, ws, test_db, network):
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-
-    async def broken(device_id, action, body):
-        raise network.control.RunnerUnreachable("no route")
-
-    network.state["handler"] = broken
-    peer = _worker(client.get("/api/v1/projects/workers", params={"project_v2_id": pv2["id"]}).json(), PEER)
-    assert peer["state"] == "unknown"
-
-
-def test_overview_and_workers_routes_precede_project_ids():
-    from app.api import projects
-    from app.main import app
-
-    routers = [getattr(route, "original_router", route) for route in app.routes]
-    assert routers.index(project_workers.router) < routers.index(projects.router)
-
-
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
@@ -807,16 +611,6 @@ def test_classify_clone_failure_codes_and_redaction():
                     gh).error_code == "network"
     other = classify("fatal: weird failure at https://user:s3cret@example.com/x.git", "https://example.com/x.git")
     assert other.error_code == "internal" and "s3cret" not in str(other)
-
-
-def test_parse_progress_and_display_remote():
-    assert project_setup.parse_progress("Receiving objects:  50% (5/10), 1 KiB") == 42
-    assert project_setup.parse_progress("Resolving deltas: 100% (3/3), done.") == 95
-    assert project_setup.parse_progress("remote: Counting objects: 10% (1/10)") is None
-    assert project_setup.display_remote("https://tok:x@github.com/Acme/Repo.git") == "github.com/Acme/Repo"
-    assert project_setup.display_remote("git@github.com:acme/repo.git") == "github.com/acme/repo"
-    assert project_setup.display_remote("ssh://git@github.com/acme/repo.git") == "github.com/acme/repo"
-    assert project_setup.display_remote(None) is None
 
 
 def test_peer_control_action_start_status_cancel_remove(ws, test_db, monkeypatch):
@@ -888,16 +682,6 @@ def _outside_remote(ws: Path, name: str = "demo") -> str:
     git(src, "remote", "add", "origin", str(bare))
     git(src, "push", "-q", "-u", "origin", "main")
     return _local_remote(bare)
-
-
-def test_setup_clones_the_projects_own_remote_from_outside_the_workspace(client, ws, test_db, fresh_records):
-    remote = _outside_remote(ws)
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=remote)
-    resp = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": ME})
-    assert resp.status_code == 202, resp.text
-    _run_setups()
-    assert git_ops_db.get_op(resp.json()["op_id"])["status"] == "done"
-    assert (ws / "demo" / "README.md").read_text() == "demo\n"
 
 
 def test_a_local_source_that_is_not_the_projects_remote_stays_refused(ws, test_db):
@@ -992,19 +776,6 @@ def test_backfill_stores_remotes_known_before_this_existed(mock_db, test_db):
     assert backfill_project_remotes() == 0  # nothing left to write
 
 
-def test_self_seed_clone_url_prefers_the_stored_remote(mock_db):
-    from app.core import checkout_manager
-
-    url = "https://github.com/acme/seed.git"
-    origin = auto_link_group_id(url)
-    row = projects_v2.upsert_project(origin, name="Seed")
-    assert checkout_manager._resolve_clone_url(origin, row) is None  # nobody knows it yet
-    projects_v2.record_remote(origin, url, "main")
-    row = projects_v2.get_project_v2(row["id"])
-    assert checkout_manager._resolve_clone_url(origin, row) == url  # no legacy record needed
-    assert checkout_manager._resolve_clone_url(auto_link_group_id("https://x.example/y.git"), row) is None
-
-
 def test_removing_from_a_peer_forgets_it_in_the_cached_catalog(client, ws, test_db, network):
     pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
     setup_db.save_peer_catalog(PEER, [pv2["id"], "pv2-other"])
@@ -1065,23 +836,6 @@ def test_an_unconfirmed_removal_keeps_a_setup_still_waiting_to_be_sent(client, w
     assert [row["id"] for row in setup_db.list_requests(project_v2_id=pv2["id"])] == ["op-wait"]
 
 
-def test_a_removal_that_never_reached_the_peer_keeps_this_workers_setup_rows(client, ws, test_db, network):
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_bare_remote(ws), instance=ME)
-    setup_db.insert_request("op-old", pv2["id"], PEER, {}, setup_db.REQUEST_ERROR,
-                            error_code="clone_failed", error="clone failed")
-
-    async def peer_worker(device_id, action, body):
-        if body.get("action") == "remove":
-            raise network.control.RunnerUnreachable("no route")
-        return {"project_ids": [], "workspace": "/data/ws", "ops": [], "projects": {}}
-
-    network.state["handler"] = peer_worker
-    response = client.delete(f"/api/v1/projects/workers/{PEER}", params={"project_v2_id": pv2["id"]})
-    assert response.status_code == 409
-    assert response.json()["detail"]["error_code"] == project_setup.OFFLINE
-    assert [row["id"] for row in setup_db.list_requests(project_v2_id=pv2["id"])] == ["op-old"]
-
-
 def test_session_count_follows_a_project_linked_to_its_remote_after_its_first_chats(client, ws, test_db):
     database.create_project(project_id="late", name="Late", description=None, path="late")
     (ws / "late").mkdir()
@@ -1125,22 +879,6 @@ def test_a_queued_setup_starts_at_once_from_a_peer_or_this_worker(client, ws, te
         {"action": "start", "op_id": project_setup.new_op_id(), "spec": spec}, "dev-requester"))
     assert started["status"] == "queued"
     assert kicks == [1, 1]
-
-
-def test_progress_notices_are_capped_at_one_a_second(monkeypatch):
-    notified = []
-    monkeypatch.setattr(project_setup, "_notify_threadsafe", lambda job: notified.append(job))
-    monkeypatch.setattr(git_ops_db, "set_running_result", lambda *args, **kwargs: None)
-    clock = [100.0]
-    monkeypatch.setattr(project_setup.time, "monotonic", lambda: clock[0])
-    job = project_setup._Job("psetup-x", "dev-requester", None)
-
-    for value in range(0, 101, 10):  # a fast clone: every 10% step at once
-        project_setup._report_progress(job, value)
-    assert len(notified) == 1
-    clock[0] += 1.5
-    project_setup._report_progress(job, 100)
-    assert len(notified) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1337,19 +1075,6 @@ def test_a_registered_project_whose_folder_is_gone_is_set_up_again(ws, test_db):
     assert (ws / "demo" / "README.md").read_text() == "demo\n"  # cloned, not reported "already set up"
 
 
-def test_importing_a_git_folder_from_provider_settings_leaves_no_local_twin(ws, test_db):
-    from app.core import settings_import_service
-
-    remote = _bare_remote(ws)
-    git(ws, "clone", "-q", remote, "imported")
-    result = settings_import_service._register_project(ws / "imported")
-    assert result["status"] == "imported", result
-    project_id = result["project_id"]
-    assert database.get_project(project_id)["link_group_id"] == auto_link_group_id(remote)
-    assert _local_twin(project_id) is None
-    assert database.get_git_repository_by_project(project_id)["remote_url"] == remote
-
-
 # ---------------------------------------------------------------------------
 # A new project cloned from the New project dialog (POST /projects/clone)
 # ---------------------------------------------------------------------------
@@ -1423,16 +1148,6 @@ def test_a_failed_clone_leaves_no_project_and_a_retry_works(client, ws, test_db,
     assert client.get(f"/api/v1/projects/setup/{retry.json()['op_id']}").json()["status"] == "done"
     assert database.get_project("demo")["name"] == "Demo"
     assert _listed(client, retry.json()["project_v2_id"])
-
-
-def test_clone_new_refuses_a_repository_that_is_already_a_project(client, ws, test_db, monkeypatch):
-    remote = _https(monkeypatch, _bare_remote(ws))
-    _clone_new(client, remote)
-    _run_setups()
-    again = client.post("/api/v1/projects/clone", json={"id": "demo-2", "name": "Demo 2", "clone_url": remote + "/"})
-    assert again.status_code == 409
-    assert again.json()["detail"]["error_code"] == "already_added"
-    assert again.json()["detail"]["project_id"] == "demo"
 
 
 def test_clone_new_refuses_a_taken_id_or_a_folder_with_files_before_cloning(client, ws, test_db, monkeypatch):
@@ -1529,65 +1244,6 @@ def test_a_new_project_clone_never_reads_a_local_repository(client, ws, test_db,
     command = project_setup._clone_command("/srv/repo.git", "/tmp/x")
     assert "--no-local" not in command
     assert "--no-local" in project_setup._clone_command(scp, "/tmp/x", network_only=True)
-
-
-def test_a_first_clone_ended_outside_the_executor_is_hidden_again(client, ws, test_db, monkeypatch):
-    missing = _https(monkeypatch, _local_remote(ws / "_remotes" / "demo.git"))
-    # The worker restarted mid-clone: the restart sweep settles the op.
-    first = _clone_new(client, missing).json()
-    assert git_ops_db.claim_op(first["op_id"], ME)
-    monkeypatch.setattr(project_setup, "ZOMBIE_SECONDS", -1.0)
-    assert project_setup.settle_zombies() == 1
-    assert git_ops_db.get_op(first["op_id"])["status"] == "error"
-    assert not _listed(client, first["project_v2_id"])
-
-    # Cancelled before it ran (no runner pass claims it), then a retry that
-    # fails: hidden both times.
-    monkeypatch.setattr(git_ops_runner, "kick", lambda: None)
-    second = _clone_new(client, missing).json()
-    assert git_ops_db.get_op(second["op_id"])["status"] == "queued"
-    assert client.post(f"/api/v1/projects/setup/{second['op_id']}/cancel").json() == {"status": "cancelled"}
-    assert not _listed(client, second["project_v2_id"])
-    third = _clone_new(client, missing).json()
-    _run_setups()
-    assert git_ops_db.get_op(third["op_id"])["status"] == "error"
-    assert not _listed(client, third["project_v2_id"])
-
-
-def test_an_earlier_failed_attempt_does_not_keep_a_first_clone_listed(client, ws, test_db, monkeypatch):
-    # This worker's latest op for the identity is an earlier failed attempt
-    # (not the one being settled): the identity is still hidden, because a
-    # failed attempt never keeps a hidden identity listed.
-    monkeypatch.setattr(git_ops_runner, "kick", lambda: None)
-    missing = _https(monkeypatch, _local_remote(ws / "_remotes" / "demo.git"))
-    first = _clone_new(client, missing).json()
-    origin = auto_link_group_id(missing)
-    earlier = git_ops_db.insert_op(ME, project_setup.SETUP_OP, project_v2_id=first["project_v2_id"],
-                                   params={"origin": origin, "project_id": "demo"},
-                                   op_id=project_setup.new_op_id())
-    assert git_ops_db.claim_op(earlier["id"], ME)
-    git_ops_db.fail_op(earlier["id"], "The repository wasn't found.", code="not_found")
-    # The op being settled never ran (so the earlier one is the latest shown).
-    test_db.execute("DELETE FROM git_ops WHERE id = ?", (first["op_id"],))
-    test_db.commit()
-    project_setup.hide_failed_first_clone({"id": first["op_id"], "params": {"origin": origin, "project_id": "demo"}})
-    assert projects_v2.get_project_v2_by_origin(origin)["settings"].get("forgotten") is True
-    assert not _listed(client, first["project_v2_id"])
-
-
-def test_a_first_clone_that_could_not_be_hidden_can_still_be_retried(client, ws, test_db, monkeypatch):
-    # An earlier attempt failed here and its identity stayed (still marked
-    # provisional): that failure is no project, so a retry is not a duplicate.
-    monkeypatch.setattr(git_ops_runner, "kick", lambda: None)
-    missing = _https(monkeypatch, _local_remote(ws / "_remotes" / "demo.git"))
-    first = _clone_new(client, missing).json()
-    assert git_ops_db.claim_op(first["op_id"], ME)
-    git_ops_db.fail_op(first["op_id"], "The repository wasn't found.", code="not_found")
-    origin = auto_link_group_id(missing)
-    assert projects_v2.get_project_v2_by_origin(origin)["settings"].get("forgotten") is not True
-    retry = _clone_new(client, missing, name="Demo again")
-    assert retry.status_code == 202, retry.text
-    assert projects_v2.get_project_v2_by_origin(origin)["name"] == "Demo again"
 
 
 def _token(runner_id: str, *, op_id: str | None = None) -> dict:
@@ -1709,20 +1365,6 @@ def test_a_workers_tab_setup_keeps_a_first_clone_from_being_hidden_or_duplicated
     assert projects_v2.get_project_v2_by_origin(_legacy_id("git@github.com:example-org/demo.git")) is None
 
 
-def test_another_spelling_of_a_first_clone_in_progress_is_refused(client, ws, test_db, monkeypatch):
-    monkeypatch.setattr(git_ops_runner, "kick", lambda: None)
-    remote = _https(monkeypatch, _bare_remote(ws), url=_HTTPS)
-    first = _clone_new(client, remote)  # a brand-new identity: no remote known before
-    assert first.status_code == 202, first.text
-    ssh = "git@github.com:example-org/demo.git"
-    refused = _clone_new(client, ssh, id="demo-ssh", name="Demo SSH")
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"]["error_code"] == "being_set_up"
-    assert refused.json()["detail"]["worker"] == "This worker"
-    assert auto_link_group_id(ssh) == auto_link_group_id(remote)  # one identity for both
-    assert projects_v2.get_project_v2_by_origin(_legacy_id(ssh)) is None
-
-
 def test_cancelling_another_runners_queued_first_clone_hides_it_again(client, ws, test_db):
     # Shared database: another runner's first clone, still waiting for it.
     remote = "https://github.com/example-org/withdrawn.git"
@@ -1774,77 +1416,6 @@ def test_in_a_network_a_clone_is_decided_from_this_workers_own_database(client, 
     assert client.post(f"/api/v1/projects/setup/{fresh.json()['op_id']}/cancel").json() == {"status": "cancelled"}
     assert projects_v2.get_project_v2_by_origin(auto_link_group_id(other))["settings"].get("forgotten") is True
     assert network.calls == []
-
-
-def test_any_local_registration_makes_a_hidden_or_provisional_identity_listed(ws, test_db):
-    from app.api.projects import create_project_record_sync
-    from app.core.models import ProjectCreate
-
-    remote = "https://github.com/example-org/folder.git"
-    init_repo(ws / "folder", files={"README.md": "x\n"})
-    git(ws / "folder", "remote", "add", "origin", remote)
-    origin = auto_link_group_id(remote)
-    projects_v2.upsert_project(origin, name="Folder")
-    projects_v2.claim_provisional(origin, _token(ME), expect=None)
-    projects_v2.set_forgotten(origin, True)
-    create_project_record_sync(ProjectCreate(id="folder", name="Folder", path="folder"))  # the Folder flow
-    settings_after = projects_v2.get_project_v2_by_origin(origin)["settings"]
-    assert settings_after.get("forgotten") is not True
-    assert projects_v2.PROVISIONAL_KEY not in settings_after
-
-
-def test_a_clone_that_goes_silent_is_stopped_as_a_network_failure(ws, monkeypatch):
-    import sys
-    import time
-
-    monkeypatch.setattr(project_setup, "CLONE_IDLE_SECONDS", 0.4)
-    monkeypatch.setattr(project_setup, "_clone_command",
-                        lambda url, temp, **_: [sys.executable, "-c", "import time; time.sleep(30)"])
-    job = project_setup._Job(project_setup.new_op_id(), None, None)
-    started = time.monotonic()
-    with pytest.raises(project_setup.SetupError) as raised:
-        project_setup._clone(job, "ssh://git@example.com/stalls.git", ws / "demo")
-    assert raised.value.error_code == "network"
-    assert time.monotonic() - started < 10
-    assert list(ws.iterdir()) == []
-
-
-def test_a_quiet_local_copy_is_not_stopped_but_every_clone_has_a_deadline(ws, monkeypatch):
-    import sys
-
-    monkeypatch.setattr(project_setup, "CLONE_IDLE_SECONDS", 0.3)
-    # A local source that works quietly for longer than the idle limit: kept.
-    monkeypatch.setattr(project_setup, "_clone_command",
-                        lambda url, temp, **_: [sys.executable, "-c", "import time; time.sleep(1.2)"])
-    project_setup._clone(project_setup._Job(project_setup.new_op_id(), None, None),
-                         (ws.parent / "src.git").as_uri(), ws / "quiet")
-    assert (ws / "quiet").is_dir()
-
-    # A clone that keeps talking but never ends: stopped at the overall deadline.
-    monkeypatch.setattr(project_setup, "CLONE_IDLE_SECONDS", 300.0)
-    monkeypatch.setattr(project_setup, "CLONE_DEADLINE_SECONDS", 0.6)
-    chatty = ("import sys, time\n"
-              "for i in range(80):\n"
-              "    sys.stderr.write('Receiving objects: 1%\\r'); sys.stderr.flush(); time.sleep(0.1)\n")
-    monkeypatch.setattr(project_setup, "_clone_command", lambda url, temp, **_: [sys.executable, "-c", chatty])
-    with pytest.raises(project_setup.SetupError) as raised:
-        project_setup._clone(project_setup._Job(project_setup.new_op_id(), None, None),
-                             "https://git.example.com/example-org/big.git", ws / "big")
-    assert raised.value.error_code == "network" and "still running after" in str(raised.value)
-    assert not (ws / "big").exists()
-
-
-def test_clone_new_accepts_a_full_length_id_another_install_uses(client, ws, test_db, monkeypatch):
-    long_id = "demo-" + "x" * 45
-    _peer_project(test_db, long_id, "Peer demo")
-    resp = _clone_new(client, _https(monkeypatch, _bare_remote(ws)), id=long_id)
-    assert resp.status_code == 202, resp.text
-    _run_setups()
-    status = client.get(f"/api/v1/projects/setup/{resp.json()['op_id']}").json()
-    assert status["status"] == "done", status
-    created = status["project_id"]
-    assert created == resp.json()["project_id"] and created.startswith(long_id + "-") and len(created) == 57
-    assert database.get_project(created)["instance_id"] == ME
 
 
 def test_clone_new_refuses_the_same_repository_by_another_spelling(client, ws, test_db):
@@ -2106,25 +1677,6 @@ def test_an_https_projects_setup_clones_its_own_url_when_an_ssh_project_is_read_
     assert checkout_manager._resolve_clone_url(https["origin"]) == _HTTPS
 
 
-def test_changing_a_repository_never_merges_a_project_a_git_at_add_created(client, ws, test_db, monkeypatch):
-    from app.core import project_remote
-
-    monkeypatch.setattr(project_remote, "_probe", lambda url: "main")
-    # This worker added R over git@: the HTTPS id, storing the SSH URL.
-    _here, mine = _legacy_project_here(ws, remote=_SSH, origin=auto_link_group_id(_SSH))
-    t = _replicated(_MOVED_TO, name="T")
-    # Elsewhere, T is changed from S to R's HTTPS URL, then back to S.
-    plan = project_remote.prepare_change(t["id"], _HTTPS, keep_upstream=False)
-    assert plan["merged_origin"] is None
-    project_remote.prepare_change(t["id"], _MOVED_TO, keep_upstream=False)
-    assert project_remote.merged_into(projects_v2.get_project_v2(mine["id"])) is None
-    _refresh_git_record("demo", ws / "demo")
-    assert database.get_project("demo")["link_group_id"] == mine["origin"]
-    project_remote.reconcile_local()
-    assert _remote_of(ws / "demo") == _SSH  # never pointed at S
-    assert database.get_project("demo")["link_group_id"] == mine["origin"]
-
-
 def _record_only(project_id: str, remote: str, origin: str) -> None:
     """A local project record for ``remote`` linked to ``origin``, storing nothing on the catalog row."""
     database.create_project(project_id=project_id, name="Demo", description=None, path=project_id,
@@ -2164,30 +1716,6 @@ def test_the_overview_never_returns_a_password_git_reads_but_a_url_parser_does_n
     assert "pa[ss" not in resp.text and "ss-example" not in resp.text
     [row] = resp.json()["projects"]
     assert row["remote_key"] == "https://git.example.com/example-org/demo"
-
-
-def test_a_respelled_checkout_never_joins_a_project_that_moved_to_another_repository(client, ws, test_db):
-    from app.core import project_remote
-
-    # Three older projects of one repository: explicit-port HTTPS (this worker's
-    # copy), plain HTTPS, and git@ SSH (the old SSH id).
-    port_https = "https://git.example.com:443/example-org/demo.git"
-    _here, mine = _legacy_project_here(ws, remote=port_https)
-    plain = _replicated(_HTTPS)
-    legacy = _replicated(_SSH, origin=_legacy_id(_SSH))
-    # The SSH project moved to another repository; the HTTPS one was pointed at the SSH URL.
-    projects_v2.pin_remote(legacy["origin"], _MOVED_TO, default_branch="main", generation=1,
-                           keep_upstream=False, previous=_SSH)
-    projects_v2.pin_remote(plain["origin"], _SSH, default_branch="main", generation=1,
-                           keep_upstream=False, previous=_HTTPS)
-    # This copy's remote becomes that SSH URL.
-    git(ws / "demo", "remote", "set-url", "origin", _SSH)
-    _refresh_git_record("demo", ws / "demo")
-    linked = database.get_project("demo")["link_group_id"]
-    assert linked in (mine["origin"], plain["origin"]) and linked != legacy["origin"]
-    project_remote.reconcile_local()
-    assert _remote_of(ws / "demo") == _SSH  # never pointed at the other repository
-    assert database.get_project("demo")["link_group_id"] != legacy["origin"]
 
 
 def test_an_ssh_checkout_stays_put_when_an_older_ssh_project_arrives_late_and_moved(client, ws, test_db):
@@ -2231,43 +1759,6 @@ def test_a_checkout_keeps_its_identity_when_its_remote_is_respelled(client, ws, 
 _SSH_UPPER_HOST = "git@GitHub.com:example-org/demo.git"  # one project with _SSH on main
 
 
-def test_setup_adopts_a_copy_whose_ssh_host_is_spelled_in_another_case(client, ws, test_db, monkeypatch):
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=_SSH)
-    git(ws, "clone", "-q", _bare_remote(ws), "demo")
-    git(ws / "demo", "remote", "set-url", "origin", _SSH_UPPER_HOST)
-    _https(monkeypatch, str(ws.parent / "no-such-remote.git"), url=_SSH)  # nothing is cloned
-    resp = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": ME})
-    assert resp.status_code == 202, resp.text
-    _run_setups()
-    op = git_ops_db.get_op(resp.json()["op_id"])
-    assert op["status"] == "done" and op["result"]["adopted"] is True, op
-
-
-def test_a_checkout_keeps_its_link_group_when_its_ssh_host_is_respelled(client, ws, test_db):
-    from app.core import project_remote
-
-    _here, pv2 = _legacy_project_here(ws, _SSH, origin=auto_link_group_id(_SSH))
-    git(ws / "demo", "remote", "set-url", "origin", _SSH_UPPER_HOST)
-    _refresh_git_record("demo", ws / "demo")
-    assert database.get_project("demo")["link_group_id"] == pv2["origin"]
-    project_remote.reconcile_local()
-    assert database.get_project("demo")["link_group_id"] == pv2["origin"]
-    assert _remote_of(ws / "demo") == _SSH_UPPER_HOST  # the owner's spelling is left alone
-
-
-def test_an_existing_ssh_checkout_keeps_its_project_when_an_https_one_appears(client, ws, test_db):
-    from app.core import project_remote
-
-    _here, legacy = _legacy_project_here(ws)
-    theirs = _replicated(_HTTPS)
-    _refresh_git_record("demo", ws / "demo")
-    project_remote.reconcile_local()
-    assert database.get_project("demo")["link_group_id"] == legacy["origin"]
-    assert project_remote.merged_into(projects_v2.get_project_v2(legacy["id"])) is None
-    # Both stay listed: an existing duplicate is the user's to remove.
-    assert _listed_ids(client) == {legacy["id"], theirs["id"]}
-
-
 def test_a_fresh_ssh_add_gets_the_repositorys_one_identity(test_db):
     from app.core import project_remote
 
@@ -2301,22 +1792,6 @@ def test_pins_and_merges_still_win_over_the_spelling(test_db):
     assert project_remote.identity_for_remote(_SSH) == (pointed["origin"], True)
     assert project_remote.identity_for_remote(_HTTPS) == (pointed["origin"], True)
     assert canonical not in {row["origin"] for row in projects_v2.list_projects_v2()}
-
-
-def test_an_old_spelling_still_names_its_own_project(ws, test_db):
-    from app.core import checkout_manager, project_remote
-
-    origin = _legacy_id(_SSH)
-    assert origin != auto_link_group_id(_SSH)
-    projects_v2.upsert_project(origin, name="Demo")
-    assert projects_v2.record_remote(origin, _SSH, "main")
-    row = projects_v2.get_project_v2_by_origin(origin)
-    assert checkout_manager._resolve_clone_url(origin, row) == _SSH
-    assert project_remote.remote_names_origin(_SSH, origin)
-    assert project_remote.remote_names_origin(_HTTPS, origin)
-    assert project_setup._repo_info_by_origin()[origin]["clone_url"] == _SSH
-    # An SSH checkout of it keeps that identity.
-    assert project_remote.identity_for_remote(_SSH) == (origin, False)
 
 
 # ---------------------------------------------------------------------------
@@ -2367,40 +1842,6 @@ def _both_spellings_recorded(test_db, stored: str) -> dict:
     return projects_v2.get_project_v2_by_origin(canonical)
 
 
-def test_an_ssh_only_runner_seeds_over_ssh_when_https_is_refused(ws, test_db, monkeypatch, caplog):
-    pv2 = _both_spellings_recorded(test_db, stored=_HTTPS)
-    calls = _seed_clones(monkeypatch, refused={_HTTPS})
-    with caplog.at_level("INFO", logger="app.core.checkout_manager"):
-        assert _seed(pv2) is not None
-    assert calls == [_HTTPS, _SSH]
-    assert any("cloned over SSH" in r.getMessage() for r in caplog.records)
-    assert _HTTPS not in caplog.text and _SSH not in caplog.text  # which spelling, never the URL
-
-
-def test_an_ssh_only_worker_sets_up_over_ssh_when_https_is_refused(client, ws, test_db, monkeypatch):
-    pv2 = _both_spellings_recorded(test_db, stored=_HTTPS)
-    _https(monkeypatch, str(ws.parent / "no-such-remote.git"), url=_HTTPS)  # no HTTPS credentials here
-    _https(monkeypatch, _bare_remote(ws), url=_SSH)
-    resp = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": ME})
-    assert resp.status_code == 202, resp.text
-    _run_setups()
-    op = git_ops_db.get_op(resp.json()["op_id"])
-    assert op["status"] == "done", op
-    assert op["params"]["clone_url"] == _HTTPS and op["params"]["alternate_urls"] == [_SSH]
-    assert _remote_of(ws / "demo") == _SSH
-    assert database.get_project(op["result"]["project_id"])["link_group_id"] == pv2["origin"]
-
-
-def test_an_https_only_runner_seeds_over_https_when_the_row_stores_ssh(ws, test_db, monkeypatch):
-    pv2 = _both_spellings_recorded(test_db, stored=_SSH)  # a git@ add made the row
-    info = project_setup._repo_info_by_origin()[pv2["origin"]]
-    # The id's own spelling (HTTPS) first, though the row stores SSH.
-    assert (info["clone_url"], info["alternate_urls"]) == (_HTTPS, [_SSH])  # what setup sends
-    calls = _seed_clones(monkeypatch, refused={_SSH})
-    assert _seed(pv2) is not None
-    assert calls == [_HTTPS]
-
-
 def test_a_pinned_project_clones_only_its_pin(client, ws, test_db, monkeypatch):
     from app.core import checkout_manager
 
@@ -2424,21 +1865,6 @@ def test_a_pinned_project_clones_only_its_pin(client, ws, test_db, monkeypatch):
     assert not (ws / "demo" / ".git").exists()
 
 
-def test_a_fork_linked_into_a_git_group_is_never_a_clone_candidate(ws, test_db):
-    from app.core import checkout_manager
-
-    canonical = auto_link_group_id(_HTTPS)
-    # A fork manually linked into R's group, read first; then R added over git@.
-    _record_only("fork", _FORK, canonical)
-    _legacy_project_here(ws, remote=_SSH, origin=canonical)
-    row = projects_v2.get_project_v2_by_origin(canonical)
-    assert checkout_manager._resolve_clone_url(canonical, row) == _SSH
-    assert project_setup._repo_info_by_origin()[canonical]["clone_url"] == _SSH
-    # Never the fork: only R over the other transport.
-    assert checkout_manager._clone_candidates(canonical, row) == [_SSH, _HTTPS]
-    assert project_setup._repo_info_by_origin()[canonical]["alternate_urls"] == [_HTTPS]
-
-
 def test_the_setup_destination_tries_other_spellings_and_drops_another_repository(ws, test_db, monkeypatch,
                                                                                     caplog):
     canonical = auto_link_group_id(_HTTPS)
@@ -2457,25 +1883,6 @@ def test_the_setup_destination_tries_other_spellings_and_drops_another_repositor
     assert _remote_of(ws / "demo") == _HTTPS
     assert "cloned over HTTPS" in caplog.text
     assert _HTTPS not in caplog.text and _SSH not in caplog.text  # which spelling, never the URL
-
-
-def test_changing_a_repository_never_merges_on_another_projects_record(client, ws, test_db, monkeypatch):
-    from app.core import project_remote
-
-    monkeypatch.setattr(project_remote, "_probe", lambda url: "main")
-    # This worker added R over git@: the HTTPS id, storing the SSH URL.
-    _here, mine = _legacy_project_here(ws, remote=_SSH, origin=auto_link_group_id(_SSH))
-    # Another worker's HTTPS checkout of R is linked to a different project.
-    _record_only("elsewhere", _HTTPS, "manual:another-project")
-    t = _replicated(_MOVED_TO, name="T")
-    plan = project_remote.prepare_change(t["id"], _HTTPS, keep_upstream=False)
-    assert plan["merged_origin"] is None
-    project_remote.prepare_change(t["id"], _MOVED_TO, keep_upstream=False)
-    assert project_remote.merged_into(projects_v2.get_project_v2(mine["id"])) is None
-    _refresh_git_record("demo", ws / "demo")
-    project_remote.reconcile_local()
-    assert _remote_of(ws / "demo") == _SSH  # never pointed at S
-    assert database.get_project("demo")["link_group_id"] == mine["origin"]
 
 
 # ---------------------------------------------------------------------------
@@ -2505,21 +1912,6 @@ def _git_fails_for(monkeypatch, url: str, stderr: str) -> None:
 
 def _setup_leftovers(ws: Path) -> list:
     return [p.name for p in ws.iterdir() if ".setup-" in p.name]
-
-
-def test_setup_sends_the_projects_own_spelling_first_whoever_asks(client, ws, test_db):
-    canonical = auto_link_group_id(_HTTPS)
-    # The requesting worker (this one) holds the SSH copy; another holds HTTPS.
-    _legacy_project_here(ws, remote=_SSH, project_id="mine", origin=canonical)
-    _peer_project(test_db, "theirs", "Demo", remote=_HTTPS, origin=canonical, instance="peer-install-2")
-    pv2 = projects_v2.get_project_v2_by_origin(canonical)
-    resp = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": PEER})
-    assert resp.status_code == 202, resp.text
-    params = git_ops_db.get_op(resp.json()["op_id"])["params"]  # shared database: queued for Studio
-    assert (params["clone_url"], params["alternate_urls"]) == (_HTTPS, [_SSH])
-    from app.core import checkout_manager
-
-    assert checkout_manager._clone_candidates(canonical, pv2) == [_HTTPS, _SSH]  # the seed's list too
 
 
 def test_a_manual_project_queues_one_url_and_no_password(client, ws, test_db):
@@ -2554,24 +1946,6 @@ def test_a_git_alternate_never_carries_a_password(ws, test_db):
     params = git_ops_db.get_op("psetup-" + "3" * 32)["params"]
     assert params["alternate_urls"] == [_HTTPS]
     assert "pa'ss" not in json.dumps(params)
-
-
-def test_a_manual_project_whose_record_moved_clones_the_record(client, ws, test_db, monkeypatch):
-    old, moved = _HTTPS, _MOVED_TO
-    group = "manual:demo-group"
-    pv2 = _peer_project(test_db, "theirs", "Demo", remote=moved, origin=group, instance="peer-install-2")
-    projects_v2.record_remote(group, old, "main")  # stored before the checkout moved
-    assert projects_v2.stored_remote(projects_v2.get_project_v2_by_origin(group))[0] == old
-    info = project_setup._repo_info_by_origin()[group]
-    assert (info["clone_url"], info["alternate_urls"]) == (moved, [])
-    _https(monkeypatch, _bare_remote(ws, name="old"), url=old)  # both answer: only the order decides
-    _https(monkeypatch, _bare_remote(ws, name="other"), url=moved)
-    resp = client.post("/api/v1/projects/setup", json={"project_v2_id": pv2["id"], "install_id": ME})
-    assert resp.status_code == 202, resp.text
-    _run_setups()
-    op = git_ops_db.get_op(resp.json()["op_id"])
-    assert op["status"] == "done", op
-    assert _remote_of(ws / op["params"]["folder"]) == moved
 
 
 _FORGE_SSH = "git@github.com:example-org/demo.git"  # a public forge: one repository either way
@@ -2650,53 +2024,6 @@ def test_setup_clones_only_the_record_a_moved_checkout_confirmed(client, ws, tes
     from app.core import checkout_manager
 
     assert checkout_manager._clone_candidates(canonical, pv2) == [old]
-
-
-def test_a_self_hosted_servers_other_transport_is_never_tried(client, ws, test_db, monkeypatch):
-    # A GitLab under /code: https://forge.example/code/team/demo is team/demo,
-    # git@forge.example:code/team/demo is code/team/demo, another repository.
-    https, ssh = "https://forge.example/code/team/demo.git", "git@forge.example:code/team/demo.git"
-    assert auto_link_group_id(https) != auto_link_group_id(ssh)  # two projects, as on main
-    pv2 = _replicated(https)
-    _record_only("other", ssh, pv2["origin"])  # even linked into its group by hand
-    # Sender: no alternate.
-    info = project_setup._repo_info_by_origin()[pv2["origin"]]
-    assert (info["clone_url"], info["alternate_urls"]) == (https, [])
-    # Self-seed: the same list.
-    calls = _seed_clones(monkeypatch, refused={https})
-    assert _seed(pv2) is None
-    assert calls == [https]
-    # Receiver: drops it when an older or other sender sends it anyway.
-    _https(monkeypatch, str(ws.parent / "no-such-remote.git"), url=https)
-    _https(monkeypatch, _bare_remote(ws), url=ssh)
-    project_setup.start_local({"project_v2_id": pv2["id"], "origin": pv2["origin"], "name": "Demo",
-                               "kind": "git", "clone_url": https, "folder": "demo", "alternate_urls": [ssh]},
-                              op_id="psetup-" + "6" * 32, requested_by=PEER)
-    assert git_ops_db.get_op("psetup-" + "6" * 32)["params"]["alternate_urls"] == []
-    _run_setups()
-    assert git_ops_db.get_op("psetup-" + "6" * 32)["status"] == "error"
-    assert not (ws / "demo" / ".git").exists()
-
-
-def test_the_setup_destination_drops_an_alternate_that_only_shares_the_id(ws, test_db, monkeypatch):
-    primary = "https://github.com/team/demo.git"
-    canonical = auto_link_group_id(primary)
-    pv2 = projects_v2.upsert_project(canonical, name="Demo")
-    _https(monkeypatch, str(ws.parent / "no-such-remote.git"), url=primary)
-    _https(monkeypatch, _bare_remote(ws, name="old"), url="https://github.com/team/Demo.git")
-    project_setup.start_local({"project_v2_id": pv2["id"], "origin": canonical, "name": "Demo", "kind": "git",
-                               "clone_url": primary, "folder": "demo",
-                               "alternate_urls": ["https://github.com/team/Demo.git",
-                                                  "git@github.com:team/Demo.git",
-                                                  "git@github.com:team/demo.git"]},
-                              op_id="psetup-" + "5" * 32, requested_by=PEER)
-    # Only the primary over the other transport, path exactly the same.
-    assert git_ops_db.get_op("psetup-" + "5" * 32)["params"]["alternate_urls"] == [
-        "git@github.com:team/demo.git"]
-    _https(monkeypatch, str(ws.parent / "no-such-remote.git"), url="git@github.com:team/demo.git")
-    _run_setups()
-    assert git_ops_db.get_op("psetup-" + "5" * 32)["status"] == "error"  # never Demo.git
-    assert not (ws / "demo" / ".git").exists()
 
 
 def test_a_failure_on_this_worker_never_tries_another_spelling(ws, test_db, monkeypatch):

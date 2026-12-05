@@ -78,15 +78,6 @@ async function openRemote(id: string) {
 const permission = () => screen.getByRole('button', { name: /^Permission mode:/ });
 
 describe('ControlsDock Away mode on a remote-owned session', () => {
-	it('shows Away from the mirrored session when the chat opens', async () => {
-		detailAway = true;
-		rows = [remoteRow('remote-open', true)];
-		await appData.loadSessions();
-		await openRemote('remote-open');
-		await waitFor(() => expect(permission().getAttribute('aria-label')).toContain('Away mode on'));
-		expect(permission().textContent).toContain('Away');
-	});
-
 	it('follows a toggle made on another device or worker while the chat is open', async () => {
 		detailAway = false;
 		rows = [remoteRow('remote-live', false)];

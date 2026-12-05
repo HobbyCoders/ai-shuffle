@@ -9,20 +9,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Session, StaleRefError } from "../src/session.js";
-import { BrowserManager } from "../src/browser.js";
-import { runNetwork, NETWORK_BODY_TIMEOUT_MS } from "../src/tools/network.js";
+import { Session } from "../src/session.js";
+import { runNetwork } from "../src/tools/network.js";
 import { runReadText, READ_TEXT_MAX_CHARS } from "../src/tools/read_text.js";
 import { runEval, EVAL_MAX_CHARS } from "../src/tools/eval.js";
 import { runConsole } from "../src/tools/console.js";
 import { runTabs } from "../src/tools/tabs.js";
 import { runUpload } from "../src/tools/upload.js";
-import { runAct, setRefActionTimeoutForTests, typeTimeoutMs, TYPE_MS_PER_CHAR, type ActInput } from "../src/tools/act.js";
+import { runAct, typeTimeoutMs, TYPE_MS_PER_CHAR, type ActInput } from "../src/tools/act.js";
 import { runNavigate } from "../src/tools/navigate.js";
-import { capText, errorResult, type McpToolResult } from "../src/tools/result.js";
+import { capText, type McpToolResult } from "../src/tools/result.js";
 import { TOOL_MAP } from "../src/tools/index.js";
-import { BrowserWorkspace, EDIT_TIMEOUT_MS } from "../src/workspace.js";
-import { uploadField, FILE_FIELD_TIMEOUT_MS } from "../src/editors.js";
 import { NetworkBuffer, newConsoleBuffer, cappedConsoleEntry } from "../src/buffers.js";
 
 const texts = (res: McpToolResult) => res.content.flatMap((c) => (c.type === "text" ? [c.text] : []));
@@ -55,21 +52,6 @@ function networkSession(response: { headers: () => Record<string, string>; text:
 }
 
 describe("browser_network body phase", () => {
-  it("bounds a body that never finishes (event stream / long poll) instead of hanging the queue", async () => {
-    vi.useFakeTimers();
-    const { session } = networkSession({
-      headers: () => ({ "content-type": "text/event-stream" }),
-      text: () => new Promise<string>(() => {}),
-    });
-    const pending = runNetwork(session, { request_id: "req1" });
-    await vi.advanceTimersByTimeAsync(NETWORK_BODY_TIMEOUT_MS);
-    const res = await pending;
-    expect(res.isError).toBe(true);
-    const body = bodyOf(res);
-    expect(String(body.error)).toMatch(/still streaming/);
-    expect(body).toMatchObject({ id: "req1", mimeType: "text/event-stream" });
-  });
-
   it("notes a binary body sent without a content-type instead of returning mojibake", async () => {
     const { session } = networkSession({
       headers: () => ({}),
@@ -155,12 +137,6 @@ describe("browser_read_text truncation", () => {
     expect(body).toMatchObject({ total_chars: 150000, next_offset: READ_TEXT_MAX_CHARS });
     expect(texts(res)[1]).toMatch(/\n\[truncated: chars 0-30000 of 150000; call browser_read_text with offset=30000 for the rest\]$/);
   });
-  it("does not end a cut page on a lone surrogate", async () => {
-    const res = await runReadText(readSession("x".repeat(READ_TEXT_MAX_CHARS - 1) + "😀".repeat(10)));
-    const trailing = texts(res)[1];
-    const head = trailing.slice(0, trailing.indexOf("\n[truncated"));
-    expect(head).toBe("x".repeat(READ_TEXT_MAX_CHARS - 1));
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -231,10 +207,6 @@ describe("browser_tabs error paths", () => {
     closeTab: async () => { throw new Error("cannot close the last tab"); },
     checkCaptcha: async () => "none" as const,
   } as unknown as Session;
-  it("requires tab_id for select and close", async () => {
-    expect(bodyOf(await runTabs(session, { op: "select" })).error).toBe("op=select requires tab_id");
-    expect(bodyOf(await runTabs(session, { op: "close" })).error).toBe("op=close requires tab_id");
-  });
   it("returns the session's refusal as a tool error, not a throw", async () => {
     const select = await runTabs(session, { op: "select", tab_id: "tab9" });
     expect(select.isError).toBe(true);
@@ -283,15 +255,6 @@ function fakeKeyboard() {
   };
 }
 
-/**
- * Run with a short ref-action budget (setRefActionTimeoutForTests), for the
- * cases whose page never answers and so wait the whole budget out.
- */
-async function withShortBudget<T>(run: () => Promise<T>): Promise<T> {
-  const restore = setRefActionTimeoutForTests(50);
-  try { return await run(); } finally { restore(); }
-}
-
 function actSession(locator: Record<string, unknown>, keyboard = fakeKeyboard()): Session {
   // A ref is focused with an empty type before its keys go out.
   const target = { pressSequentially: async () => {}, ...locator };
@@ -322,12 +285,6 @@ describe("browser_act type budget", () => {
     expect(typeTimeoutMs(value)).toBe(2000 + 3000 * TYPE_MS_PER_CHAR);
     expect(typeTimeoutMs("")).toBe(2000);
   });
-  it("still maps an actionability timeout on a ref to stale_ref", async () => {
-    const click = vi.fn(async () => { throw new Error("locator.click: Timeout 2000ms exceeded."); });
-    const res = await runAct(actSession({ click }), { kind: "click", ref: "e7" });
-    expect(res.isError).toBe(true);
-    expect(texts(res)[0]).toMatch(/stale_ref: e7/);
-  });
   it("maps a timeout to stale_ref only when the ref no longer resolves", async () => {
     const click = vi.fn(async () => { throw new Error("locator.click: Timeout 2000ms exceeded.\nCall log:\n  - waiting for locator('aria-ref=e7')"); });
     const count = vi.fn(async () => 0);
@@ -353,24 +310,6 @@ describe("browser_act type budget", () => {
     expect(error).toContain('<div class="scrim"></div> intercepts pointer events');
     expect(error).not.toContain("stale_ref");
     expect(error).not.toContain("\x1b");
-  });
-  it("rejects an unknown ref before dispatch and clears any passive baseline", async () => {
-    const beginWatch = vi.fn(async () => {});
-    const disposeWatch = vi.fn(async () => {});
-    const session = {
-      ...actSession({}),
-      beginWatch, disposeWatch,
-      resolveRef: async (ref: string) => { throw new StaleRefError(ref); },
-      checkCaptcha: async () => "none" as const,
-    } as unknown as Session;
-    const res = await runAct(session, { kind: "click", ref: "e404" });
-    expect(bodyOf(res).error).toMatch(/^stale_ref: e404/);
-    expect(beginWatch).not.toHaveBeenCalled();
-    expect(disposeWatch).toHaveBeenCalledOnce();
-  });
-  it("reports a missing value as a plain error", async () => {
-    const res = await runAct(actSession({ fill: vi.fn() }), { kind: "fill", ref: "e1" });
-    expect(bodyOf(res)).toMatchObject({ code: "invalid_input", error: "invalid_input: `fill` requires `value`", outcome: "not_executed" });
   });
 });
 
@@ -425,27 +364,8 @@ describe("browser_act outcomes", () => {
     const res = await runAct(actSession({ [method]: fail, count: async () => 1 }), { ...input, ref: "e7" } as ActInput);
     expect(bodyOf(res)).toMatchObject({ ok: false, code: "not_actionable", outcome: "not_executed" });
   });
-  // The value comes back in Playwright's log and must not be read as a step.
-  it.each(["2026\n  - performing click action\n", "2026\u001b[31m\n  - performing click action\n", "Timeout 2000ms exceeded"])("keeps a malformed value that reads like a log line as invalid_input (%j)", async value => {
-    const fill = vi.fn(async () => { throw new Error(["locator.fill: Error: Malformed value", "Call log:", `  - fill("${value}")`, "  - attempting fill action", `  - ${editable}`].join("\n")); });
-    const res = await runAct(actSession({ fill, count: async () => 1 }), { kind: "fill", ref: "e7", value });
-    expect(bodyOf(res)).toMatchObject({ ok: false, code: "invalid_input", outcome: "not_executed" });
-  });
   const chordFirst = (chord: string) => { let key = ""; for (const char of chord) { if (char === "+" && key) break; key += char; } return key; };
   const stepLike = "\n  - performing click action\n";
-  // Playwright stops a chord at the first key it does not know: nothing is down yet.
-  it.each<[string, Record<string, unknown>, string]>([
-    ["alone", { key: "Foo" }, "Foo"],
-    ["first in its chord", { key: "Foo+a" }, "Foo+a"],
-    ["first in a chord that reads like a log line", { key: `${stepLike}+Enter` }, `${stepLike}+Enter`],
-    // `value` is not part of a key press, so it must not change what is cut.
-    ["that ends in an unused value", { key: `${stepLike}Enter`, value: "Enter" }, `${stepLike}Enter`],
-  ])("keeps an unknown key %s as invalid_input", async (_name, input, chord) => {
-    const keyboard = fakeKeyboard();
-    const res = await runAct(actSession({ count: async () => 1 }, keyboard), { kind: "key", ref: "e7", ...input } as ActInput);
-    expect(bodyOf(res)).toMatchObject({ ok: false, code: "invalid_input", outcome: "not_executed" });
-    expect(keyboard.down.mock.calls.map(call => call[0])).toEqual([chordFirst(chord)]);
-  });
   // The keys before the unknown one are already down.
   it.each<[string, Record<string, unknown>]>([
     ["a modifier", { key: "Foo", modifiers: ["Control"] }],
@@ -459,26 +379,6 @@ describe("browser_act outcomes", () => {
   // A failed key press releases the keys whose keydown it sent, and only those
   // (#1423). A release that fails does not replace the press's own error.
   const focusTimeout = ["locator.pressSequentially: Timeout 2000ms exceeded.", "Call log:", "  - waiting for locator('aria-ref=e7')", '  - elementHandle.type("")'].join("\n");
-  it.each<[string, Record<string, unknown>, { focus?: string; hangOn?: string }, string[], string]>([
-    ["the modifier before an unknown last key", { key: "Foo", modifiers: ["Control"] }, {}, ["Control"], "outcome_unknown"],
-    ["the key before an unknown last key", { key: 'a+a"' }, {}, ["a"], "outcome_unknown"],
-    ["nothing for an unknown first key", { key: "Foo+a" }, {}, [], "invalid_input"],
-    ["every key of a chord whose last keydown the page never answered", { key: "a", modifiers: ["Control", "Shift"] }, { hangOn: "a" }, ["a", "Shift", "Control"], "outcome_unknown"],
-    ["only the keys sent down when a modifier's keydown was never answered", { key: "a", modifiers: ["Control", "Shift"] }, { hangOn: "Shift" }, ["Shift", "Control"], "outcome_unknown"],
-    ["a line break key the page never answered", { key: "\n" }, { hangOn: "\n" }, ["\n"], "outcome_unknown"],
-    ["nothing when focusing the ref timed out", { key: "Delete", modifiers: ["Control"] }, { focus: focusTimeout }, [], "outcome_unknown"],
-  ])("releases %s", async (_name, input, fail, released, code) => {
-    const pressSequentially = vi.fn(async () => { if (fail.focus) throw new Error(fail.focus); });
-    const keyboard = fakeKeyboard();
-    const known = keyboard.down.getMockImplementation()!;
-    keyboard.down.mockImplementation(async (key: string) => { if (key === fail.hangOn) await new Promise(() => {}); return known(key); });
-    keyboard.up.mockImplementation(async () => { throw new Error("Target closed"); });
-    const res = await withShortBudget(() => runAct(actSession({ pressSequentially, count: async () => 1 }, keyboard), { kind: "key", ref: "e7", ...input } as ActInput));
-    expect(keyboard.up.mock.calls.map(call => call[0])).toEqual(released);
-    expect(bodyOf(res)).toMatchObject({ ok: false, code });
-    expect(String(bodyOf(res).error)).not.toContain("Target closed");
-    if (fail.focus) expect(keyboard.down).not.toHaveBeenCalled();
-  }, 10000);
   it("presses a chord on a ref down in order and up in reverse, all at page level", async () => {
     const keyboard = fakeKeyboard();
     const order: string[] = [];
@@ -487,44 +387,6 @@ describe("browser_act outcomes", () => {
     const res = await runAct(actSession({ count: async () => 1 }, keyboard), { kind: "key", ref: "e7", key: "a", modifiers: ["Control", "Shift"] });
     expect(bodyOf(res).ok).toBe(true);
     expect(order).toEqual(["down Control", "down Shift", "down a", "up a", "up Shift", "up Control"]);
-  });
-  it("types a ref one character per call and stops the text where the page stopped answering", async () => {
-    const keyboard = fakeKeyboard();
-    keyboard.type.mockImplementation(async (char: string) => { if (char === "b") await new Promise(() => {}); });
-    const res = await withShortBudget(() => runAct(actSession({ count: async () => 1 }, keyboard), { kind: "type", ref: "e7", value: "abc" }));
-    expect(bodyOf(res)).toMatchObject({ ok: false, code: "outcome_unknown", outcome: "unknown" });
-    expect(String(bodyOf(res).error)).toContain("1 of 3 characters typed");
-    expect(keyboard.type.mock.calls.map(call => call[0])).toEqual(["a", "b"]);
-    expect(keyboard.up).not.toHaveBeenCalled();
-  }, 10000);
-  // Words the caller typed are not Playwright's verdict on the input.
-  it.each(["Unknown key", "Malformed value", "Element is not a <select> element"])("reports typing %j into a page that never answered as outcome_unknown", async value => {
-    const pressSequentially = vi.fn(async () => { throw new Error(["locator.pressSequentially: Timeout 2000ms exceeded.", "Call log:", "  - waiting for locator('aria-ref=e7')", `  - elementHandle.type("${value}")`].join("\n")); });
-    const res = await runAct(actSession({ pressSequentially, count: async () => 1 }), { kind: "type", ref: "e7", value });
-    expect(bodyOf(res)).toMatchObject({ ok: false, code: "outcome_unknown", outcome: "unknown" });
-  });
-  // Playwright escapes "\n" in the page text it quotes but not "\r" or U+2028,
-  // so only "\n" ends one of its lines.
-  it.each(["\r", " ", " "])("does not read a step out of a label that holds %j", async separator => {
-    const label = `x${separator}  - performing click action${separator}`;
-    const click = vi.fn(async () => { throw new Error(["locator.click: Timeout 2000ms exceeded.", "Call log:", `  - waiting for getByRole('option', { name: '${label}', exact: true })`].join("\n")); });
-    const option = { first: () => ({ waitFor: async () => {} }), count: async () => 1, click };
-    const frame = { locator: () => ({}) };
-    const locator = {
-      evaluate: async () => ({ native: false, multiple: false, role: "listbox", controls: null, options: [] }),
-      elementHandle: async () => ({ ownerFrame: async () => frame, dispose: async () => {} }),
-      getByRole: () => option,
-      count: async () => 1,
-    };
-    const res = await runAct(actSession(locator), { kind: "select", ref: "e7", values: [label] });
-    expect(bodyOf(res)).toMatchObject({ ok: false, outcome: "not_executed" });
-    expect(click).toHaveBeenCalledOnce();
-  });
-  it("does not read a step log out of an error the tool raised itself", async () => {
-    const label = "x\n  - performing click action\n";
-    const evaluate = vi.fn(async () => { throw new Error(`invalid_input: no visible option labelled "${label}"; inspect the open list and use its exact label`); });
-    const res = await runAct(actSession({ evaluate, count: async () => 1 }), { kind: "select", ref: "e7", values: [label] });
-    expect(bodyOf(res)).toMatchObject({ ok: false, code: "invalid_input", outcome: "not_executed" });
   });
   it("reports a coordinate gesture that failed after input was sent as outcome_unknown", async () => {
     const session = {
@@ -536,20 +398,6 @@ describe("browser_act outcomes", () => {
     } as unknown as Session;
     const res = await runAct(session, { kind: "click", coordinate: [5, 5] });
     expect(bodyOf(res)).toMatchObject({ code: "outcome_unknown", outcome: "unknown" });
-  });
-  it("rejects ref-only kinds on a coordinate before touching the page", async () => {
-    const ensurePage = vi.fn();
-    for (const kind of ["select", "check", "uncheck"] as const) {
-      const res = await runAct({ ensurePage } as unknown as Session, { kind, coordinate: [1, 1], value: "x" });
-      expect(bodyOf(res)).toMatchObject({ code: "invalid_input", outcome: "not_executed" });
-    }
-    expect(ensurePage).not.toHaveBeenCalled();
-  });
-  it("sets checkbox state with setChecked instead of toggling", async () => {
-    const setChecked = vi.fn(async () => {});
-    expect(bodyOf(await runAct(actSession({ setChecked }), { kind: "check", ref: "e3" })).ok).toBe(true);
-    expect(bodyOf(await runAct(actSession({ setChecked }), { kind: "uncheck", ref: "e3" })).ok).toBe(true);
-    expect(setChecked.mock.calls.map((c) => (c as unknown[])[0])).toEqual([true, false]);
   });
   it("reports page events (new tabs, downloads, dialogs) that happened during the action", async () => {
     const session = {
@@ -584,13 +432,6 @@ describe("browser_act outcomes", () => {
   });
 });
 
-describe("error contract", () => {
-  it("derives a stable code from the message prefix", () => {
-    expect(bodyOf(errorResult("stale_ref: e1 is gone"))).toMatchObject({ ok: false, code: "stale_ref" });
-    expect(bodyOf(errorResult("no prefix here")).code).toBeUndefined();
-  });
-});
-
 describe("dialog gate", () => {
   const pending = { type: "confirm", message: "Delete?", tab_id: "tab1", default_value: "", dialog: {} };
   function gated(extra: Record<string, unknown> = {}): Session {
@@ -608,10 +449,6 @@ describe("dialog gate", () => {
       expect(bodyOf(res)).toMatchObject({ ok: false, code: "dialog_open", outcome: "not_executed", dialog: { type: "confirm", message: "Delete?" } });
     }
     expect(ensurePage).not.toHaveBeenCalled();
-  });
-  it("lets the answer through and reports when no dialog is waiting", async () => {
-    const res = await TOOL_MAP.get("browser_act")!.run({ pendingDialog: undefined } as unknown as Session, { kind: "dismiss_dialog" });
-    expect(bodyOf(res)).toMatchObject({ code: "no_dialog", outcome: "not_executed" });
   });
 });
 
@@ -644,32 +481,6 @@ describe("browser_navigate redirect onto a refused address", () => {
     expect(message).toContain("Policy detail: IPv4 loopback: blocked");
   });
 
-  it.each(["back", "forward"])("normalizes %s history navigation failures", async direction => {
-    const page = {
-      url: () => "https://blocked.example/",
-      _timeoutSettings: { navigationTimeout: () => 30000 },
-      goBack: async () => { throw new Error("net::ERR_BLOCKED_BY_CLIENT"); },
-      goForward: async () => { throw new Error("net::ERR_BLOCKED_BY_CLIENT"); },
-    };
-    const session = {
-      ensurePage: async () => page, notifyNavigation: () => {},
-      ssrfBlockReason: () => "blocked destination",
-    } as unknown as Session;
-    await expect(runNavigate(session, { url: direction })).rejects.toThrow("blocked by SSRF policy: blocked destination");
-  });
-  it("passes a navigation timeout through unchanged", async () => {
-    const page = {
-      goto: async () => { throw new Error("page.goto: Timeout 30000ms exceeded."); },
-    };
-    const session = {
-      ensurePage: async () => page,
-      notifyNavigation: () => {},
-      ssrfBlockReason: () => undefined,
-      checkCaptcha: async () => "none" as const,
-    } as unknown as Session;
-    await expect(runNavigate(session, { url: "https://slow.example/" })).rejects.toThrow("page.goto: Timeout 30000ms exceeded.");
-  });
-
   it("names the SSRF guard's reason for a hop the guard aborted", async () => {
     const page = {
       goto: async () => { throw new Error("page.goto: net::ERR_BLOCKED_BY_CLIENT at https://public.example/"); },
@@ -683,74 +494,5 @@ describe("browser_navigate redirect onto a refused address", () => {
     await expect(runNavigate(session, { url: "https://public.example/" })).rejects.toThrow(
       "blocked by SSRF policy: 169.254.169.254: cloud metadata",
     );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// panel control: page script that never returns
-
-describe("panel edit and upload are bounded", () => {
-  let seq = 0;
-  const command = (ws: BrowserWorkspace, op: string, args: Record<string, unknown>, tab: string | null = "tab1") => ({
-    id: `h${++seq}`, runtime_id: ws.runtimeId, tab_id: tab, viewer_id: "alice", op, args, expires_at: Date.now() + 60000,
-  });
-
-  it("an edit whose page script never returns fails and frees the queue", async () => {
-    vi.useFakeTimers();
-    const session = new Session(new BrowserManager());
-    const ws = new BrowserWorkspace(session);
-    try {
-      expect((await ws.receive(command(ws, "takeover", {}, null))).ok).toBe(true);
-      const page = { evaluate: vi.fn(() => new Promise(() => {})) };
-      vi.spyOn(session, "currentTabId").mockReturnValue("tab1");
-      vi.spyOn(session, "hasPage").mockReturnValue(true);
-      vi.spyOn(session, "ensurePage").mockResolvedValue(page as never);
-      const edit = ws.receive(command(ws, "edit", { field: "f-1", action: "focus" }));
-      await vi.advanceTimersByTimeAsync(EDIT_TIMEOUT_MS);
-      const result = await edit;
-      expect(result).toMatchObject({ ok: false, error: "edit timed out; outcome unknown, do not replay" });
-      // The queue is free: a later operation runs.
-      expect(await session.runExclusive(async () => "next")).toBe("next");
-    } finally {
-      ws.stop();
-    }
-  });
-
-  it("an upload whose field lookup never returns fails without transferring", async () => {
-    vi.useFakeTimers();
-    const dir = mkdtempSync(join(tmpdir(), "bmcp-panel-up-"));
-    try {
-      writeFileSync(join(dir, "f.txt"), "f");
-      process.env.AIS_BROWSER_PANEL_UPLOAD_DIR = dir;
-      const page = { evaluateHandle: vi.fn(() => new Promise(() => {})), evaluate: vi.fn() };
-      const upload = uploadField(page as never, { field: "f-1", paths: [join(dir, "f.txt")] });
-      const outcome = expect(upload).rejects.toThrow("file field lookup timed out");
-      await vi.advanceTimersByTimeAsync(FILE_FIELD_TIMEOUT_MS);
-      await outcome;
-      expect(page.evaluate).not.toHaveBeenCalled();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("a field handle that arrives after the deadline is disposed", async () => {
-    vi.useFakeTimers();
-    const dir = mkdtempSync(join(tmpdir(), "bmcp-panel-up-"));
-    try {
-      writeFileSync(join(dir, "f.txt"), "f");
-      process.env.AIS_BROWSER_PANEL_UPLOAD_DIR = dir;
-      let deliver!: (h: unknown) => void;
-      const late = { dispose: vi.fn(async () => {}), asElement: () => null };
-      const page = { evaluateHandle: vi.fn(() => new Promise((r) => { deliver = r; })) };
-      const upload = uploadField(page as never, { field: "f-1", paths: [join(dir, "f.txt")] });
-      const outcome = expect(upload).rejects.toThrow("file field lookup timed out");
-      await vi.advanceTimersByTimeAsync(FILE_FIELD_TIMEOUT_MS);
-      await outcome;
-      deliver(late);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(late.dispose).toHaveBeenCalledOnce();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

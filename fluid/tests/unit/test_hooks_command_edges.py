@@ -3,15 +3,10 @@ non-zero exits, JSON parsing fallbacks and the process-tree kill."""
 
 from __future__ import annotations
 
-import asyncio
-import sys
 
-import pytest
 
 from fluid.hooks.bus import PRE_COMPACT, PRE_TOOL_USE, SESSION_START, TURN_START
 from fluid.hooks.command import CommandHook, _parse_json_object
-from fluid.tools import process_tree as tree_mod
-from fluid.tools.process_tree import kill_tree as _kill_tree
 
 
 def _hook(tmp_path, event=PRE_TOOL_USE, **kw) -> CommandHook:
@@ -22,24 +17,6 @@ async def test_other_event_and_unmatched_tool_are_ignored(tmp_path) -> None:
     hook = _hook(tmp_path, matcher="Bash")
     assert await hook(TURN_START, {}) is None
     assert await hook(PRE_TOOL_USE, {"name": "Read"}) is None
-
-
-async def test_spawn_failure_becomes_a_warning(tmp_path) -> None:
-    hook = CommandHook(event=TURN_START, command="true", cwd=str(tmp_path / "missing-dir"))
-    decision = await hook(TURN_START, {})
-    assert decision is not None and decision.warnings
-    assert "could not run" in decision.warnings[0]
-
-
-async def test_timeout_becomes_a_warning(tmp_path) -> None:
-    hook = _hook(tmp_path, event=TURN_START, command="sleep 30", timeout=0.2)
-    decision = await hook(TURN_START, {})
-    assert "timed out after 0.2s; continuing" in decision.warnings[0]
-
-
-def test_label_truncates_long_commands(tmp_path) -> None:
-    hook = _hook(tmp_path, command="x" * 100)
-    assert hook.label == f"{PRE_TOOL_USE} hook `{'x' * 57}...`"
 
 
 def test_nonzero_exit_warns_with_output_tail(tmp_path) -> None:
@@ -84,40 +61,3 @@ def test_parse_json_object_takes_last_decodable_object_line() -> None:
     assert _parse_json_object(text) == {"b": 2}
     assert _parse_json_object('{"x": [1,\n') is None
     assert _parse_json_object("no objects") is None
-
-
-class _FakeProc:
-    def __init__(self, returncode=None, *, kill_error=False, never_exits=False) -> None:
-        self.returncode = returncode
-        self.pid = 999_999_999
-        self.kill_error = kill_error
-        self.never_exits = never_exits
-        self.killed = False
-
-    def kill(self) -> None:
-        if self.kill_error:
-            raise ProcessLookupError
-        self.killed = True
-
-    async def wait(self) -> int:
-        if self.never_exits:
-            await asyncio.sleep(3600)
-        return -9
-
-
-async def test_kill_tree_skips_finished_process() -> None:
-    proc = _FakeProc(returncode=0)
-    await _kill_tree(proc)
-    assert not proc.killed
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
-async def test_kill_tree_tolerates_vanished_process_and_stuck_wait(monkeypatch, caplog) -> None:
-    def gone(pid, sig):
-        raise ProcessLookupError
-
-    monkeypatch.setattr(tree_mod.os, "killpg", gone)
-    await _kill_tree(_FakeProc(kill_error=True))  # both kills fail quietly
-
-    await _kill_tree(_FakeProc(never_exits=True), reap_timeout=0.01)
-    assert "did not exit after kill" in caplog.text

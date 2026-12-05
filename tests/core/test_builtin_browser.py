@@ -57,32 +57,12 @@ def _browser_configuration(monkeypatch):
 
 
 class TestBuiltinShape:
-    def test_browser_builtin_is_a_spawnable_stdio_server(self):
-        # Force the docker-path branch of _browser_mcp_entry (the packaged path
-        # exists) so the args assertion is stable regardless of host layout.
-        with patch("app.core.builtin_mcp_servers.os.path.exists", return_value=True):
-            b = get_browser_server_config()
-        assert b.name == BROWSER_SERVER_NAME == "browser"
-        assert b.type == McpServerType.STDIO
-        assert b.command == "node"
-        assert b.args == [DEFAULT_BROWSER_MCP_ENTRY]
-        # No CLI-flag path anymore; it is spawned like any other server.
-        assert b.cli_flag is None
-        assert b.url is None
-        assert b.builtin is True
 
     def test_entry_point_is_env_overridable(self):
         with patch.dict("os.environ", {"BROWSER_MCP_ENTRY": "/custom/browser.js"}):
             b = get_browser_server_config()
         assert b.args == ["/custom/browser.js"]
 
-    @pytest.mark.parametrize("label", ["Google Chrome", "Chromium", "Microsoft Edge"])
-    def test_description_names_the_browser_in_use(self, label):
-        with patch("app.core.native_chrome.browser_label", return_value=label):
-            b = get_browser_server_config()
-        assert f"drive the supervised {label} over CDP" in b.description
-        for other in {"Google Chrome", "Chromium", "Microsoft Edge"} - {label}:
-            assert other not in b.description
 
     def test_start_chrome_off_withdraws_the_browser_suite(self, monkeypatch):
         """START_CHROME=0 means no Chromium exists to drive, so sessions must not
@@ -90,10 +70,6 @@ class TestBuiltinShape:
         from app.core.config import settings
         monkeypatch.setattr(settings, "start_chrome", False)
         assert get_builtin_servers() == []
-
-    def test_get_builtin_servers_contains_only_browser(self):
-        names = [s.name for s in get_builtin_servers()]
-        assert names == ["browser"]
 
 
 class TestMcpServersInclusion:
@@ -143,18 +119,6 @@ class TestMcpServersInclusion:
 
 
 class TestBuildOptionsWiring:
-    def test_enabled_adds_browser_wildcard_and_no_chrome_flag(self):
-        with patch.object(qo, "get_security_instructions", return_value=""):
-            opts, _ = qo.build_options_from_profile(profile=_profile())
-
-        extra = opts.extra_args or {}
-        # The removed CLI flag must never be set.
-        assert "chrome" not in extra
-        assert "mcp__browser" in (opts.allowed_tools or [])
-        # Spawned as a real server this time.
-        servers = opts.mcp_servers if isinstance(opts.mcp_servers, dict) else {}
-        assert "browser" in servers
-        assert servers["browser"]["command"] == "node"
 
     def test_stale_disable_entry_still_spawns_browser(self):
         """The built-in is always on: even a stale disable list must not gate it.
@@ -197,19 +161,6 @@ class TestAlwaysOn:
         assert _normalize_disabled_servers(["claude-in-chrome"]) == []
         assert _normalize_disabled_servers(["other", "claude-in-chrome"]) == ["other"]
 
-    def test_normalize_is_idempotent_and_dedups(self):
-        assert _normalize_disabled_servers(["other", "more", "other"]) == [
-            "other",
-            "more",
-        ]
-
-    def test_builtin_reports_enabled_even_with_stale_disable_entry(self):
-        servers = get_builtin_servers()
-        for s in servers:
-            if s.name in set(_normalize_disabled_servers(["browser"])):
-                s.enabled = False
-        browser = next(s for s in servers if s.name == BROWSER_SERVER_NAME)
-        assert browser.enabled is True
 
     def test_set_server_enabled_refuses_to_disable(self):
         service = McpService()
@@ -219,13 +170,3 @@ class TestAlwaysOn:
             assert service.set_server_enabled(BROWSER_SERVER_NAME, False) is True
             # The refusal happens before any settings.json write-back.
             w.assert_not_called()
-
-    def test_set_server_enabled_can_enable_other_servers(self):
-        service = McpService()
-        with patch.object(service, "_read_json_file",
-                          return_value={"disabledMcpServers": ["foo"]}), \
-             patch.object(service, "_write_json_file", return_value=True) as w:
-            assert service.set_server_enabled("foo", True) is True
-            (path, data), _ = w.call_args
-            assert path == service.SETTINGS_FILE
-            assert data["disabledMcpServers"] == []

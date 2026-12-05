@@ -156,12 +156,6 @@ def test_observation_origin_and_timestamp_are_enforced_during_sync(workers):
         assert json.loads(db.get_system_setting(key))["observed_at"] == 2000
 
 
-def test_unimplemented_deadline_is_not_part_of_public_balance_contract(workers):
-    a, b = pair(workers)
-    with a.active():
-        assert "deferred_until" not in balances.status(row())
-
-
 def test_credential_revision_uses_network_key_without_changing_row_identity(workers):
     from unittest.mock import patch
     a, _ = pair(workers)

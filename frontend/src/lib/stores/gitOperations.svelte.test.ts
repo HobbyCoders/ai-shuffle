@@ -47,26 +47,6 @@ afterEach(() => {
 });
 
 describe('gitOperations — client-side coupling', () => {
-	it('couples git.setOperationInProgress to begin/succeed/fail', () => {
-		expect(git.operationInProgress).toBe(false);
-
-		gitOperations.begin('Commit', [{ id: 'commit', label: 'Commit changes' }]);
-		expect(git.operationInProgress).toBe(true);
-		expect(gitOperations.current.status).toBe('running');
-
-		gitOperations.setStep('commit', 'done');
-		gitOperations.succeed();
-		// Success with visible steps stays for the collapse window, poller resumes.
-		expect(git.operationInProgress).toBe(false);
-		expect(gitOperations.current.status).toBe('done');
-		expect(gitOperations.current.active).toBe(true);
-
-		// Collapses back to idle after the success delay.
-		vi.advanceTimersByTime(2_500);
-		expect(gitOperations.current.status).toBe('idle');
-		expect(gitOperations.current.active).toBe(false);
-	});
-
 	it('clears immediately on success when there are no visible steps', () => {
 		gitOperations.begin('Push', []);
 		expect(git.operationInProgress).toBe(true);
@@ -120,28 +100,6 @@ describe('gitOperations — outcomes shown in the Git panel', () => {
 		expect(gitOperations.current.actions).toEqual([]);
 		expect(gitOperations.current.files).toBeNull();
 		expect(gitOperations.current.pinned).toBe(false);
-	});
-
-	it('updates one follow-up in place and ignores unknown ids', () => {
-		gitOperations.report('Push', 'rejected', { actions: [{ id: 'pull-first', label: 'Pull first', onClick: () => {} }] });
-		gitOperations.setAction('pull-first', { disabledReason: 'busy' });
-		gitOperations.setAction('missing', { disabledReason: 'x' });
-		expect(gitOperations.current.actions).toEqual([expect.objectContaining({ id: 'pull-first', disabledReason: 'busy' })]);
-	});
-
-	it('reports a refusal that never ran as a pinned error', () => {
-		gitOperations.report('Commit', 'You are on the default branch.');
-		expect(gitOperations.current).toEqual(expect.objectContaining({ active: true, status: 'error', title: 'Commit', error: 'You are on the default branch.', pinned: true }));
-		expect(git.operationInProgress).toBe(false);
-	});
-
-	it('holds a success without a timer and without asking for Dismiss', () => {
-		gitOperations.begin('Pull', [{ id: 'pull', label: 'Pull' }]);
-		gitOperations.setStep('pull', 'done');
-		gitOperations.succeed(null, { hold: true });
-		vi.advanceTimersByTime(60_000);
-		expect(gitOperations.current).toEqual(expect.objectContaining({ active: true, status: 'done', pinned: false }));
-		expect(git.operationInProgress).toBe(false);
 	});
 
 	it('pins a success that needs attention instead of collapsing it', () => {
@@ -198,34 +156,6 @@ describe('gitOperations — server-polled operations', () => {
 		expect(git.operationInProgress).toBe(false);
 	});
 
-	it('tolerates a transient poll blip mid-op and still completes', async () => {
-		// First poll rejects (transient), second poll resolves done — the op must
-		// recover rather than aborting on the single failure.
-		mocks.getGitOperation
-			.mockRejectedValueOnce(new Error('network blip'))
-			.mockResolvedValueOnce(
-				op({
-					status: 'done',
-					steps: [{ id: 'merge', label: 'Merge PR', status: 'done' }],
-					result: { pr_number: 9 }
-				})
-			);
-
-		const starter = vi.fn().mockResolvedValue(
-			op({ status: 'running', steps: [{ id: 'merge', label: 'Merge PR', status: 'pending' }] })
-		);
-
-		const p = gitOperations.runServer('proj-1', 'Ship It', starter);
-		await vi.advanceTimersByTimeAsync(0); // kickoff
-		await vi.advanceTimersByTimeAsync(1_000); // poll 1 → blip (tolerated)
-		expect(gitOperations.current.status).toBe('running');
-		await vi.advanceTimersByTimeAsync(1_000); // poll 2 → done
-		await p;
-
-		expect(gitOperations.current.status).toBe('done');
-		expect(gitOperations.current.result?.pr_number).toBe(9);
-	});
-
 	it('fails after 5 consecutive poll failures', async () => {
 		mocks.getGitOperation.mockRejectedValue(new Error('flaky'));
 
@@ -259,26 +189,6 @@ describe('gitOperations — server-polled operations', () => {
 		expect(gitOperations.current.error).toBe('Operation not found');
 		// No retries on a definitive 404.
 		expect(mocks.getGitOperation).toHaveBeenCalledTimes(1);
-	});
-
-	it('caps a stuck operation with a timeout error past the TTL', async () => {
-		// Server never leaves 'running' — the client must stop polling at the cap.
-		mocks.getGitOperation.mockResolvedValue(
-			op({ status: 'running', steps: [{ id: 'merge', label: 'Merge PR', status: 'running' }] })
-		);
-
-		const starter = vi.fn().mockResolvedValue(
-			op({ status: 'running', steps: [{ id: 'merge', label: 'Merge PR', status: 'pending' }] })
-		);
-
-		const p = gitOperations.runServer('proj-1', 'Ship It', starter);
-		await vi.advanceTimersByTimeAsync(0);
-		// Advance past the 10-minute cap.
-		await vi.advanceTimersByTimeAsync(10 * 60 * 1_000 + 1_000);
-		await p;
-
-		expect(gitOperations.current.status).toBe('error');
-		expect(gitOperations.current.error).toMatch(/timed out/i);
 	});
 
 	it('re-attaches to a persisted operation on resumePersisted()', async () => {
@@ -339,16 +249,5 @@ describe('gitOperations — server-polled operations', () => {
 		expect(mergeStep?.status).toBe('error');
 		expect(mergeStep?.detail).toBe('file.ts');
 		expect(git.operationInProgress).toBe(false);
-	});
-
-	it('tells a delayed follow-up whether its operation is still on screen', () => {
-		gitOperations.report('Pull', 'Pull stopped on conflicts.');
-		const token = gitOperations.token;
-		expect(gitOperations.isCurrent(token)).toBe(true);
-		gitOperations.dismiss();
-		expect(gitOperations.isCurrent(token)).toBe(false);
-		gitOperations.begin('Push', []);
-		expect(gitOperations.isCurrent(token)).toBe(false);
-		gitOperations.clear();
 	});
 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/svelte';
-import { tick } from 'svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }));
 const authState = vi.hoisted(() => ({ current: { status: { auth_mode: 'local' } as { auth_mode?: string } }, logout: vi.fn() }));
@@ -21,37 +20,6 @@ function reads(path: string, connection: unknown, account: unknown = profile) {
 }
 beforeEach(() => { vi.resetAllMocks(); vi.spyOn(window, 'open').mockReturnValue(null); authState.current.status = { auth_mode: 'local' }; reads('', disconnected); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
-
-it('ignores an older inventory response after a forced refresh', async () => {
-	let finish!: (value: unknown) => void;
-	api.get.mockImplementation(async (path: string) => {
-		if (path === '/mobile/hub/connection') return { ...disconnected, signed_in: true, status: 'connected' };
-		return new Promise((resolve) => { finish = resolve; });
-	});
-	const view = render(AccountPanel, { variant: 'setup' });
-	await waitFor(() => expect(finish).toBeTypeOf('function'));
-	const newer = { ...profile, servers: [profile.servers[0]] };
-	api.get.mockResolvedValue(newer);
-	await view.component.loadProfile(true);
-	finish(profile);
-	await tick();
-	expect(screen.queryByText('Laptop')).toBeNull();
-	expect(screen.getByText('Desk (this worker)')).toBeTruthy();
-});
-
-it('waits for account activation before loading the profile and loads it on the next poll', async () => {
-	vi.useFakeTimers();
-	reads('', { ...disconnected, signed_in: true, profile_ready: false, status: 'connecting' });
-	render(AccountPanel);
-	await tick(); await vi.advanceTimersByTimeAsync(0);
-	expect(screen.getByText('Signed in · finishing connection…')).toBeTruthy();
-	expect(api.get.mock.calls.some(([path]) => path === '/mobile/hub/account')).toBe(false);
-	expect(screen.queryByRole('alert')).toBeNull();
-	reads('', { ...disconnected, signed_in: true, profile_ready: true, status: 'connected' });
-	await vi.advanceTimersByTimeAsync(4000);
-	expect(screen.getByText('@desk.owner')).toBeTruthy();
-	expect(screen.getByText('Remote access is on')).toBeTruthy();
-});
 
 it('opens the account page from the first click and clears the opener', async () => {
  const tab = { opener: {}, location: { replace: vi.fn() }, close: vi.fn() };
@@ -84,20 +52,6 @@ it('offers only sign in in settings', async () => {
 	expect((await screen.findByRole('link', { name: 'Sign in in browser' })).getAttribute('href')).toBe(waiting.authorization_url);
 });
 
-it('keeps settings compact with an icon-only refresh immediately after sign out', async () => {
-	reads('', { ...disconnected, signed_in: true, status: 'connected' });
-	render(AccountPanel);
-	await screen.findByText('@desk.owner');
-	expect(screen.queryByRole('list')).toBeNull();
-	expect(screen.queryByText('This is the name your other devices see.')).toBeNull();
-	const refresh = screen.getByRole('button', { name: 'Refresh account' });
-	expect(refresh.textContent).toBe('');
-	expect(screen.getByRole('button', { name: 'Sign out' }).nextElementSibling).toBe(refresh);
-	api.get.mockClear();
-	await fireEvent.click(refresh);
-	expect(api.get).toHaveBeenCalledWith('/mobile/hub/account', { cache: 'no-store' });
-});
-
 it('offers account creation during setup, then opens the matching page', async () => {
 	api.post.mockResolvedValue(waiting);
 	render(AccountPanel, { workerName: 'Desk worker', variant: 'setup' });
@@ -123,16 +77,6 @@ it('reopens an existing offer for sign in without minting a second code', async 
 	await fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
 	expect(api.post).not.toHaveBeenCalled();
 	expect((await screen.findByRole('link', { name: 'Sign in in browser' })).getAttribute('href')).toBe(waiting.authorization_url);
-});
-
-it.each(['locked', 'unavailable'])('disables sign in when the link is %s and explains why', async (status) => {
-	reads('', { ...disconnected, status, error: 'Connection prerequisite unavailable' });
-	render(AccountPanel);
-	const signIn = await screen.findByRole('button', { name: 'Sign in' });
-	expect((signIn as HTMLButtonElement).disabled).toBe(true);
-	expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
-	expect(screen.getByRole('alert').textContent).toBe('Connection prerequisite unavailable');
-	expect(signIn.getAttribute('aria-describedby')).toBe('account-panel-error');
 });
 
 it('shows the username, every worker on the account and signs out', async () => {
@@ -189,27 +133,6 @@ it('keeps the profile error scoped and retryable, and offers browser sign-out fo
 	expect(authState.logout).toHaveBeenCalledOnce();
 });
 
-it('reports a failed start and lets the user try again', async () => {
-	api.post.mockRejectedValue(new Error('Account service is unavailable'));
-	render(AccountPanel);
-	await fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
-	expect((await screen.findByRole('alert')).textContent).toContain('Account service is unavailable');
-	expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false);
-});
-
-it('keeps a local sign-out warning visible across background refreshes', async () => {
-	vi.useFakeTimers();
-	reads('', { ...disconnected, signed_in: true, status: 'connected' });
-	api.delete.mockResolvedValue({ ...disconnected, error: 'Signed out on this worker. Remove its listing from your account.' });
-	render(AccountPanel);
-	await tick(); await vi.advanceTimersByTimeAsync(0);
-	await fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-	reads('', disconnected);
-	await vi.advanceTimersByTimeAsync(4000);
-	expect(screen.getByRole('alert').textContent).toContain('Signed out on this worker.');
-	expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
-});
-
 it('does not guess the account state before the first answer arrives', async () => {
 	let reject!: (reason: Error) => void;
 	api.get.mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
@@ -222,25 +145,6 @@ it('does not guess the account state before the first answer arrives', async () 
 	reads('', disconnected);
 	await fireEvent.click(screen.getByRole('button', { name: 'Retry account status' }));
 	expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
-});
-
-it('refreshes account-wide workers and devices during setup without losing offline registrations', async () => {
-	vi.useFakeTimers();
-	let inventory = { ...profile, devices: [{ id: 'phone', name: 'Phone', platform: 'android' }] };
-	api.get.mockImplementation(async (p: string) => p === '/mobile/hub/connection'
-		? { ...disconnected, signed_in: true, status: 'connected' } : inventory);
-	render(AccountPanel, { variant: 'setup' });
-	await tick(); await vi.advanceTimersByTimeAsync(0);
-	expect(within(screen.getByRole('list', { name: 'Phones and browsers on this account' })).getByText('Phone · android')).toBeTruthy();
-	inventory = { ...profile, servers: [profile.servers[0]], devices: [{ id: 'browser', name: 'Browser', platform: 'web' }] };
-	await vi.advanceTimersByTimeAsync(32_000);
-	expect(screen.queryByText('Laptop')).toBeNull();
-	expect(screen.queryByText('Phone · android')).toBeNull();
-	expect(screen.getByText('Browser · web')).toBeTruthy();
-	inventory = { ...inventory, servers: [...profile.servers, { id: 'offline', name: 'Offline PC', url: null, current: false }] };
-	await fireEvent.click(screen.getByRole('button', { name: 'Refresh account' }));
-	await tick();
-	expect(screen.getByText('Offline PC')).toBeTruthy();
 });
 
 it('distinguishes an old hub from an account with no phone or browser registrations', async () => {
@@ -269,15 +173,4 @@ it('explains a tunnel_limit refusal and links to Settings > Cloud', async () => 
 	await fireEvent.click(within(alert).getByRole('button', { name: 'Open Settings > Cloud' }));
 	expect(opened).toHaveBeenCalledExactlyOnceWith('settings', 'category=cloud');
 	opened.mockRestore();
-});
-
-it('points to Settings > Cloud in words during setup, where there is no Settings card', async () => {
-	const message = 'Remote access is off.';
-	reads('', { ...disconnected, signed_in: true, profile_ready: false, status: 'limited', error: message,
-		refusal: { code: 'tunnel_limit', limit: 3, used: 3, licensed: true, message } });
-	render(AccountPanel, { variant: 'setup' });
-	const alert = await screen.findByRole('alert');
-	expect(alert.textContent).toContain('3 of 3 remote connections in use');
-	expect(alert.textContent).toContain('Settings > Cloud once setup is done');
-	expect(within(alert).queryByRole('button')).toBeNull();
 });

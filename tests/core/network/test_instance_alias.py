@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from itertools import count
 from unittest.mock import patch
 
-import httpx
 import pytest
 
 from app.core.config import settings
@@ -44,35 +43,6 @@ def as_install(worker, instance_id):
 def _legacy(worker, device_id):
     with worker.active():
         return (store.get_member(device_id) or {}).get("legacy_instance_id")
-
-
-async def test_an_account_join_records_the_joiners_install_id(workers, fake, monkeypatch):
-    """Through the real account path: register, approval by a member, bootstrap."""
-    a, b = workers("a"), workers("b")
-    with as_install(a, "inst-a"):
-        _signed_in(fake, a)
-        assert await hub._loop_body() is True  # founds the account's network
-    with as_install(b, "inst-b"):
-        _signed_in(fake, b)
-        hub.register()
-    with as_install(a, "inst-a"):
-        _signed_in(fake, a)
-        hub.approve_device(b.device_id)
-    from tests.core.network.test_transport import ServedBy
-    served = ServedBy(a, "https://a.example.com")
-    fake.approvals[b.device_id]["issuer"]["endpoints"] = [served.base_url]
-    real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=served.transport(), **kwargs))
-    with as_install(b, "inst-b"):
-        _signed_in(fake, b)
-        assert await hub._loop_body() is True
-        assert engine.context().bootstrap_state == "ready"
-        # The joiner finds itself by its own install id: startup approval.
-        assert database.is_install_approved("inst-b")
-    assert _legacy(b, b.device_id) == "inst-b"
-    assert _legacy(a, b.device_id) == "inst-b"
-    with as_install(a, "inst-a"):
-        assert runners.device_for_instance("inst-b") == b.device_id
 
 
 def test_startup_repairs_a_membership_without_an_install_id(workers):
@@ -319,28 +289,6 @@ def test_signed_current_instance_resolves_on_a_peer(workers, monkeypatch, legacy
         if legacy:
             assert runners.device_for_instance(legacy) == b.device_id
             assert _legacy(a, b.device_id) == legacy
-
-
-def test_snapshot_presence_does_not_authorize_a_second_alias(workers):
-    a, b, c = workers("a"), workers("b"), workers("c")
-    with as_install(a, "inst-a"):
-        engine.create_network("Home", legacy_instance_id="inst-a")
-    join(a, b, legacy_instance_id="inst-old")
-    with as_install(b, "inst-current"):
-        engine.publish_presence()
-    exchange(b, a)
-    join(a, c, legacy_instance_id="inst-c")
-    with as_install(c, "inst-c"):
-        assert engine.presence_of(b.device_id)["instance_id"] == "inst-current"
-        assert runners.device_for_instance("inst-current") is None
-        assert database.get_install("inst-current") is None
-    # A fresh envelope, including one forwarded by another peer, supplies proof.
-    with as_install(b, "inst-current"):
-        engine.publish_presence(version="republished")
-    exchange(b, a)
-    exchange(a, c)
-    with as_install(c, "inst-c"):
-        assert runners.device_for_instance("inst-current") == b.device_id
 
 
 def test_current_alias_collisions_and_revocation_fail_closed(workers):

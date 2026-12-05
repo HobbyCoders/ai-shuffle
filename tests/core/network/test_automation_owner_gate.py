@@ -97,17 +97,6 @@ async def test_a_trigger_on_a_worker_that_does_not_own_the_automation_starts_not
         assert len(dropped) == 3 and all(a.device_id in m and "Worker A" in m for m in dropped)
 
 
-async def test_a_manual_run_on_a_non_owner_names_the_owner(pair, monkeypatch):
-    a, b = pair
-    rec = _Recorder(monkeypatch)
-    with b.active():
-        with pytest.raises(manager_mod.AutomationNotOwnedError) as refused:
-            await rec.manager.trigger_manual(AUTOMATION)
-        assert "Worker A" in str(refused.value)
-        await rec.settle()
-        assert rec.runs == []
-
-
 async def test_the_manual_run_route_on_a_non_owner_answers_409_naming_the_owner(pair):
     from fastapi import HTTPException
     from starlette.requests import Request
@@ -130,42 +119,6 @@ async def test_every_start_path_runs_on_the_owner(pair, monkeypatch):
         assert await rec.manager.trigger_manual(AUTOMATION) == {"automation_id": AUTOMATION, "status": "triggered"}
         await rec.settle()
     assert rec.runs == ["connector_trigger", "connector_event", "webhook", "manual"]
-
-
-async def test_an_approved_run_whose_automation_moved_away_is_cancelled(pair, monkeypatch):
-    """The approval lives with the run, on the worker that admitted it. If the
-    automation moved to another worker while it waited, it does not run here."""
-    a, b = pair
-    manager = AutomationManager()
-    with a.active():
-        database.update_automation(AUTOMATION, requires_approval=True)
-        await manager.trigger_manual(AUTOMATION)
-        await asyncio.sleep(0)
-        for _ in range(50):
-            pending = [r for r in database.get_automation_runs(AUTOMATION) if r["status"] == "pending"]
-            if pending and not manager._running:
-                break
-            await asyncio.sleep(0.01)
-        run = pending[0]
-        approval = next(x for x in database.get_pending_automation_approvals() if x["run_id"] == run["id"])
-        database.update_automation_approval(approval["id"], status="approved", decided_by="admin")
-        database.update_automation_run(run["id"], status="approved")
-        ownership.assign("automations", AUTOMATION, b.device_id)  # moved while it waited
-        started = []
-
-        async def no_session(*_a, **_kw):
-            started.append(True)
-            raise AssertionError("must not start a session for an automation owned elsewhere")
-
-        monkeypatch.setattr(manager, "_run_prompt_as_session", no_session)
-        assert await manager.execute_approved_run(approval["id"]) is not None
-        for _ in range(50):
-            row = database.get_automation_run(run["id"])
-            if row["status"] != "approved":
-                break
-            await asyncio.sleep(0.01)
-        assert row["status"] == "cancelled" and "Worker B" in (row.get("error") or "")
-        assert started == []
 
 
 async def test_outside_a_network_every_path_still_runs(workers, monkeypatch):

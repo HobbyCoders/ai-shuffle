@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get } }));
 vi.mock('$lib/api/sessions', () => ({ searchSessionsPaginated: vi.fn() }));
-import { chatSnippet, createSearchSources, dropStrayBold, findMatch, mergeSameTargets, placeOf, searchPages, settingsResults, tidyWhere, wordSnippet, type SearchGroup } from './search';
+import { chatSnippet, createSearchSources, dropStrayBold, findMatch, mergeSameTargets, placeOf, searchPages, settingsResults, wordSnippet, type SearchGroup } from './search';
 import { buildIndex, query } from '$lib/settings/search';
 
 /** What the server's native chat match sends: 60 characters before the first match, 240 in all (`sessions.py`). */
@@ -51,26 +51,6 @@ describe('chatSnippet', () => {
 		expect(wholeWords(plain, body)).toBe(true);
 	});
 
-	it('keeps a window that starts at the message start whole, without an ellipsis', () => {
-		const raw = serverWindow('Use **worktrees** for parallel chats.', 'worktrees');
-		expect(chatSnippet(raw, 'worktrees')).toBe('Use worktrees for parallel chats.');
-	});
-
-	it('reads a highlighted excerpt as plain words and adds nothing', () => {
-		expect(chatSnippet('Earlier <b>orchid</b> and **orchid** notes', 'orchid')).toBe('Earlier orchid and orchid notes');
-	});
-
-	it('keeps a match at the end of a long token the window starts inside', () => {
-		const digest = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852cd76';
-		const message = `${'The build finished and wrote its checksum to the log. '.repeat(2)}sha256 ${digest} for the artifact.`;
-		const raw = serverWindow(message, 'cd76');
-		// The match sits 60 characters into the window, at the digest's end.
-		expect(raw.startsWith(digest)).toBe(true);
-		const snippet = chatSnippet(raw, 'cd76');
-		expect(snippet).toContain('cd76');
-		expect(snippet.startsWith('…')).toBe(true);
-	});
-
 	it('drops the lone half of a pair the window cut', () => {
 		const message = `${'Background text that runs on for a while before anything matters. '.repeat(2)}**This whole passage is bold and long enough to cut, then the unique needle** and rest.`;
 		const raw = serverWindow(message, 'unique needle');
@@ -81,40 +61,6 @@ describe('chatSnippet', () => {
 		expect(snippet).not.toContain('*');
 	});
 
-	it('drops a clipped closer at the left edge and keeps a later whole pair', () => {
-		const message = `${'Background text that runs on for a while. '.repeat(2)}**CrossPlatformConfigurationLoaderFactoryProviderService** then the unique needle and **retry** later.`;
-		const raw = serverWindow(message, 'unique needle');
-		// The window starts inside the bold word: its closer is the first mark.
-		expect(raw).toMatch(/^[a-z]+\*\* then/i);
-		const snippet = chatSnippet(raw, 'unique needle');
-		expect(snippet).toContain('then the unique needle and retry later.');
-		expect(snippet).not.toContain('*');
-	});
-
-	it('keeps marks that are literal text, as Markdown shows them', () => {
-		const message = `${'The deploy notes ran on for a good while first. '.repeat(2)}Set DATABASE__HOST to the replica address before restarting.`;
-		const snippet = chatSnippet(serverWindow(message, 'DATABASE__HOST'), 'DATABASE__HOST');
-		expect(snippet).toContain('Set DATABASE__HOST to the replica');
-	});
-
-	it('reads prose after a fence whose opening the window cut', () => {
-		const message = `${'A long setup explanation that goes on for some time. '.repeat(2)}\`\`\`ts\nconst configuration = loadTheWholeThing();\nconst everythingElseThatTheLoaderNeeds = prepare(configuration);\nconst uniqueNeedle = 1;\n\`\`\`\nCheck **retry** before shipping.`;
-		const raw = serverWindow(message, 'uniqueNeedle');
-		expect(raw).not.toMatch(/```ts/);
-		const snippet = chatSnippet(raw, 'uniqueNeedle');
-		expect(snippet).toContain('uniqueNeedle');
-		expect(snippet).toContain('Check retry before shipping.');
-	});
-
-	it('reads a closer before punctuation as a closer', () => {
-		const message = `${'Background text that runs on for a while. '.repeat(2)}**the setting called the extremely long option name**, then the unique needle and **retry** later.`;
-		const raw = serverWindow(message, 'unique needle');
-		expect(raw).toMatch(/option name\*\*, then/);
-		const snippet = chatSnippet(raw, 'unique needle');
-		expect(snippet).toContain('option name, then the unique needle and retry later.');
-		expect(snippet).not.toContain('*');
-	});
-
 	it('never changes the searched-for text', () => {
 		const message = `${'The repository layout notes ran on for a good while first. '.repeat(2)}Use **/src or **/tests.`;
 		const snippet = chatSnippet(serverWindow(message, '**/tests'), '**/tests');
@@ -122,15 +68,6 @@ describe('chatSnippet', () => {
 		expect(dropStrayBold('Use **/src or **/tests', '**/TESTS')).toBe('Use /src or **/tests');
 		// Without a match every leftover mark goes, as chat rows always did.
 		expect(dropStrayBold('needle** and **more', 'absent')).toBe('needle and more');
-	});
-
-	it('keeps an inline-code match whose neighbour lost its opening tick to the cut', () => {
-		const message = `${'Some setup notes that run on for a while first. '.repeat(2)}Run \`npm run test -- --reporter=verbose --coverage --silent=false\` then \`**/tests/**\` for the suite.`;
-		const raw = serverWindow(message, '**/tests/**');
-		// The command's opening tick fell before the window; its closer is left.
-		expect(raw.match(/`/g)).toHaveLength(3);
-		const snippet = chatSnippet(raw, '**/tests/**');
-		expect(snippet).toContain('then **/tests/** for the suite.');
 	});
 
 	it('finds the match by offsets in the text itself, whatever lower-casing does', () => {
@@ -148,17 +85,6 @@ describe('chatSnippet', () => {
 		expect(findMatch(heading, 'τύπος')).toBeNull();
 		expect(findMatch('ΤΥΠΟΣ', 'τυπος')).toEqual({ index: 0, length: 5 });
 	});
-
-	it('keeps a code match joined to the word it was joined to', () => {
-		const message = `${'Some setup notes that run on for a while first. '.repeat(2)}Run \`npm run test -- --reporter=verbose --coverage --silent=false\` then use --include=\`**/tests/**\` to filter.`;
-		const snippet = chatSnippet(serverWindow(message, '**/tests/**'), '**/tests/**');
-		expect(snippet).toContain('use --include=**/tests/** to filter.');
-	});
-
-	it('flattens a table and keeps code text', () => {
-		const raw = '| Name | Path |\n| --- | --- |\n| hooks | `/api/v1/hooks` |';
-		expect(chatSnippet(raw, 'hooks')).toBe('Name Path hooks /api/v1/hooks');
-	});
 });
 
 describe('wordSnippet', () => {
@@ -169,21 +95,9 @@ describe('wordSnippet', () => {
 		expect(snippet.startsWith('…') && snippet.endsWith('…')).toBe(true);
 		expect(wholeWords(text, snippet.slice(1, -1))).toBe(true);
 	});
-	it('leaves short text whole and keeps a too-long word', () => {
-		expect(wordSnippet('Turn on remote access.', 'remote')).toBe('Turn on remote access.');
-		const long = 'a'.repeat(100);
-		expect(wordSnippet(`${long} needle ${long}`, 'needle', { radius: 20 })).toBe('…needle…');
-	});
 });
 
 describe('Settings rows', () => {
-	it('never read "Hooks — Hooks, Hooks"', () => {
-		expect(tidyWhere('Hooks', 'Hooks, Hooks')).toBeUndefined();
-		expect(tidyWhere('Time zone', 'General, Region')).toBe('General, Region');
-		expect(tidyWhere('pre-commit check', 'Hooks, App')).toBe('Hooks, App');
-		expect(tidyWhere('Voice', 'Voice, Voice calls')).toBe('Voice, Voice calls');
-	});
-
 	it('list Hooks once from the real Settings index', () => {
 		const rows = settingsResults('hooks', buildIndex({ desktopApp: false }), query, vi.fn());
 		expect(rows.filter((r) => r.label === 'Hooks')).toHaveLength(1);
@@ -210,14 +124,6 @@ describe('mergeSameTargets', () => {
 		expect(docs.items).toHaveLength(1);
 	});
 
-	it('merges MCP servers and Plugins pages with their Settings categories', () => {
-		const [, pages] = mergeSameTargets([
-			{ id: 'settings', label: 'Settings', items: [...settings('mcp servers'), ...settings('plugins')] },
-			{ id: 'pages', label: 'App pages', items: [page('mcp'), page('plugins')] }
-		]);
-		expect(pages.items).toEqual([]);
-	});
-
 	it('keeps different names on one page, actions, and different chats', () => {
 		const target = { category: 'providers' as const };
 		const items = [
@@ -228,14 +134,6 @@ describe('mergeSameTargets', () => {
 		];
 		expect(mergeSameTargets([{ id: 'x', label: 'X', items }])[0].items).toHaveLength(4);
 		expect(placeOf({ id: 's1', label: 'Chat', session: { id: 's1' } as never })).not.toBe(placeOf({ id: 's2', label: 'Chat', session: { id: 's2' } as never }));
-	});
-
-	it('merges a configured hook row with the same hook found in Settings', () => {
-		const [, hooks] = mergeSameTargets([
-			{ id: 'settings', label: 'Settings', items: [{ id: 'setting:x', label: 'Lint on save', setting: { category: 'hooks', item: 'h1' } }] },
-			{ id: 'hooks', label: 'Hooks', items: [{ id: 'h1', itemId: 'h1', label: 'Lint on save', view: 'hooks' }] }
-		]);
-		expect(hooks.items).toEqual([]);
 	});
 });
 

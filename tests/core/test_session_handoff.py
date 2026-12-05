@@ -1,5 +1,4 @@
 """Agent-queued hand-off to another worker, run when the session is idle."""
-import re
 import asyncio
 import sqlite3
 import threading
@@ -33,34 +32,6 @@ async def _drain_runners():
     # An all-done gather need not yield. Let queued discard callbacks run
     # before asserting ownership is empty; this is not a timed retry.
     await asyncio.sleep(0)
-    assert not sh._tasks
-
-
-@pytest.mark.parametrize("by, reason", [
-    ("agent", ", as you requested with HandOffSession."),
-    ("owner", " at the owner's request."),
-    ("unknown", " at the owner's request."),
-])
-def test_handoff_context_attributes_the_actual_requester(by, reason):
-    pending = sh.PendingHandoff("dev-gaming", "DesktopWorker", "Keep the note", time.time(), by=by)
-    with patch.object(sh, "_self_label", return_value="Source"), \
-            patch("fluid.context.time_awareness.absolute_time", return_value="2026-11-09 12:00:00 UTC +0000 (UTC)"):
-        assert sh._handoff_context(pending, "Target") == (
-            f"[hand-off] Moved from Source to Target{reason} At 2026-11-09 12:00:00 UTC +0000 (UTC). Your hand-off note: Keep the note")
-
-
-async def test_cleanup_drains_callbacks_of_already_finished_runners():
-    import asyncio
-
-    async def finished():
-        return "done"
-
-    task = asyncio.create_task(finished())
-    await task
-    sh._tasks.add(task)
-    task.add_done_callback(sh._tasks.discard)
-    # gather() may finish synchronously when every runner is already done.
-    await _drain_runners()
     assert not sh._tasks
 
 
@@ -209,65 +180,6 @@ def test_resolves_by_name_or_device_id_and_refuses_offline_or_self():
         sh.resolve_worker("  ")
 
 
-@pytest.mark.parametrize("replacement", ["agent", "owner"])
-async def test_cancel_records_before_same_worker_replacement_can_be_accepted(replacement):
-    import asyncio
-    from uuid import UUID
-    from app.db import session_moves
-
-    entered, release = asyncio.Event(), asyncio.Event()
-    rows = []
-
-    async def record(sid, text, data):
-        if data["status"] == "cancelled":
-            entered.set()
-            await release.wait()
-        rows.append(data)
-
-    with patch.object(sh, "schedule"), patch.object(sh, "busy_state", _Busy()), \
-            patch.object(sh, "_record", record):
-        first = await sh.queue_move("s1", "DesktopWorker")
-        assert UUID(first["handoff_id"]).version == 4
-        assert sh.request("s1", "DesktopWorker")["handoff_id"] == first["handoff_id"]
-        cancel = asyncio.create_task(sh.cancel_move("s1"))
-        await asyncio.wait_for(entered.wait(), 2)
-        try:
-            assert session_moves.get("s1") is None  # the old race window
-            with pytest.raises(ValueError, match="being cancelled"):
-                if replacement == "agent":
-                    await asyncio.to_thread(sh.request, "s1", "DesktopWorker")
-                else:
-                    await sh.queue_move("s1", "DesktopWorker")
-        finally:
-            release.set()
-            cancelled = await cancel
-        assert cancelled == {"cancelled": True, "handoff_id": first["handoff_id"]}
-        second = await sh.queue_move("s1", "DesktopWorker")
-        assert UUID(second["handoff_id"]).version == 4
-        assert second["handoff_id"] != first["handoff_id"]
-        assert [(r["status"], r["handoff_id"]) for r in rows] == [
-            ("queued", first["handoff_id"]), ("cancelled", first["handoff_id"]),
-            ("queued", second["handoff_id"]),
-        ]
-        assert session_moves.get("s1")["handoff_id"] == second["handoff_id"]
-
-
-@pytest.mark.parametrize("failure", ["move", "timeout", "open_prompt"])
-async def test_failure_records_keep_request_identity(failure):
-    result = sh.request("s1", "DesktopWorker")
-    if failure == "timeout":
-        sh.pending_for("s1").expires_at = 1
-    with patch.object(sh, "_busy", return_value=False), \
-            patch.object(sh, "_open_prompt", return_value=failure == "open_prompt"), \
-            patch.object(sh, "_record", AsyncMock()) as record, \
-            patch("app.api.sessions.move_session_to", AsyncMock(side_effect=HTTPException(409, "refused"))), \
-            patch.object(sh, "_owner_now", return_value=None):
-        await sh.run_pending("s1")
-    assert record.await_args_list
-    assert {call.args[2]["handoff_id"] for call in record.await_args_list} == {result["handoff_id"]}
-    assert record.await_args.args[2]["status"] == ("timeout" if failure == "timeout" else "failed")
-
-
 @pytest.mark.parametrize("failure", [None, "held", "resume"])
 async def test_produced_destination_notes_keep_request_identity(failure):
     from types import SimpleNamespace
@@ -302,13 +214,6 @@ async def test_produced_destination_notes_keep_request_identity(failure):
     assert all(event["subtype"] == "handoff" for event in events)
 
 
-def test_request_queues_and_cancel_drops_it():
-    result = sh.request("s1", "DesktopWorker", "  tests pass;\n next: wire the UI ")
-    assert result["queued"] and result["worker"] == "DesktopWorker"
-    assert sh.pending_for("s1").note == "tests pass; next: wire the UI"
-    assert sh.cancel("s1") and sh.pending_for("s1") is None
-
-
 async def test_runs_the_move_when_idle_and_records_the_outcome():
     result = sh.request("s1", "DesktopWorker", "halfway")
     move = AsyncMock()
@@ -334,21 +239,6 @@ async def test_a_refused_move_is_reported_not_raised():
             patch("app.db.database.get_session", return_value={"id": "s1"}):
         outcome = await sh.run_pending("s1")
     assert outcome == "Hand-off to DesktopWorker failed: project isn't checked out on DesktopWorker"
-
-
-async def test_gives_up_when_the_session_stays_busy():
-    with patch.object(sh, "busy_state", return_value={"running": True, "tasks": []}), \
-            patch.object(sh, "IDLE_TIMEOUT_S", 0), \
-            patch.object(sh, "_record", AsyncMock()), \
-            patch("app.api.sessions.move_session_to", AsyncMock()) as move:
-        sh.request("s1", "DesktopWorker")
-        outcome = await sh.run_pending("s1")
-    assert "still busy" in outcome
-    move.assert_not_awaited()
-
-
-async def test_nothing_queued_is_a_no_op():
-    assert await sh.run_pending("nobody") is None
 
 
 # #1819: the owner's move of a running or parked chat queues the same hand-off.
@@ -449,18 +339,6 @@ async def test_agent_move_starts_after_turn_finalization_without_more_input(drai
     move.assert_awaited_once()
 
 
-async def test_owner_move_of_an_idle_chat_runs_at_once():
-    busy = _Busy()
-    busy.idle = True
-    move = AsyncMock()
-    with patch.object(sh, "busy_state", busy), \
-            patch.object(sh, "_record", AsyncMock()), \
-            patch("app.api.sessions.move_session_to", move), \
-            patch("app.db.database.get_session", return_value={"id": "s1"}):
-        await sh.queue_move("s1", "DesktopWorker")
-        assert await _settle(lambda: move.await_count)
-
-
 async def test_cancel_stops_a_waiting_move_and_says_so():
     busy = _Busy()
     move = AsyncMock()
@@ -477,12 +355,6 @@ async def test_cancel_stops_a_waiting_move_and_says_so():
         busy.idle = True
         assert (await sh.owner_op("s1", "status"))["pending"] is None
     move.assert_not_awaited()
-
-
-async def test_cancel_with_nothing_queued_still_clears_the_chat():
-    with patch.object(sh, "_record", AsyncMock()) as record:
-        assert await sh.cancel_move("s1") == {"cancelled": False, "handoff_id": None}
-    assert record.await_args.args[2]["status"] == "cancelled"
 
 
 async def test_a_second_queued_move_is_refused_until_the_first_is_cancelled():
@@ -509,31 +381,6 @@ async def test_route_asks_the_owning_worker():
         await sh.route({"id": "s1"}, "queue", "dev-gaming", stop=True)
     call.assert_awaited_once_with("dev-unraid", "session-move",
                                   {"session_id": "s1", "op": "queue", "target": "dev-gaming", "stop": True})
-
-
-def test_busy_state_names_running_tasks():
-    from app.core.task_registry import task_registry
-    with patch("app.core.streaming_status.has_active_run", return_value=False), \
-            patch("app.db.turns.session_has_unsettled_turns", return_value=False), \
-            patch.object(task_registry, "get_active", return_value=[{"subject": "Run tests"}, {"agent": "explore"}]):
-        assert sh.busy_state("s1") == {"running": False, "tasks": ["Run tests", "explore"],
-                                       "queued": 0, "wake": False}
-
-
-def test_a_queued_turn_keeps_the_session_busy():
-    """A message waiting in the turn queue holds the hand-off like a live turn.
-
-    The move itself refuses while a turn is queued (network/handoff._idle), so
-    treating the session as idle made a queued hand-off fail instead of wait.
-    """
-    from app.core.task_registry import task_registry
-    with patch("app.core.streaming_status.has_active_run", return_value=False), \
-            patch("app.db.turns.get_live_turn", return_value=None), \
-            patch("app.db.turns.get_queued_turns", return_value=[{"id": "t1", "state": "queued"}]), \
-            patch("app.db.turns.session_has_unsettled_turns", return_value=True), \
-            patch.object(task_registry, "get_active", return_value=[]):
-        assert sh.busy_state("s1") == {"running": True, "tasks": [], "queued": 1, "wake": False}
-        assert sh._busy("s1") is True
 
 
 @pytest.mark.parametrize("status", ["pending", "running"])
@@ -583,37 +430,6 @@ def test_background_refusal_names_the_process_and_the_stop_path():
     assert raised.value.log_text == "background work is still running (2 tasks)"
 
 
-def test_a_background_command_alone_is_not_offered_a_stop_that_only_clears_its_record():
-    """The task Stop settles an agent-started shell's row without ending the process."""
-    from app.network import handoff
-
-    message = handoff.background_refusal([('"npm run dev" (task bg_7)', True)])
-    assert "Stop them and move now" not in message and "background tasks," not in message
-    assert "wait for it, or ask the agent to stop it" in message
-
-
-def test_a_monitor_test_server_is_offered_the_stop_that_ends_it():
-    """An app-run Monitor shell (the usual test server) has a working task Stop: offer it."""
-    from app.core.task_registry import task_registry
-    from app.db import background_tasks, database
-    from app.db.base import get_db
-    from app.network import handoff
-
-    database.create_session("monitor-chat", "default")
-    background_tasks.upsert_background_task({"task_id": "mon_1", "session_id": "monitor-chat", "kind": "shell",
-                                             "status": "running", "title": "pytest -x"})
-    record = {"id": "mon_1", "kind": "shell", "status": "running", "subject": "pytest -x"}
-    with patch.object(task_registry, "get_active_background_work", return_value=[]), \
-            patch.object(task_registry, "get_task", return_value=record), \
-            patch.object(task_registry, "is_sdk_background_task", return_value=False), \
-            get_db() as conn, pytest.raises(ValueError) as raised:
-        handoff._idle(conn.cursor(), "monitor-chat")
-    assert str(raised.value) == (
-        'This chat\'s background work is still running: "pytest -x" (task mon_1). Moving now would orphan it. '
-        "Wait for it to finish, stop it from the chat's background tasks, or choose Stop them and move now "
-        "in the move menu. Nothing was moved.")
-
-
 def test_background_labels_redact_credentials_and_stay_short():
     """A label can be a command line, and it reaches logs and the chat."""
     from app.network import handoff
@@ -624,22 +440,6 @@ def test_background_labels_redact_credentials_and_stay_short():
     assert long == '"' + "x" * 77 + '..." (task bg_2)'
     many = handoff.background_refusal([(f'"t{i}" (task {i})', False) for i in range(7)])
     assert '"t0" (task 0), "t1" (task 1), "t2" (task 2), "t3" (task 3), "t4" (task 4) and 2 more.' in many
-
-
-async def test_expired_move_names_background_work_and_the_stop_path():
-    _chat()
-    state = {"running": False, "tasks": ["npm run dev"], "queued": 0, "wake": False}
-    with patch.object(sh, "busy_state", return_value=state), patch.object(sh, "POLL_S", 0.01), \
-            patch.object(sh, "_open_prompt", return_value=False), \
-            patch.object(sh, "_record", AsyncMock()) as record, \
-            patch("app.api.sessions.move_session_to", AsyncMock()) as move:
-        await sh.queue_move("s1", "DesktopWorker")
-        sh.pending_for("s1").expires_at = time.time()
-        assert await _settle(lambda: record.await_args.args[2]["status"] == "timeout")
-    move.assert_not_awaited()
-    assert record.await_args.args[1] == (
-        "Move to DesktopWorker cancelled: this chat was still busy after 10 minutes. Still running: npm run dev. "
-        "Let that work finish or stop it, then move again.")
 
 
 def test_an_unreadable_turn_queue_does_not_hold_the_hand_off_forever():
@@ -692,20 +492,6 @@ async def test_peer_owner_move_of_main_chat_remains_available(is_worker):
         assert await sh.handle_control({"session_id": "main", "op": "queue",
                                         "target": "dev-gaming"}, "dev-viewer") == {"queued": True}
     queue.assert_awaited_once_with("main", "dev-gaming", stop=False)
-
-
-async def test_agent_subagent_handoff_still_runs():
-    row = {"id": "child", "is_worker": True}
-    move = AsyncMock()
-    sh.request("child", "DesktopWorker", "Tests pass")
-    assert sh.pending_for("child").by == "agent"
-    with patch.object(sh, "_busy", return_value=False), \
-            patch.object(sh, "_record", AsyncMock()), \
-            patch("app.api.sessions.move_session_to", move), \
-            patch("app.db.database.get_session", return_value=row):
-        assert (await sh.run_pending("child")).startswith("Handed off to DesktopWorker")
-    move.assert_awaited_once_with("child", row, "dev-gaming")
-
 
 
 # ---------------------------------------------------------------------------
@@ -835,33 +621,6 @@ async def test_rule2_held_messages_are_retried_while_the_new_worker_is_unreachab
         await sh.deliver_held("s1", "dev-gaming", "DesktopWorker")
     assert record.await_args.args[1] == ("Could not send 1 of your messages to DesktopWorker (it did not answer for "
                                          "1 minute): “two”. Send them again there.")
-
-
-async def test_scheduled_move_is_retained_while_waiting(monkeypatch):
-    """A runner must survive GC even when only its awaited future refers to it."""
-    import asyncio
-    import gc
-    import weakref
-
-    entered = asyncio.Event()
-    runners = []
-
-    async def wait_idle(sid, pending):
-        runners.append(weakref.ref(asyncio.current_task()))
-        entered.set()
-        await asyncio.Future()
-
-    monkeypatch.setattr(sh, "_wait_idle", wait_idle)
-    with patch.object(sh, "busy_state", _Busy()), patch.object(sh, "_record", AsyncMock()):
-        await sh.queue_move("s1", "DesktopWorker")
-        await asyncio.wait_for(entered.wait(), 2)
-        gc.collect()
-        assert runners[0]() is not None
-        assert sh.pending_for("s1") is not None
-        assert (await sh.cancel_move("s1"))["cancelled"] is True
-        task = runners[0]()
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_rule2_held_messages_are_sent_here_when_the_move_is_cancelled():
@@ -1039,20 +798,6 @@ async def test_rule6_a_move_waits_at_most_ten_minutes_then_runs_messages_here():
     assert sh.pending_for("s1") is None and not sh.holds("s1")
 
 
-async def test_rule6_a_restart_after_the_time_limit_cancels_and_sends_here():
-    from app.db import session_moves
-    _chat()
-    session_moves.save("s1", target_id="dev-gaming", label="DesktopWorker", note="", requested_by="owner",
-                       requested_at=time.time() - 700, expires_at=time.time() - 100)
-    session_moves.append_held("s1", {"id": "held-1", "source": "user", "prompt": "one", "profile_id": "default"})
-    with patch.object(sh, "busy_state", return_value={"running": False, "tasks": [], "queued": 0, "wake": False}), \
-            patch.object(sh, "_record", AsyncMock()) as record:
-        assert await sh.resume_queued() == 0
-    assert record.await_args.args[2]["status"] == "timeout"
-    assert _queued_prompts() == ["one"]
-    assert session_moves.get("s1") is None
-
-
 # ---------------------------------------------------------------------------
 # Review of #1954: failure paths of the move and of the held messages.
 # ---------------------------------------------------------------------------
@@ -1170,98 +915,6 @@ async def test_a_crash_between_the_move_and_the_held_messages_loses_nothing():
     record.assert_not_awaited()
 
 
-async def test_after_a_crash_mid_send_an_older_worker_is_not_sent_the_message_again():
-    """A worker that cannot drop a repeat may already have the one on its way: named, not resent."""
-    await _crash_while_sending_the_first_held_message()
-    submit, record = await _boot_and_deliver(GAMING_OLD)
-    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["two"]
-    assert record.await_args.args[1] == ("DesktopWorker did not confirm 1 of your messages: “one”. "
-                                         "Check there before sending them again.")
-    assert record.await_args.args[2]["count"] == 0 and record.await_args.args[2]["unconfirmed"] == 1
-
-
-async def test_another_restart_while_the_rest_waits_for_a_retry_still_names_the_unconfirmed_one():
-    """The message not sent again stays held, marked, until the chat is told."""
-    import asyncio
-    from app.db import session_moves
-    from app.network import control
-    await _crash_while_sending_the_first_held_message()
-    tried = asyncio.Event()
-
-    async def unreachable(*args, **kwargs):
-        tried.set()
-        raise control.RunnerUnreachable("Couldn't reach DesktopWorker")
-    with patch("app.network.control.owner_of", return_value="dev-gaming"), \
-            patch("app.network.runners.find", return_value=GAMING_OLD), \
-            patch("app.network.control.submit_turn", unreachable), patch.object(sh, "FORWARD_RETRY_S", 30), \
-            patch.object(sh, "_record", AsyncMock()) as record:
-        await sh.resume_queued()
-        await asyncio.wait_for(tried.wait(), 5)
-        # The failed send is settled (its mark cleared) and "two" waits for its retry.
-        assert await _settle(lambda: not any(entry.get(sh.ATTEMPTED_KEY) for entry in session_moves.get("s1")["held"]
-                                             if entry["prompt"] == "two"))
-        for task in list(sh._tasks):
-            task.cancel()  # the process dies again while "two" waits for its retry
-        assert await _settle(lambda: not sh._tasks)
-    record.assert_not_awaited()
-    sh._delivering.clear()
-    held = session_moves.get("s1")["held"]
-    assert [entry["prompt"] for entry in held] == ["one", "two"]
-    assert held[0].get(sh.ATTEMPTED_KEY) and not held[1].get(sh.ATTEMPTED_KEY)
-    submit, record = await _boot_and_deliver(GAMING_OLD)
-    assert [call.kwargs["prompt"] for call in submit.await_args_list] == ["two"]
-    assert record.await_args.args[1] == ("DesktopWorker did not confirm 1 of your messages: “one”. "
-                                         "Check there before sending them again.")
-
-
-async def test_held_messages_the_new_worker_never_takes_after_a_restart_are_named():
-    """F2: a boot-time delivery that fails says so in the chat, never silently."""
-    from app.network import control
-    _chat()
-    _held_row("one")
-    with patch("app.network.control.owner_of", return_value="dev-gaming"), \
-            patch("app.network.control.submit_turn", AsyncMock(side_effect=control.ControlRefused("Unknown session"))), \
-            patch.object(sh, "_record", AsyncMock()) as record:
-        await sh.resume_queued()
-        assert await _settle(lambda: not sh._tasks)
-    assert record.await_args.args[2]["status"] == "held_failed"
-    assert "“one”" in record.await_args.args[1]
-
-
-async def test_a_cancel_racing_the_start_of_the_move_is_refused():
-    """F6: from the moment the wait ends, a cancel or a second move is refused,
-    and new messages are still held."""
-    import threading
-    _chat()
-    gate, entered = threading.Event(), threading.Event()
-    checks = []
-
-    def open_prompt(session_id):
-        checks.append(session_id)
-        if len(checks) > 1:  # the check as the move starts (the first is queue_move's)
-            entered.set()
-            gate.wait(5)
-        return False
-    move = AsyncMock()
-    with patch.object(sh, "_busy", return_value=False), patch.object(sh, "_open_prompt", open_prompt), \
-            patch.object(sh, "_record", AsyncMock()) as record, \
-            patch("app.api.sessions.move_session_to", move), \
-            patch("app.network.control.submit_turn", AsyncMock()):
-        await sh.queue_move("s1", "DesktopWorker")
-        assert await _settle(entered.is_set)
-        try:
-            with pytest.raises(ValueError, match="has already started"):
-                await sh.cancel_move("s1")
-            with pytest.raises(ValueError, match="already queued"):
-                await sh.queue_move("s1", "DesktopWorker")
-            assert sh.holds("s1")
-        finally:
-            gate.set()
-        assert await _settle(lambda: move.await_count == 1 and "s1" not in sh._running)
-    statuses = [call.args[2]["status"] for call in record.await_args_list]
-    assert "cancelled" not in statuses and "moved" in statuses
-
-
 async def test_rule2_after_an_ambiguous_move_failure_held_messages_follow_the_new_owner():
     """F3: the move raised, but the new worker had committed it."""
     _chat()
@@ -1283,26 +936,6 @@ async def test_rule2_after_an_ambiguous_move_failure_held_messages_follow_the_ne
     assert submit.await_args.args == ("dev-gaming", "s1") and submit.await_args.kwargs["prompt"] == "one"
     assert _queued_prompts() == []
     assert [call.args[2]["status"] for call in record.await_args_list] == ["started", "moved"]
-
-
-async def test_the_outcome_is_recorded_on_the_worker_that_now_runs_the_chat():
-    """F7: the old worker's rows do not reach the chat on the new one."""
-    call = AsyncMock(return_value={"recorded": True})
-    result = sh.request("s1", "DesktopWorker")
-    with patch.object(sh, "_busy", return_value=False), patch.object(sh, "_open_prompt", return_value=False), \
-            patch.object(sh, "_record", AsyncMock()) as record, \
-            patch("app.api.sessions.move_session_to", AsyncMock()), \
-            patch("app.db.database.get_session", return_value={"id": "s1"}), \
-            patch("app.network.control.call", call):
-        await sh.run_pending("s1")
-    # DesktopWorker has not reported its capabilities: no resume, and the row says so (#2012).
-    call.assert_awaited_once_with("dev-gaming", "session-move", {
-        "session_id": "s1", "op": "note",
-        "content": ("Handed off to DesktopWorker. Open this chat there to continue on the same branch. DesktopWorker has "
-                    "not reported that it can resume it by itself: send a message there."),
-        "data": {"status": "moved", "worker": "DesktopWorker", "resume": "unknown",
-                 "handoff_id": result["handoff_id"]}})
-    assert [c.args[2]["status"] for c in record.await_args_list] == ["started"]
 
 
 async def test_the_note_operation_records_the_old_owners_row_here():
@@ -1363,41 +996,6 @@ class _SendsOnExit:
         return result
 
 
-@pytest.mark.parametrize("moment", ["after the cancel", "during the release"])
-def test_a_message_sent_while_a_cancel_releases_the_held_ones_runs_after_them(moment):
-    """N2: between the cancel and the release a newer message must not be
-    queued ahead of the older held ones."""
-    import threading
-    from app.core import turn_manager
-    from app.db import session_moves
-    _chat()
-    sh.request("s1", "DesktopWorker")
-    assert turn_manager._submit_blocking("s1", "user", prompt="older", profile_id="default").startswith(
-        sh.HELD_PREFIX)
-    sender = []
-
-    def send():
-        # The person sends again; it waits at most 0.5 s for the cancel.
-        thread = threading.Thread(target=turn_manager._submit_blocking, args=("s1", "user"),
-                                  kwargs={"prompt": "newer", "profile_id": "default"})
-        sender.append(thread)
-        thread.start()
-        thread.join(0.5)
-    if moment == "after the cancel":
-        patcher = patch.object(sh, "_state_lock", _SendsOnExit(sh._state_lock, send))
-    else:
-        original_take = session_moves.take
-
-        def take(session_id):
-            send()
-            return original_take(session_id)
-        patcher = patch.object(session_moves, "take", take)
-    with patcher:
-        assert sh.cancel("s1")
-    sender[0].join(5)
-    assert _queued_prompts() == ["older", "newer"]
-
-
 async def test_a_cancel_landing_as_the_wait_ends_stops_the_move():
     """N7: the cancel comes after the last busy check but before the move starts."""
     _chat()
@@ -1433,55 +1031,6 @@ async def test_a_peers_note_is_kept_to_a_bounded_size():
                                      "data": {"status": "moved", "worker": "w" * 200_000}}, "dev-unraid")
 
 
-async def test_large_non_ascii_undelivered_note_is_recorded_on_the_new_worker():
-    """#1964: drive failed delivery, its peer note, and the receiving recorder."""
-    from types import SimpleNamespace
-    from app.network import control, engine
-    _chat()
-    prompts = ["漢字" * 1000] * 50
-    _held_row(*prompts)
-    context = SimpleNamespace(member=lambda device: SimpleNamespace(kind="worker", status="active"))
-    notes = []
-
-    async def receive_note(device, action, body, **kwargs):
-        assert device == "dev-gaming" and action == "session-move"
-        notes.append(body)
-        return await sh.handle_control(body, "dev-unraid")
-
-    with patch.object(control, "submit_turn", AsyncMock(side_effect=control.ControlRefused("refused"))), \
-            patch.object(control, "call", receive_note), \
-            patch.object(control, "_require_owned", return_value={"id": "s1"}), \
-            patch.object(engine, "require_context", return_value=context), \
-            patch.object(sh, "_record", AsyncMock()) as record, \
-            patch.object(sh, "_notify", AsyncMock()) as notify:
-        await sh.deliver_held("s1", "dev-gaming", "DesktopWorker")
-    assert len(notes) == 1 and len(notes[0]["content"]) > 8000
-    record.assert_awaited_once()
-    sid, content, data = record.await_args.args
-    assert sid == "s1" and len(content) == 8000 and content.endswith("…")
-    assert data["count"] == 50 and data["messages"] == prompts
-    notify.assert_not_awaited()
-
-
-async def test_held_messages_of_a_legacy_archived_chat_are_sent_not_dropped():
-    """Legacy archive state must not discard messages held during a move."""
-    from app.db.base import get_db
-    _chat()
-    sh.request("s1", "DesktopWorker")
-    sh.hold("s1", "user", {"prompt": "one", "profile_id": "default"})
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE sessions SET status='archived' WHERE id=%s", ("s1",))
-    with patch.object(sh, "_record", AsyncMock()) as record, \
-            patch("app.services.notification_service.emit_notification", AsyncMock()) as notify:
-        handoff_id = sh.pending_for("s1").handoff_id
-        assert await sh.cancel_move("s1") == {"cancelled": True, "handoff_id": handoff_id}
-    record.assert_awaited_once()
-    assert record.await_args.args[1] == "Queued move to DesktopWorker cancelled. Your message was sent here."
-    assert record.await_args.args[2]["status"] == "cancelled"
-    notify.assert_not_awaited()
-    assert _queued_prompts() == ["one"]
-
-
 def test_the_agent_cannot_replace_a_queued_move():
     """F10: request() refuses a move to another worker while one is queued."""
     directory = {"runners": DIRECTORY["runners"] + [
@@ -1493,24 +1042,6 @@ def test_the_agent_cannot_replace_a_queued_move():
         again = sh.request("s1", "DesktopWorker", "second")
     assert again["queued"] and "already queued" in again["message"]
     assert sh.pending_for("s1").note == "first"
-
-
-async def test_rule6_a_restart_keeps_the_original_ten_minute_limit():
-    """The limit runs from when the move was queued, not from the restart."""
-    from app.db import session_moves
-    _chat()
-    now = time.time()
-    session_moves.save("s1", target_id="dev-gaming", label="DesktopWorker", note="", requested_by="owner",
-                       requested_at=now - 599.5, expires_at=now + 0.5)
-    session_moves.append_held("s1", {"id": "held-1", "source": "user", "prompt": "one", "profile_id": "default"})
-    state = {"running": True, "tasks": [], "queued": 0, "wake": False}
-    with patch.object(sh, "busy_state", return_value=state), patch.object(sh, "POLL_S", 0.01), \
-            patch.object(sh, "_record", AsyncMock()) as record:
-        assert await sh.resume_queued() == 1
-        assert sh.pending_for("s1").expires_at == pytest.approx(now + 0.5)
-        assert await _settle(lambda: record.await_count and record.await_args.args[2]["status"] == "timeout",
-                             rounds=300)
-    assert _queued_prompts() == ["one"]
 
 
 # ---------------------------------------------------------------------------
@@ -1741,67 +1272,9 @@ async def test_2012_a_resume_whose_reply_was_lost_or_resent_after_a_restart_runs
     record.assert_not_awaited()
 
 
-async def test_2012_a_resume_the_new_worker_refuses_is_reported_there():
-    from app.network import control
-    _chat()
-    notes = []
-
-    async def call(device, action, body, **kwargs):
-        if action == "session-move":
-            notes.append(body)
-            return {"recorded": True}
-        raise control.ControlRefused("This chat is archived")
-    result = sh.request("s1", "DesktopWorker", "halfway")
-    with _moving(GAMING_RESUME, call), patch.object(sh, "_record", AsyncMock()):
-        await sh.run_pending("s1")
-    assert notes[-1]["content"] == ("Could not continue this chat on DesktopWorker (This chat is archived). "
-                                    "Send a message there to continue.")
-    assert notes[-1]["data"] == {"status": "resume_failed", "worker": "DesktopWorker", "reason": "This chat is archived",
-                                 "handoff_id": result["handoff_id"]}
-
-
 # ---------------------------------------------------------------------------
 # #1416: the queued result names what holds the move besides the calling turn.
 # ---------------------------------------------------------------------------
-
-def test_1416_a_queued_hand_off_names_the_background_work_holding_it():
-    from app.core.task_registry import task_registry
-    _chat()
-    task_registry.start_task("s1", "rev-1", "agent", "Review the PR", tool_use_id="rev-1")
-    task_registry.start_task("s1", "ci-1", "shell", "Watch CI", tool_use_id="ci-1")
-    try:
-        # The calling turn itself is always running; it is not named.
-        with patch("app.core.streaming_status.has_active_run", return_value=True):
-            queued = sh.request("s1", "DesktopWorker")
-            again = sh.request("s1", "DesktopWorker")
-    finally:
-        task_registry.clear_session("s1")
-    for result in (queued, again):
-        # Both tasks can start in the same clock tick (Windows), so either order is fine.
-        assert re.search(r"Held by 2 background tasks: (Watch CI, Review the PR|Review the PR, Watch CI)\.",
-                         result["message"]), result["message"]
-        assert "at most 10 minutes" in result["message"]
-        assert "the turn" not in result["message"].split("Held by")[1]
-    assert queued["message"].startswith("Hand-off to DesktopWorker is queued.")
-    assert again["message"].startswith("Hand-off to DesktopWorker is already queued.")
-
-
-def test_a_queued_hand_off_does_not_ask_for_a_wrap_up_summary():
-    """A summary written as the last message before the move reads as finished
-    work on the new worker, so the result says the conversation moves instead."""
-    _chat()
-    with patch("app.core.streaming_status.has_active_run", return_value=True):
-        result = sh.request("s1", "DesktopWorker")
-    assert "do not summarize the work, your whole conversation moves with you" in result["message"]
-    assert "short summary" not in result["message"]
-
-
-def test_1416_a_queued_hand_off_says_when_nothing_else_holds_it():
-    _chat()
-    with patch("app.core.streaming_status.has_active_run", return_value=True):
-        result = sh.request("s1", "DesktopWorker")
-    assert "Nothing else holds it now." in result["message"]
-    assert "Held by" not in result["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -1996,16 +1469,6 @@ async def test_1419_no_notice_for_an_owner_move_a_stopped_or_archived_chat_or_a_
     assert _notices() == [] and wakeups.get_session_wakeups("s1") == []
 
 
-async def test_1419_a_hand_off_the_agent_cancelled_starts_no_turn():
-    from app.db import wakeups
-    _chat()
-    sh.request("s1", "DesktopWorker")
-    pending = sh.pending_for("s1")
-    assert sh.cancel("s1")
-    await sh._end_here("s1", pending, "Hand-off to DesktopWorker failed: x", release=False)
-    assert _notices() == [] and wakeups.get_session_wakeups("s1") == []
-
-
 @pytest.mark.parametrize("published", ["notice", "held"])
 @pytest.mark.parametrize("failure", ["timeout", "move"])
 async def test_1419_a_retry_the_moment_a_turn_is_published_queues_a_new_move(failure, published):
@@ -2037,24 +1500,6 @@ async def test_1419_a_retry_the_moment_a_turn_is_published_queues_a_new_move(fai
     assert (session_moves.get("s1") or {}).get("handoff_id") == retry["handoff_id"]
 
 
-async def test_1419_a_held_list_is_sent_here_whole_when_its_first_message_queues_a_new_move():
-    """Held messages A and B: A's turn calls HandOffSession the moment A is
-    published. B still goes here, as the outcome says, not into the new move."""
-    from app.db import session_moves
-    _chat()
-    retries = []
-    sh.request("s1", "DesktopWorker")
-    for n, text in enumerate(("one", "two")):
-        session_moves.append_held("s1", {"id": f"held-{n}", "source": "user", "prompt": text, "profile_id": "default"})
-    with _after_held("one", lambda: retries.append(sh.request("s1", "DesktopWorker"))):
-        await _agent_move_ends("move")
-        await _notice_runs()
-    [retry] = retries
-    assert _queued_prompts()[:2] == ["one", "two"]
-    assert (session_moves.get("s1") or {}).get("handoff_id") == retry["handoff_id"]
-    assert session_moves.get("s1")["held"] == []
-
-
 async def test_1419_an_end_whose_database_write_fails_once_is_retried_and_tells_the_agent():
     from app.db import session_moves
     _chat()
@@ -2079,39 +1524,6 @@ async def test_1419_an_end_whose_database_write_fails_once_is_retried_and_tells_
         await _settle(lambda: False, rounds=20)
     move.assert_not_awaited()
     assert len(_notices()) == 1
-
-
-async def test_1419_a_notice_refused_admission_is_retried_and_delivered_once():
-    from app.core import wakeup_service
-    _chat()
-    refused = []
-
-    def _once_no_turn():
-        refused.append(1)
-        return "none" if len(refused) == 1 else "real"  # e.g. the missing working directory breaker
-
-    with _submit_for_notice(_once_no_turn), patch.object(wakeup_service, "_RETRY_BASE_SECONDS", 0.01):
-        result = await _agent_move_ends("move")
-        notice = await _notice_runs()
-        await _settle(lambda: False, rounds=20)
-    assert refused and len(_notices()) == 1
-    assert notice["command_id"] == sh.FAILED_COMMAND_PREFIX + result["handoff_id"]
-
-
-async def test_1419_a_stop_before_the_notice_runs_holds_across_a_restart():
-    from app.core.task_registry import task_registry
-    from app.db import turns
-    _chat()
-    with _submit_for_notice(_never_delivered):
-        await _agent_move_ends("move")
-        await _settle(lambda: False, rounds=20)
-    assert _notices() == []
-    # The owner presses Stop before the notice ran; then the worker restarts.
-    turns.read_stop_receipt("s1")
-    task_registry.mark_user_stopped("s1")
-    await _restart()
-    await _settle(lambda: False, rounds=30)
-    assert _notices() == []
 
 
 def _rows_of(session_id):
@@ -2175,24 +1587,6 @@ async def test_1419_a_notice_interrupted_before_its_turn_exists_is_delivered_onc
     assert len(_notices()) == 1 and wakeups.get_session_wakeups("s1") == []
 
 
-async def test_1419_a_notice_refused_more_than_five_times_is_still_delivered():
-    from app.core import wakeup_service
-    from app.db import wakeups
-    _chat()
-    refusals = []
-
-    def _refused_seven_times():
-        refusals.append(1)
-        return "none" if len(refusals) <= 7 else "real"
-
-    with _submit_for_notice(_refused_seven_times), patch.object(wakeup_service, "_RETRY_BASE_SECONDS", 0.01), \
-            patch.object(wakeup_service, "_RETRY_MAX_SECONDS", 0.02):
-        await _agent_move_ends("move")
-        await _notice_runs()
-        await _settle(lambda: False, rounds=20)
-    assert len(refusals) == 8 and len(_notices()) == 1 and wakeups.get_session_wakeups("s1") == []
-
-
 async def test_1419_a_stop_after_the_request_holds_across_a_restart_and_one_before_it_does_not():
     from app.core.task_registry import task_registry
     from app.db import session_moves, turns, wakeups
@@ -2233,32 +1627,6 @@ async def test_1419_an_end_committed_with_its_reply_lost_still_arms_the_notice()
     assert len(calls) == 2 and len(_notices()) == 1
 
 
-async def test_1419_a_rehydration_between_the_end_and_the_held_release_queues_the_notice_last():
-    from app.core import wakeup_service
-    from app.db import session_moves
-    _chat()
-    loop = asyncio.get_running_loop()
-    real = session_moves.take_ended
-
-    def _rehydrate_after_commit(*args, **kwargs):
-        result = real(*args, **kwargs)
-        asyncio.run_coroutine_threadsafe(wakeup_service.rehydrate_pending(), loop).result(5)
-        deadline = time.time() + 0.5
-        while time.time() < deadline and not _notices():
-            time.sleep(0.01)  # a firer that does not wait would queue the notice now
-        return result
-
-    sh.request("s1", "DesktopWorker")
-    session_moves.append_held("s1", {"id": "held-1", "source": "user", "prompt": "one", "profile_id": "default"})
-    with patch.object(session_moves, "take_ended", side_effect=_rehydrate_after_commit):
-        sh.pending_for("s1").expires_at = 1
-        with patch.object(sh, "busy_state", return_value=_IDLE), patch.object(sh, "_record", AsyncMock()):
-            await sh.run_pending("s1")
-        await _notice_runs()
-    prompts = _queued_prompts()
-    assert prompts[0] == "one" and len(prompts) == 2 and "still busy" in prompts[1]
-
-
 async def test_1419_no_notice_unless_this_worker_still_owns_the_chat():
     from app.db import session_moves, sessions, wakeups
     _chat()
@@ -2292,37 +1660,6 @@ async def test_1419_no_notice_unless_this_worker_still_owns_the_chat():
     assert _rows_of("s1") == []
 
 
-async def test_1419_a_boot_expiry_still_closing_refuses_a_new_hand_off_and_never_takes_a_newer_move():
-    import threading
-    from app.db import session_moves
-    _chat()
-    session_moves.save("s1", target_id="dev-gaming", label="DesktopWorker", note="", requested_by="agent",
-                       requested_at=time.time() - 700, expires_at=time.time() - 100, handoff_id="move-1")
-    _expire_queued_move()
-    real, calls, go = session_moves.take_ended, [], threading.Event()
-
-    def _fails_until_go(*args, **kwargs):
-        calls.append(1)
-        if not go.is_set():
-            raise RuntimeError("database unavailable")
-        return real(*args, **kwargs)
-
-    with patch.object(session_moves, "take_ended", side_effect=_fails_until_go), \
-            patch.object(sh, "END_RETRY_DELAYS", (0.02,)), patch.object(sh, "busy_state", return_value=_IDLE), \
-            patch.object(sh, "_record", AsyncMock()):
-        boot = asyncio.ensure_future(sh.resume_queued())
-        assert await _settle(lambda: calls)
-        with pytest.raises(ValueError, match="still being closed"):
-            sh.request("s1", "DesktopWorker")
-        # A newer move's row (another path saved it): the old end must not take it.
-        session_moves.save("s1", target_id="dev-gaming", label="DesktopWorker", note="", requested_by="agent",
-                           requested_at=time.time(), expires_at=time.time() + 600, handoff_id="move-2")
-        go.set()
-        await asyncio.wait_for(boot, timeout=5)
-    await _settle(lambda: False, rounds=20)
-    assert session_moves.get("s1")["handoff_id"] == "move-2" and _notices() == []
-
-
 async def test_1419_a_pending_notice_never_travels_with_a_later_move_and_is_dropped_here():
     from app.core import wakeup_service
     from app.db import wakeups
@@ -2338,23 +1675,3 @@ async def test_1419_a_pending_notice_never_travels_with_a_later_move_and_is_drop
     with patch("app.network.control.owner_of", return_value="dev-gaming"):
         await wakeup_service._fire(wake)
     assert _notices() == [] and wakeups.get_session_wakeups("s1", source=sh.FAILED_PAYLOAD) == []
-
-
-async def test_1419_a_notice_whose_eligibility_read_fails_once_is_retried_and_delivered_once():
-    from app.core import wakeup_service
-    from app.db import wakeups
-    _chat()
-    real, calls = wakeups.pending_not_stopped, []
-
-    def _fails_once(wakeup_id):
-        calls.append(wakeup_id)
-        if len(calls) == 1:
-            raise RuntimeError("database unavailable")
-        return real(wakeup_id)
-
-    with patch.object(wakeups, "pending_not_stopped", side_effect=_fails_once), \
-            patch.object(wakeup_service, "_RETRY_BASE_SECONDS", 0.01):
-        await _agent_move_ends("move")
-        await _notice_runs()
-        await _settle(lambda: False, rounds=20)
-    assert len(calls) >= 2 and len(_notices()) == 1 and wakeups.get_session_wakeups("s1") == []

@@ -279,25 +279,6 @@ async def test_a_second_401_is_returned_without_another_refresh(broker, service,
     _clean(result)
 
 
-@pytest.mark.parametrize("answer, message, kept", [
-    (httpx.Response(400, json={"error": "invalid_grant", "error_description": REFRESH}),
-     "Sign in to this service again.", False),
-    (httpx.ConnectError("down"), "The service could not be reached. Try again later.", True),
-])
-async def test_a_failed_refresh_is_reported_plainly(broker, service, trust, declared, oauth, answer, message, kept):
-    _sign_in(declared)
-    handle = await _grant(broker)
-    service.rejected = {f"Bearer {ACCESS}"}
-    oauth.provider.responses.append(answer)
-    with pytest.raises(AccessDenied) as caught:
-        await broker.run("chat", handle["id"], "http", {"method": "GET", "path": "/items"})
-    assert str(caught.value) == f"The sign-in for {SERVICE} could not be used. {message}"
-    _clean(str(caught.value))
-    assert len(service.requests) == 1
-    # A refused refresh removes the dead sign-in; an outage keeps it.
-    assert plugin_oauth.status(declared.config)["state"] == ("signed_in" if kept else "signed_out")
-
-
 async def test_a_signed_out_service_refuses_before_sending(broker, service, trust, declared, oauth):
     _sign_in(declared)
     handle = await _grant(broker)

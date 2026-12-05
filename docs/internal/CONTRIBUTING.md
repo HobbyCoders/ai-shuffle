@@ -391,7 +391,7 @@ and the backend tests your change can reach, and main runs everything after the
 merge ([docs/ci/pr-checks.md](../ci/pr-checks.md)):
 
 ```bash
-PYTHONPATH=fluid pytest tests/core/test_pg_shim.py -m "not slow and not integration" -q
+PYTHONPATH=fluid pytest tests/api/test_health_ready.py -m "not slow and not integration" -q
 ```
 
 Use `-m "not slow and not integration"` for local runs, and keep `pytest -n`

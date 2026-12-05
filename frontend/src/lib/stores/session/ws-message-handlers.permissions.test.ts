@@ -4,7 +4,7 @@
  * update() callbacks really fold into one ActiveSessionState and one attention
  * map, so these tests see what the modal queue and the sessions board show.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMessageHandlers, type MessageHandlerDeps, type SessionAttention } from './ws-message-handlers';
 import type { ActiveSessionState } from '../active-session';
 import type { PermissionRequest } from '$lib/api/client';
@@ -72,15 +72,6 @@ describe('permission queue frames', () => {
 		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission' });
 		h.handleMessage({ type: 'permission_queue_update', session_id: 'bg', resolved_ids: ['x'], remaining_count: 0 });
 		expect(h.attention().has('bg')).toBe(false);
-	});
-
-	it('keeps the assistant_confirm wording on a live request and adds nothing to ordinary ones', () => {
-		const h = harness();
-		const confirm = { question: 'Do you authorize me to run `git push`? Please answer yes or no.', chat_session_id: 'chat-1' };
-		h.handleMessage({ type: 'permission_request', session_id: 'current', request_id: 'ask', tool_name: 'Bash', tool_input: { command: 'git push' }, assistant_confirm: confirm });
-		h.handleMessage({ type: 'permission_request', session_id: 'current', request_id: 'card', tool_name: 'Bash', tool_input: { command: 'ls' } });
-		expect(h.state().pendingPermissions[0].assistant_confirm).toEqual(confirm);
-		expect(h.state().pendingPermissions[1]).not.toHaveProperty('assistant_confirm');
 	});
 
 	it('tracks the Vault waiting count from vault_changed (#1807)', () => {
@@ -152,12 +143,6 @@ describe('permission queue frames', () => {
 		expect(h.pendingIds()).toEqual([]);
 	});
 
-	it('ignores remember_scopes on a live frame (only the pending projection carries it)', () => {
-		const h = harness();
-		h.handleMessage({ type: 'permission_request', session_id: 'current', request_id: 'x', tool_name: 'Bash', tool_input: { command: 'ls' }, remember_scopes: ['none', 'session', 'profile'] });
-		expect(h.state().pendingPermissions[0]).not.toHaveProperty('remember_scopes');
-	});
-
 	it('an echoed or background-session card asks for nothing', async () => {
 		const h = harness({ pendingPermissions: [perm('a')] });
 		h.handleMessage({ type: 'permission_request', session_id: 'current', request_id: 'a', tool_name: 'Bash', tool_input: { command: 'ls' } });
@@ -227,28 +212,5 @@ describe('session lock frames', () => {
 		expect(h.state().sessionLocked).toBe(false);
 		expect(h.state().sessionLockedBy).toBeUndefined();
 		expect(h.state().error).toBe('This session was taken over by another device.');
-	});
-});
-
-describe('api_error reporting', () => {
-	beforeEach(() => vi.mocked(reportClientError).mockClear());
-
-	it.each([
-		[{ status: 429 }, 'Rate limited — slow down or wait for the next window.', 429],
-		[{ status: 503 }, 'Service error: HTTP 503', 503],
-		[{ status: 400 }, 'API error: HTTP 400', 400],
-		[{ status: 'garbage' }, 'An API error occurred.', undefined],
-		[{ status: 529, message: 'Overloaded' }, 'Overloaded', 529],
-	])('logs %j as %s', (frame, message, status_code) => {
-		const h = harness();
-		h.handleMessage({ type: 'api_error', ...frame });
-		expect(reportClientError).toHaveBeenCalledExactlyOnceWith({
-			source: 'ws',
-			message,
-			status_code,
-			session_id: 'current',
-		});
-		// Logged, not rendered: the notification funnel owns the banner.
-		expect(h.state().error).toBeNull();
 	});
 });

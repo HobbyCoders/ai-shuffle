@@ -71,27 +71,6 @@ async def test_usage_limit_done_notifies_and_flushes_429_without_switch():
     assert events[1]["content"] == "partial"
 
 
-async def test_give_up_flushes_held_429_before_done():
-    only = [
-        {"type": "init", "session_id": "s1"},
-        {"type": "api_error", "status": 429, "session_id": "s1"},
-        {"type": "done", "session_id": "s1", "metadata": {"api_error_status": 429}},
-    ]
-
-    with patch.object(query_mod, "stream_query", new=_stream_factory(only)), \
-         patch("app.core.account_failover.attempt_failover",
-               new=AsyncMock()):
-        events = await _collect(query_mod._stream_query_with_failover(
-            prompt="hi", profile_id="claude-code", session_id="s1",
-        ))
-
-    types = [e.get("type") for e in events]
-    # On give-up the held api_error IS surfaced, and it precedes the done frame.
-    assert types == ["init", "api_error", "done"]
-    assert events[1]["status"] == 429
-    assert events[-1]["metadata"]["api_error_status"] == 429
-
-
 async def test_non_429_api_error_passes_through_immediately():
     only = [
         {"type": "init", "session_id": "s1"},

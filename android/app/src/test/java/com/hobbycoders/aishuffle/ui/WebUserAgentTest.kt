@@ -13,18 +13,6 @@ class WebUserAgentTest {
         assertTrue(decorated.startsWith(webView))
     }
 
-    @Test fun appendsOnlyOnce() {
-        val once = WebUserAgent.decorate(webView, "0.8.2")
-        assertEquals(once, WebUserAgent.decorate(once, "0.8.2"))
-        assertEquals(once, WebUserAgent.decorate(once, "0.9.0"))
-    }
-
-    @Test fun toleratesMissingBaseAndVersion() {
-        assertEquals("AIShuffleAndroid/0", WebUserAgent.decorate(null, null))
-        assertEquals("AIShuffleAndroid/0", WebUserAgent.decorate("  ", ""))
-        assertEquals("AIShuffleAndroid/1.0-beta", WebUserAgent.token(" 1.0 beta "))
-    }
-
     @Test fun tokenMatchesTheFrontendPattern() {
         // frontend/src/lib/utils/platform.ts matches /\bAIShuffleAndroid\//.
         val pattern = Regex("\\bAIShuffleAndroid/")

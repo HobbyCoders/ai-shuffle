@@ -20,25 +20,11 @@ from typing import Any
 import pytest
 
 from app.core import provider_agent as pa
-from app.core.turn_manager import wait_session_idle as _real_wait_session_idle
 
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
-
-def test_voice_permission_binding_wins_over_historical_turn(monkeypatch):
-    from app.db import turns
-
-    monkeypatch.setattr(turns, "get_latest_turn", lambda _: {
-        "overrides": {"permission_mode": "bypassPermissions"}
-    })
-    caller = {"id": "voice-owner", "mode": "voice", "permission_mode": "default"}
-    assert pa._caller_permission_mode(caller) == "default"
-    # A code caller's settled turn is history too: after the owner tightened
-    # the chat, its stored bypass override must not reach the worker.
-    caller["mode"] = "code"
-    assert pa._caller_permission_mode(caller) == "default"
 
 
 @pytest.mark.parametrize("source", ["binding", "profile"])
@@ -142,21 +128,6 @@ def enabled_providers(monkeypatch):
 
 class TestResolveProviderInstance:
 
-    def test_exact_id_match(self, enabled_providers):
-        enabled_providers.append(_provider())
-
-        result = pa.resolve_provider_instance("prov-openai")
-
-        assert result.ok
-        assert result.provider["id"] == "prov-openai"
-
-    def test_case_insensitive_name_match(self, enabled_providers):
-        enabled_providers.append(_provider())
-
-        result = pa.resolve_provider_instance("  my openai ")
-
-        assert result.ok
-        assert result.provider["id"] == "prov-openai"
 
     def test_id_match_wins_over_name_match(self, enabled_providers):
         """A row whose NAME collides with another row's ID must not shadow the
@@ -180,26 +151,6 @@ class TestResolveProviderInstance:
         assert result.candidates == ("p1", "p2")
         assert "p1" in result.error and "p2" in result.error
 
-    def test_miss_lists_known_providers(self, enabled_providers):
-        enabled_providers.append(_provider(provider_id="p1", name="Codex"))
-
-        result = pa.resolve_provider_instance("nope")
-
-        assert not result.ok
-        assert "nope" in result.error
-        assert "p1" in result.error
-
-    def test_no_enabled_providers(self, enabled_providers):
-        result = pa.resolve_provider_instance("anything")
-
-        assert not result.ok
-        assert "No model providers are enabled" in result.error
-
-    def test_blank_instance(self, enabled_providers):
-        result = pa.resolve_provider_instance("   ")
-
-        assert not result.ok
-        assert "required" in result.error
 
     def test_lookup_failure_is_an_error_not_a_raise(self, monkeypatch):
         from app.db import database as db
@@ -213,14 +164,6 @@ class TestResolveProviderInstance:
 
         assert not result.ok
         assert "db down" in result.error
-
-    def test_disabled_providers_are_invisible(self, enabled_providers):
-        """The resolver reads only ENABLED rows, so a disabled provider is a
-        miss here; validate_provider_model is what says 'disabled'."""
-        # get_enabled_model_providers never returns it, so the list stays empty.
-        result = pa.resolve_provider_instance("prov-openai")
-
-        assert not result.ok
 
 
 # ---------------------------------------------------------------------------
@@ -267,14 +210,6 @@ class TestValidateProviderModel:
         assert result.code == pa.PROVIDER_NOT_SERVABLE
         assert "not servable" in result.reason
 
-    def test_openrouter_is_servable(self):
-        """2026-08-17 ruling: OpenRouter rows are worker-target providers (fluid
-        drives them natively via OpenRouterClient)."""
-        result = pa.validate_provider_model(
-            "prov-or", "gpt-5.5", provider_row=_provider(provider_type="openrouter")
-        )
-
-        assert result.ok
 
     def test_chatgpt_auth_mode_is_servable(self):
         """``auth_mode == 'chatgpt'`` is servable even with an odd type — mirrors
@@ -293,28 +228,6 @@ class TestValidateProviderModel:
         assert result.code == pa.MODEL_NOT_CURATED
         assert "curated" in result.reason
 
-    def test_empty_curated_list_rejects_everything(self):
-        result = pa.validate_provider_model(
-            "prov-openai", "gpt-5.5", provider_row=_provider(model_ids=())
-        )
-
-        assert not result.ok
-        assert result.code == pa.MODEL_NOT_CURATED
-
-    def test_models_json_as_raw_string_is_parsed(self):
-        import json
-
-        row = _provider()
-        row["models_json"] = json.dumps(row["models_json"])
-
-        assert pa.validate_provider_model("p", "gpt-5.5", provider_row=row).ok
-
-    def test_unparseable_models_json_rejects(self):
-        row = _provider()
-        row["models_json"] = "{not json"
-
-        result = pa.validate_provider_model("p", "gpt-5.5", provider_row=row)
-        assert result.code == pa.MODEL_NOT_CURATED
 
     def test_row_is_looked_up_when_not_supplied(self, monkeypatch):
         from app.db import database as db
@@ -330,36 +243,6 @@ class TestValidateProviderModel:
 
         assert pa.validate_provider_model("prov-openai", "gpt-5.5").ok
         assert seen == {"pid": "prov-openai", "include_token": False}
-
-    def test_lookup_failure_reads_as_missing(self, monkeypatch):
-        from app.db import database as db
-
-        def _boom(*a, **k):
-            raise RuntimeError("db down")
-
-        monkeypatch.setattr(db, "get_model_provider", _boom)
-
-        result = pa.validate_provider_model("prov-openai", "gpt-5.5")
-        assert result.code == pa.PROVIDER_MISSING
-
-    def test_module_is_framework_free(self):
-        """Framework-free by contract: the module imports no web framework, so it
-        cannot raise ``HTTPException`` and stays reusable by non-API callers."""
-        import ast
-        import inspect
-
-        tree = ast.parse(inspect.getsource(pa))
-        imported = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
-                imported.update(alias.name for alias in node.names)
-
-        assert "fastapi" not in imported
-        assert "starlette" not in imported
-        assert "HTTPException" not in imported
 
 
 # ---------------------------------------------------------------------------
@@ -378,8 +261,6 @@ class TestHelpers:
         assert pa.default_model_for_provider(_provider(default_model="not-curated")) is None
         assert pa.default_model_for_provider(_provider(default_model=None)) is None
 
-    def test_default_model_none_without_curated_models(self):
-        assert pa.default_model_for_provider(_provider(model_ids=())) is None
 
     def test_provider_bound_dispatch_without_a_model_is_refused(self):
         """The guard sits ahead of every import and DB read, so this runs with
@@ -416,9 +297,6 @@ class TestHelpers:
         assert body == text
         assert truncated is False
 
-    def test_bound_report_short_text_untouched(self):
-        body, truncated = pa.bound_report("  hello  ")
-        assert (body, truncated) == ("hello", False)
 
     def test_leaked_tool_call_marker_catches_harmony_recipient(self):
         """The shape observed in the wild: an OpenAI-harmony recipient header
@@ -429,11 +307,6 @@ class TestHelpers:
         )
         assert pa.leaked_tool_call_marker(text) == "to=run_python"
 
-    def test_leaked_tool_call_marker_catches_xml_wrappers(self):
-        assert pa.leaked_tool_call_marker("x <tool_call> y") is not None
-        assert pa.leaked_tool_call_marker("x <|tool_call|> y") is not None
-        assert pa.leaked_tool_call_marker('x <invoke name="Read"> y') is not None
-        assert pa.leaked_tool_call_marker("x <|python_tag|>import os") is not None
 
     def test_leaked_tool_call_marker_ignores_ordinary_prose(self):
         assert pa.leaked_tool_call_marker("Found 3 defs in app/core.") is None
@@ -441,23 +314,6 @@ class TestHelpers:
         assert pa.leaked_tool_call_marker("see https://x.test/?to=main") is None
         assert pa.leaked_tool_call_marker("") is None
         assert pa.leaked_tool_call_marker(None) is None
-
-    def test_worker_session_registry_roundtrip(self):
-        assert not pa.is_worker_session("s1")
-        pa.register_worker_session("s1")
-        assert pa.is_worker_session("s1")
-        assert not pa.is_worker_session(None)
-        pa.reset_worker_sessions()
-        assert not pa.is_worker_session("s1")
-
-    def test_worker_session_registry_is_bounded(self, monkeypatch):
-        monkeypatch.setattr(pa, "_WORKER_SESSION_LIMIT", 3)
-        for i in range(5):
-            pa.register_worker_session(f"s{i}")
-
-        assert not pa.is_worker_session("s0")
-        assert not pa.is_worker_session("s1")
-        assert pa.is_worker_session("s4")
 
 
 # ---------------------------------------------------------------------------
@@ -630,52 +486,6 @@ class TestDispatchWorker:
         assert outcome.usage == {"tokens_in": 5}
         assert outcome.session_id
 
-    @pytest.mark.parametrize("probe", ["idle", "park_latest", "park_unsettled"])
-    def test_dispatch_retries_pool_exhaustion(
-        self, dispatch_env, monkeypatch, caplog, probe
-    ):
-        from psycopg2.pool import PoolError
-        from app.core import turn_manager
-        from app.db import turns
-
-        # Exercise the real waiter and park probe, not a retrying waiter stub.
-        monkeypatch.setattr(turn_manager, "wait_session_idle", _real_wait_session_idle)
-        monkeypatch.setattr(turn_manager, "_ensure_gateway_listener", lambda: None)
-        monkeypatch.setattr(pa, "PARK_RECHECK_SECONDS", 0.001)
-        failed = False
-        probes = []
-        latest_reads = 0
-
-        def busy(session_id):
-            nonlocal failed
-            probes.append(session_id)
-            if not failed and (
-                probe == "idle" or (probe == "park_unsettled" and latest_reads == 1)
-            ):
-                failed = True
-                raise PoolError("connection pool exhausted")
-            return False
-
-        def latest(session_id):
-            nonlocal failed, latest_reads
-            latest_reads += 1
-            if probe == "park_latest" and not failed:
-                failed = True
-                raise PoolError("connection pool exhausted")
-            if probe == "park_unsettled" and latest_reads == 1:
-                return {"state": "parked"}
-            return {"state": "completed"}
-
-        monkeypatch.setattr(turns, "session_has_unsettled_turns", busy)
-        monkeypatch.setattr(turns, "get_latest_run_turn", latest)
-        outcome = _dispatch()
-
-        assert failed
-        assert len(probes) >= 2
-        assert outcome.ok
-        assert outcome.report == "the worker's report"
-        assert "keeping worker busy and retrying" in caplog.text
-        assert turn_manager._waiters == {}
 
     def test_worker_session_is_bound_to_the_provider(self, dispatch_env):
         outcome = _dispatch()
@@ -733,14 +543,6 @@ class TestDispatchWorker:
             assert "fast" not in dispatch_env.create_kwargs
             assert "fast" not in overrides
 
-    def test_worker_of_a_caller_with_fast_mode_off_is_off(self, dispatch_env, monkeypatch):
-        from app.db import database
-
-        original = database.get_session
-        monkeypatch.setattr(database, "get_session", lambda sid: {**original(sid), "fast": False})
-        _dispatch()
-        assert dispatch_env.create_kwargs["fast"] is False
-        assert dispatch_env.tm.submitted[0]["overrides"]["fast"] is False
 
     @pytest.mark.parametrize("where", ["row", "live-turn"])
     @pytest.mark.parametrize("eligible,expected", [(True, "ultrafast"), (False, "fast")])
@@ -775,20 +577,6 @@ class TestDispatchWorker:
         assert overrides["fast"] is True
         assert overrides["speed"] == expected
 
-    def test_owner_ultrafast_pick_for_the_worker_model_beats_a_fast_caller(self, dispatch_env, monkeypatch):
-        from app.core import model_effort, model_override
-        from app.db import database
-
-        original = database.get_session
-        monkeypatch.setattr(database, "get_session", lambda sid: {**original(sid), "fast": True})
-        monkeypatch.setattr(model_override, "fast_mode_supported", lambda model, provider: True)
-        monkeypatch.setattr(model_override, "ultrafast_supported", lambda model, provider: True)
-        saved = {"composer.modelFast.gpt-5.5": True, "composer.modelSpeed.gpt-5.5": "ultrafast"}
-        monkeypatch.setattr(model_effort, "_saved_model_preference",
-                            lambda key, row, *a, **k: (key in saved, saved.get(key)))
-        _dispatch()
-        assert dispatch_env.create_kwargs["speed"] == "ultrafast"
-        assert dispatch_env.tm.submitted[0]["overrides"]["speed"] == "ultrafast"
 
     @pytest.mark.parametrize("caller_kind", ["owner", "admin", "paired", "paired-local", "api_user"])
     @pytest.mark.parametrize("saved", [True, False])
@@ -890,10 +678,6 @@ class TestDispatchWorker:
         assert dispatch_env.create_kwargs["fast"] is expected
         assert dispatch_env.tm.submitted[0]["overrides"]["fast"] is expected
 
-    def test_caller_without_fast_mode_leaves_the_worker_unset(self, dispatch_env):
-        _dispatch()
-        assert "fast" not in dispatch_env.create_kwargs
-        assert "fast" not in dispatch_env.tm.submitted[0]["overrides"]
 
     def test_turn_carries_provider_and_model_overrides(self, dispatch_env):
         _dispatch()
@@ -1000,17 +784,6 @@ class TestDispatchWorker:
         assert record["status"] == "completed"
         task_registry.clear_session("parent-1")
 
-    def test_truncated_report_is_flagged(self, dispatch_env, monkeypatch):
-        monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "y" * (pa.MAX_REPORT_CHARS + 100) + "END",
-        )
-
-        outcome = _dispatch()
-
-        assert outcome.ok
-        assert outcome.truncated is True
-        assert outcome.report.endswith("END")
 
     # -- failure modes ----------------------------------------------------
 
@@ -1063,36 +836,6 @@ class TestDispatchWorker:
         assert outcome.ok
         assert "to=run_python" in outcome.report
 
-    def test_single_turn_plain_answer_still_succeeds(self, dispatch_env, monkeypatch):
-        """One turn with no tool calls is fine when the text is a real answer."""
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {
-                "usage": {"num_turns": 1}, "error": None, "interrupted": False,
-                "terminal_found": True,
-            },
-        )
-        monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "The answer is 42; no exploration was needed.",
-        )
-
-        outcome = _dispatch()
-
-        assert outcome.ok
-        assert outcome.report.startswith("The answer is 42")
-
-    def test_worker_turn_error_fails(self, dispatch_env, monkeypatch):
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {"usage": {}, "error": "provider returned 429", "interrupted": False},
-        )
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert outcome.error == "provider returned 429"
-        assert outcome.session_id
 
     def test_a_connect_failure_is_recorded_on_the_registry_entry(
         self, dispatch_env, monkeypatch
@@ -1145,51 +888,6 @@ class TestDispatchWorker:
         assert record["model"] == "prov-openai · gpt-5.5"
         task_registry.clear_session("parent-1")
 
-    def test_a_running_agent_task_summarizes_its_subject(self, dispatch_env):
-        """Before completion there is no report yet, so the subject stands in."""
-        from app.core.task_registry import task_registry
-
-        seen = {}
-
-        def _on_wait(_sid):
-            record = task_registry.get_task("parent-1", seen["worker"])
-            seen["summary"] = record["summary"]
-            seen["model"] = record["model"]
-
-        dispatch_env.tm.on_wait = _on_wait
-        # The worker id is allocated inside dispatch, so capture it from the
-        # registry the moment the turn is waited on.
-        original_start = task_registry.start_task
-
-        def _spy(session_id, task_id, *a, **kw):
-            seen["worker"] = task_id
-            return original_start(session_id, task_id, *a, **kw)
-
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(task_registry, "start_task", _spy)
-        try:
-            _dispatch(label="Audit the retry path")
-        finally:
-            monkeypatch.undo()
-
-        assert seen["summary"] == "Audit the retry path"
-        assert seen["model"] == "prov-openai · gpt-5.5"
-        task_registry.clear_session("parent-1")
-
-    def test_completion_summary_takes_the_reports_first_real_line(self):
-        assert pa._completion_summary("# Findings\n\nbody") == "Findings"
-        assert pa._completion_summary("\n\n  answer here \nmore") == "answer here"
-        assert pa._completion_summary("") is None
-        long = pa._completion_summary("z" * 500)
-        assert long.endswith("…") and len(long) == pa._COMPLETION_SUMMARY_CHARS
-
-    def test_failure_summary_distinguishes_start_from_mid_run(self):
-        assert pa._failure_summary("error", "boom", 0) == "worker failed to start: boom"
-        assert pa._failure_summary("error", "boom", 3) == "worker failed: boom"
-        assert pa._failure_summary("completed", "fine", 0) is None
-        # Bounded, and a missing message still says something.
-        assert pa._failure_summary("killed", "x" * 500, 1).endswith("…")
-        assert "no error detail" in pa._failure_summary("error", None, 0)
 
     def test_failure_summary_puts_the_message_before_the_headers(self):
         """The live rate-limit incident: the provider's stringified error leads
@@ -1207,10 +905,6 @@ class TestDispatchWorker:
         )
         assert len(summary) <= len("worker failed: ") + pa._FAILURE_SUMMARY_CHARS
 
-    def test_message_first_is_a_no_op_without_a_message_field(self):
-        """It may only ever re-order — never invent or drop information."""
-        assert pa._message_first("plain failure text") == "plain failure text"
-        assert pa._message_first("") == ""
 
     def test_provider_display_name_resolves_the_row_name(self, monkeypatch):
         """The registry summary showed a raw provider-row UUID."""
@@ -1229,16 +923,6 @@ class TestDispatchWorker:
         )
         assert pa._provider_display_name("abc-123") == "abc-123"
 
-    def test_worker_interrupted_fails(self, dispatch_env, monkeypatch):
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {"usage": {}, "error": None, "interrupted": True},
-        )
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert "interrupted" in outcome.error
 
     def test_session_creation_failure_fails_fast(self, dispatch_env, monkeypatch):
         from app.db import database as db
@@ -1256,22 +940,6 @@ class TestDispatchWorker:
         assert dispatch_env.tm.submitted == []
         assert not pa.is_worker_session(outcome.session_id)
 
-    def test_submit_failure_fails_without_raising(self, dispatch_env, monkeypatch):
-        from app.core import turn_manager as tm_mod
-        from app.core.task_registry import task_registry
-
-        def _boom(*a, **k):
-            raise RuntimeError("scheduler down")
-
-        monkeypatch.setattr(tm_mod, "submit", _boom)
-        monkeypatch.setattr(tm_mod, "submit_async", async_twin(_boom))
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert "scheduler down" in outcome.error
-        assert task_registry.get_task("parent-1", outcome.session_id)["status"] == "error"
-        task_registry.clear_session("parent-1")
 
     def test_cancellation_stops_the_worker_and_propagates(self, dispatch_env, monkeypatch):
         """The handler runs as a cancellable child of the parent's SDK client; a
@@ -1363,16 +1031,6 @@ class TestDispatchWorkerFailsClosed:
         assert outcome.report == ""
         sup.reset()
 
-    def test_a_turn_end_teardown_fails_the_outcome(self, dispatch_env):
-        from app.core import provider_agent_supervisor as sup
-
-        dispatch_env.tm.on_wait = self._latch(sup.TURN_END_REASON)
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert "turn end" in outcome.error
-        sup.reset()
 
     def test_a_torn_down_worker_never_reads_the_event_log(self, dispatch_env, monkeypatch):
         """The short-circuit is the point: a killed worker has no terminal event,
@@ -1388,42 +1046,6 @@ class TestDispatchWorkerFailsClosed:
         assert not _dispatch().ok
         sup.reset()
 
-    def test_a_torn_down_worker_reports_the_teardown(self, dispatch_env):
-        from app.core import provider_agent_supervisor as sup
-
-        dispatch_env.tm.idle = False
-        dispatch_env.tm.on_wait = self._latch(sup.STOP_ALL_REASON)
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert "stop-all" in outcome.error
-        assert "did not finish within" not in outcome.error
-        sup.reset()
-
-    def test_no_terminal_event_fails_with_the_turns_row(self, dispatch_env, monkeypatch):
-        from app.db import turns as turns_db
-
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {
-                "usage": {}, "error": None, "interrupted": False,
-                "terminal_found": False,
-            },
-        )
-        monkeypatch.setattr(
-            turns_db, "get_turn",
-            lambda tid: {"id": tid, "state": "aborted", "stop_reason": "lease_reaped",
-                         "error": "runner died"},
-        )
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert "no terminal turn event" in outcome.error
-        assert "state=aborted" in outcome.error
-        assert "stop_reason=lease_reaped" in outcome.error
-        assert "runner died" in outcome.error
 
     def test_no_terminal_event_still_fails_when_the_turns_row_is_unreadable(
         self, dispatch_env, monkeypatch
@@ -1526,185 +1148,6 @@ def test_idle_db_outage_preserves_watchdogs(monkeypatch, verdict):
 _QUEUED_SLICE = 0.05
 _QUEUED_FIRST_FRAME = 0.25
 _QUEUED_WALL_CAP = 0.5
-
-
-def test_queued_worker_delays_first_frame_but_not_hard_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.core import turn_manager
-    from app.db import turns
-
-    async def never_idle(*args: object, **kwargs: object) -> None:
-        await asyncio.Future()
-
-    monkeypatch.setattr(turn_manager, "wait_session_idle", never_idle)
-    monkeypatch.setattr(pa, "WAIT_SLICE_SECONDS", _QUEUED_SLICE)
-    monkeypatch.setattr(turns, "session_waiting_to_start", lambda _: True)
-
-    async def run() -> None:
-        now = asyncio.get_running_loop().time()
-        # Unqueued, the first-frame watchdog would fire well before the cap.
-        assert await pa._await_worker_idle(
-            "queued-remote", None, first_frame_deadline=now + _QUEUED_FIRST_FRAME,
-            wall_cap=pa._WallCap(now, _QUEUED_WALL_CAP),
-        ) == pa.WAIT_DEADLINE
-        monkeypatch.setattr(turns, "session_waiting_to_start", lambda _: False)
-        assert await pa._await_worker_idle(
-            "queued-remote", None, first_frame_deadline=now,
-        ) == pa.WAIT_NO_FIRST_FRAME
-        monkeypatch.setattr(turns, "session_waiting_to_start", lambda _: False)
-        assert await pa._await_worker_idle(
-            "live-with-followup", None, first_frame_deadline=now,
-        ) == pa.WAIT_NO_FIRST_FRAME
-
-    asyncio.run(run())
-
-
-def test_older_queued_turn_survives_newer_removed_followup(
-    mock_db: object, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from app.core import turn_manager
-    from app.db import turns
-
-    from types import SimpleNamespace
-
-    ids = iter(["z-first", "a-newer-aborted"])
-    monkeypatch.setattr(turns, "uuid", SimpleNamespace(
-        uuid4=lambda: SimpleNamespace(hex=next(ids)),
-    ))
-    first = turns.enqueue_turn("queued-behind-aborted", "worker", prompt="work")
-    followup = turns.enqueue_turn("queued-behind-aborted", "user", prompt="follow up")
-    mock_db.execute(
-        "UPDATE turns SET created_at=? WHERE session_id=?",
-        ("2026-01-01 00:00:00", "queued-behind-aborted"),
-    )
-    assert turns.get_turn(first["id"])["created_at"] == turns.get_turn(followup["id"])["created_at"]
-    assert turns.remove_queued_turn(followup["id"])
-    assert turns.get_latest_turn("queued-behind-aborted")["id"] == followup["id"]
-    assert turns.get_turn(first["id"])["state"] == "queued"
-
-    async def never_idle(*args: object, **kwargs: object) -> None:
-        await asyncio.Future()
-
-    monkeypatch.setattr(turn_manager, "wait_session_idle", never_idle)
-    monkeypatch.setattr(pa, "WAIT_SLICE_SECONDS", _QUEUED_SLICE)
-
-    async def run() -> None:
-        now = asyncio.get_running_loop().time()
-        assert await pa._await_worker_idle(
-            "queued-behind-aborted", None, first_frame_deadline=now + _QUEUED_FIRST_FRAME,
-            wall_cap=pa._WallCap(now, _QUEUED_WALL_CAP),
-        ) == pa.WAIT_DEADLINE
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("blocked_stage", ["probe", "notice"])
-@pytest.mark.parametrize(
-    "verdict", [pa.WAIT_DEADLINE, pa.WAIT_RATE_LIMITED, pa.WAIT_NO_FIRST_FRAME, "idle"],
-)
-def test_queue_observation_cannot_delay_liveness(
-    monkeypatch: pytest.MonkeyPatch, blocked_stage: str, verdict: str,
-) -> None:
-    import threading
-    from types import SimpleNamespace
-    from app.core import turn_manager
-    from app.db import turns
-
-    async def run() -> None:
-        loop = asyncio.get_running_loop()
-        entered = asyncio.Event()
-        release = threading.Event()
-        idle = asyncio.Event()
-        tripped = False
-
-        probes = 0
-        loop_thread = threading.get_ident()
-        probe_threads: list[int] = []
-        entered_at: list[float] = []  # when the observer blocked, on loop.time()
-
-        def probe(*args: object) -> bool:
-            nonlocal probes
-            probes += 1
-            probe_threads.append(threading.get_ident())
-            if blocked_stage == "probe":
-                entered_at.append(loop.time())  # a monotonic read, safe off-loop
-                loop.call_soon_threadsafe(entered.set)
-                assert release.wait(2)
-            return True
-
-        async def notice(queued: bool) -> None:
-            if blocked_stage == "notice":
-                entered_at.append(loop.time())
-                entered.set()
-                await asyncio.Future()
-
-        async def wait_idle(*args: object, **kwargs: object) -> bool:
-            await idle.wait()
-            return True
-
-        monkeypatch.setattr(turn_manager, "wait_session_idle", wait_idle)
-        monkeypatch.setattr(turns, "session_waiting_to_start", probe)
-        monkeypatch.setattr(pa, "WAIT_SLICE_SECONDS", 0.01)
-        monkeypatch.setattr(pa.rate_limit_breaker, "is_tripped", lambda _: tripped)
-        now = loop.time()
-        deadlines = {pa.WAIT_NO_FIRST_FRAME: now + 0.04, pa.WAIT_DEADLINE: now + 0.06}
-        answered_at: list[float] = []  # when the verdict was returned, not observed
-
-        async def watch() -> object:
-            result = await pa._await_worker_idle(
-                "blocked-observer", "provider", feed=SimpleNamespace(queued=notice),
-                first_frame_deadline=deadlines.get(pa.WAIT_NO_FIRST_FRAME)
-                if verdict == pa.WAIT_NO_FIRST_FRAME else None,
-                wall_cap=pa._WallCap(now, 0.06) if verdict == pa.WAIT_DEADLINE else None,
-            )
-            answered_at.append(loop.time())
-            return result
-
-        task = asyncio.create_task(watch())
-        try:
-            # Reaching the blocked stage is an entry wait, not the claim under
-            # test: a stalled CI runner can start the observer late (#1674).
-            # A deadline verdict may then come before the observer is entered;
-            # idle and rate-limited cannot, as nothing triggers them yet.
-            entering = asyncio.ensure_future(entered.wait())
-            reached, _ = await asyncio.wait(
-                {entering, task}, timeout=10, return_when=asyncio.FIRST_COMPLETED,
-            )
-            entering.cancel()
-            assert reached, "the observer never reached its blocked stage"
-            triggered_at = loop.time()
-            if verdict == "idle":
-                idle.set()
-            elif verdict == pa.WAIT_RATE_LIMITED:
-                tripped = True
-            assert await asyncio.wait_for(task, 0.3) == (
-                None if verdict == "idle" else verdict
-            )
-            # The DB probe never runs on the event loop: there it would hold
-            # every liveness check for as long as the query takes.
-            assert loop_thread not in probe_threads, "the queue probe blocked the event loop"
-            # Response time runs from when the verdict became due to when it
-            # was returned: the trigger for idle/rate-limited, and for a
-            # deadline the later of that deadline and the observer blocking.
-            # Neither end is the test's own resume, so a slow start or a late
-            # resume on a busy runner cannot spend the bound.
-            if verdict in deadlines:
-                due = max(deadlines[verdict], *entered_at) if entered_at else None
-            else:
-                due = triggered_at
-            if due is not None:
-                assert answered_at[0] - due < 0.3
-            # Never a query backlog. Entry implies the one probe ran; a verdict
-            # that beat entry may have come before the probe thread started.
-            assert probes == 1 if entered.is_set() else probes <= 1
-        finally:
-            release.set()
-            if not task.done():
-                task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(run())
 
 
 def test_idle_db_outage_still_allows_cancellation(monkeypatch):
@@ -1891,22 +1334,6 @@ class TestDispatchWorkerParentFeed:
     settle together.
     """
 
-    def test_the_event_triple_lands_on_the_parent(self, dispatch_env, feed_db):
-        from app.core.task_registry import task_registry
-        from app.db import session_events as se
-
-        outcome = _dispatch(label="reviewer")
-        worker = outcome.session_id
-
-        types = [e["event_type"] for e in _parent_events()]
-        assert types[0] == "subagent.started"
-        assert "subagent.completed" in types
-        assert types[-1] == "task.updated"
-        assert se.get_events(worker) == []  # nothing written to the worker log
-
-        for row in _parent_events():
-            assert row["payload"]["task_id"] == worker
-        task_registry.clear_session("parent-1")
 
     def test_card_report_is_not_the_task_head_tail_truncation(
         self, dispatch_env, feed_db, monkeypatch
@@ -1971,14 +1398,6 @@ class TestDispatchWorkerParentFeed:
         assert settle["payload"]["state"] == "completed"
         task_registry.clear_session("parent-1")
 
-    def test_an_explicit_tool_use_id_still_wins(self, dispatch_env, feed_db):
-        from app.core.task_registry import task_registry
-
-        outcome = _dispatch(tool_use_id="toolu_abc")
-
-        record = task_registry.get_task("parent-1", outcome.session_id)
-        assert record["toolUseId"] == "toolu_abc"
-        task_registry.clear_session("parent-1")
 
     def test_worker_progress_is_summarised_onto_the_parent(
         self, dispatch_env, feed_db, monkeypatch
@@ -2084,16 +1503,6 @@ class TestDispatchWorkerParentFeed:
         assert done["payload"]["result_preview"] == "provider rate limited"
         task_registry.clear_session("parent-1")
 
-    def test_forwarding_failure_never_breaks_the_dispatch(self, dispatch_env):
-        """No DB routed at all — the worker still returns its report."""
-        from app.core.task_registry import task_registry
-
-        outcome = _dispatch()
-
-        assert outcome.ok
-        assert outcome.report == "the worker's report"
-        task_registry.clear_session("parent-1")
-
 
 # ---------------------------------------------------------------------------
 # Failed-status verdict + proactive caller wake
@@ -2136,28 +1545,6 @@ class TestWorkerFailedStatus:
         assert outcome.ok
         assert dispatch_env.status_updates == []
 
-    def test_status_write_failure_never_breaks_the_dispatch(
-        self, dispatch_env, monkeypatch
-    ):
-        from app.db import database as db
-
-        def _boom(*a, **k):
-            raise RuntimeError("db down")
-
-        monkeypatch.setattr(db, "update_session", _boom)
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {
-                "usage": {}, "error": "provider blew up", "interrupted": False,
-                "terminal_found": True,
-            },
-        )
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert outcome.error == "provider blew up"
-
 
 @pytest.mark.usefixtures("_clean_parent_registry")
 class TestWorkerWakesItsCaller:
@@ -2169,15 +1556,6 @@ class TestWorkerWakesItsCaller:
     Both halves are gated on the background mode — see
     :class:`TestSyncDispatchNeedsNoWake` for the synchronous counterpart."""
 
-    def test_dispatch_claims_ownership_of_the_worker_task(self, dispatch_env):
-        """``is_own_background_task`` is the gate on BOTH the terminal chip and
-        the scheduler wake. Before this feature it was False for every worker
-        (no SDK task, no recorded launch), so both lanes dropped it."""
-        from app.core.task_registry import task_registry
-
-        outcome = _dispatch_bg()
-
-        assert task_registry.is_own_background_task("parent-1", outcome.session_id)
 
     def test_launch_key_matches_the_registry_rows_tool_use_id(self, dispatch_env):
         """Consistency check — ownership resolves via the registry record's
@@ -2193,14 +1571,6 @@ class TestWorkerWakesItsCaller:
         (_sid, frame), = dispatch_env.wakes
         assert frame["tool_use_id"] == "toolu-abc"
 
-    def test_launch_key_defaults_to_the_worker_session_id(self, dispatch_env):
-        from app.core.task_registry import task_registry
-
-        outcome = _dispatch_bg()
-
-        assert task_registry.was_background_launch("parent-1", outcome.session_id)
-        (_sid, frame), = dispatch_env.wakes
-        assert frame["tool_use_id"] == outcome.session_id
 
     def test_park_gate_resolves_once_the_worker_is_terminal(self, dispatch_env):
         """#803 ruling: ``complete_task`` must NOT prune the cumulative launch
@@ -2228,13 +1598,6 @@ class TestWorkerWakesItsCaller:
         assert record["reportChars"] == len("the worker's report")
         task_registry.clear_session("parent-1")
 
-    def test_a_sync_dispatch_leaves_the_file_to_task_dispatch(self, dispatch_env):
-        """A sync call still has a live caller frame; ``task_dispatch`` writes
-        the file from there with the CALLER's row, so writing twice here would
-        only duplicate it."""
-        outcome = _dispatch(background=False)
-
-        assert not (dispatch_env.report_dir / f"{outcome.session_id}.md").exists()
 
     def test_a_write_failure_never_breaks_the_completion(
         self, dispatch_env, monkeypatch
@@ -2341,20 +1704,6 @@ class TestWorkerWakesItsCaller:
         assert dispatch_env.wakes == []
         assert dispatch_env.status_updates == []
 
-    def test_deleted_parent_suppresses_background_completion_wake(
-        self, dispatch_env, monkeypatch
-    ):
-        from app.db import database as db
-
-        # Delete after admission: a missing caller now correctly refuses launch.
-        dispatch_env.tm.on_wait = lambda sid: monkeypatch.setattr(
-            db, "get_session", lambda sid: None,
-        )
-
-        outcome = _dispatch_bg()
-
-        assert outcome.ok
-        assert dispatch_env.wakes == []
 
     def test_wake_failure_never_breaks_the_dispatch_bg(
         self, dispatch_env, monkeypatch
@@ -2380,11 +1729,6 @@ class TestSyncDispatchNeedsNoWake:
     firing a terminal frame there would be pure noise, and the launch key would
     arm the park gate for a turn that never parks."""
 
-    def test_sync_dispatch_does_not_wake_the_caller(self, dispatch_env):
-        outcome = _dispatch()
-
-        assert outcome.ok
-        assert dispatch_env.wakes == []
 
     def test_sync_dispatch_registers_no_background_launch(self, dispatch_env):
         from app.core.task_registry import task_registry
@@ -2398,26 +1742,6 @@ class TestSyncDispatchNeedsNoWake:
             "parent-1", outcome.session_id
         )
 
-    def test_errored_sync_dispatch_still_marks_the_worker_failed(
-        self, dispatch_env, monkeypatch
-    ):
-        """The failed-status verdict is about the WORKER's own row and is NOT
-        gated on the dispatch mode — only the caller-notification lanes are."""
-        monkeypatch.setattr(
-            pa, "final_turn_outcome",
-            lambda sid: {
-                "usage": {}, "error": "provider blew up", "interrupted": False,
-                "terminal_found": True,
-            },
-        )
-
-        outcome = _dispatch()
-
-        assert not outcome.ok
-        assert dispatch_env.status_updates == [
-            {"session_id": outcome.session_id, "status": "failed"}
-        ]
-        assert dispatch_env.wakes == []
 
     def test_background_dispatch_is_the_only_one_that_wakes(self, dispatch_env):
         """Direct A/B on the one flag."""

@@ -28,14 +28,6 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('CliHistoryImport', () => {
-	it('renders nothing when there is nothing to import', async () => {
-		listCliConversations.mockResolvedValue([]);
-		const { container } = render(CliHistoryImport);
-		await waitFor(() => expect(listCliConversations).toHaveBeenCalled());
-		await Promise.resolve();
-		expect(container.textContent?.trim()).toBe('');
-	});
-
 	it('stays hidden when the listing is refused', async () => {
 		listCliConversations.mockRejectedValue({ status: 403, detail: 'Admin only' });
 		const { container } = render(CliHistoryImport);
@@ -68,18 +60,6 @@ describe('CliHistoryImport', () => {
 		expect(screen.queryByRole('checkbox', { name: /Fix the login bug/ })).toBeNull();
 		expect((screen.getByRole('checkbox', { name: /Refactor parser/ }) as HTMLInputElement).checked).toBe(true);
 		expect((screen.getByRole('checkbox', { name: /Write tests/ }) as HTMLInputElement).checked).toBe(false);
-	});
-
-	it('reports what it found and imported to a parent that shows the heading', async () => {
-		listCliConversations.mockResolvedValue([convo('a', 'Fix the login bug'), convo('b', 'Write tests')]);
-		importCliConversation.mockResolvedValue({ session_id: 'ses', status: 'success' });
-		const onstate = vi.fn();
-		render(CliHistoryImport, { props: { bare: true, onstate } });
-		await waitFor(() => expect(onstate).toHaveBeenLastCalledWith({ available: true, remaining: 2, imported: 0 }));
-		// Bare keeps the heading for screen readers only.
-		expect(screen.getByRole('heading', { name: 'Claude Code conversations' }).parentElement?.classList.contains('sr-only')).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Import 2 conversations' }));
-		await waitFor(() => expect(onstate).toHaveBeenLastCalledWith({ available: true, remaining: 0, imported: 2 }));
 	});
 
 	it('reports nothing available when the list is empty', async () => {

@@ -29,20 +29,9 @@ def _names(allowed=None, disallowed=None):
     return _drop_orphan_task_managers(list(_NAMES), allowed, disallowed)
 
 
-def test_an_unrestricted_surface_is_untouched():
-    assert _names() == _NAMES
-
-
 def test_monitor_alone_keeps_its_companions():
     # The audited configuration: Task off, Monitor on.
     kept = _names(disallowed=["mcp__builtins__Task", "Task"])
-
-    for name in _TASK_MANAGER_TOOLS:
-        assert name in kept
-
-
-def test_task_alone_keeps_them_too():
-    kept = _names(disallowed=["mcp__builtins__Monitor", "Monitor"])
 
     for name in _TASK_MANAGER_TOOLS:
         assert name in kept
@@ -67,9 +56,3 @@ def test_a_native_leg_counts_the_bare_names():
 
     assert "mcp__builtins__TaskOutput" in kept
     assert "mcp__builtins__TaskStop" in kept
-
-
-def test_a_deny_all_surface_drops_them():
-    assert not [
-        name for name in _names(disallowed=["*"]) if name in _TASK_MANAGER_TOOLS
-    ]

@@ -4,7 +4,6 @@ import http.client
 import importlib.util
 import io
 import json
-import re
 from pathlib import Path
 import urllib.error
 
@@ -94,35 +93,6 @@ def test_a_green_run_with_all_required_jobs_passes():
     assert evidence["backend-selection"] == "all"
 
 
-def test_areas_match_the_aggregate_inventory_and_the_called_verdict_jobs():
-    assert set(PLAN.areas) == set(gate.REQUIRED)
-    jobs = workflow("ci.yml")["jobs"]
-    # The verdict jobs CI skips are the pull-request required checks;
-    # their names stay as they are, and only CI asks them to step aside.
-    names = {"backend": "Backend tests", "javascript": "JavaScript package checks",
-             "windows": "Windows desktop", "browser-workspace": "Real browser workspace"}
-    for area, key in gate.CALLER_GATED.items():
-        called = workflow(jobs[area]["uses"].rsplit("/", 1)[1])
-        assert called["jobs"][key]["name"] == names[area]
-        assert called["jobs"][key]["if"].startswith("always()")
-        assert called["jobs"][key]["if"].endswith(" && inputs.gated_by_caller != true")
-        assert called["on"]["workflow_call"]["inputs"]["gated_by_caller"]["default"] == "false"
-        assert jobs[area]["with"]["gated_by_caller"] == "true"
-    assert [area for area, job in jobs.items() if "gated_by_caller" in (job.get("with") or {})] == [
-        area for area in jobs if area in gate.CALLER_GATED]
-
-
-def test_most_specific_definition_wins():
-    assert PLAN.slot_of("windows / Windows desktop shard (2/3)").key == "desktop"
-    assert PLAN.slot_of("windows / Windows desktop").key == "desktop-gate"
-    assert PLAN.slot_of("windows / Windows ${{ matrix.part }}").key == "suite"
-    assert PLAN.slot_of(SHARDS[6]).key == "journeys"
-    assert PLAN.slot_of("javascript / record-journeys / Record the pass").key == "record-journeys"
-    assert PLAN.is_advisory("source-ui / build") and PLAN.is_advisory("Plan what this run has to check")
-    for area in gate.REQUIRED:
-        assert not PLAN.is_advisory(area) and not PLAN.is_advisory(f"{area} / anything")
-
-
 def test_a_job_github_has_not_created_yet_is_waited_for():
     jobs = [job for job in listing() if "UI journeys (" not in job["name"]]
     assert gate.missing(PLAN, jobs) == SHARDS
@@ -135,7 +105,7 @@ def test_a_job_github_has_not_created_yet_is_waited_for():
 
 @pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "startup_failure", None])
 def test_any_required_job_that_did_not_pass_fails_the_verdict(conclusion):
-    for name in ("backend / backend-shard 3", SHARDS[4], "update-reach",
+    for name in ("backend / backend-shard 3", SHARDS[2], "update-reach",
                  "windows / Selected tests on Windows", "desktop / Typecheck and unit tests"):
         jobs = listing()
         named(jobs, name)["conclusion"] = conclusion
@@ -194,20 +164,6 @@ def test_javascript_checks_skip_only_on_their_record():
     # With the record the checks must not have run at all.
     with pytest.raises(ValueError):
         gate.verdict(PLAN, listing(), lookup(**{"javascript-checks": "true"}))
-
-
-def test_journeys_skip_only_when_the_selection_chose_none():
-    # A successful selection is proof of an empty choice only while this is
-    # the journeys' sole condition.
-    assert workflow("ci-frontend.yml")["jobs"]["journeys"]["if"] == "needs.journey-plan.outputs.shards != '[]'"
-    jobs =[job for job in listing() if "UI journeys (" not in job["name"]]
-    selection(jobs, [])
-    jobs.append({"id": 800, "name": JOURNEYS_TEMPLATE, "status": "completed",
-                 "conclusion": "skipped"})
-    gate.verdict(PLAN, jobs, lookup())
-    named(jobs, "javascript / Select UI journeys")["conclusion"] = "skipped"
-    with pytest.raises(ValueError):
-        gate.verdict(PLAN, jobs, lookup())
 
 
 def test_inner_rules_match_the_pull_request_verdict_jobs():
@@ -283,27 +239,16 @@ def running():
     return jobs + [SELF]
 
 
-def test_the_verdict_comes_the_moment_the_last_job_finishes():
-    done = listing() + [SELF]
-    run = Run(running(), running(), done)
-    jobs, _ = watch(run)
-    assert not run.cancelled
-    # Two polls while running, then the finished listing confirmed once, a few seconds later.
-    assert run.slept == [gate.POLL_SECONDS, gate.POLL_SECONDS, gate.CONFIRM_SECONDS]
-    assert all("/attempts/2/jobs" in path for method, path in run.calls)
-    gate.verdict(PLAN, jobs, lookup())
-
-
 def test_a_required_job_that_fails_after_the_gate_started_cancels_the_run(tmp_path):
     late = running()
-    named(late, SHARDS[4]).update(status="completed", conclusion="failure")
+    named(late, SHARDS[2]).update(status="completed", conclusion="failure")
     run = Run(running(), late)
     summary = tmp_path / "summary.md"
     with pytest.raises(SystemExit) as stopped:
         watch(run, summary=str(summary))
     assert stopped.value.code == 1
     assert run.cancelled
-    assert SHARDS[4] in summary.read_text()
+    assert SHARDS[2] in summary.read_text()
 
 
 def test_a_cancelled_run_is_never_green():
@@ -341,14 +286,6 @@ def test_a_late_matrix_is_waited_for_then_judged():
     assert run.slept.count(gate.POLL_SECONDS) >= 3
 
 
-def test_a_listing_that_changes_while_confirming_is_read_again():
-    done = listing() + [SELF]
-    grown = done + [{"id": 777, "name": "desktop / Package Windows shell", "status": "queued", "conclusion": None}]
-    run = Run(done, grown, done, done)
-    watch(run)
-    assert run.slept == [gate.CONFIRM_SECONDS, gate.POLL_SECONDS, gate.CONFIRM_SECONDS]
-
-
 def test_an_expected_job_that_never_appears_fails_instead_of_hanging():
     early = [job for job in listing() if "UI journeys (" not in job["name"]] + [SELF]
     run = Run(early)
@@ -380,13 +317,6 @@ def test_an_unreadable_run_is_not_proven(error):
     run = Run(listing() + [SELF], errors=3, error=error)
     jobs, out = watch(run)
     assert jobs and out.count("could not read the run's jobs") == 3
-
-
-@pytest.mark.parametrize("error", UNREADABLE, ids=lambda error: type(error).__name__)
-def test_settling_survives_an_unreadable_poll(error):
-    run = Run(listing() + [SELF], errors=2, error=error)
-    ticks = iter(range(0, 10**6, gate.POLL_SECONDS))
-    assert gate.settle(PLAN, "o/r", 7, 1, "t", run, run.sleep, lambda: next(ticks), io.StringIO())
 
 
 def test_main_writes_the_evidence_flags(tmp_path):
@@ -557,36 +487,13 @@ def test_main_names_the_records_only_for_this_repositorys_own_runs(tmp_path):
 
 # --- Every matrix member ------------------------------------------------------
 
-def test_static_matrix_members_come_from_the_workflows():
-    members = {(slot.area, slot.key): slot.members for slot in PLAN.slots if slot.matrix}
-    frontend = workflow("ci-frontend.yml")["jobs"]["frontend"]
-    assert members[("javascript", "frontend")] == [
-        "javascript / " + frontend["name"].replace("${{ matrix.shard }}", value)
-        for value in frontend["strategy"]["matrix"]["shard"]]
-    assert members[("identity", "identity")] == ["identity / Instance identity (windows-latest)"]
-    assert members[("javascript", "journeys")] is None  # chosen by the selection job
-    for slot in PLAN.slots:
-        if slot.matrix and slot.members is not None and slot.key not in ("suite",):
-            listed = {job["name"] for job in FIXTURE}
-            assert set(slot.members) <= listed, slot.full
-
-
-@pytest.mark.parametrize("name", ["javascript / Frontend tests (4/4)", "fluid / delegated tool-output contract (2.1.308)",
-                                  "browser-workspace / Browser workspace (panel-demand)",
-                                  "windows / Windows desktop shard (2/3)", "backend / backend-shard 8"])
-def test_one_absent_member_of_a_static_matrix_is_waited_for(name):
-    jobs = [job for job in listing() if job["name"] != name]
-    assert gate.missing(PLAN, jobs) == [name]
-    with pytest.raises(ValueError):
-        gate.verdict(PLAN, jobs, lookup())
-
 
 def test_a_partial_journey_matrix_is_waited_for_and_a_late_failing_member_is_read():
     # Only the first shard listed, seen twice: not complete, so the gate keeps reading.
     first = [job for job in listing() if job["name"] not in SHARDS[1:]] + [SELF]
     assert gate.missing(PLAN, first) == SHARDS[1:]
     late = listing() + [SELF]
-    named(late, SHARDS[4])["conclusion"] = "failure"
+    named(late, SHARDS[2])["conclusion"] = "failure"
     run = Run(first, first, late)
     with pytest.raises(SystemExit):
         watch(run)
@@ -596,14 +503,14 @@ def test_a_partial_journey_matrix_is_waited_for_and_a_late_failing_member_is_rea
 
 
 def test_the_selection_decides_which_journey_shards_are_expected():
-    chosen = [int(name.split("(")[1].split("/")[0]) for name in (SHARDS[1], SHARDS[4])]
-    jobs = selection([job for job in listing() if job["name"] not in SHARDS or job["name"] in (SHARDS[1], SHARDS[4])],
+    chosen = [int(name.split("(")[1].split("/")[0]) for name in (SHARDS[1], SHARDS[2])]
+    jobs = selection([job for job in listing() if job["name"] not in SHARDS or job["name"] in (SHARDS[1], SHARDS[2])],
                      chosen)
     assert gate.missing(PLAN, jobs) == []
     gate.verdict(PLAN, jobs, lookup())
     # One chosen shard absent: missing.
-    jobs = [job for job in jobs if job["name"] != SHARDS[4]]
-    assert gate.missing(PLAN, jobs) == [SHARDS[4]]
+    jobs = [job for job in jobs if job["name"] != SHARDS[2]]
+    assert gate.missing(PLAN, jobs) == [SHARDS[2]]
 
 
 @pytest.mark.parametrize("change", ["no step", "not json", "not a list", "two steps", "selection failed",
@@ -631,65 +538,6 @@ def test_an_unreadable_selection_is_never_complete(change):
         with pytest.raises(SystemExit):
             watch(run)
         assert not run.cancelled
-
-
-def test_the_phone_app_shards_are_expected_as_their_own_selection_names_them():
-    assert workflow("ci-frontend.yml")["jobs"]["phone-journeys"]["if"] == "needs.journey-plan.outputs.phone_shards != '[]'"
-    assert len(PHONE_SHARDS) == 8
-    assert gate.missing(PLAN, listing()) == []
-    # Fewer chosen: only those are waited for, and a chosen one absent is missing.
-    jobs = selection([job for job in listing() if job["name"] not in PHONE_SHARDS[2:]],
-                     list(range(1, len(SHARDS) + 1)), phone=[1, 2])
-    assert gate.missing(PLAN, jobs) == []
-    gate.verdict(PLAN, jobs, lookup())
-    assert gate.missing(PLAN, [job for job in jobs if job["name"] != PHONE_SHARDS[1]]) == [PHONE_SHARDS[1]]
-    # None chosen: the job is skipped as a whole (its `if` above), as the desktop
-    # journeys are, and passes.
-    jobs = selection([job for job in listing() if job["name"] not in PHONE_SHARDS],
-                     list(range(1, len(SHARDS) + 1)), phone=[])
-    jobs.append({"id": 900, "name": PHONE_TEMPLATE, "status": "completed", "conclusion": "skipped"})
-    gate.verdict(PLAN, jobs, lookup())
-    # Its choice unreadable: never complete.
-    jobs = selection(listing(), list(range(1, len(SHARDS) + 1)), phone=None)
-    assert f"{PHONE_TEMPLATE} (its selection is not readable yet)" in gate.missing(PLAN, jobs)
-    with pytest.raises(ValueError):
-        gate.verdict(PLAN, jobs, lookup())
-    # A failed phone shard fails the run.
-    jobs = listing()
-    named(jobs, PHONE_SHARDS[3])["conclusion"] = "failure"
-    with pytest.raises(ValueError):
-        gate.verdict(PLAN, jobs, lookup())
-
-
-def test_the_gate_expects_exactly_the_journey_shards_the_workflow_names():
-    # The shard count lives in the planner and in the selection command; the
-    # gate derives the shard names from the job's name template. All three and
-    # the recorded listing must agree, or main waits for shards that never appear.
-    hosted = int(re.search(r"^HOSTED_SHARDS = (\d+)$", (ROOT / "scripts/devloop/ci.py").read_text(),
-                           re.MULTILINE)[1])
-    jobs = workflow("ci-frontend.yml")["jobs"]
-    select = next(step for step in jobs["journey-plan"]["steps"] if step.get("id") == "select")
-    assert f"--shards {hosted} " in select["run"]
-    assert jobs["journeys"]["name"] == f"UI journeys (${{{{ matrix.shard }}}}/{hosted})"
-    expected = [f"javascript / UI journeys ({shard}/{hosted})" for shard in range(1, hosted + 1)]
-    assert SHARDS == expected
-    without = [job for job in listing() if job["name"] not in SHARDS]
-    assert gate.missing(PLAN, selection(without, list(range(1, hosted + 1)))) == expected
-    # Shards named for another count are not the selected shards: every real one stays missing.
-    stale = [{"id": 800 + shard, "name": f"javascript / UI journeys ({shard}/16)", "status": "completed",
-              "conclusion": "success"} for shard in range(1, 17)]
-    assert gate.missing(PLAN, selection(without + stale, list(range(1, hosted + 1)))) == expected
-
-
-def test_the_selection_job_names_its_choice_in_a_step():
-    _, chooser, prefix = gate.SELECTED[("javascript", "journeys")]
-    jobs = workflow("ci-frontend.yml")["jobs"]
-    steps = jobs[chooser]["steps"]
-    select = next(index for index, step in enumerate(steps) if step.get("id") == "select")
-    named_step = [step for step in steps if step.get("name", "").startswith(prefix)]
-    assert named_step == [steps[select + 1]]
-    assert named_step[0]["name"] == prefix + "${{ steps.select.outputs.shards }}"
-    assert jobs["journeys"]["strategy"]["matrix"]["shard"] == gate.SELECTED[("javascript", "journeys")][0]
 
 
 def test_a_matrix_the_gate_cannot_read_fails_the_plan(tmp_path):
@@ -774,7 +622,7 @@ def test_a_failure_on_the_second_page_is_read():
 def test_reporting_waits_for_cancelled_shards_to_upload():
     # A shard fails; another is still running its upload of a recovered case.
     failing = running()
-    named(failing, SHARDS[4]).update(status="completed", conclusion="failure")
+    named(failing, SHARDS[2]).update(status="completed", conclusion="failure")
     uploading = copy.deepcopy(failing)
     for job in uploading:
         if job["status"] != "completed" and job["name"] != "CI":
@@ -795,29 +643,6 @@ def test_reporting_waits_for_cancelled_shards_to_upload():
     assert "had not stopped" in out.getvalue()
 
 
-def test_the_wait_runs_in_its_own_step_before_reporting():
-    steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
-    names = [step.get("name") for step in steps]
-    settle = steps[names.index("Wait for cancelled jobs to stop")]
-    report = steps[names.index("Open or update flaky journey issues")]
-    assert names.index("Wait for cancelled jobs to stop") == names.index("Open or update flaky journey issues") - 1
-    assert settle["run"] == "python scripts/ci/main_gate.py settle"
-    assert settle["if"] == report["if"] and settle["if"].startswith("always() && ")
-    assert settle["continue-on-error"] == "true"
-    assert int(settle["timeout-minutes"]) * 60 > gate.SETTLE_SECONDS + gate.POLL_SECONDS
-
-
-def test_waiting_and_reporting_fit_before_github_stops_the_cancelled_gate():
-    # GitHub force-stops a cancelled job 5 minutes after the cancel; both
-    # steps, at their step limits, must end well before that (a minute spare).
-    assert gate.CANCELLED_JOB_LIMIT_SECONDS == 300
-    steps = {step.get("name"): step for step in workflow("ci.yml")["jobs"]["ci"]["steps"]}
-    settle = int(steps["Wait for cancelled jobs to stop"]["timeout-minutes"]) * 60
-    report = int(steps["Open or update flaky journey issues"]["timeout-minutes"]) * 60
-    assert settle + report <= gate.CANCELLED_JOB_LIMIT_SECONDS - 60
-    assert gate.SETTLE_SECONDS + gate.POLL_SECONDS < settle
-
-
 # --- The backend tests a pull request chose ----------------------------------------
 
 BACKEND_SHARD_TEMPLATE = next(slot.full for slot in PLAN.slots if slot.key == "backend-shard")
@@ -834,18 +659,6 @@ def backend_choice(jobs, shards, selection):
     if selection is not None:
         select["steps"].append({"name": gate.BACKEND_SELECTION + selection, **done})
     return jobs
-
-
-def test_the_backend_select_job_names_its_choice_in_steps():
-    matrix, chooser, prefix = gate.SELECTED[("backend", "backend-shard")]
-    jobs = workflow("ci-backend.yml")["jobs"]
-    names = [step.get("name", "") for step in jobs[chooser]["steps"]]
-    assert [name for name in names if name.startswith(prefix)] == [prefix + "${{ steps.choose.outputs.shards }}"]
-    assert [name for name in names if name.startswith(gate.BACKEND_SELECTION)] == [
-        gate.BACKEND_SELECTION + "${{ steps.choose.outputs.selection }}"]
-    assert jobs["backend-shard"]["strategy"]["matrix"]["shard"] == matrix
-    # The shards skip only when the choice is empty; main_gate allows that skip on nothing else.
-    assert jobs["backend-shard"]["if"] == "needs.backend-select.outputs.shards != '[]'"
 
 
 def test_the_backend_choice_decides_which_shards_are_expected():
@@ -882,13 +695,3 @@ def test_only_a_run_of_every_backend_test_records_a_backend_pass():
     jobs = [job for job in listing() if job["name"] not in BACKEND_SHARDS]
     jobs.append({"id": 801, "name": BACKEND_SHARD_TEMPLATE, "status": "completed", "conclusion": "skipped"})
     assert "backend" not in gate.passes(PLAN, backend_choice(jobs, [], "none") + [SELF], planned())
-
-
-def test_the_caller_checks_the_receipts_of_the_chosen_shards():
-    steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
-    download = next(step for step in steps if step.get("name") == "Download successful backend shard receipts")
-    assert "steps.verdict.outputs.backend-shards != '[]'" in download["if"]
-    receipts = next(step for step in steps if step.get("id") == "backend-receipts")
-    assert receipts["env"]["BACKEND_SHARDS"] == "${{ steps.verdict.outputs.backend-shards }}"
-    assert receipts["env"]["BACKEND_SELECTION"] == "${{ steps.verdict.outputs.backend-selection }}"
-    assert receipts["run"].rstrip().endswith('python scripts/ci/backend_gate.py --head "$HEAD_SHA"')

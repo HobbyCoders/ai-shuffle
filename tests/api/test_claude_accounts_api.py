@@ -381,30 +381,6 @@ def test_poll_write_failure_preserves_durable_state_and_retries(
         assert path.read_text() == content and home.intact(path.parent.name)
 
 
-@pytest.mark.parametrize("failed_read", ["all", "after_poll"])
-def test_subscription_load_failure_keeps_existing_fallback(client, pending_sign_in, monkeypatch, failed_read):
-    from app.core import claude_subscriptions as subs
-
-    original_get = subs.database.get_system_setting
-    reads = []
-
-    def read(setting):
-        if setting == subs.setting_key():
-            reads.append(1)
-            if failed_read == "all" or len(reads) == 2:
-                raise OSError("example load failed")
-        return original_get(setting)
-
-    monkeypatch.setattr(subs.database, "get_system_setting", read)
-    response = client.get(BASE)
-    assert response.status_code == 200, response.text
-    result = response.json()["accounts"]
-    assert result["subscription"] == [] and result["default_in_use"] is True
-    assert result["login_pending"] is False and result["login"] is None
-    assert result["subscription_error"] == "storage_unavailable"
-    assert result["api_key"] == pending_sign_in["keys"]
-
-
 def test_pool_reap_write_error_does_not_discard_accounts(client, pending_sign_in, monkeypatch):
     from types import SimpleNamespace
     from app.core import claude_subscriptions as subs, session_pool

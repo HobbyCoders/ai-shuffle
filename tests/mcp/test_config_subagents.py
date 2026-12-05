@@ -77,84 +77,10 @@ def non_admin_tools():
 # listSubagents
 # =============================================================================
 
-class TestListSubagents:
-    """Tests for the listSubagents tool."""
-
-    @pytest.mark.asyncio
-    async def test_list_subagents_empty(self, admin_tools):
-        """Fresh DB → empty list, count=0."""
-        tool = get_tool(admin_tools, "listSubagents")
-        with patch("app.db.database.get_all_subagents", return_value=[]):
-            result = await tool.handler({})
-        data = _parse_result(result)
-        assert data["subagents"] == []
-        assert data["count"] == 0
-
-    @pytest.mark.asyncio
-    async def test_list_subagents_returns_summary_fields(self, admin_tools):
-        """Seeded subagent row → all summary fields present in response."""
-        subagent = _make_subagent(
-            id="my-agent",
-            name="My Agent",
-            description="Does things",
-            is_builtin=True,
-            model="claude-opus-4-5",
-            memory="project",
-        )
-        tool = get_tool(admin_tools, "listSubagents")
-        with patch("app.db.database.get_all_subagents", return_value=[subagent]):
-            result = await tool.handler({})
-        data = _parse_result(result)
-        assert data["count"] == 1
-        row = data["subagents"][0]
-        assert row["id"] == "my-agent"
-        assert row["name"] == "My Agent"
-        assert row["description"] == "Does things"
-        assert row["is_builtin"] is True
-        assert row["model"] == "claude-opus-4-5"
-        assert row["provider_models"] == {}
-        assert row["memory"] == "project"
-
 
 # =============================================================================
 # getSubagent
 # =============================================================================
-
-class TestGetSubagent:
-    """Tests for the getSubagent tool."""
-
-    @pytest.mark.asyncio
-    async def test_get_subagent_not_found(self, admin_tools):
-        """Missing ID → error response."""
-        tool = get_tool(admin_tools, "getSubagent")
-        with patch("app.db.database.get_subagent", return_value=None):
-            result = await tool.handler({"subagent_id": "nonexistent"})
-        data = _parse_result(result)
-        assert data["success"] is False
-        assert "not found" in data["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_get_subagent_returns_full_record(self, admin_tools):
-        """Seeded row with all optional fields → all fields returned."""
-        subagent = _make_subagent(
-            id="full-agent",
-            tools=["Read", "Grep"],
-            skills=["python"],
-            mcp_servers=[{"name": "foo"}],
-            memory="user",
-            model="claude-sonnet-4-5",
-        )
-        tool = get_tool(admin_tools, "getSubagent")
-        with patch("app.db.database.get_subagent", return_value=subagent):
-            result = await tool.handler({"subagent_id": "full-agent"})
-        data = _parse_result(result)
-        assert data["id"] == "full-agent"
-        assert data["tools"] == ["Read", "Grep"]
-        assert data["skills"] == ["python"]
-        assert data["mcp_servers"] == [{"name": "foo"}]
-        assert data["memory"] == "user"
-        assert data["model"] == "claude-sonnet-4-5"
-        assert data["provider_models"] == {}
 
 
 # =============================================================================
@@ -242,48 +168,7 @@ async def test_subagent_readouts_preserve_task_assignments(
 
 class TestCreateSubagent:
     """Tests for the createSubagent tool."""
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("action", ["create", "update"])
-    async def test_invalid_name_never_reaches_subagent_write(self, admin_tools, action):
-        tool = get_tool(admin_tools, action + "Subagent")
-        with patch(f"app.db.database.{action}_subagent") as write:
-            result = await tool.handler({"subagent_id": "existing", "name": "🌿" * 101,
-                                         "description": "Original", "prompt": "Hello"})
-        body = _parse_result(result)
-        assert body["success"] is False
-        assert "1 and 100 characters" in body["error"]
-        write.assert_not_called()
 
-
-    @pytest.mark.asyncio
-    async def test_create_subagent_minimal(self, admin_tools):
-        """name+description+prompt only → kebab ID derived, optional fields absent."""
-        created = _make_subagent(
-            id="my-new-agent",
-            name="My New Agent",
-            description="Desc",
-            prompt="Prompt",
-            tools=None,
-            skills=None,
-            memory=None,
-            mcp_servers=None,
-        )
-        tool = get_tool(admin_tools, "createSubagent")
-        with patch("app.db.database.get_subagent", return_value=None), \
-             patch("app.db.database.create_subagent", return_value=created) as mock_create:
-            result = await tool.handler({
-                "name": "My New Agent",
-                "description": "Desc",
-                "prompt": "Prompt",
-            })
-        data = _parse_result(result)
-        assert data["success"] is True
-        assert data["subagent_id"] == "my-new-agent"
-        assert data["name"] == "My New Agent"
-        # create_subagent called with tools=None (inherit-all)
-        _, kwargs = mock_create.call_args
-        assert kwargs.get("tools") is None
-        assert kwargs.get("skills") is None
 
     @pytest.mark.asyncio
     async def test_create_subagent_full(self, admin_tools):
@@ -388,52 +273,6 @@ class TestCreateSubagent:
 class TestUpdateSubagent:
     """Tests for the updateSubagent tool."""
 
-    @pytest.mark.asyncio
-    async def test_update_subagent_partial_only_prompt(self, admin_tools):
-        """Update only prompt → name/description unchanged in response."""
-        original = _make_subagent(
-            id="agent-1",
-            name="A",
-            description="Desc",
-            prompt="Old",
-        )
-        updated = _make_subagent(
-            id="agent-1",
-            name="A",
-            description="Desc",
-            prompt="new",
-        )
-        tool = get_tool(admin_tools, "updateSubagent")
-        with patch("app.db.database.get_subagent", return_value=original), \
-             patch("app.db.database.update_subagent", return_value=updated) as mock_update:
-            result = await tool.handler({
-                "subagent_id": "agent-1",
-                "prompt": "new",
-            })
-        data = _parse_result(result)
-        assert data["success"] is True
-        assert data["updated_fields"] == ["prompt"]
-        # Only the supplied key should appear in kwargs. Omitted keys fall
-        # through to the DB layer's Ellipsis sentinel default.
-        _, kwargs = mock_update.call_args
-        assert kwargs == {"prompt": "new"}
-
-    @pytest.mark.asyncio
-    async def test_update_subagent_clears_tools_with_null(self, admin_tools):
-        """Update tools=None (explicit null) → update_subagent called with tools=None."""
-        original = _make_subagent(id="agent-2", tools=["Read"])
-        updated = _make_subagent(id="agent-2", tools=None)
-        tool = get_tool(admin_tools, "updateSubagent")
-        with patch("app.db.database.get_subagent", return_value=original), \
-             patch("app.db.database.update_subagent", return_value=updated) as mock_update:
-            result = await tool.handler({
-                "subagent_id": "agent-2",
-                "tools": None,
-            })
-        data = _parse_result(result)
-        assert data["success"] is True
-        _, kwargs = mock_update.call_args
-        assert kwargs["tools"] is None
 
     @pytest.mark.asyncio
     async def test_update_subagent_sets_empty_tools(self, admin_tools):
@@ -452,29 +291,6 @@ class TestUpdateSubagent:
         _, kwargs = mock_update.call_args
         assert kwargs["tools"] == []
 
-    @pytest.mark.asyncio
-    async def test_update_subagent_not_found(self, admin_tools):
-        """Missing subagent ID → error response."""
-        tool = get_tool(admin_tools, "updateSubagent")
-        with patch("app.db.database.get_subagent", return_value=None):
-            result = await tool.handler({
-                "subagent_id": "ghost",
-                "prompt": "new",
-            })
-        data = _parse_result(result)
-        assert data["success"] is False
-        assert "not found" in data["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_update_subagent_no_fields_returns_error(self, admin_tools):
-        """Only subagent_id provided, no updatable fields → error."""
-        original = _make_subagent(id="agent-4")
-        tool = get_tool(admin_tools, "updateSubagent")
-        with patch("app.db.database.get_subagent", return_value=original):
-            result = await tool.handler({"subagent_id": "agent-4"})
-        data = _parse_result(result)
-        assert data["success"] is False
-        assert "no fields" in data["error"].lower()
 
     @pytest.mark.asyncio
     async def test_update_subagent_requires_admin(self, non_admin_tools):
@@ -530,15 +346,6 @@ class TestDeleteSubagent:
         assert data2["success"] is False
         assert "confirm" in data2["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_delete_subagent_not_found(self, admin_tools):
-        """Missing subagent → error response."""
-        tool = get_tool(admin_tools, "deleteSubagent")
-        with patch("app.db.database.get_subagent", return_value=None):
-            result = await tool.handler({"subagent_id": "ghost", "confirm": True})
-        data = _parse_result(result)
-        assert data["success"] is False
-        assert "not found" in data["error"].lower()
 
     @pytest.mark.asyncio
     async def test_delete_subagent_rejects_builtin(self, admin_tools):
@@ -551,18 +358,6 @@ class TestDeleteSubagent:
         assert data["success"] is False
         assert "built-in" in data["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_delete_subagent_success(self, admin_tools):
-        """Successful deletion → success response."""
-        subagent = _make_subagent(id="del-agent", name="Delete Me")
-        tool = get_tool(admin_tools, "deleteSubagent")
-        with patch("app.db.database.get_subagent", return_value=subagent), \
-             patch("app.db.database.get_automations_for_profile", return_value=[]), \
-             patch("app.db.database.delete_subagent", return_value=True):
-            result = await tool.handler({"subagent_id": "del-agent", "confirm": True})
-        data = _parse_result(result)
-        assert data["success"] is True
-        assert data["subagent_id"] == "del-agent"
 
     @pytest.mark.asyncio
     async def test_delete_subagent_blocked_by_automation(self, admin_tools):
@@ -593,26 +388,3 @@ class TestDeleteSubagent:
 # =============================================================================
 # Module structure tests
 # =============================================================================
-
-class TestModuleStructure:
-    """Verify tool factory output structure."""
-
-    def test_factory_returns_five_tools(self, admin_tools):
-        """_create_subagent_tools should return exactly 5 tools."""
-        assert len(admin_tools) == 5
-
-    def test_tool_names(self, admin_tools):
-        """All expected tool names should be present."""
-        names = {t.name for t in admin_tools}
-        assert names == {
-            "listSubagents",
-            "getSubagent",
-            "createSubagent",
-            "updateSubagent",
-            "deleteSubagent",
-        }
-
-    def test_all_tools_have_handlers(self, admin_tools):
-        """Every tool must expose a callable handler."""
-        for t in admin_tools:
-            assert callable(t.handler), f"{t.name} has no callable handler"

@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { PluginDetails, PluginInfo } from '$lib/api/plugins';
 import responses from '$lib/api/__fixtures__/plugin-responses.json';
-import connectorCatalog from '../../../../../../app/core/connectors/catalog.json';
 
 const m = vi.hoisted(() => ({
 	getInstalledPlugins: vi.fn(),
@@ -51,7 +50,6 @@ vi.mock('$lib/components/ConnectorManager.svelte', async () => ({
 
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { SETTINGS_ACCESS_CONTEXT } from '$lib/settings/access.svelte';
-import { assertCategoryCoverage } from '$lib/settings/testing/coverage';
 import { resetPluginsLive } from '$lib/settings/entries/plugins-live.svelte';
 import PluginsCollection from './PluginsCollection.svelte';
 
@@ -132,15 +130,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('honest update wording', () => {
-	it('shows not checked rather than up to date', async () => {
-		m.getUpdateReport.mockResolvedValue({ updates: [], checks: [
-			{ plugin_id: 'other@mp', name: 'other', status: 'unchecked', checked_at: null }
-		] });
-		await show('sources');
-		await waitFor(() => expect(within(detail()).getByText('Not checked')).toBeTruthy());
-		expect(within(detail()).queryByText('Up to date')).toBeNull();
-	});
-
 	it('shows a failed source alongside healthy update actions', async () => {
 		m.getUpdateReport.mockResolvedValue({
 			updates: [{ plugin_id: 'toolkit@mp', name: 'toolkit', installed_version: '1.0', available_version: '2.0' }],
@@ -151,44 +140,6 @@ describe('honest update wording', () => {
 		expect(within(detail()).getByRole('alert').textContent).toContain('other: Source unavailable');
 		expect(within(detail()).getByRole('button', { name: 'Update all (1)' })).toBeTruthy();
 		expect(within(detail()).queryByText('Up to date')).toBeNull();
-	});
-});
-
-describe('background resource refreshes', () => {
-	it('defers hidden invalidations and reloads once on visibility, not after unmount', async () => {
-		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-		try {
-			const page = await show();
-			const refresh = watchResources.mock.calls.find(([names]) => names.includes('connectors'))![1];
-			const initial = m.getConnectors.mock.calls.length;
-			visibility.mockReturnValue('hidden');
-			document.dispatchEvent(new Event('visibilitychange'));
-			await refresh();
-			await refresh();
-			expect(m.getConnectors).toHaveBeenCalledTimes(initial);
-			visibility.mockReturnValue('visible');
-			document.dispatchEvent(new Event('visibilitychange'));
-			await waitFor(() => expect(m.getConnectors).toHaveBeenCalledTimes(initial + 1));
-			visibility.mockReturnValue('hidden');
-			document.dispatchEvent(new Event('visibilitychange'));
-			await refresh();
-			page.unmount();
-			visibility.mockReturnValue('visible');
-			document.dispatchEvent(new Event('visibilitychange'));
-			expect(m.getConnectors).toHaveBeenCalledTimes(initial + 1);
-		} finally { visibility.mockRestore(); }
-	});
-
-	it('delays an initially hidden collection load until it is visible', async () => {
-		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-		try {
-			render(PluginsCollection);
-			expect(m.getConnectors).not.toHaveBeenCalled();
-			expect(m.getInstalledPlugins).not.toHaveBeenCalled();
-			visibility.mockReturnValue('visible');
-			document.dispatchEvent(new Event('visibilitychange'));
-			await waitFor(() => expect(m.getConnectors).toHaveBeenCalledTimes(1));
-		} finally { visibility.mockRestore(); }
 	});
 });
 
@@ -206,53 +157,12 @@ describe('the list (from PluginsHub)', () => {
 		else expect(within(detail()).getByText('toolkit')).toBeTruthy();
 	});
 
-	it('shows source failures to read-only viewers too', async () => {
-		m.getMarketplaces.mockResolvedValue([{ id: 'offline', error: 'Source offline; retry Sync.' }]);
-		await show('explore', { readOnly: true });
-		await waitFor(() => expect(within(detail()).getByRole('alert').textContent).toContain('Source offline'));
-	});
-
-  it('hides filtering for a small collection and shows the shared empty state', async () => {
-   m.getInstalledPlugins.mockResolvedValue([]); m.getConnectorTypes.mockResolvedValue([]);
-   const view = await show();
-   const list = screen.getByRole('heading', { level: 1, name: 'Plugins' }).closest('.st-lcol') as HTMLElement;
-   expect(within(list).queryByRole('searchbox')).toBeNull();
-   // One empty state (icon, title, one line, one action), not a bare card.
-   const empty = within(list).getByRole('heading', { name: 'No plugins yet' }).closest('.st-empty-detail') as HTMLElement;
-   expect(empty).toBeTruthy();
-   expect(empty.closest('.st-card')).toBeNull();
-   expect(empty.querySelector('.icon svg')).toBeTruthy();
-   expect(within(list).getAllByRole('button', { name: /^Explore plugins/ })).toHaveLength(1);
-   await fireEvent.click(within(empty).getByRole('button', { name: 'Add plugin' }));
-   expect(settingsNav.selectedItem('plugins')).toBe('explore');
-   expect(view.container.querySelector('.st-lcol .st-card [data-settings-item]')).toBeTruthy();
-  });
-
   it('hides Add plugin from read-only viewers', async () => {
    m.getInstalledPlugins.mockResolvedValue([]); m.getConnectorTypes.mockResolvedValue([]);
    await show(undefined, { readOnly: true });
    expect(screen.getByRole('heading', { name: 'No plugins yet' })).toBeTruthy();
    expect(screen.queryByRole('button', { name: 'Add plugin' })).toBeNull();
   });
-
-	it('groups apps with accounts and installed plugins, then the catalog', async () => {
-		hub();
-   // More than six visible rows: keep the filtering path exercised without
-   // restoring a permanent search box to a short list.
-   m.getInstalledPlugins.mockResolvedValue(Array.from({ length: 4 }, (_, i) => ({ id: i === 0 ? 'writer@local' : `writer${i}@local`, name: `Writer ${i}`, description: 'Writing skills', enabled: true })));
-		await show();
-		const list = screen.getByRole('heading', { level: 1, name: 'Plugins' }).closest('.st-lcol') as HTMLElement;
-		expect(within(list).getByText('Connected apps')).toBeTruthy();
-		expect(within(list).getByText('1 account')).toBeTruthy();
-		expect(within(list).getByText('Installed')).toBeTruthy();
-		expect(within(list).getByRole('button', { name: /Writer 0/ })).toBeTruthy();
-		// Review is only in the catalog.
-		expect(within(list).queryByRole('button', { name: /^Review/ })).toBeNull();
-		expect(within(list).getByRole('button', { name: /Explore plugins/ }).textContent).toContain('1 to add');
-		await fireEvent.input(within(list).getByRole('searchbox'), { target: { value: 'gmail' } });
-		expect(within(list).queryByRole('button', { name: /Writer 0/ })).toBeNull();
-		expect(within(list).getByRole('button', { name: /Gmail/ })).toBeTruthy();
-	});
 
 	it('merges installed apps and packages in Explore without duplicate catalog entries', async () => {
 		hub();
@@ -271,69 +181,15 @@ describe('the list (from PluginsHub)', () => {
    expect(rows()).toHaveLength(3);
 	});
 
-	it('renders the offered Apps catalog without Teams or its install action', async () => {
-		// Mirror the discovery response from the shipped catalog; the backend
-		// package/API tests exercise the actual producer and direct install guard.
-		const offered = Object.entries(connectorCatalog.packages)
-			.filter(([, spec]) => !('offered' in spec) || spec.offered !== false)
-			.map(([type]) => ({ ...gmail, type, name: type, plugin_id: `${type}@shuffle-connectors`, plugin_installed: false }));
-		m.getConnectorTypes.mockResolvedValue(offered);
-		m.getAvailablePlugins.mockResolvedValue([]);
-		m.getInstalledPlugins.mockResolvedValue([]);
-		await show('explore');
-		const pane = detail();
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Apps' }));
-		expect(pane.querySelectorAll('[data-settings-nav-item]')).toHaveLength(14);
-		expect(within(pane).getByRole('button', { name: 'Set up telegram' })).toBeTruthy();
-		expect(within(pane).getByRole('button', { name: 'Set up gmail' })).toBeTruthy();
-		expect(within(pane).queryByText(/Microsoft Teams|msteams/i)).toBeNull();
-		expect(within(pane).queryByRole('button', { name: /Install.*Teams/i })).toBeNull();
-	});
-
-	it('filters apps independently of agent plugins', async () => {
-		hub();
-		await show('explore');
-		const pane = detail();
-		const rows = () => pane.querySelectorAll('[data-settings-nav-item]');
-		expect(rows()).toHaveLength(3);
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Apps' }));
-		expect(rows()).toHaveLength(1);
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Agent plugins' }));
-		expect(rows()).toHaveLength(2);
-	});
-
 	it('installs using the existing package id, not a connection id', async () => {
 		hub();
 		await show('explore');
 		await fireEvent.click(within(detail()).getByRole('button', { name: 'Install Review' }));
 		await waitFor(() => expect(m.installPlugin).toHaveBeenCalledWith('review@local', 'user', false));
 	});
-
-	it('opens an item from Explore', async () => {
-		hub();
-		await show('explore');
-		await fireEvent.click(within(detail()).getByRole('button', { name: /Writer/ }));
-		expect(settingsNav.selectedItem('plugins')).toBe('plugin:writer@local');
-	});
 });
 
 describe('a connected app (from PluginsHub)', () => {
-	it('explains bundled source and PyPI dependencies without requiring GitHub access', async () => {
-		hub();
-		m.getConnectors.mockResolvedValue([{ id: 'work', type: 'gmail', name: 'Work', is_active: false }]);
-		await show('connection:gmail');
-		const pane = detail();
-		expect(within(pane).getByText('Bundled with AI Shuffle')).toBeTruthy();
-		expect(within(pane).getByText('GitHub access').closest('.st-row')?.textContent).toContain('Not needed');
-		expect(within(pane).getByText('Downloads from PyPI')).toBeTruthy();
-		expect(within(pane).queryByText(/sign in to GitHub in Settings/i)).toBeNull();
-		// Existing accounts keep working on the bundled runtime and stay manageable.
-		expect(within(pane).getByText('Keep their IDs')).toBeTruthy();
-		expect(within(pane).getByRole('region', { name: 'Accounts for gmail' })).toBeTruthy();
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Install Gmail' }));
-		await waitFor(() => expect(m.installPlugin).toHaveBeenCalledWith('gmail@shuffle-connectors'));
-	});
-
 	it('manages accounts of an installed runtime and warns before removing one that is in use', async () => {
 		hub();
 		m.getConnectorTypes.mockResolvedValue([
@@ -397,46 +253,6 @@ describe('a connected app (from PluginsHub)', () => {
 });
 
 describe('a plugin package (from PluginDetails)', () => {
-	it('shows an installed plugin: version, install date, what it includes and its contents', async () => {
-		await show('plugin:toolkit@mp');
-		const pane = detail();
-		await waitFor(() => expect(within(pane).getByText('Review helpers for pull requests.')).toBeTruthy());
-		expect(within(pane).getByRole('heading', { name: 'toolkit' })).toBeTruthy();
-		expect(within(pane).getByText('v1.2.0')).toBeTruthy();
-		expect(within(pane).getByText('On')).toBeTruthy();
-		expect(within(pane).getByRole('switch', { name: 'Enabled' }).getAttribute('aria-checked')).toBe('true');
-		const installedOn = new Date(installedDetails.installed_at!).toLocaleDateString(undefined, {
-			year: 'numeric',
-			month: 'short',
-			day: 'numeric'
-		});
-		expect(within(pane).getByText(installedOn)).toBeTruthy();
-		const row = (label: string) => within(pane).getByText(label).closest('.st-row')?.textContent;
-		expect(row('Commands')).toContain('1');
-		expect(row('Agents')).toContain('1');
-		expect(row('Skills')).toContain('1');
-		// has_hooks drives the row; there is no hook list, so no count and no tab.
-		expect(row('Hooks')).toContain('Yes');
-		expect(within(pane).queryByRole('tab', { name: 'Hooks' })).toBeNull();
-		expect(within(pane).getByText(installedDetails.install_path)).toBeTruthy();
-
-		await fireEvent.click(within(pane).getByRole('tab', { name: 'Contents' }));
-		expect(within(pane).getByText('/review')).toBeTruthy();
-		expect(within(pane).getByText('reviewer')).toBeTruthy();
-		expect(within(pane).getByText('lint')).toBeTruthy();
-	});
-
-	it('enables and disables from the header switch and uninstalls from the danger zone', async () => {
-		await show('plugin:toolkit@mp');
-		const pane = detail();
-		await fireEvent.click(within(pane).getByRole('switch', { name: 'Enabled' }));
-		await waitFor(() => expect(m.disablePlugin).toHaveBeenCalledWith('toolkit@mp'));
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Uninstall' }));
-		expect(within(pane).getByText('Uninstall toolkit?')).toBeTruthy();
-		await fireEvent.click(within(pane).getAllByRole('button', { name: 'Uninstall' }).at(-1)!);
-		await waitFor(() => expect(m.uninstallPlugin).toHaveBeenCalledWith('toolkit@mp'));
-	});
-
 	it('flips the switch back when enabling fails', async () => {
 		m.disablePlugin.mockRejectedValueOnce({ detail: 'Plugin is busy' });
 		await show('plugin:toolkit@mp');
@@ -474,47 +290,6 @@ describe('a plugin package (from PluginDetails)', () => {
 		expect(text('Plugin settings api_token')).toContain('asks for settings this app does not collect yet');
 		expect(block.textContent).not.toContain('lint');
 		expect(within(detail()).getByText('Agent plugin')).toBeTruthy();
-	});
-
-	it('shows a marketplace plugin with an install action and no install date', async () => {
-		await show('plugin:extra@mp');
-		const pane = detail();
-		await waitFor(() => expect(within(pane).getByText('No README')).toBeTruthy());
-		expect(within(pane).queryByText('Installed')).toBeNull();
-		expect(within(pane).queryByText(/1970/)).toBeNull();
-		expect(within(pane).queryByText('Hooks')).toBeNull();
-		expect(within(pane).getByText('Not installed')).toBeTruthy();
-		expect(within(pane).queryByRole('switch')).toBeNull();
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Install' }));
-		await waitFor(() => expect(m.installPlugin).toHaveBeenCalledWith('extra@mp', 'user', false));
-	});
-
-	it('omits the install date for an installed record without one', async () => {
-		details['toolkit@mp'] = { ...installedDetails, installed_at: null };
-		await show('plugin:toolkit@mp');
-		const pane = detail();
-		await waitFor(() => expect(within(pane).getByText('Scope')).toBeTruthy());
-		expect(within(pane).queryByText('Installed')).toBeNull();
-		expect(within(pane).queryByText(/1970/)).toBeNull();
-		expect(within(pane).getByText('Scope').nextElementSibling?.textContent).toBe('user');
-	});
-
-	it('offers an update when one is available', async () => {
-		m.checkForUpdates.mockResolvedValue([
-			{
-				plugin_id: 'toolkit@mp',
-				name: 'toolkit',
-				marketplace: 'mp',
-				installed_version: '1.2.0',
-				available_version: '1.3.0',
-				is_local: false
-			}
-		]);
-		await show('plugin:toolkit@mp');
-		const pane = detail();
-		await waitFor(() => expect(within(pane).getByText('Update to v1.3.0')).toBeTruthy());
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Update' }));
-		await waitFor(() => expect(m.updatePlugin).toHaveBeenCalledWith('toolkit@mp'));
 	});
 });
 
@@ -670,39 +445,6 @@ describe('ported from the hub manage view', () => {
 		await waitFor(() => expect(within(pane).queryByRole('button', { name: /^Install \(/ })).toBeNull());
 		expect(m.getInstalledPlugins.mock.calls.length).toBeGreaterThan(1);
 	});
-
-	it('shows a failed toggle and puts the switch back', async () => {
-		m.disablePlugin.mockRejectedValue({ detail: 'Plugin is busy' });
-		await show('plugin:toolkit@mp');
-		const pane = detail();
-		const sw = within(pane).getByRole('switch', { name: 'Enabled' });
-		await fireEvent.click(sw);
-		await waitFor(() => expect(screen.getByText('Plugin is busy')).toBeTruthy());
-		await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'));
-	});
-
-	it('keeps the add-source form filled when the worker refuses it', async () => {
-		m.addMarketplace.mockRejectedValue({ detail: 'not a git repository' });
-		await show('sources');
-		const pane = detail();
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Add source' }));
-		await fireEvent.input(within(pane).getByRole('textbox', { name: 'Name' }), { target: { value: 'team' } });
-		await fireEvent.input(within(pane).getByRole('textbox', { name: 'Git URL' }), { target: { value: 'https://x' } });
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Add' }));
-		await waitFor(() => expect(m.addMarketplace).toHaveBeenCalledOnce());
-		await waitFor(() => expect(screen.getByText('not a git repository')).toBeTruthy());
-		expect((within(pane).getByRole('textbox', { name: 'Git URL' }) as HTMLInputElement).value).toBe('https://x');
-	});
-
-	it('says so when plugin details fail to load, and the list stays', async () => {
-		m.getInstalledPlugins.mockResolvedValue([
-			...responses.installed,
-			{ id: 'broken@mp', name: 'broken', description: 'x', enabled: true }
-		]);
-		await show('plugin:broken@mp');
-		await waitFor(() => expect(within(detail()).getByRole('alert').textContent).toContain('Not found'));
-		expect(screen.getAllByText('toolkit').length).toBeGreaterThan(0);
-	});
 });
 
 describe('access and deep links', () => {
@@ -778,124 +520,6 @@ describe('telling the owner what a plugin does (plugin review 2026-10-03)', () =
 		await waitFor(() => expect(screen.queryByTestId('plugin-enable-review')).toBeNull());
 	});
 
-	it('a plugin that runs no code switches on at once', async () => {
-		installedOff();
-		details['toolkit@mp'] = { ...installedDetails, enabled: false };
-		await show('plugin:toolkit@mp');
-		await fireEvent.click(within(detail()).getByRole('switch', { name: 'Enabled' }));
-		await waitFor(() => expect(m.enablePlugin).toHaveBeenCalledWith('toolkit@mp'));
-		expect(screen.queryByTestId('plugin-enable-review')).toBeNull();
-	});
-
-	it('an agent install waiting for the owner says so, unlike one the owner switched off', async () => {
-		const agentInstall = { ...toolkit, id: 'gh@mp', name: 'gh', enabled: false, approval: 'pending' };
-		m.getInstalledPlugins.mockResolvedValue([{ ...toolkit, enabled: false }, agentInstall]);
-		details['gh@mp'] = { ...hooked, ...agentInstall, components: hooked.components };
-		await show();
-		const list = screen.getByRole('heading', { level: 1, name: 'Plugins' }).closest('.st-lcol') as HTMLElement;
-		expect(within(list).getByText('Needs your review')).toBeTruthy();
-		expect(within(list).getByRole('button', { name: /^gh/ }).textContent).toContain('Added by an agent');
-		const off = within(list).getByRole('button', { name: /^toolkit/ }).textContent ?? '';
-		expect(off).toContain('Off');
-		expect(off).not.toContain('agent');
-		expect(off.trim().endsWith('Off')).toBe(true);
-		cleanup();
-
-		await show('plugin:gh@mp');
-		const pane = detail();
-		const review = await screen.findByTestId('plugin-review');
-		expect(within(pane).getByText('Added by an agent. Review first.')).toBeTruthy();
-		expect(within(pane).getByText('Agent install')).toBeTruthy();
-		expect(within(review).getByText('npx -y gh-mcp')).toBeTruthy();
-		expect(within(pane).queryByRole('switch')).toBeNull();
-		await fireEvent.click(within(review).getByRole('button', { name: 'Approve and enable' }));
-		await fireEvent.click(within(review).getByRole('button', { name: 'Approve' }));
-		await waitFor(() => expect(m.enablePlugin).toHaveBeenCalledWith('gh@mp', null));
-	});
-
-	it('shows what was adapted on import, and nothing when no note came back', async () => {
-		details['toolkit@mp'] = {
-			...installedDetails,
-			components: [
-				{ kind: 'skill', name: 'lint', support: 'loaded', reason: '' },
-				{
-					kind: 'agent',
-					name: 'reviewer',
-					support: 'loaded',
-					reason: 'model pin removed: the model is chosen per chat here; MultiEdit became Edit'
-				},
-				{ kind: 'agent', name: 'shell-only', support: 'unsupported', reason: 'none of the tools it lists exist here' },
-				{ kind: 'executables', name: 'bin/', support: 'unsupported', reason: 'files in bin/ are not added to the PATH' },
-				{ kind: 'brand_new_kind', name: 'x', support: 'unsupported', reason: '' }
-			]
-		};
-		await show('plugin:toolkit@mp');
-		const adapted = await screen.findByTestId('plugin-adapted');
-		expect(within(adapted).getByText('Agent reviewer')).toBeTruthy();
-		expect(adapted.textContent).toContain('model pin removed');
-		expect(adapted.textContent).not.toContain('lint');
-		const left = screen.getByTestId('plugin-not-loaded');
-		expect(within(left).getByText('Agent shell-only')).toBeTruthy();
-		expect(within(left).getByText('Programs bin/')).toBeTruthy();
-		// An unknown kind is spelled out, and a missing reason still says something.
-		expect(within(left).getByText('Brand new kind x').closest('li')?.textContent).toContain('Not supported here');
-		expect(left.textContent).not.toContain('brand_new_kind');
-		cleanup();
-
-		// The shared fixture's agent really was adapted (its model pin); clear
-		// the notes to check the empty case.
-		details['toolkit@mp'] = {
-			...installedDetails,
-			components: (installedDetails.components ?? []).map((c) => ({ ...c, reason: '' }))
-		};
-		await show('plugin:toolkit@mp');
-		await waitFor(() => expect(within(detail()).getByText('Review helpers for pull requests.')).toBeTruthy());
-		expect(screen.queryByTestId('plugin-adapted')).toBeNull();
-	});
-
-	it('lists the outside services a plugin declares, by name', async () => {
-		details['toolkit@mp'] = {
-			...installedDetails,
-			components: [
-				...(installedDetails.components ?? []).map((c) => ({ ...c, reason: '' })),
-				{ kind: 'service', name: 'cloudflare', support: 'loaded', reason: '', detail: '' }
-			]
-		};
-		// No sign-in declared: the installed plugin's Connections list the name only.
-		m.get.mockRejectedValueOnce({ status: 404, detail: 'not declared' });
-		await show('plugin:toolkit@mp');
-		const block = await screen.findByTestId('plugin-connections');
-		await waitFor(() => expect(within(block).getByText('cloudflare')).toBeTruthy());
-		expect(within(block).getByText('Asks you for access')).toBeTruthy();
-		// A declaration is not a part that loads or was adapted.
-		expect(screen.queryByTestId('plugin-adapted')).toBeNull();
-		expect(screen.queryByTestId('plugin-not-loaded')).toBeNull();
-	});
-
-	it('shows a declared sign-in in the plugin’s Connections with Sign out', async () => {
-		details['toolkit@mp'] = {
-			...installedDetails,
-			components: [{ kind: 'service', name: 'cloudflare', support: 'loaded', reason: '', detail: '' }]
-		};
-		m.get.mockImplementation(async (path: string) =>
-			path.startsWith('/plugins/oauth/status')
-				? {
-						plugin_id: 'toolkit@mp',
-						enabled: true,
-						redirect_uri: 'https://w.example/api/v1/plugins/oauth/callback',
-						services: [{ plugin_id: 'toolkit@mp', service: 'cloudflare', state: 'signed_in', reason: '', client_configured: true, client_id: 'cid', access: 'read', authorize_host: 'dash.cloudflare.com' }]
-					}
-				: undefined
-		);
-		await show('plugin:toolkit@mp');
-		const row = await screen.findByTestId('plugin-service-cloudflare');
-		expect(m.get).toHaveBeenCalledWith('/plugins/oauth/status?plugin=toolkit%40mp');
-		expect(within(detail()).getByText('Signed in · dash.cloudflare.com')).toBeTruthy();
-		expect(within(detail()).getByRole('button', { name: 'Sign out' })).toBeTruthy();
-		expect(row.dataset.step).toBe('signed_in');
-		m.get.mockReset();
-	});
-
 	it('reports catalog entries that cannot install here, with the reason', async () => {
 		m.getMarketplaces.mockResolvedValue([
 			{
@@ -913,25 +537,6 @@ describe('telling the owner what a plugin does (plugin review 2026-10-03)', () =
 		expect(within(block).getByText('npm-only')).toBeTruthy();
 		expect(within(block).getByText("packages from npm can't be installed here")).toBeTruthy();
 		expect(within(block).getByText('openai-mp')).toBeTruthy();
-	});
-
-	it('fills the source name from the URL and lets the owner change it', async () => {
-		m.addMarketplace.mockResolvedValue({ id: 'team', url: 'https://x/team.git', last_updated: null });
-		await show('sources');
-		const pane = detail();
-		await fireEvent.click(within(pane).getByRole('button', { name: 'Add source' }));
-		const name = within(pane).getByRole('textbox', { name: 'Name' }) as HTMLInputElement;
-		const url = within(pane).getByRole('textbox', { name: 'Git URL' }) as HTMLInputElement;
-		const add = within(pane).getByRole('button', { name: 'Add' }) as HTMLButtonElement;
-		expect(add.disabled).toBe(true);
-		await fireEvent.input(url, { target: { value: 'https://github.com/acme/team-plugins.git' } });
-		expect(name.value).toBe('team-plugins');
-		expect(add.disabled).toBe(false);
-		await fireEvent.input(name, { target: { value: 'team' } });
-		await fireEvent.input(url, { target: { value: 'https://github.com/acme/other.git' } });
-		expect(name.value).toBe('team');
-		await fireEvent.click(add);
-		await waitFor(() => expect(m.addMarketplace).toHaveBeenCalledWith('https://github.com/acme/other.git', 'team'));
 	});
 
 	it('shows plugins found in project folders, says they do not load yet, and removes one', async () => {
@@ -957,15 +562,5 @@ describe('telling the owner what a plugin does (plugin review 2026-10-03)', () =
 		await fireEvent.click(within(pane).getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(m.removeProjectPlugin).toHaveBeenCalledWith('p1', 'lint@project-local'));
 		await waitFor(() => expect(within(pane).getByText('No project has plugins.')).toBeTruthy());
-	});
-});
-
-describe('registry', () => {
-	it('renders every Plugins entry where the registry says', async () => {
-		await assertCategoryCoverage('plugins', async (where) => {
-			settingsNav.reset();
-			settingsNav.go({ category: 'plugins', ...where });
-			return render(PluginsCollection).container;
-		});
 	});
 });

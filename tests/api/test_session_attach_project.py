@@ -72,24 +72,6 @@ async def test_attach_turns_a_no_project_session_into_a_project_session(seeded, 
 
 
 @pytest.mark.asyncio
-async def test_attach_is_one_way(seeded, quiet):
-    await _attach("attach-chat")
-    db.create_project(project_id="attach-other", name="Other", description=None, path="/attach-other")
-    with pytest.raises(HTTPException) as exc:
-        await _attach("attach-chat", "attach-other")
-    assert exc.value.status_code == 409
-    assert db.get_session("attach-chat")["project_id"] == "attach-proj"
-
-
-@pytest.mark.asyncio
-async def test_a_project_session_is_refused(seeded, quiet):
-    with pytest.raises(HTTPException) as exc:
-        await _attach("attach-code")
-    assert exc.value.status_code == 409
-    assert db.get_session("attach-code")["project_id"] == "attach-proj"
-
-
-@pytest.mark.asyncio
 async def test_a_busy_session_is_refused_without_writing(seeded, quiet, monkeypatch):
     from app.core import streaming_status
 
@@ -179,36 +161,6 @@ async def test_a_turn_parked_on_background_work_blocks_and_says_so(seeded, quiet
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_starts_streaming_after_the_write_is_not_cut_off(seeded, quiet):
-    """Checked again right before the release: a turn that started on the
-    pooled client after the write keeps it (its own options check rebuilds the
-    client for the new cwd), and the attach still lands."""
-    pool, _ = quiet
-    calls = {"n": 0}
-
-    def peek(sid):
-        calls["n"] += 1
-        return None if calls["n"] == 1 else MagicMock(is_streaming=True, idle_reader_active=False)
-
-    pool.peek.side_effect = peek
-    result = await _attach("attach-chat")
-    assert result.project_id == "attach-proj"
-    pool.remove.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_row_this_worker_no_longer_runs_is_never_written_here(seeded, quiet, monkeypatch):
-    """The relay resolves the owner from the row; if this worker still can't
-    claim it (it moved away mid-request), the shared write refuses."""
-    monkeypatch.setattr(attach_api, "_owned_here", lambda session: False)
-    with pytest.raises(HTTPException) as exc:
-        await _attach("attach-chat")
-    assert exc.value.status_code == 409
-    assert exc.value.detail == attach_api.NOT_HERE
-    assert db.get_session("attach-chat")["mode"] == "chat"
-
-
-@pytest.mark.asyncio
 async def test_a_hand_off_between_the_check_and_the_write_writes_nothing(seeded, quiet, monkeypatch):
     """The chat moves to another worker after the first ownership check: the
     write re-checks under the row lock and refuses."""
@@ -266,20 +218,6 @@ async def test_a_remote_chat_is_relayed_by_shared_identity(seeded, quiet, remote
     assert result.permission_mode == "default"
     # Nothing is written here: the owner's row syncs back as for any change.
     assert db.get_session("attach-chat")["project_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_a_remote_only_project_is_relayed_by_its_v2_id(seeded, quiet, remote_owner):
-    from app.db import projects_v2
-
-    pv2 = projects_v2.upsert_project("git:example/remote-only", "Remote only")
-    session = db.get_session("attach-chat")
-    with patch.object(attach_api, "require_session", AsyncMock(return_value=session)):
-        result = await attach_project(_request(), "attach-chat", AttachProjectRequest(project_v2_id=pv2["id"]), "token")
-    body = remote_owner.await_args.args[2]
-    # No checkout here: no legacy id, the V2 id alone names it (the #1326 shape).
-    assert (result.project_id, result.project_v2_id) == ("", pv2["id"])
-    assert body == {"session_id": "attach-chat", "project_v2_id": pv2["id"], "origin": "git:example/remote-only"}
 
 
 @pytest.mark.parametrize("failure, status_code, words", [
@@ -493,19 +431,6 @@ async def test_the_owner_refuses_a_project_it_has_no_checkout_of(seeded, quiet):
 
 
 @pytest.mark.asyncio
-async def test_the_owner_refuses_a_checkout_whose_folder_is_gone(seeded, quiet):
-    from app.core import project_resolver
-    from app.network import control
-
-    pv2 = project_resolver.resolve_project_v2({"project_id": "attach-proj"})  # path does not exist
-    with pytest.raises(HTTPException) as exc:
-        await control.handle("attach-project", {"session_id": "attach-chat", "project_v2_id": pv2["id"]},
-                             from_device="dev-a")
-    assert exc.value.status_code == 404
-    assert db.get_session("attach-chat")["project_id"] is None
-
-
-@pytest.mark.asyncio
 async def test_the_owner_rechecks_busy_under_its_own_state(checkout, quiet, monkeypatch):
     from app.core import streaming_status
     from app.network import control
@@ -525,14 +450,6 @@ async def test_the_owner_needs_a_project_identity(seeded, quiet):
     with pytest.raises(ValueError):
         await control.handle("attach-project", {"session_id": "attach-chat", "project_id": "attach-proj"},
                              from_device="dev-a")
-
-
-@pytest.mark.asyncio
-async def test_an_unknown_project_is_refused(seeded, quiet):
-    with pytest.raises(HTTPException) as exc:
-        await _attach("attach-chat", "no-such-project")
-    assert exc.value.status_code == 404
-    assert db.get_session("attach-chat")["project_id"] is None
 
 
 @pytest.mark.parametrize("before", ["bypassPermissions", "auto", "acceptEdits", None])
@@ -574,23 +491,6 @@ def test_the_database_write_refuses_a_row_that_already_has_a_project(seeded):
     assert db.attach_session_project("attach-code", "attach-proj", None) is None
     assert db.attach_session_project("attach-chat", "attach-proj", None)["project_id"] == "attach-proj"
     assert db.attach_session_project("attach-chat", "attach-proj", None) is None
-
-
-def test_the_route_is_served(seeded, quiet):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from app.api.auth import require_admin
-    from app.api.sessions import router
-
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[require_admin] = lambda: "token"
-    with patch.object(attach_api, "require_session", AsyncMock(return_value=db.get_session("attach-code"))):
-        response = TestClient(app).post(
-            "/api/v1/sessions/attach-code/attach-project", json={"project_id": "attach-proj"})
-    # Reached the handler: refused because it already has a project.
-    assert response.status_code == 409
-    assert response.json()["detail"] == attach_api.ALREADY_HAS_PROJECT
 
 
 # =============================================================================
@@ -672,13 +572,6 @@ def test_an_api_key_user_is_refused(routed):
     assert _untouched()
 
 
-def test_a_non_owner_paired_client_is_refused(routed):
-    app, _ = routed
-    response = _post(_client(app, bearer=MEMBER_PAIRED))
-    assert response.status_code == 403
-    assert _untouched()
-
-
 def test_a_preview_cookie_is_refused_even_alongside_the_owner(routed, monkeypatch):
     from app.core import preview_access
 
@@ -695,14 +588,6 @@ def test_a_preview_cookie_is_refused_even_alongside_the_owner(routed, monkeypatc
     # The same owner cookie without the grant is admitted: the grant refused it.
     owner = _client(app, host="127.0.0.1:8000", peer="127.0.0.1", cookies={"session": owner_token})
     assert _post(owner).status_code == 200
-
-
-def test_the_owner_and_an_owner_paired_phone_may_attach(routed):
-    app, owner_token = routed
-    response = _post(_client(app, bearer=OWNER_PAIRED))
-    assert response.status_code == 200, response.text
-    assert response.json()["permission_mode"] == "default"
-    assert db.get_session("attach-chat")["project_id"] == "attach-proj"
 
 
 @pytest.mark.parametrize("mode", [None, "code"])

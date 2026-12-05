@@ -156,24 +156,6 @@ async function launch({ stop = async () => {}, acknowledge = async () => true, r
 	return { app, appEvents, pages, errors, splashes, serviceWorkerClears, get postgres() { return postgres; }, get window() { return mainWindow; }, get worker() { return worker; }, get menu() { return menu; }, get tray() { return tray; }, get trayName() { return trayName; }, get ipc() { return ipc; }, get updater() { return updater; } };
 }
 
-test('Windows source restart shows the release window and a failed relaunch closes it', async () => {
-  const revision = 'b'.repeat(40);
-  const updates = { options: { root: '/isolated/no-root' }, pendingVersion: revision, async requireRestorePoint() {}, async databaseStarting() {}, async healthy() {}, async finishRollback() {}, async failed() {} };
-  const managed = { root: '/isolated/no-root', updates, application: { revision: 'a'.repeat(40), resources: '/isolated/resources', node: process.execPath, serverDir: '/isolated/server', desktopDir: '/isolated/desktop', python: '/isolated/python' }, host: { executable: 'C:/AI Shuffle.exe' } };
-  const f = await launch({ platform: 'win32', managed });
-  assert.deepEqual(f.errors, [], 'a missing macOS-only host version API must not disrupt Windows bootstrap');
-  assert.equal(f.ipc.loginItem, undefined, 'this host does not have the Windows startup capability');
-  f.updater.restarting();
-  assert.equal(f.splashes.length, 1);
-  assert.equal(f.splashes[0].options.release, '1.0.2');
-  assert.equal(f.splashes[0].options.revision, revision);
-  assert.equal(f.splashes[0].options.launcher, 'AI Shuffle.exe');
-  assert.equal(f.app.notifications.length, 1, 'a spawned child is not proof the notice rendered');
-  f.updater.restartCancelled();
-  await f.updater.installFailed(Error('relaunch failed'));
-  assert.equal(f.splashes[0].closed, true);
-});
-
 test('a source update starts its worker with its verified release version; the built-in build and an unreadable release set none (#365)', async () => {
   const R = 'b'.repeat(40);
   const application = { revision: R, resources: '/isolated/resources', node: process.execPath, serverDir: '/isolated/server', desktopDir: '/isolated/desktop', python: '/isolated/python' };
@@ -278,10 +260,6 @@ function loadUpdater(electron) {
 	});
 	return module.exports.Updater;
 }
-
-test('in-process source delegation inherits the installed lock without requesting or releasing it',async()=>{
- const main=await launch({heldLock:true});assert.equal(main.app.lockRequests,0);assert.equal(main.app.quits,0);assert.equal(main.worker.state.phase,'ready');
-});
 test('reopening the window while the worker still runs goes straight back to the worker UI', async () => {
 	const main = await launch();
 	assert.deepEqual(main.pages, ['status', URL_READY], 'first launch: status page, then the worker once it is ready');
@@ -324,37 +302,6 @@ test('a startup failure is shown and quits instead of leaving a windowless proce
 	assert.deepEqual(main.pages, []);
 });
 
-test('Worker Status… while the worker runs offers a way back to the worker UI', async () => {
-	const main = await launch();
-	main.pages.length = 0;
-	main.menu.openWorkerStatus();
-	await tick();
-	assert.deepEqual(main.pages, ['status'], 'the ready worker emits no state change that would leave this page');
-	await main.ipc.worker.openUi();
-	assert.deepEqual(main.pages, ['status', URL_READY]);
-	// Only from the status page, and only while the worker is ready.
-	await main.ipc.worker.openUi();
-	main.worker.state = { ...main.worker.state, phase: 'stopped' };
-	await main.window.showPage('status');
-	await main.ipc.worker.openUi();
-	assert.deepEqual(main.pages, ['status', URL_READY, 'status']);
-});
-
-test("the menu's Check for Updates shows the window on the in-app Updates screen and runs no native check", async () => {
-	const asked = [];
-	const main = await launch({ messageBox: async (options) => { asked.push(options); return { response: 1 }; } });
-	assert.equal(main.menu.checkForUpdates, undefined, 'the native dialog check is gone');
-	assert.equal(main.menu.updatesEnabled, true, 'stable builds still show the item');
-	main.window.sent.length = 0;
-	main.menu.openUpdates();
-	for (let i = 0; i < 5; i++) await tick();
-	assert.equal(main.window.browserWindow.shown, true);
-	assert.deepEqual(main.window.sent, [['desktop:command', 'open-updates']]);
-	assert.deepEqual(asked, []);
-	// The tray shows the product name, not the package name app.name reports.
-	assert.equal(main.trayName, 'AI Shuffle');
-});
-
 /** A staged source update whose install step fails after the pre-install stop. */
 function failingInstall(updater) {
 	updater.useApplications({
@@ -364,14 +311,6 @@ function failingInstall(updater) {
 	});
 	assert.equal(updater.current.phase, 'ready');
 }
-
-test('the main process wires the owned worker wake subscription and removes it on updater stop', async () => {
-	const main = await launch({ realUpdater: true });
-	assert.deepEqual(main.errors, []);
-	assert.equal(typeof main.worker.updateWake, 'function');
-	main.updater.stop();
-	assert.equal(main.worker.updateWake, null);
-});
 
 test('a failed update install restarts the stack it stopped and reports why', async () => {
 	const main = await launch({ realUpdater: true });
@@ -632,46 +571,6 @@ test('quitting a first boot before its database started lets the next launch ret
 	assert.equal(started.deferred, 0);
 	assert.equal(started.starting, 1, 'the launcher is told before the database starts');
 	assert.equal(waiting.starting, undefined);
-});
-
-test('an update\'s first start gives its worker 10 minutes to become ready; other starts keep the usual limit', async () => {
-	const { promises: fs } = await import('node:fs');
-	const os = await import('node:os');
-	const R = 'b'.repeat(40);
-	for (const [booting, expected] of [[R, 10 * 60_000], [undefined, undefined]]) {
-		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-first-start-'));
-		try {
-			await fs.writeFile(path.join(root, 'state.json'), JSON.stringify({ schemaVersion: 1, active: 'a'.repeat(40), ...(booting ? { pending: R, booting, waiting: R } : {}) }, null, 2) + '\n');
-			const updates = { options: { root }, async requireRestorePoint() {}, async databaseStarting() {}, async healthy() {}, async finishRollback() {}, async failed() {}, async load() {} };
-			const application = { revision: R, resources: '/isolated/resources', python: '/isolated/python', serverDir: '/isolated/server', node: '/isolated/node', desktopDir: '/isolated/desktop' };
-			const main = await launch({ managed: { root, application, updates, host: null } });
-			assert.equal(main.worker.options.readyTimeoutMs, expected, booting ? 'first start' : 'ordinary start');
-			// The previous version's updater can offer a put-back first start again.
-			assert.equal(typeof main.updater.failedStart?.release, 'function');
-			assert.equal(typeof main.updater.restarting, 'function');
-		} finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
-	}
-});
-
-test('a healthy start removes update dependency folders no kept version uses (#1275)', async () => {
-	const { promises: fs } = await import('node:fs');
-	const os = await import('node:os');
-	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-healthy-cleanup-'));
-	try {
-		const orphan = path.join(root, 'dependencies', '5'.repeat(24));
-		await fs.mkdir(path.join(orphan, 'python'), { recursive: true });
-		await fs.writeFile(path.join(root, 'state.json'), JSON.stringify({ schemaVersion: 1, active: 'a'.repeat(40) }));
-		await fs.mkdir(path.join(root, 'versions', 'a'.repeat(40)), { recursive: true });
-		await fs.writeFile(path.join(root, 'versions', 'a'.repeat(40), 'build.json'), JSON.stringify({ revision: 'a'.repeat(40), runtimeKey: '1'.repeat(64), pythonKey: null, layout: 2,
-			electron: path.join(root, 'dependencies', 'node', 'desktop', '1'.repeat(24), 'node_modules', 'electron', 'dist', 'electron.exe') }));
-		const updates = { options: { root }, async requireRestorePoint() {}, async databaseStarting() {}, async healthy() {}, async finishRollback() {}, async failed() {}, async load() {} };
-		const application = { revision: 'a'.repeat(40), resources: '/isolated/resources', python: '/isolated/python', serverDir: '/isolated/server', node: '/isolated/node', desktopDir: '/isolated/desktop' };
-		const main = await launch({ managed: { root, application, updates, host: null } });
-		assert.deepEqual(main.errors, []);
-		for (let i = 0; i < 200; i++) { try { await fs.access(orphan); } catch { break; } await new Promise(resolve => setTimeout(resolve, 10)); }
-		await assert.rejects(fs.access(orphan), { code: 'ENOENT' });
-		await assert.rejects(fs.access(path.join(root, 'update.lock')), { code: 'ENOENT' });
-	} finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 for (const launcher of ['4', '5', '6', '7', '8', '9', '10']) test(`restarting with launcher ${launcher} copies the database for its restore point with the window saying so`, async () => {

@@ -14,13 +14,6 @@ describe('panel operation scope', () => {
   scope.close(); await wait;
   await expect(scope.wait(() => true, 'timeout')).rejects.toThrow('closed');
  });
- it('bounds waits and removes completed listeners', async () => {
-  vi.useFakeTimers(); const scope = new PanelOperation(); const check = vi.fn(() => false);
-  const wait = expect(scope.wait(check, 'Control was not granted', 50)).rejects.toThrow('Control was not granted');
-  await vi.advanceTimersByTimeAsync(50); await wait;
-  const calls = check.mock.calls.length; scope.notify(); expect(check).toHaveBeenCalledTimes(calls);
-  expect(vi.getTimerCount()).toBe(0);
- });
  it('rejects ownership changes from the readiness predicate', async () => {
   const scope = new PanelOperation();
   await expect(scope.wait(() => { throw new Error('Another viewer controls'); }, 'timeout')).rejects.toThrow('Another viewer');

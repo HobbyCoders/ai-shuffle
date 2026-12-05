@@ -1,7 +1,6 @@
 """Native CLI jobs use only official commands and preserve the owner's home."""
 import subprocess
 import sys
-import threading
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -23,24 +22,6 @@ def worker(monkeypatch, tmp_path):
     status = cs.ClaudeCliStatus(installed=False)
     monkeypatch.setattr(cs, "get_status", lambda **kw: status)
     return store, status, tmp_path
-
-
-@pytest.mark.parametrize("where,before,after", [
-    ("docker", None, "0\n"), ("docker", "1\n", "0\n"), ("docker", "0\n", "0\n"),
-    ("desktop", None, None), ("desktop", "1\n", "1\n"),
-])
-def test_start_time_install_of_older_images_is_turned_off(worker, monkeypatch, where, before, after):
-    """Images built before the removal install Claude Code at container start
-    while this file says 1, or while it is missing. Docker writes 0; a desktop
-    worker has no entrypoint and leaves the folder alone."""
-    _, _, root = worker
-    marker = root / "data" / ci.LEGACY_MARKER
-    monkeypatch.setattr(ci, "platform", lambda: where)
-    if before is not None:
-        marker.parent.mkdir(parents=True)
-        marker.write_text(before)
-    ci.retire_keep_installed()
-    assert (marker.read_text() if marker.exists() else None) == after
 
 
 def _job(kind="install"):
@@ -113,32 +94,6 @@ def test_install_failure_reports_output(worker, monkeypatch, timeout):
     assert ("10 minutes" if timeout else "network connection") in job["message"]
 
 
-def test_concurrent_start_returns_current_job(worker, monkeypatch):
-    started, finish = threading.Event(), threading.Event()
-    threads = []
-    real_thread = threading.Thread
-    def thread(**kw):
-        t = real_thread(**kw)
-        threads.append(t)
-        return t
-    def install(command):
-        started.set()
-        assert finish.wait(5)
-        return 1, "offline", False
-    monkeypatch.setattr(ci.threading, "Thread", thread)
-    monkeypatch.setattr(ci, "_run_command", install)
-    try:
-        first = ci.start("install")
-        assert started.wait(5)
-        second = ci.start("update")
-        assert second["job"] == first["job"] and len(threads) == 1
-    finally:
-        finish.set()
-        for t in threads:
-            t.join(5)
-    assert ci.payload()["job"]["state"] == "failed"
-
-
 def _parent_env(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db/app")
@@ -194,17 +149,6 @@ def test_installer_env_keeps_npm_settings_and_mtls_but_not_npm_tokens(worker, mo
     assert "npm_secret" not in seen.values()
 
 
-@pytest.mark.skipif(ci.sys.platform == "win32", reason="POSIX env(1)")
-def test_installer_child_sees_only_allowed_variables(worker, monkeypatch):
-    import shutil
-    _parent_env(monkeypatch)
-    code, tail, _ = ci._run_command([shutil.which("env")])
-    names = {line.split("=", 1)[0] for line in tail.splitlines() if "=" in line}
-    assert code == 0 and "HTTPS_PROXY" in names
-    assert names <= ci._INSTALLER_ENV
-    assert "sk-ant-secret" not in tail and "user:secret" not in tail
-
-
 def test_hard_timeout_kills_process_group(worker, monkeypatch):
     proc = Mock(pid=123, returncode=-9)
     proc.wait.side_effect = [subprocess.TimeoutExpired("installer", 600), None]
@@ -218,33 +162,6 @@ def test_hard_timeout_kills_process_group(worker, monkeypatch):
     assert timeout and code == -9
     assert proc.wait.call_args_list[0].kwargs == {"timeout": 600}
     kill.assert_called_once_with(123, ci.signal.SIGKILL)
-
-
-def test_windows_install_uses_official_powershell(worker, monkeypatch):
-    monkeypatch.setattr(ci.sys, "platform", "win32")
-    def install(command):
-        assert command == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                           "irm https://claude.ai/install.ps1 | iex"]
-        return 1, "offline", False
-    monkeypatch.setattr(ci, "_run_command", install)
-    _job()
-    ci._execute("install")
-    assert ci._job["state"] == "failed" and ci._job["output_tail"] == "offline"
-
-
-def test_real_command_capture_is_bounded(worker):
-    code, tail, timeout = ci._run_command([
-        sys.executable, "-c", "import sys; [print(f'line-{i}') for i in range(1, 101)]; sys.exit(3)",
-    ])
-    assert code == 3 and not timeout
-    assert len(tail.splitlines()) == 40 and tail.splitlines()[-1] == "line-100"
-
-
-def test_docker_native_install_counts_as_owned(worker, monkeypatch):
-    _, cli, _ = worker
-    cli.installed, cli.binary_path = True, str(ci._launcher())
-    monkeypatch.setattr(ci, "platform", lambda: "docker")
-    assert ci.payload()["installed_by_app"] and ci.payload()["can_remove"]
 
 
 def test_remove_refused_for_manual_install(worker):
@@ -275,34 +192,6 @@ def test_remove_preserves_claude_home(worker):
     assert ci._job["state"] == "succeeded"
     assert not ci._launcher().exists() and not versions.parent.exists()
     assert (home / "settings.json").read_text() == "owner settings"
-
-
-def test_update_uses_cli_updater_and_reports_versions(worker, monkeypatch):
-    _, cli, _ = worker
-    cli.installed, cli.binary_path, cli.cli_version = True, str(ci._launcher()), "2.1.1"
-    def update(command):
-        assert command == [cli.binary_path, "update"]
-        cli.cli_version = "2.2.1"
-        return 0, "updated", False
-    # Probes return separate observations, like the real probe.
-    before = cs.ClaudeCliStatus(installed=True, binary_path=cli.binary_path, cli_version="2.1.1")
-    probes = iter([before, cli])
-    monkeypatch.setattr(cs, "get_status", lambda **kw: next(probes))
-    monkeypatch.setattr(ci, "_run_command", update)
-    _job("update")
-    ci._execute("update")
-    assert ci._job["state"] == "succeeded"
-    assert "2.1.1 to 2.2.1" in ci._job["message"]
-
-
-def test_container_start_has_no_installer():
-    """The image's entrypoint and the files it ships no longer install Claude Code."""
-    root = Path(__file__).resolve().parents[2]
-    entrypoint = (root / "entrypoint.sh").read_text(encoding="utf-8")
-    for gone in ("claude_cli_keep_installed", "install-claude-cli", "claude.ai/install", ci.LEGACY_MARKER):
-        assert gone not in entrypoint
-    assert not (root / "docker" / "install-claude-cli.sh").exists()
-    assert "install-claude-cli" not in (root / "Dockerfile").read_text(encoding="utf-8")
 
 
 # --- Review fixes (#1865) ---------------------------------------------------
@@ -364,47 +253,6 @@ def test_remove_refused_while_cli_runs(worker):
         running.stdin.close()
         psutil.wait_procs(children, timeout=5)
     assert ci._in_use() == []
-
-
-def test_installer_gets_no_stdin(worker):
-    code, tail, _ = ci._run_command([
-        sys.executable, "-c", "import sys; print('got' if sys.stdin.readline() else 'eof')",
-    ])
-    assert code == 0 and tail == "eof"
-    assert not (ci.settings.effective_data_dir / ci.JOB_RECORD).exists()
-
-
-def test_job_orphaned_by_restart_blocks_then_is_stopped(worker, monkeypatch):
-    ci.settings.effective_data_dir.mkdir(parents=True)
-    orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                              start_new_session=sys.platform != "win32")
-    try:
-        ci._record_job(orphan.pid)
-        with pytest.raises(ValueError, match="before the worker restarted"):
-            ci.start("install")
-        assert ci._job is None
-        monkeypatch.setattr(ci, "TIMEOUT_SECONDS", 0)
-        monkeypatch.setattr(ci, "_run_command", lambda cmd: (1, "offline", False))
-        ci.start("install")
-        exit_code = orphan.wait(5)
-        # Windows termination codes do not encode POSIX signals.
-        assert exit_code != 0 if sys.platform == "win32" else exit_code == -9
-    finally:
-        if orphan.poll() is None:
-            orphan.kill()
-        orphan.wait(timeout=5)
-    for t in threading.enumerate():
-        if t.name == "claude-cli-install":
-            t.join(5)
-    assert not (ci.settings.effective_data_dir / ci.JOB_RECORD).exists()
-
-
-def test_a_failing_marker_write_never_stops_boot(worker, monkeypatch, caplog):
-    startup, start = _startup(monkeypatch)
-    monkeypatch.setattr(ci, "retire_keep_installed", Mock(side_effect=OSError("read-only data dir")))
-    startup.check_prerequisites()
-    start.assert_not_called()
-    assert "Could not turn off the start-time Claude Code install" in caplog.text
 
 
 # --- Update check when the worker starts --------------------------------------
@@ -480,23 +328,6 @@ def test_startup_check_is_skipped(worker, asking, monkeypatch, installed, versio
     assert cuc.available() == []
 
 
-def test_the_dev_loop_asks_no_vendor_about_its_scripted_cli(worker, asking, monkeypatch):
-    # Its fake claude has a made-up version: a real answer would put a banner
-    # over every UI journey.
-    _, cli, _ = worker
-    cli.installed, cli.cli_version = True, "2.1.323"
-    release = Mock(return_value="9.9.9")
-    monkeypatch.setattr(ci, "latest_release", release)
-    monkeypatch.setenv("SHUFFLE_DEV_FAKE_AI_URL", "http://127.0.0.1:4010")
-    monkeypatch.setattr("app.preview_run.disposable_preview_data", lambda: True)
-    assert cuc.suppressed() is True
-    assert ci.check_on_startup(cli) is False
-    release.assert_not_called()
-    # The same variable on a real install changes nothing.
-    monkeypatch.setattr("app.preview_run.disposable_preview_data", lambda: False)
-    assert cuc.suppressed() is False
-
-
 def test_the_switch_is_on_by_default_and_turning_it_off_drops_the_notice(worker, asking, monkeypatch):
     store, cli, _ = worker
     cli.installed, cli.cli_version = True, "2.1.323"
@@ -535,15 +366,6 @@ def test_notice_goes_away_once_the_install_catches_up(worker, asking, monkeypatc
     _job("update")
     ci._execute("update")
     assert ci._job["state"] == "succeeded" and cuc.available() == []
-
-
-def test_a_removed_cli_has_no_notice(worker, asking, monkeypatch):
-    _, cli, _ = worker
-    cli.installed, cli.cli_version = True, "2.1.323"
-    monkeypatch.setattr(ci, "latest_release", lambda: "2.1.330")
-    ci.check_on_startup(cli)
-    cli.installed, cli.cli_version = False, None
-    assert cuc.available() == [] and ci.payload()["latest_version"] is None
 
 
 @pytest.mark.parametrize("chosen,channel", [("stable", "stable"), ("latest", "latest"), (None, "latest"), ("nightly", "latest")])

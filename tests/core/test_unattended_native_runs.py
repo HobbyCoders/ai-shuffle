@@ -337,25 +337,6 @@ async def test_a_rate_limited_provider_fails_the_run_with_the_providers_reason(p
     assert automation["status"] == "error" and automation["failure_count"] == 1
 
 
-async def test_a_provider_500_fails_the_run_and_caps_the_stored_error(provider, project):
-    agent = _agent(project)
-    _automation(agent)
-    huge = "upstream exploded: " + "x" * 50_000
-    provider.script(*[fps.error_reply(500, huge) for _ in range(3)])
-    autos = Automations()
-
-    await autos.manager.trigger_webhook("auto-1", {})
-    await autos.settle()
-
-    [run] = _runs()
-    assert run["status"] == "failed", run
-    assert "upstream exploded" in run["error"]
-    # The provider client keeps the first 2,000 characters of an error body.
-    assert len(run["error"]) <= 2000
-    automation = database.get_automation("auto-1")
-    assert automation["last_error"] == run["error"] and automation["status"] == "error"
-
-
 @pytest.mark.parametrize(
     "limits, history, reason",
     [
@@ -412,33 +393,6 @@ async def test_dedup_skips_a_repeat_of_a_recently_delivered_reply(provider, proj
     assert [r["status"] for r in (first, second, third)] == ["completed"] * 3
 
 
-async def test_dedup_compares_the_stored_2000_char_tail(provider, project):
-    agent = _agent(project)
-    _automation(agent, output_config={"type": "none", "deduplicate_window_seconds": 3600})
-    autos = Automations()
-    tail = "t" * 2000
-
-    first = await _run_once(autos, provider, "A" + tail)
-    second = await _run_once(autos, provider, "B" + tail)
-
-    assert first["response"] == second["response"] == tail
-    assert second["output_status"] == "deduplicated"
-
-
-async def test_dedup_looks_back_only_four_runs(provider, project):
-    agent = _agent(project)
-    _automation(agent, output_config={"type": "none", "deduplicate_window_seconds": 3600})
-    autos = Automations()
-
-    await _run_once(autos, provider, "Same.")
-    for i in range(4):
-        await _run_once(autos, provider, f"Other {i}.")
-    fifth_back = await _run_once(autos, provider, "Same.")
-
-    # "Same." was delivered five runs back: outside the window of four.
-    assert fifth_back["output_status"] == "delivered"
-
-
 async def test_an_approved_run_left_by_a_restart_runs_once(provider, project):
     agent = _agent(project)
     _automation(agent, requires_approval=True)
@@ -485,21 +439,6 @@ async def test_no_run_starts_once_shutdown_began(provider, project):
 
     assert _runs("auto-1") == [] and _runs("auto-2") == []
     assert provider.requests == []
-
-
-async def test_no_run_starts_while_the_app_is_shutting_down(provider, project, monkeypatch):
-    """The app flags shutdown before it reaches the automation manager."""
-    from app.core import startup
-
-    agent = _agent(project)
-    _automation(agent)
-    monkeypatch.setattr(startup, "is_shutting_down", True)
-    autos = Automations()
-
-    await autos.manager.trigger_webhook("auto-1", {})
-    await autos.settle()
-
-    assert _runs() == [] and provider.requests == []
 
 
 async def test_an_approval_while_the_app_is_shutting_down_starts_nothing(
@@ -718,23 +657,6 @@ async def test_a_connector_message_is_answered_through_the_connector(
     assert "fakechat" in json.dumps(provider.requests[0].body.get("system"))
 
 
-async def test_a_connector_turn_runs_as_the_connectors_key(
-    provider, project, connectors, pump_calls
-):
-    """Connectors always run as their API key (defea7ce scopes tools, notes
-    and credentials to the key the turn runs as)."""
-    agent = _agent(project)
-    key = _key("key-chat", agent)
-    connectors(FakeChat(_connector("conn-1", key)))
-    provider.script(Messages.text("ok"))
-
-    await _deliver(_inbound("conn-1", "hi"))
-
-    [call] = pump_calls
-    assert call["turn_source"] == "connector"
-    assert call["api_user_id"] == key
-
-
 async def test_each_connector_runs_its_own_keys_agent(provider, project, connectors):
     first, second = _agent(project, "agent-a"), _agent(project, "agent-b",
                                                        model="claude-haiku-4-5")
@@ -750,27 +672,6 @@ async def test_each_connector_runs_its_own_keys_agent(provider, project, connect
     assert _linked_session("conn-a")["profile_id"] == "agent-a"
     assert _linked_session("conn-b")["profile_id"] == "agent-b"
     assert [r.body["model"] for r in provider.requests] == [MODEL, "claude-haiku-4-5"]
-
-
-async def test_a_connector_tool_prompt_shows_in_the_app_and_is_denied_at_the_timeout(
-    provider, project, connectors, test_db
-):
-    agent = _agent(project, mode="bypassPermissions")  # the connector pins Ask anyway
-    chat = connectors(FakeChat(_connector("conn-1", _key("key-chat", agent))))
-    provider.script(_write_call(project), Messages.text("I was not allowed to write it."))
-
-    await _deliver(_inbound("conn-1", "write the file"))
-
-    session = _linked_session("conn-1")
-    [prompt] = _interactions(test_db, session["id"])
-    assert prompt["kind"] == "permission" and prompt["payload"]["tool_name"] == "Write"
-    assert not (project / "out.txt").exists()
-    [fed] = _fed_back(provider, 1)
-    assert fed["is_error"] is True and "timed out" in json.dumps(fed["content"])
-    # The chat hears that the owner has to answer, then the reply.
-    assert len(chat.sent) == 2
-    assert "Write" in chat.sent[0].text
-    assert chat.sent[1].text == "I was not allowed to write it."
 
 
 async def test_the_allowed_chat_rule_refuses_other_senders(

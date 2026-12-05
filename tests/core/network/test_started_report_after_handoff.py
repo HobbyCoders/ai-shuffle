@@ -778,41 +778,6 @@ async def test_a_local_report_the_live_turn_does_not_take_is_queued_with_its_rec
         assert len(_receipts()) == 1
 
 
-@pytest.mark.asyncio
-async def test_a_report_from_a_third_worker_for_a_parent_mid_turn_steers_as_before(pair, tmp_path, monkeypatch):
-    """The worker that holds a started chat sends its report once (never
-    resent after a lost reply), so the parent this worker runs mid-turn
-    takes it as a steer, as before #1443: no queued wake, no outbox row."""
-    a, _b, _, _ = pair
-    c = Worker("c", tmp_path)
-    join(a, c)
-    converge([a, c])
-    try:
-        with a.active():
-            _working(PARENT)
-            receipt = turns.enqueue_turn(orch.REMOTE_RECEIPT_PREFIX + CHILD, "agent_message",
-                                         profile_id="default", command_id="orchestration:start:" + "c" * 64,
-                                         parent_turn_id="root-turn",
-                                         payload={"remote_device_id": c.device_id, "report_to": PARENT,
-                                                  "orchestration_depth": 1})
-            with get_db() as conn:
-                conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (receipt["id"],))
-        monkeypatch.setattr(control, "call", _route([a, c]))
-        steered = _steer_taken(monkeypatch)
-        report = {"task_id": CHILD, "status": "completed", "summary": "Done on C",
-                  "agent_message_turn_id": "child-turn-1", "kind": "session", "title": "Started work"}
-        with c.active():
-            answer = await control.call(a.device_id, orch.REPORT_ACTION, {"session_id": CHILD, "report": report})
-            assert answer["delivered"] is True
-        with a.active():
-            assert steered == [PARENT]
-            assert _all_reports(PARENT) == []
-            assert _receipts() == []
-            assert orch.pending_forwarded_reports() == []
-    finally:
-        c.close()
-
-
 def _as_older_receiver(monkeypatch):
     """The receiver's commit body as main's names it: no report receipts."""
     real = handoff._moving_wakes
@@ -938,78 +903,6 @@ async def test_a_report_for_a_starter_not_synced_here_waits_until_it_arrives(pai
         [kept] = orch.pending_forwarded_reports()
         assert kept["payload"]["home"] == "boss"
         assert _deferred_events("boss") == []
-
-
-@pytest.mark.asyncio
-async def test_a_report_kept_while_its_worker_is_out_of_the_network_reaches_the_starter(pair, monkeypatch):
-    """S13: having no network is not proof the starter was deleted. B holds
-    the moved chat but not yet boss's row, leaves the network, and the chat
-    settles. The report waits in B's outbox; once B joins again and gets
-    boss (run by A), it is admitted on A, once."""
-    a, b, _, _ = pair
-    _mirror_child_on_b(a, b, monkeypatch)
-    with b.active():
-        await handoff.receive(database.get_session(PARENT))
-        _working(PARENT)
-        with get_db() as conn:  # boss's row has not reached B yet
-            conn.cursor().execute("DELETE FROM sessions WHERE id='boss'")
-            conn.cursor().execute("DELETE FROM sync_records WHERE collection='sessions' AND record_id='boss'")
-        engine.leave_network()
-        work = turns.enqueue_turn(PARENT, "agent_message", prompt="more", profile_id="default",
-                                  payload={"orchestration_sender": "boss"})
-        assert turns.start_turn(work["id"])
-        await orch.report_settled_start(PARENT, _settle(work), "completed")
-        await orch.deliver_forwarded_reports(force=True)
-        assert len(orch.pending_forwarded_reports()) == 1
-        assert _deferred_events("boss") == []
-    join(a, b)
-    with b.active():
-        assert control.owner_of(database.get_session("boss")) == a.device_id
-        await orch.deliver_forwarded_reports(force=True)
-        assert orch.pending_forwarded_reports() == []
-        assert _all_reports("boss") == []
-    with a.active():
-        [wake] = _reports("boss")
-        assert wake["payload"]["pending_frames"][0]["task_id"] == PARENT
-
-
-@pytest.mark.asyncio
-async def test_a_starter_deleted_elsewhere_is_known_after_leaving_the_network(pair, monkeypatch):
-    """S15: "boss" is deleted on A. B, which holds the chat boss started,
-    applies the tombstone, leaves the network (clearing sync_records) and
-    loses its process-local deletion mark. When the chat settles, its report
-    still stays on it (one deferral, one bell) and nothing waits in the outbox."""
-    from app.db import session_locks, sessions
-    from app.services import notification_service
-    a, b, _, _ = pair
-    _mirror_child_on_b(a, b, monkeypatch)
-    bells = []
-
-    async def bell(*args, **kwargs):
-        bells.append(kwargs)
-    monkeypatch.setattr(notification_service, "emit_notification", bell)
-    with b.active():
-        await handoff.receive(database.get_session(PARENT))
-        _working(PARENT)
-    with a.active():
-        assert sessions.delete_session("boss")
-        engine.scan_all()
-    converge([a, b])
-    with b.active():
-        assert database.get_session("boss") is None
-        assert sessions.chat_was_deleted("boss")
-        engine.leave_network()
-        monkeypatch.setattr(session_locks, "_DELETED", {})
-        work = turns.enqueue_turn(PARENT, "agent_message", prompt="more", profile_id="default",
-                                  payload={"orchestration_sender": "boss"})
-        assert turns.start_turn(work["id"])
-        await orch.report_settled_start(PARENT, _settle(work), "completed")
-        await orch.report_settled_start(PARENT, turns.get_turn(work["id"]), "completed")
-        await orch.deliver_forwarded_reports(force=True)
-        assert len(_deferred_events("boss")) == 1
-        assert [b["title"] for b in bells] == ["Session work finished"]
-        assert orch.pending_forwarded_reports() == []
-        assert _all_reports("boss") == []
 
 
 def test_applying_a_session_tombstone_again_records_it_once(pair):

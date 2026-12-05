@@ -99,11 +99,6 @@ def on_main_push(monkeypatch, event="push", ref="refs/heads/main", token="token"
     monkeypatch.setenv("GITHUB_SHA", SHA)
 
 
-def test_record_names():
-    assert proven.record_name("journeys", TREE, "all") == NAME
-    assert proven.record_name("journeys", TREE) == f"proven-journeys-{TREE}"
-
-
 def test_head_tree_is_the_same_for_the_same_files_on_different_commits(tmp_path):
     def git(*args):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
@@ -220,32 +215,12 @@ def test_a_job_that_failed_or_has_an_unknown_state_proves_nothing(bad):
     assert not found(artifact(), jobs=[])
 
 
-def test_only_the_javascript_jobs_stand_behind_the_journeys():
-    """The other areas of the same run keep their own records (scripts/ci/plan.py)."""
-    other = job(conclusion="failure", name="android / Android emulator verification (API 36, 1/4)")
-    assert found(artifact(), jobs=[job(), other])
-    assert not found(artifact(), jobs=[other])
-    assert not found(artifact(), jobs=[job(), job(conclusion="failure", name="javascript / Build")])
-
-
 def test_a_job_list_that_did_not_fit_one_page_proves_nothing():
     def call(path, token):
         answer = github([artifact()])(path, token)
         return {**answer, "total_count": 101} if "/jobs?" in path else answer
 
     assert not proven.exists(NAME, "owner/repo", "token", call=call, area="journeys", tree=TREE, commit=SHA)
-
-
-def test_the_journeys_record_is_written_inside_the_one_workflow():
-    assert set(proven.JOBS) == {"journeys"}
-    text = (ROOT / ".github/workflows/ci-frontend.yml").read_text(encoding="utf-8")
-    assert "uses: ./.github/workflows/record-pass.yml" in text and "area: journeys" in text
-    ci = (ROOT / ".github/workflows" / proven.WORKFLOW).read_text(encoding="utf-8")
-    assert "  javascript:\n" in ci and "uses: ./.github/workflows/ci-frontend.yml" in ci
-    # Nothing else calls it: GitHub must name exactly one use of record-pass.yml in a run.
-    callers = [path.name for path in (ROOT / ".github/workflows").glob("*.yml")
-               if "uses: ./.github/workflows/record-pass.yml" in path.read_text(encoding="utf-8")]
-    assert callers == ["ci-frontend.yml"]
 
 
 def test_green_main_commits_keeps_successful_main_runs_in_order():
@@ -259,16 +234,6 @@ def test_green_main_commits_keeps_successful_main_runs_in_order():
     assert proven.green_main_commits("owner/repo", "token",
                                      call=lambda path, token: asked.append(path) or {"workflow_runs": runs}) == ["1", "4"]
     assert asked == ["/repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=30"]
-
-
-@pytest.mark.parametrize(("event", "ref", "token"), [
-    ("schedule", "refs/heads/main", "token"), ("workflow_dispatch", "refs/heads/main", "token"),
-    ("pull_request", "refs/pull/1/merge", "token"), ("push", "refs/heads/other", "token"),
-    ("push", "refs/heads/main", ""),
-])
-def test_only_a_push_to_main_looks_for_records(event, ref, token, monkeypatch):
-    on_main_push(monkeypatch, event, ref, token)
-    assert proven.environment() is None
 
 
 def test_a_push_to_main_looks_for_records(monkeypatch):

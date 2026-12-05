@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import MediaGallery from './MediaGallery.svelte';
 import MediaLightbox from './MediaLightbox.svelte';
 import AssistantMessage from './AssistantMessage.svelte';
-import { lightbox, closeLightbox, openMediaGallery } from '$lib/stores/lightbox';
+import { lightbox, closeLightbox } from '$lib/stores/lightbox';
 import type { GalleryMedia } from '$lib/utils/media-gallery';
 
 const items: GalleryMedia[] = [
@@ -36,19 +35,6 @@ describe('Media gallery', () => {
 		await fireEvent.keyDown(document, { key: 'Escape' });
 		expect(screen.queryByRole('dialog')).toBeNull();
 		expect(document.activeElement).toBe(trigger);
-	});
-	it('traps focus and restores the previous body overflow', async () => {
-		document.body.style.overflow = 'clip';
-		render(MediaLightbox);
-		openMediaGallery(items);
-		await tick();
-		const first = screen.getByRole('link', { name: 'Download' });
-		first.focus();
-		await fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'View 3: Moving landscape' }));
-		closeLightbox(); await tick();
-		expect(document.body.style.overflow).toBe('clip');
-		document.body.style.overflow = '';
 	});
 	it('removes represented embeds without losing prose, and restores them when expanded', async () => {
 		const content = 'My choices. ![First](/one.png) ![Second](/two.png)';

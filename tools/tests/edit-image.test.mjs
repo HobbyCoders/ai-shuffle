@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fal } from '@fal-ai/client';
 import { editImage } from '../dist/image-generation/editImage.js';
-import { knownEditRoute, editImageFieldFromOpenapi, buildEditInput } from '../dist/providers/image/fal-ai.js';
+import { knownEditRoute, buildEditInput } from '../dist/providers/image/fal-ai.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'edit-image-test-'));
 const source = join(dir, 'wip.png');
@@ -95,10 +95,4 @@ test('a catalog model without a source-image field is refused', async () => {
   assert.equal(result.success, false);
   assert.match(result.error, /does not take a source image/);
   assert.equal(calls.subscribe.length, 0);
-});
-
-test('editImageFieldFromOpenapi reads the declared field', () => {
-  assert.equal(editImageFieldFromOpenapi({ components: { schemas: { XInput: { properties: { image_url: {} } } } } }), 'image_url');
-  assert.equal(editImageFieldFromOpenapi({ components: { schemas: { XInput: { properties: { image_urls: {} } } } } }), 'image_urls');
-  assert.equal(editImageFieldFromOpenapi({}), null);
 });

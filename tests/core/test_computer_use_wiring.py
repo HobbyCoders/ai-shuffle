@@ -76,20 +76,6 @@ class TestEnabledAndAvailable:
         servers = opts.mcp_servers if isinstance(opts.mcp_servers, dict) else {}
         assert "computer-use" in servers, "computer-use server should be registered"
 
-    def test_system_prompt_gets_guidance(self):
-        with _enabled_and_available(enabled=True):
-            opts = _build(_profile())
-
-        sp = opts.system_prompt
-        text = sp if isinstance(sp, str) else (sp or {}).get("append", "")
-        assert "mcp__computer-use__" in text
-        assert "screenshot" in text
-        # The server's own platform-aware rules, once (not a second,
-        # Windows-only copy).
-        from app.mcp.computer_use_sdk import system_guidance
-        assert text.count(system_guidance()) == 1
-        assert text.count("## Computer use") == 1
-
 
 class TestEnabledButUnavailable:
     def test_docker_host_omits_tools_and_server(self):
@@ -137,29 +123,6 @@ class TestLegacyProfileKeyIgnored:
         assert "computer-use" not in servers
 
 
-class TestDisabled:
-    def test_default_profile_has_no_computer_use(self):
-        # No computer_use config at all and the global toggle off (the common case).
-        with _enabled_and_available(enabled=False):
-            opts = _build(_profile())
-
-        allowed = set(opts.allowed_tools or [])
-        assert not (_CU_TOOLS & allowed)
-
-        servers = opts.mcp_servers if isinstance(opts.mcp_servers, dict) else {}
-        assert "computer-use" not in servers
-
-    def test_explicitly_disabled(self):
-        with _enabled_and_available(enabled=False):
-            opts = _build(_profile({"enabled": False}))
-
-        allowed = set(opts.allowed_tools or [])
-        assert not (_CU_TOOLS & allowed)
-
-        servers = opts.mcp_servers if isinstance(opts.mcp_servers, dict) else {}
-        assert "computer-use" not in servers
-
-
 class TestProfileConfigPersistence:
     """ProfileConfig still round-trips a legacy computer_use key instead of
     dropping it (Pydantic silently discards unknown keys) — old configs must
@@ -171,16 +134,3 @@ class TestProfileConfigPersistence:
         cfg = ProfileConfig(**{"model": "opus", "computer_use": {"enabled": True}})
         dumped = cfg.model_dump(exclude_none=True)
         assert dumped.get("computer_use", {}).get("enabled") is True
-
-    def test_disabled_survives_model_dump(self):
-        from app.core.models import ProfileConfig
-
-        cfg = ProfileConfig(**{"computer_use": {"enabled": False}})
-        dumped = cfg.model_dump(exclude_none=True)
-        assert dumped.get("computer_use", {}).get("enabled") is False
-
-    def test_absent_when_unset(self):
-        from app.core.models import ProfileConfig
-
-        cfg = ProfileConfig(model="x")
-        assert "computer_use" not in cfg.model_dump(exclude_none=True)

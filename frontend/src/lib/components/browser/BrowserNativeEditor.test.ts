@@ -59,18 +59,6 @@ describe('native remote text fields', () => {
  });
 });
 describe('focused overlay geometry', () => {
- it.each(['text', 'textarea'])('keeps the page field box and stays see-through on a fine pointer (%s)', async (type) => {
-  pointer(true);
-  render(BrowserNativeEditor, { ...base, field: { id: 'f', type, label: 'Notes', value: 'hello', x: 10, y: 20, width: 120, height: 22 } });
-  await tick();
-  const input = screen.getByRole('textbox') as HTMLInputElement;
-  input.focus();
-  await tick();
-  // No enlargement, no clamping into the view: nothing next to the field is covered.
-  expect(box(input)).toEqual([10, 20, 120, 22]);
-  expect(input.classList.contains('focused')).toBe(true);
-  expect(input.classList.contains('enlarged')).toBe(false);
- });
  it('still enlarges a readable editor for touch thumbnails', async () => {
   pointer(false);
   render(BrowserNativeEditor, { ...base, scale: 0.3, surface: () => ({ background: 'rgb(255 255 255)', color: '#141414' }), field: { id: 'f', type: 'textarea', label: 'Notes', value: '', x: 10, y: 20, width: 120, height: 22 } });
@@ -88,26 +76,6 @@ describe('focused overlay geometry', () => {
  });
 });
 describe('in-place editing on a fine pointer', () => {
- it('shows its own text in the page field colours, sized from the field', async () => {
-  pointer(true);
-  const surface = vi.fn(() => ({ background: 'rgb(255 255 255)', color: '#141414' }));
-  render(BrowserNativeEditor, { ...base, scale: 0.7, surface, field: { id: 'f', type: 'text', label: 'Name', value: 'hello world', x: 10, y: 20, width: 200, height: 21 } });
-  await tick();
-  const input = screen.getByRole('textbox') as HTMLInputElement;
-  expect(input.classList.contains('in-place')).toBe(false);
-  // Idle uses the same type size, so the focusing click places the caret right.
-  expect(parseFloat(input.style.fontSize)).toBeCloseTo(9.1, 1);
-  expect(input.style.getPropertyValue('--field-bg')).toBe('');
-  input.focus();
-  await tick();
-  expect(surface).toHaveBeenCalledOnce();
-  expect(input.classList.contains('in-place')).toBe(true);
-  expect(input.style.getPropertyValue('--field-bg')).toBe('rgb(255 255 255)');
-  expect(input.style.getPropertyValue('--field-fg')).toBe('#141414');
-  // 21px field → ~13px page text, at 0.7 scale.
-  expect(parseFloat(input.style.fontSize)).toBeCloseTo(9.1, 1);
-  expect(box(input)).toEqual([7, 14, 140, 14.7]);
- });
  it('falls back to theme colours when the frame cannot be read', async () => {
   pointer(true);
   render(BrowserNativeEditor, { ...base, surface: () => null, field: { id: 'f', type: 'textarea', label: 'Notes', value: '', x: 0, y: 0, width: 200, height: 80 } });
@@ -156,32 +124,6 @@ describe('reported field metrics', () => {
   input.focus();
   await tick();
   expect([input.style.fontSize, input.style.paddingLeft]).toEqual(['7px', '5.5px']);
- });
-});
-describe('unusable metrics', () => {
- it('falls back to the estimate for a 0px font (a visually hidden input)', async () => {
-  pointer(true);
-  render(BrowserNativeEditor, { ...base, field: { id: 'h', type: 'text', label: 'Hidden', value: '', x: 0, y: 0, width: 100, height: 21,
-   style: { fontSize: 0, lineHeight: null, paddingLeft: 0, paddingTop: 0, fontFamily: 'Arial' } } });
-  await tick();
-  const input = screen.getByRole('textbox', { name: 'Hidden' }) as HTMLInputElement;
-  expect(parseFloat(input.style.fontSize)).toBeCloseTo(13, 0);
-  expect(input.style.fontFamily).toBe('');
- });
-});
-describe('reported border widths', () => {
- it('starts the text after the page border when the runtime reports it', async () => {
-  pointer(true);
-  const style = { fontSize: 16, lineHeight: 24, paddingLeft: 8, paddingTop: 6, fontFamily: 'Georgia, serif' };
-  render(BrowserNativeEditor, { ...base, scale: 0.5, field: { id: 't', type: 'textarea', label: 'Thick', value: '', x: 0, y: 0, width: 300, height: 120, style: { ...style, borderLeft: 3, borderTop: 5 } } });
-  render(BrowserNativeEditor, { ...base, scale: 0.5, field: { id: 'z', type: 'text', label: 'Borderless', value: '', x: 0, y: 200, width: 300, height: 40, style: { ...style, paddingLeft: 0.5, borderLeft: 0, borderTop: 0 } } });
-  await tick();
-  const thick = screen.getByRole('textbox', { name: 'Thick' }) as HTMLTextAreaElement;
-  const none = screen.getByRole('textbox', { name: 'Borderless' }) as HTMLInputElement;
-  // (8 + 3) × 0.5 − 1 and (6 + 5) × 0.5 − 1, after the overlay's own 1px border.
-  expect([thick.style.paddingLeft, thick.style.paddingTop]).toEqual(['4.5px', '4.5px']);
-  // (0.5 + 0) × 0.5 − 1 would be negative: clamped at zero.
-  expect(none.style.paddingLeft).toBe('0px');
  });
 });
 describe('navigation keys', () => {

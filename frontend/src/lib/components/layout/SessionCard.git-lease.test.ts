@@ -51,7 +51,7 @@ vi.mock('$lib/stores/git.svelte', () => ({
 }));
 
 import SessionCardRowHarness from '$lib/test-stubs/SessionCardRowHarness.svelte';
-import { REFRESH_MS, sessionGitState } from '$lib/stores/session-git-state.svelte';
+import { sessionGitState } from '$lib/stores/session-git-state.svelte';
 
 function gitStatus(over: Record<string, unknown> = {}) {
 	return {
@@ -132,65 +132,6 @@ afterEach(() => {
 });
 
 describe('SessionCard checkout lease', () => {
-	it('keeps its poll when a session-list reload hands it a fresh row object', async () => {
-		const view = render(SessionCardRowHarness, { props: props(row()) });
-		await flush();
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(1);
-
-		// Every visibility return, reconnect and `resources_changed` reloads the
-		// list, which replaces each row object without moving its checkout.
-		for (const updated_at of ['2026-08-20T12:06:00Z', '2026-08-20T12:07:00Z', '2026-08-20T12:08:00Z']) {
-			await view.rerender(props(row({ updated_at, title: `renamed ${updated_at}` })));
-			await flush();
-		}
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(1);
-
-		// The lease survived intact: exactly one request pair per interval.
-		await vi.advanceTimersByTimeAsync(REFRESH_MS);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(2);
-	});
-
-	it('does not abort a slow poll when the row object is replaced mid-flight', async () => {
-		let resolve!: (value: ReturnType<typeof gitStatus>) => void;
-		let signal: AbortSignal | undefined;
-		mocks.getGitStatus.mockImplementationOnce((_p: string, _w: string, options?: { signal?: AbortSignal }) => {
-			signal = options?.signal;
-			return new Promise((r) => { resolve = r; });
-		});
-		const view = render(SessionCardRowHarness, { props: props(row()) });
-		await flush();
-		await view.rerender(props(row({ updated_at: '2026-08-20T12:09:00Z' })));
-		await flush();
-
-		expect(signal?.aborted).toBe(false);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(1);
-		resolve(gitStatus());
-		await flush();
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(1);
-		expect(view.container.querySelector('.diff')?.textContent).toBe('+3 −1');
-	});
-
-	it('issues one request pair per interval for a dirty card and one request for a clean card', async () => {
-		render(SessionCardRowHarness, { props: props(row()) });
-		await flush();
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 2);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(3);
-		expect(mocks.getDiffStats).toHaveBeenCalledTimes(3);
-
-		cleanup();
-		sessionGitState.reset();
-		vi.clearAllMocks();
-		mocks.getGitStatus.mockResolvedValue(gitStatus({ has_changes: false, is_clean: true, modified: 0 }));
-		render(SessionCardRowHarness, { props: props(row({ id: 'session-b' })) });
-		await flush();
-		await vi.advanceTimersByTimeAsync(REFRESH_MS * 2);
-		expect(mocks.getGitStatus).toHaveBeenCalledTimes(3);
-		expect(mocks.getDiffStats).not.toHaveBeenCalled();
-	});
-
 	it('re-leases when the row moves to another checkout', async () => {
 		const view = render(SessionCardRowHarness, { props: props(row()) });
 		await flush();

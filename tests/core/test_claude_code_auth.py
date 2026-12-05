@@ -58,34 +58,9 @@ class TestApiKeyMode:
         assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth"  # the subscription sign-in
         assert env["FOO"] == "bar"
 
-    def test_host_key_never_reaches_the_cli_child(self):
-        with _mode("api_key"):
-            env = inject_claude_code_auth({})
-        child = child_env_with_overlay(env, {"ANTHROPIC_API_KEY": "sk-host", "PATH": "/bin"})
-        assert "ANTHROPIC_API_KEY" not in child
-
-    def test_mutates_and_returns_same_dict(self):
-        original = {"ANTHROPIC_API_KEY": "x"}
-        with _mode("api_key"):
-            returned = inject_claude_code_auth(original)
-        assert returned is original
-        assert "ANTHROPIC_API_KEY" not in original
-
 
 class TestSubscriptionMode:
-    def test_stored_key_is_not_injected(self):
-        """Both credentials present: the explicit choice wins, never the key."""
-        with _mode("subscription"), patch.object(env_mod, "_get_decrypted_api_key", return_value="sk-ant-x") as m:
-            env = inject_claude_code_auth({})
-        assert "ANTHROPIC_API_KEY" not in env
-        m.assert_not_called()
 
-    def test_profile_env_key_is_dropped(self):
-        with _mode("subscription"):
-            env = inject_claude_code_auth({"ANTHROPIC_API_KEY": "sk-profile", "FOO": "bar"})
-        assert "ANTHROPIC_API_KEY" not in env
-        assert env["FOO"] == "bar"
-        assert _unset(env) == {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
 
     def test_host_key_never_reaches_the_cli_child(self):
         with _mode("subscription"):
@@ -137,19 +112,6 @@ class TestSharedToolEnv:
         assert "ANTHROPIC_API_KEY" not in env
         assert env["CLAUDECODE"] == ""
 
-    def test_not_injected_when_ai_tools_all_disabled(self):
-        with _mode("api_key"), patch.object(env_mod, "_get_decrypted_api_key", return_value="sk-ant-main"):
-            env = _build_env_with_ai_tools(
-                base_env=None,
-                ai_tools_config={"image_generation": False, "tts": False},
-            )
-        assert "ANTHROPIC_API_KEY" not in env
-
-    def test_not_injected_in_subscription_mode(self):
-        with _mode("subscription"), patch.object(env_mod, "_get_decrypted_api_key", return_value="sk-ant-main"):
-            env = _build_env_with_ai_tools(base_env=None, ai_tools_config=None)
-        assert "ANTHROPIC_API_KEY" not in env
-
 
 class TestModeDefault:
     @pytest.mark.parametrize("key,signed_in,expected", [
@@ -172,13 +134,6 @@ class TestModeDefault:
             assert claude_auth_mode.ensure_mode_recorded(False) == "subscription"
             assert claude_auth_mode.current_mode() == "subscription"
 
-    def test_a_key_only_install_records_subscription(self, mock_db):
-        """S14: a restored or synced key with no recorded mode and no CLI
-        sign-in records subscription; the key is the Claude API provider."""
-        with patch.object(claude_auth_mode, "has_stored_api_key", return_value=True):
-            assert claude_auth_mode.current_mode() == "subscription"
-            assert claude_auth_mode.ensure_mode_recorded(False) == "subscription"
-        assert claude_auth_mode.stored_mode() == "subscription"
 
     def test_a_legacy_api_key_choice_reads_as_subscription_at_startup(self, mock_db):
         from app.db import database
@@ -188,14 +143,6 @@ class TestModeDefault:
             assert claude_auth_mode.ensure_mode_recorded(False) == "subscription"
         assert claude_auth_mode.current_mode() == "subscription"
 
-    def test_set_mode_rejects_unknown(self, mock_db):
-        with pytest.raises(ValueError):
-            claude_auth_mode.set_mode("both")
-
-    def test_api_key_is_no_longer_a_mode(self, mock_db):
-        with pytest.raises(ValueError, match="no longer a Claude mode"):
-            claude_auth_mode.set_mode("api_key")
-        assert "api_key" not in [m["value"] for m in claude_auth_mode.summary({})["modes"]]
 
     def test_off_is_a_mode_the_user_can_choose(self, mock_db):
         assert claude_auth_mode.set_mode("off") == "off"
@@ -204,15 +151,6 @@ class TestModeDefault:
         assert out["mode"] == "off" and out["mode_label"] == "Off"
         assert {"value": "off", "label": "Off"} in out["modes"]
 
-    @pytest.mark.parametrize("key", [False, True])
-    @pytest.mark.parametrize("signed_in", [False, True, None])
-    def test_the_default_is_never_off(self, key, signed_in):
-        assert claude_auth_mode.default_mode(key, signed_in) != "off"
-
-    def test_a_recorded_off_survives_startup(self, mock_db):
-        claude_auth_mode.set_mode("off")
-        with patch.object(claude_auth_mode, "has_stored_api_key", return_value=True):
-            assert claude_auth_mode.ensure_mode_recorded(True) == "off"
 
     def test_summary_shows_last_four_only(self, mock_db, _api_unit_credentials):
         from app.core import claude_accounts

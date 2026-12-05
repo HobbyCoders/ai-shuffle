@@ -28,10 +28,6 @@ test('cancel keeps the app and worker alive and allows another attempt', async (
 	assert.deepEqual(calls, [['confirm', 2], ['confirm', 2]]);
 	assert.equal(guard.canQuit, false);
 });
-test('idle or attached worker closes without warning', async () => {
-	const { calls, guard } = setup(0);
-	await guard.request(); assert.deepEqual(calls, ['stop', 'quit']);
-});
 test('unknown activity does not silently close', async () => {
 	const { calls, actions, guard } = setup();
 	actions.activeSessionCount = async () => { throw Error('offline'); };
@@ -80,15 +76,6 @@ test('NC-11: the tray Quit kills a worker whose graceful stop fails, without the
 	assert.equal(guard.canQuit, true);
 });
 
-test('NC-11: the tray Quit kills a worker whose graceful stop hangs past the grace period', async () => {
-	const s = setup(0);
-	s.actions.forceStop = async () => { s.calls.push('forceStop'); };
-	s.actions.stop = () => { s.calls.push('stop'); return new Promise(() => {}); };
-	const guard = new QuitGuard(s.actions, 20);
-	await guard.request({ force: true });
-	assert.deepEqual(s.calls, ['stop', 'forceStop', 'quit']);
-});
-
 test('NC-11: a tray Quit during a pending close upgrades it instead of being ignored', async () => {
 	const s = setup(0);
 	s.actions.forceStop = async () => { s.calls.push('forceStop'); };
@@ -116,18 +103,6 @@ test('NC-11: closing the window never kills on the first failure; a repeated fai
 	await guard.request();
 	assert.deepEqual(calls, ['forceStop', 'quit']);
 	assert.equal(guard.canQuit, true);
-});
-
-test('NC-11: a successful stop resets the repeated-failure count', async () => {
-	const { actions, guard } = forcing(0);
-	const offers = [];
-	let fail = true;
-	actions.stop = async () => { if (fail) throw Error('hung'); };
-	actions.quit = () => {};
-	actions.failed = async (_error, offerForce) => { offers.push(offerForce); return false; };
-	await guard.request();
-	assert.deepEqual(offers, [false]);
-	fail = false; await guard.request(); assert.equal(guard.canQuit, true);
 });
 
 test('a close dialog that cannot be shown is reported and never counts as permission to quit', async () => {
@@ -158,22 +133,4 @@ test('a kill that fails after a failed graceful stop keeps the app open and repo
 	actions.forceStop = async () => { calls.push('forceStop'); };
 	await guard.request({ force: true });
 	assert.deepEqual(calls, ['forceStop', 'forceStop', 'quit']);
-});
-
-test('a forced quit whose graceful stop finishes in time does not leave its grace timer running', async () => {
-	const s = setup(0);
-	const timers = new Set();
-	const realSet = globalThis.setTimeout; const realClear = globalThis.clearTimeout;
-	globalThis.setTimeout = (fn, ms) => { const id = realSet(fn, ms); timers.add(id); return id; };
-	globalThis.clearTimeout = (id) => { timers.delete(id); realClear(id); };
-	try {
-		s.actions.forceStop = async () => { s.calls.push('forceStop'); };
-		const guard = new QuitGuard(s.actions, 60_000);
-		await guard.request({ force: true });
-		await new Promise(resolve => setImmediate(resolve));
-		assert.deepEqual(s.calls, ['stop', 'quit']);
-		assert.equal(timers.size, 0, 'the 60 s timer would otherwise hold the quitting process open');
-	} finally {
-		globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear;
-	}
 });

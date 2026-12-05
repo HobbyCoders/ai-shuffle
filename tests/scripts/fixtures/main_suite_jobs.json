@@ -1,5 +1,5 @@
 {
- "_source": "Job names of a green push run of main-suite, the workflow ci.yml replaced (run 42795525982), reshaped to this gate: the called workflows' own verdict jobs skipped, the old watcher and reporter jobs gone. The selection job's step that names its shards is added, as ci-frontend.yml now names it. The journey shards follow the 19-shard plan: the 16 shards of that run are listed as the names GitHub gave the shards of an 18-shard run (pull request run 42856985149), renamed for nineteen shards with the nineteenth added, and the selection names all 19. The plan job carries its name in ci.yml, the record jobs the areas no longer have are gone (the UI journeys keep theirs), and the two Android areas are added with the names their workflows give their jobs (each emulator API level as its four parts): the publishing job skipped, as on every run of ci.yml. The backend's select job is added with the steps that name its choice (every shard, every test, as on main), and the job that saves the test map. The container area's one job is listed as the three groups container-postgres.yml now runs it in. The phone app journeys (ci-frontend.yml's phone-journeys job) are added as the eight shards its plan makes of every phone-width case, and the selection step names them. The backend's real-PostgreSQL job is listed as the three parts ci-backend.yml now runs it in.",
+ "_source": "Job names of a green push run of main-suite, the workflow ci.yml replaced (run 42795525982), reshaped to this gate: the called workflows' own verdict jobs skipped, the old watcher and reporter jobs gone. The selection job's step that names its shards is added, as ci-frontend.yml now names it. The journey shards follow the 4-shard plan: four of that run's shards are listed under the names ci-frontend.yml gives four shards, and the selection names all 4. The plan job carries its name in ci.yml, the record jobs the areas no longer have are gone (the UI journeys keep theirs), and the two Android areas are added with the names their workflows give their jobs (each emulator API level as its four parts): the publishing job skipped, as on every run of ci.yml. The backend's select job is added with the steps that name its choice (every shard, every test, as on main), and the job that saves the test map. The container area's one job is listed as the three groups container-postgres.yml now runs it in. The phone app journeys (ci-frontend.yml's phone-journeys job) are added as the eight shards its plan makes of every phone-width case, and the selection step names them. The backend's real-PostgreSQL job is listed as the three parts ci-backend.yml now runs it in.",
  "jobs": [
   {
    "id": 1,
@@ -402,7 +402,7 @@
      "conclusion": "success"
     },
     {
-     "name": "Selected UI journey shards: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]",
+     "name": "Selected UI journey shards: [1,2,3,4]",
      "status": "completed",
      "conclusion": "success"
     },
@@ -421,115 +421,25 @@
   },
   {
    "id": 48,
-   "name": "javascript / UI journeys (1/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 49,
-   "name": "javascript / UI journeys (10/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 50,
-   "name": "javascript / UI journeys (11/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 51,
-   "name": "javascript / UI journeys (12/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 52,
-   "name": "javascript / UI journeys (13/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 53,
-   "name": "javascript / UI journeys (14/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 54,
-   "name": "javascript / UI journeys (15/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 55,
-   "name": "javascript / UI journeys (16/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 56,
-   "name": "javascript / UI journeys (17/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 57,
-   "name": "javascript / UI journeys (18/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 8012,
-   "name": "javascript / UI journeys (19/19)",
+   "name": "javascript / UI journeys (1/4)",
    "status": "completed",
    "conclusion": "success"
   },
   {
    "id": 58,
-   "name": "javascript / UI journeys (2/19)",
+   "name": "javascript / UI journeys (2/4)",
    "status": "completed",
    "conclusion": "success"
   },
   {
    "id": 59,
-   "name": "javascript / UI journeys (3/19)",
+   "name": "javascript / UI journeys (3/4)",
    "status": "completed",
    "conclusion": "success"
   },
   {
    "id": 60,
-   "name": "javascript / UI journeys (4/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 61,
-   "name": "javascript / UI journeys (5/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 62,
-   "name": "javascript / UI journeys (6/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 63,
-   "name": "javascript / UI journeys (7/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 78,
-   "name": "javascript / UI journeys (8/19)",
-   "status": "completed",
-   "conclusion": "success"
-  },
-  {
-   "id": 79,
-   "name": "javascript / UI journeys (9/19)",
+   "name": "javascript / UI journeys (4/4)",
    "status": "completed",
    "conclusion": "success"
   },

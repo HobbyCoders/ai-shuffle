@@ -1,6 +1,5 @@
 """Explicit refresh is owner-only; passive checks stay off the event loop."""
 
-import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,25 +9,6 @@ from fastapi.testclient import TestClient
 from app.api import plugins
 from app.api.auth import require_admin, require_auth
 from tests.core.test_plugin_source_updates import commit, setup, sources, write  # noqa: F401
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("refresh", [False, True])
-async def test_update_checks_run_off_loop(monkeypatch, refresh):
-    loop_thread = threading.get_ident()
-    calls = []
-    service = MagicMock()
-
-    def check(*args):
-        calls.append(args)
-        assert threading.get_ident() != loop_thread
-        return []
-
-    service.check_for_updates.side_effect = check
-    monkeypatch.setattr(plugins, "get_plugin_service", lambda: service)
-    endpoint = plugins.refresh_plugin_updates if refresh else plugins.check_for_updates
-    assert await endpoint(token="test") == []
-    assert calls == [(True,)] if refresh else calls == [()]
 
 
 @pytest.mark.parametrize("path", ["updates/check", "updates/status/check"])

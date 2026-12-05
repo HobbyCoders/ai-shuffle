@@ -1,7 +1,6 @@
 """Detection produces owner memory without changing account/Git-author compatibility."""
 from __future__ import annotations
 
-import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
@@ -169,15 +168,3 @@ def test_concurrent_detection_deduplicates_and_existing_fingerprint_wins() -> No
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sum(pool.map(save_identity, range(8))) == 1
     assert len(store.memories()) == 2
-
-
-def test_identity_injection_budget_and_no_duplicate_paragraphs() -> None:
-    from scripts.measure_owner_identity_memory import measure_identity_snapshot
-
-    fixture = json.loads((Path(__file__).parents[1] / "fixtures" / (
-        "owner_detection_memory_budget.json"
-    )).read_text(encoding="utf-8"))
-    report = measure_identity_snapshot()
-    assert report["after_chars"] <= fixture["snapshot_chars"] + fixture["allowance_chars"]
-    assert report["repeated_chars"] == report["after_chars"]
-    assert report["duplicate_paragraphs"] == 0

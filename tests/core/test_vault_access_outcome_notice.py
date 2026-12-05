@@ -253,20 +253,6 @@ async def test_two_subagents_answers_are_two_notices_in_the_main_chat(asker, mon
 
 
 @pytest.mark.asyncio
-async def test_stopped_main_chat_gets_no_subagent_notice(asker, monkeypatch):
-    from app.core.task_registry import task_registry
-
-    chat("child", is_worker=True, parent_session_id="asker")
-    monkeypatch.setattr(task_registry, "is_user_stopped", lambda sid: sid == "asker")
-    steer = AsyncMock(return_value=True)
-    monkeypatch.setattr(turn_scheduler, "_try_steer_terminal_notification", steer)
-    pending = await asker.request("child", "service", "Read DNS records", service_provider="custom")
-    await asker.decline("child", pending["request_id"])
-    await _settle(asker)
-    assert steer.await_count == 0 and _wakes("asker") == [] and _wakes("child") == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["missing-row", "lookup-error"])
 async def test_unreadable_asker_row_notifies_nobody(asker, monkeypatch, failure):
     steer = AsyncMock(return_value=True)

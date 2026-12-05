@@ -23,18 +23,6 @@ describe('banner flood protection', () => {
   for (const n of notifications.current.live) notify.dismissLive(n.id);
   expect(notifications.current.live).toEqual([]); // no hidden backlog resurfaces
  });
- it('clears evicted timers without changing the remaining banners expiry', () => {
-  vi.useFakeTimers();
-  notify.banner('Old', {duration_ms: 6000});
-  vi.advanceTimersByTime(1000);
-  for (let i = 0; i < 3; i++) notify.banner(`New ${i}`, {duration_ms: 6000});
-  expect(vi.getTimerCount()).toBe(3);
-  vi.advanceTimersByTime(5000);
-  expect(notifications.current.live).toHaveLength(3);
-  vi.advanceTimersByTime(1000);
-  expect(notifications.current.live).toEqual([]);
-  expect(vi.getTimerCount()).toBe(0);
- });
  it('keeps persisted history and unread state when a banner is evicted', () => {
   const id = notify.banner('Keep in history', {persist: true});
   notify.info('Bell only');
@@ -76,11 +64,6 @@ describe('two notification surfaces', () => {
   const id = notify.banner('Keep this', {persist:true});
   expect(notificationHistory.current).toMatchObject([{id}]);
   expect(api.post).toHaveBeenCalledWith('/notifications', expect.objectContaining({id,surface:'banner'}));
- });
- it('allows local-only bell items without silently discarding them', () => {
-  notify.info('Local', {persist: false});
-  expect(notificationHistory.current).toHaveLength(1);
-  expect(api.post).not.toHaveBeenCalled();
  });
  it.each(['toast','inline',undefined] as const)('normalizes legacy %s events, without reposting or duplicating', (surface) => {
   const row = {id: 'server-row', severity: 'info' as const, surface, message: 'Done'};

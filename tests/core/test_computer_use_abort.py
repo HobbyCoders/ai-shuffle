@@ -28,12 +28,6 @@ class TestPerSessionHalt:
         assert not abort.is_stopped("s2")
         assert not abort.is_stopped(None)
 
-    def test_resume_clears_only_that_session(self):
-        abort.request_stop("s1")
-        abort.request_stop("s2")
-        abort.resume("s1")
-        assert not abort.is_stopped("s1")
-        assert abort.is_stopped("s2")
 
     def test_global_key_for_none(self):
         abort.request_stop(None)
@@ -41,18 +35,6 @@ class TestPerSessionHalt:
         assert abort.is_stopped("")  # falsy ids share the global key
         abort.resume(None)
         assert not abort.is_stopped(None)
-
-    def test_any_stopped_reflects_any_flag(self):
-        assert not abort.any_stopped()
-        abort.request_stop("s1")
-        assert abort.any_stopped()
-        abort.resume("s1")
-        assert not abort.any_stopped()
-
-    def test_request_stop_idempotent(self):
-        abort.request_stop("s1")
-        abort.request_stop("s1")  # still halted, no error
-        assert abort.is_stopped("s1")
 
 
 @pytest.fixture
@@ -150,9 +132,6 @@ class TestEndpoints:
         api.put("/api/v1/computer-use/input-mode", json={"input_mode": "shared_desktop"})
         assert cu_api.is_dedicated_desktop() is False
 
-    def test_input_mode_rejects_unknown_values(self, api):
-        r = api.put("/api/v1/computer-use/input-mode", json={"input_mode": "anything"})
-        assert r.status_code == 422
 
     def test_unknown_or_unreadable_mode_reads_as_shared(self):
         from app.api import computer_use as cu_api

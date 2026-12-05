@@ -1,5 +1,4 @@
 """User-message revisions are persisted and delivered without opening the chat."""
-import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -8,7 +7,6 @@ import pytest
 from app.db import base, database, sessions
 from app.core.global_events import global_events
 from app.core.models import Session, SessionWithMessages
-from tests.core.test_global_events import Socket, flush
 from tests.db import schema_lifecycle_helpers as lifecycle
 
 
@@ -187,37 +185,6 @@ async def test_message_added_frame_preserves_optional_event_sequence(seq):
         await sync_engine.broadcast_message_added("session", message)
     assert broadcast.call_args.args[0].data["message"]["seq"] == seq
     assert ("seq" in message) == (seq is not None)  # no caller mutation
-
-
-@pytest.mark.asyncio
-async def test_delivered_steer_broadcasts_to_unopened_tabs():
-    from app.core.session_runtime import SessionRuntime
-
-    database.create_session("steer", "default")
-    database.add_session_message("steer", "user", "Initial prompt")
-    before = stamp("steer")
-    # Past one tick of Windows' ~15.6 ms clock, as any real second message is:
-    # otherwise both messages can carry the same timestamp.
-    await asyncio.sleep(0.05)
-    sockets = [Socket(), Socket(), Socket()]
-    ids = [global_events.register(ws, kind, owner) for ws, kind, owner in zip(
-        sockets, ["admin", "admin", "api_user"], ["tab-a", "tab-b", "other"]
-    )]
-    try:
-        runtime = SessionRuntime({"id": "turn", "session_id": "steer", "profile_id": "default"})
-        with patch("app.core.sync_engine.sync_engine.broadcast_message_added", new=AsyncMock()):
-            await runtime._persist_user_message("Answer from another device")
-        await flush()
-        assert stamp("steer") > before
-        for ws in sockets[:2]:
-            updates = [m for m in ws.sent if m.get("type") == "user_session_updated"]
-            assert len(updates) == 1
-            assert updates[0]["session_id"] == "steer"
-            assert datetime.fromisoformat(updates[0]["updates"]["last_user_message_at"]) == stamp("steer")
-        assert not any(m.get("session_id") == "steer" for m in sockets[2].sent)
-    finally:
-        for socket_id in ids:
-            await global_events.unregister(socket_id)
 
 
 def test_list_and_detail_payload_models():

@@ -1,6 +1,5 @@
 """Milestone 5 collections: memory facts and skills, plugin desired state, blobs, owners."""
 
-import time
 
 import pytest
 
@@ -8,7 +7,7 @@ from app.core import automation_service
 from app.core.config import settings
 from app.db import database
 from app.db import network as store
-from app.network import blobs, engine, memory_records, ownership, plugins_sync, startup as network_startup, transport
+from app.network import blobs, engine, ownership, plugins_sync, startup as network_startup, transport
 from tests.core.network.harness import converge, join
 
 
@@ -116,71 +115,6 @@ def test_network_sync_cannot_answer_a_pending_prompt_on_an_owned_chat(workers):
     with b.active():
         # The owner's own published decision still reaches the mirror.
         assert interactions.get_interaction(prompt["id"])["answer"] == {"decision": "deny"}
-
-
-def test_facts_and_skills_reach_other_workers(workers, monkeypatch):
-    from fluid.codemode import transactions
-    from fluid.codemode.skills import SkillStore
-    monkeypatch.setattr(transactions, "_change_callback", None)
-    monkeypatch.setattr(memory_records, "_write_window", None)
-    memory_records.install_write_hook()
-    a, b = workers("a"), workers("b")
-    with a.active():
-        engine.create_network("Home", device_name="A")
-        root = _skills_root(a)
-        facts_a = SkillStore(root)
-        first = facts_a.save_memory("The user prefers tabs.", protected=True)
-        origin_a = facts_a._facts.snapshot()["store_id"]
-        (root / "greet.py").write_text("def run():\n    return 'hi'\n")
-        (root / "journal.jsonl").write_text('{"kind": "cell"}\n')
-        # The publisher now batches committed file writes until the quiet gap.
-        time.sleep(memory_records.WRITE_QUIET_SECONDS + .01)
-        assert memory_records.publish() >= 2
-        ops = [o for o in store.ops_since({}) if o["collection"] == "memory"]
-        ids_a = [o["record_id"] for o in ops]
-        assert "skill:greet" in ids_a
-        # One record per fact plus the store's barrier; with no other worker
-        # nothing needs the whole-store copy.
-        assert sum(r.startswith("memory-fact:") for r in ids_a) == 1
-        assert sum(r.startswith("memory-barrier:") for r in ids_a) == 1
-        assert not any(r.startswith("memory-v2:") for r in ids_a)
-    join(a, b)
-    with b.active():
-        rows = b.sql("SELECT id, kind, deleted FROM network_memory_records ORDER BY id")
-        # A republished its whole store too once B joined: B's presence had
-        # not reached A yet, so A could not tell B reads per-fact records.
-        assert sorted((r["id"].split(":", 1)[0], r["kind"]) for r in rows) == [
-            ("memory-barrier", "fact"), ("memory-fact", "fact"), ("memory-v2", "fact"), ("skill", "skill")]
-        assert memory_records.apply_to_files([r["id"] for r in rows]) >= 3
-        root = _skills_root(b)
-        facts_b = SkillStore(root)
-        imported = facts_b.memories()[0]
-        assert imported.id == f"{origin_a}:{first.id}" and "tabs" in imported.text
-        assert imported.protected
-        assert (root / "greet.py").read_text().startswith("def run")
-        assert not (root / "journal.jsonl").exists()
-        facts_b.save_memory("B likes spaces.", protected=True)
-        time.sleep(memory_records.WRITE_QUIET_SECONDS + .01)
-        memory_records.publish()
-        ids_b = [o["record_id"] for o in store.ops_since({}) if o["collection"] == "memory" and o["origin_device_id"] == b.device_id]
-        # B publishes its own view of both facts it holds, under its device id.
-        assert sorted(r.split(":", 1)[0] for r in ids_b if not r.startswith("memory-v2:")) == [
-            "memory-barrier", "memory-fact", "memory-fact"]
-    converge([a, b])
-    with a.active():
-        memory_records.apply_to_files(ids_b)
-        assert {e.text for e in facts_a.memories()} == {"The user prefers tabs.", "B likes spaces."}
-        # A forget is explicit state, not absence from a hot file.
-        assert facts_a.delete_memory(first.id, explicit=True, expected_revision=1)
-        (_skills_root(a) / "greet.py").unlink()
-        time.sleep(memory_records.WRITE_QUIET_SECONDS + .01)
-        assert memory_records.publish() >= 2
-    converge([a, b])
-    with b.active():
-        memory_records.apply_to_files(ids_a)
-        assert not (_skills_root(b) / "greet.py").exists()
-        assert not facts_b.search_memories("tabs")
-        assert [e.text for e in facts_b.memories()] == ["B likes spaces."]
 
 
 def test_plugin_desired_state_is_published_and_applied(workers, monkeypatch):

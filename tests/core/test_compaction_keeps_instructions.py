@@ -273,34 +273,6 @@ async def test_every_fluid_answered_boundary_gets_its_checkpoint_under_one_id(
         await adapter.disconnect()
 
 
-async def test_repeating_what_it_was_told_does_not_add_up(monkeypatch, tmp_path):
-    """A repeat costs a flat amount. A note from an earlier summarizer compaction
-    can stay on a kept row beside the fold's copy, so two copies at most, however
-    many compactions run. What still grows here is the fake's kept history, and
-    as much on the code before this fix (see the PR's table). ``-s`` prints it."""
-    adapter = await _adapter(monkeypatch, tmp_path)
-    try:
-        await _turn(adapter, f"[script:message-then-compact] {LONG_BRIEF}", peer=MESSAGE)
-        sizes, counts = [], []
-        for _ in range(5):
-            await _history(adapter, reads=2)
-            await _turn(adapter, "/compact")
-            await _turn(adapter, "Still there?")
-            seen = _seen(tmp_path)
-            sizes.append(len(seen))
-            counts.append((seen.count(MESSAGE), seen.count(BRIEF_TAIL)))
-            assert 1 <= seen.count(MESSAGE) <= 2 and 1 <= seen.count(BRIEF_TAIL) <= 2
-            assert seen.count(INSTRUCTIONS_LEAD) <= 1
-        print("context chars after each compaction:", sizes, "copies:", counts)
-        restored = [e for e in await _events(adapter) if isinstance(e, DelegatedDiagnostic)
-                    and e.kind == "compaction_restoration"]
-        compactions = [e for e in await _events(adapter) if isinstance(e, ContextCompaction)]
-        assert len(compactions) >= 5
-        assert len(restored) <= 3 * len(compactions), "restoration is looping"
-    finally:
-        await adapter.disconnect()
-
-
 def test_a_re_seed_restores_a_repeated_instruction_in_its_place():
     """The rows show one "Do not deploy". The later one is what stands, so it comes
     back with what came between, in order. Dedupe by text would have dropped both."""

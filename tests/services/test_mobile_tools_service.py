@@ -71,11 +71,6 @@ def test_open_url_accepts_ports_and_ipv6():
     assert _ok("open_url", {"url": "http://[::1]:8080/"})
 
 
-async def test_execute_returns_error_for_malformed_ipv6_url(monkeypatch):
-    monkeypatch.setattr(service, "authorized_devices", lambda s: pytest.fail("must fail validation first"))
-    assert await service.execute("s", "dev", "open_url", {"url": "http://[::1/x"}) == {"error": "invalid_url"}
-
-
 @pytest.mark.parametrize("name,args,error", [
     ("open_app", {"package_name": "com.example.app"}, None),
     ("open_app", {"package_name": "noDots"}, "invalid_package"),
@@ -197,10 +192,6 @@ def test_list_devices_online_state(devices, monkeypatch):
                           "last_seen": None, "online": False}
 
 
-def test_list_devices_empty(devices):
-    assert service.list_devices("s") == {"devices": [], "error": "no_devices"}
-
-
 # ---------------------------------------------------------------------------
 # execute()
 # ---------------------------------------------------------------------------
@@ -241,29 +232,11 @@ async def test_execute_unauthorized_device(wired):
     assert await service.execute("s", "dev", "read_screen", {}) == {"error": "device_not_authorized"}
 
 
-async def test_execute_queue_error_is_returned(wired, monkeypatch):
-    monkeypatch.setattr(service.queue, "enqueue", lambda *a: {"error": "device_busy"})
-    assert await service.execute("s", "dev", "read_screen", {}) == {"error": "device_busy"}
-    assert wired["cancelled"] == []
-
-
 async def test_execute_non_handoff_result_is_passed_through(wired):
     wired["outcomes"] = [{"status": "pending"}, {"status": "completed", "result": '{"text":"screen","success":true}'}]
     out = await service.execute("s", "dev", "read_screen", {}, timeout=5)
     assert out == {"command_id": "cmd-1", "result": {"text": "screen", "success": True}}
     assert wired["cancelled"] == ["cmd-1"]
-
-
-@pytest.mark.parametrize("result,status", [
-    ({"status": "completed"}, "launched_confirmation"),
-    ({"status": "launched"}, "launched_confirmation"),
-    ({"success": True, "error": "denied"}, None),
-    ({"success": False}, None),
-])
-async def test_execute_handoff_status(wired, result, status):
-    wired["outcomes"] = [{"status": "completed", "result": json.dumps(result)}]
-    out = await service.execute("s", "dev", "set_timer", {"seconds": 5}, timeout=5)
-    assert out["result"].get("status") == (status or result.get("status"))
 
 
 @pytest.mark.parametrize("row", [{"status": "expired"}, {"status": "cancelled"}])

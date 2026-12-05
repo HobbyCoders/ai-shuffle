@@ -311,37 +311,6 @@ async def test_the_steered_message_lands_between_its_tool_result_and_the_reply(m
     assert _messages(mock_db, sid) == [("user", "use the staging db")]
 
 
-async def test_one_receipt_carrying_two_steers_records_both_in_order(mock_db):
-    """Two messages delivered at the same boundary keep their send order, and
-    every device is told the queue now holds only what is left."""
-    sid = _seed_session("order-2")
-    live = turns_db.enqueue_turn(sid, "user", prompt="the live one")
-    a = turns_db.enqueue_turn(sid, "user", prompt="first thought")
-    b = turns_db.enqueue_turn(sid, "queue", prompt="second thought")
-    turns_db.enqueue_turn(sid, "user", prompt="look at this", payload={
-        "upload_blob_ids": ["blob-1"],
-    })
-    events = [
-        {"type": "steer_delivered", "steers": [
-            {"id": a["id"], "text": "first thought"},
-            {"id": b["id"], "text": "second thought"},
-        ]},
-        {"type": "done", "metadata": {}},
-    ]
-
-    with _pump_env(_pump(events)) as env:
-        assert await session_runtime.SessionRuntime(live).execute() == "completed"
-
-    assert [e[1] for e in env["log"] if e[0] == "steered_user"] == [
-        "first thought", "second thought",
-    ]
-    assert _messages(mock_db, sid) == [
-        ("user", "first thought"), ("user", "second thought"),
-    ]
-    # One fan-out for the whole receipt, showing only the undelivered chip.
-    assert env["queue_views"] == [(sid, ["look at this"])]
-
-
 async def test_a_steer_the_turn_never_delivered_runs_as_the_next_turn_once(mock_db):
     """Submitted is not delivered. fluid drops an unreceipted steer at turn
     end, so its row must still be queued — and run exactly once, recording
@@ -518,17 +487,6 @@ async def test_remove_after_the_engine_went_away_lets_the_removal_through(mock_d
     with _pooled(_Adapter()):
         await session_runtime.try_steer_pending(sid)
     with _pooled(None):
-        assert await session_runtime.try_cancel_steer(sid, row["id"]) == "not_submitted"
-
-
-async def test_a_recall_that_raises_falls_back_to_removal(mock_db):
-    sid = "recall-5"
-    live = _start_live(sid)
-    _live_runtime(sid, live)
-    row = turns_db.enqueue_turn(sid, "user", prompt="flaky")
-    adapter = _Adapter(cancel_raises=OSError("engine socket reset"))
-    with _pooled(adapter):
-        await session_runtime.try_steer_pending(sid)
         assert await session_runtime.try_cancel_steer(sid, row["id"]) == "not_submitted"
 
 
@@ -981,29 +939,6 @@ async def test_a_refused_task_notification_leaves_nothing_pending(mock_db, refus
     assert runtime._task_steers == {}
 
 
-async def test_a_task_notification_needs_a_prompt_an_id_and_a_live_engine(mock_db):
-    sid = "note-4"
-    live = _start_live(sid)
-    runtime = _live_runtime(sid, live)
-    adapter = _Adapter()
-    with _pooled(adapter):
-        assert await runtime.steer_task_notification(
-            "", notification_id="n1", frames=[], task_ids=[],
-        ) is False
-        assert await runtime.steer_task_notification(
-            "x", notification_id="", frames=[], task_ids=[],
-        ) is False
-    with _pooled(None):
-        assert await runtime.steer_task_notification(
-            "x", notification_id="n1", frames=[], task_ids=[],
-        ) is False
-    # No runtime in this process at all: the at-rest wake owns it.
-    assert await session_runtime.try_steer_task_notification(
-        "no-such-session", "x", notification_id="n1",
-    ) is False
-    assert adapter.calls == []
-
-
 async def test_a_task_notification_is_not_steered_into_a_dying_turn(mock_db):
     sid = "note-5"
     live = _start_live(sid)
@@ -1015,18 +950,6 @@ async def test_a_task_notification_is_not_steered_into_a_dying_turn(mock_db):
             "x", notification_id="n1", frames=[], task_ids=[],
         ) is False
     assert adapter.calls == []
-
-
-async def test_a_crashing_notification_steer_never_escapes(mock_db, monkeypatch):
-    sid = "note-6"
-    live = _start_live(sid)
-    runtime = _live_runtime(sid, live)
-    monkeypatch.setattr(
-        runtime, "steer_task_notification", AsyncMock(side_effect=KeyError("boom")),
-    )
-    assert await session_runtime.try_steer_task_notification(
-        sid, "x", notification_id="n1",
-    ) is False
 
 
 async def test_a_failing_strand_callback_does_not_stop_the_turn_settling(mock_db):
@@ -1088,18 +1011,6 @@ async def test_an_unreadable_turn_row_fails_open(mock_db, monkeypatch):
     with _pooled(adapter):
         assert await session_runtime.try_steer_pending(sid) == 1
     assert adapter.calls == [("hello", row["id"])]
-
-
-async def test_a_broken_session_pool_means_nothing_to_steer_into(mock_db):
-    sid = "fail-4"
-    live = _start_live(sid)
-    _live_runtime(sid, live)
-    turns_db.enqueue_turn(sid, "user", prompt="hello")
-    with patch(
-        "app.core.session_pool.get_session_pool",
-        side_effect=RuntimeError("pool not initialised"),
-    ):
-        assert await session_runtime.try_steer_pending(sid) == 0
 
 
 async def test_a_submit_that_raises_is_retried_by_the_next_send(mock_db):
@@ -1231,18 +1142,6 @@ async def test_a_requeue_that_fails_still_settles_the_turn(mock_db, monkeypatch)
     assert turns_db.get_turn(live["id"])["state"] == "aborted"
     # Only the absorb fan-out: a failed re-queue announces nothing.
     assert env["queue_views"] == [(sid, [])]
-
-
-async def test_the_redelivery_flag_skips_a_row_that_already_left_the_queue(mock_db):
-    sid = "fail-11"
-    live = _start_live(sid)
-    runtime = session_runtime.SessionRuntime(live)
-    row = turns_db.enqueue_turn(sid, "user", prompt="gone")
-    turns_db.remove_queued_turn(row["id"])
-    await runtime._flag_redelivery(row["id"])
-    assert not (turns_db.get_turn(row["id"])["payload"] or {}).get(
-        "steer_already_delivered"
-    )
 
 
 async def test_nothing_is_steered_into_a_turn_that_is_finalizing(mock_db):

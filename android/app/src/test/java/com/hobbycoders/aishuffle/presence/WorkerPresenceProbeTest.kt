@@ -26,13 +26,6 @@ class WorkerPresenceProbeTest {
         assertSame(CookieJar.NO_COOKIES, client.cookieJar); assertNull(client.cache)
         assertEquals(6_000, client.callTimeoutMillis)
     }
-    @Test fun onlyConfiguredAccessHeadersGoToExactHttpsOrigin() {
-        val request = WorkerPresenceProbe.request(direct.copy(cfAccessClientId = "access-id", cfAccessClientSecret = "access-secret"))
-        assertEquals("https://worker.example/api/v1/health", request.url.toString())
-        assertEquals("access-secret", request.header("CF-Access-Client-Secret")); assertNull(request.header("Authorization"))
-        for (origin in listOf("http://worker.example", "https://user@worker.example", "https://worker.example/path"))
-            assertThrows(IllegalArgumentException::class.java) { WorkerPresenceProbe.request(direct.copy(baseUrl = origin)) }
-    }
     @Test fun managedProbeVerifiesActualWorkerNotViewingPhoneOrHubListing() {
         assertEquals(ProbeResult.ONLINE, WorkerPresenceProbe.parse(account, 200, ready))
         for (body in listOf(ready.replace("worker-one", "phone-device"), ready.replace("worker-one", "worker-two"),

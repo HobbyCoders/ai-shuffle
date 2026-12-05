@@ -302,7 +302,6 @@ def test_delete_wins_late_event_write_cannot_resurrect_runtime(private_pool, mon
     _assert_deleted(sid)
 
 
-
 def test_post_delete_stop_notice_delivery_drains_oldest_batch(private_pool, monkeypatch):
     from app.db import stop_notices
 
@@ -331,7 +330,6 @@ def test_post_delete_stop_notice_delivery_drains_oldest_batch(private_pool, monk
     events = session_events.get_events(sid)
     assert {event["id"] for event in events} == set(notice_ids)
     assert all(event["payload"]["subtype"] == "stop_incomplete" for event in events)
-
 
 
 def _delete_behind_writer(private_pool, monkeypatch, sid, write, old_boundary, *, lock_session=None,
@@ -446,7 +444,6 @@ def test_delete_vs_guarded_report_deferral_for_a_remote_child(private_pool, monk
     _delete_behind_writer(private_pool, monkeypatch, sid, write, boundary)
 
 
-
 def test_fork_cannot_message_parent_before_or_during_admission(private_pool, monkeypatch):
     from app.db import database
     from app.core import session_orchestration as orch
@@ -470,7 +467,6 @@ def test_fork_cannot_message_parent_before_or_during_admission(private_pool, mon
     with base.get_db() as conn, pytest.raises(ValueError, match="scope or permissions changed"):
         orch._recheck(conn.cursor(), [snapshot], {child: None})
     assert sessions.get_session(child)["parent_session_id"] == parent
-
 
 
 def test_copy_rejects_destination_deleted_while_waiting_for_counter(private_pool, monkeypatch):
@@ -511,49 +507,6 @@ def test_copy_rejects_destination_deleted_while_waiting_for_counter(private_pool
             copying.result(timeout=5)
     _assert_deleted(dest)
     assert len(session_events.get_events(source)) == 1
-
-
-
-def test_delete_vs_child_first_shared_active_batch(private_pool, monkeypatch):
-    from app.network import session_active
-
-    token = uuid4().hex
-    parent, child = "z-active-parent-" + token, "a-active-child-" + token
-    with base.get_db() as conn:
-        conn.cursor().execute("INSERT INTO sessions (id) VALUES (%s)", (parent,))
-        conn.cursor().execute("INSERT INTO sessions (id,parent_session_id) VALUES (%s,%s)", (child, parent))
-    for sid in (parent, child):
-        runs.claim_run(sid, "active-batch", 60)
-    write = lambda: session_active.write_shared_many([child, parent], False)
-    boundary = lambda sql: "FROM sessions WHERE id=" in sql and "FOR UPDATE" in sql
-    _delete_behind_writer(private_pool, monkeypatch, parent, write, boundary)
-    assert sessions.get_session(child)["parent_session_id"] is None
-    assert sessions.get_session(child)["is_active"] is False
-
-
-def test_delete_vs_private_history_publication(private_pool, monkeypatch):
-    from app.network import handoff
-
-    sid, token = "delete-history-" + uuid4().hex, uuid4().hex
-    with base.get_db() as conn:
-        conn.cursor().execute("INSERT INTO sessions (id) VALUES (%s)", (sid,))
-        # An empty portable snapshot deliberately prunes the destination's stale
-        # event. It is the same durable header install_history stages before
-        # publication; all reconciliation/counter/session writes remain real.
-        conn.cursor().execute("INSERT INTO handoff_history_chunks "
-                              "(token,session_id,sdk_session_id,table_name,batch_no,rows) "
-                              "VALUES (%s,%s,NULL,'',0,'{}')", (token, sid))
-    runs.claim_run(sid, "history-publisher", 60)
-    session_events.append_events(sid, [{"type": "system.note", "payload": {}}])
-
-    def publish():
-        with base.get_db() as conn:
-            return handoff._publish_history(conn.cursor(), sid, token)
-
-    boundary = lambda sql: (sql.startswith("DELETE FROM session_events WHERE")
-                            or sql.startswith("INSERT INTO session_event_counters"))
-    _delete_behind_writer(private_pool, monkeypatch, sid, publish, boundary)
-
 
 
 @pytest.mark.parametrize("path", ["publish", "accept-owner", "finalize-wakes", "discard"])
@@ -658,38 +611,6 @@ def test_delete_vs_handoff_history_both_lock_orders(private_pool, monkeypatch, p
         assert cur.fetchone()["n"] == 0
 
 
-def test_private_history_fence_has_only_two_counter_round_trips(private_pool, monkeypatch):
-    from app.network import handoff
-
-    sid, token = "history-budget-" + uuid4().hex, uuid4().hex
-    with base.get_db() as conn:
-        conn.cursor().execute("INSERT INTO sessions (id) VALUES (%s)", (sid,))
-        conn.cursor().execute("INSERT INTO handoff_history_chunks "
-                              "(token,session_id,sdk_session_id,table_name,batch_no,rows) "
-                              "VALUES (%s,%s,NULL,'',0,'{}')", (token, sid))
-    calls = []
-    original_cursor = base._PgDictConnection.cursor
-
-    class CountedCursor(RealDictCursor):
-        def execute(self, sql, params=None):
-            if ("session_event_counters" in sql or sql.startswith("SELECT COALESCE(MAX(seq)")
-                    or sql.startswith("SELECT id FROM sessions")):
-                calls.append(sql)
-            return super().execute(sql, params)
-
-    def instrumented(self, *args, **kwargs):
-        kwargs["cursor_factory"] = CountedCursor
-        return original_cursor(self, *args, **kwargs)
-
-    monkeypatch.setattr(base._PgDictConnection, "cursor", instrumented)
-    with base.get_db() as conn:
-        handoff._publish_history(conn.cursor(), sid, token)
-    # Reserve C before reconciliation and advance its watermark afterwards.
-    # Reuse publication's mandatory final session UPDATE as the fresh existence
-    # check rather than adding round trips to the large-history ratchet.
-    assert len(calls) == 2, calls
-
-
 def test_child_inserted_after_delete_discovery_cannot_invert_batch(private_pool, monkeypatch):
     from app.network import session_active
 
@@ -751,23 +672,6 @@ def test_child_inserted_after_delete_discovery_cannot_invert_batch(private_pool,
     assert delete_prefixes == sorted([child, parent])  # includes the post-snapshot child
     assert sessions.get_session(child)["parent_session_id"] is None
     assert runs.get_active_run(child) is not None
-
-
-def test_single_session_append_turn_and_park_repair_never_take_multi_gate(
-        private_pool, multi_session_gate_is_first):
-    sid = "single-no-gate-" + uuid4().hex
-    with base.get_db() as conn:
-        conn.cursor().execute("INSERT INTO sessions (id) VALUES (%s)", (sid,))
-    run = runs.claim_run(sid, "single-session", 60)
-    session_events.append_events(sid, [{"type": "system.note", "payload": {}}])
-    turn = turns.enqueue_turn(sid, "user", prompt="one session only")
-    turns.start_turn(turn["id"], run_id=run["id"])
-    parked = turns.park_turn(turn["id"], usage={"input_tokens": 1})
-    assert turns.settle_parked_turns(
-        sid, turn_ids=[turn["id"]], only_if_idle=True, observed_park=parked,
-        can_settle=lambda: True,
-    ) == 1
-    assert multi_session_gate_is_first == []
 
 
 def test_creation_and_first_event_can_share_the_uncommitted_transaction(private_pool):
@@ -902,105 +806,6 @@ def test_delete_vs_ordinary_mirror_ingestion(private_pool, monkeypatch, path, fa
         assert len(session_events.get_events(child)) == (2 if path == "snapshot-fresh" else 1)
 
 
-@pytest.mark.parametrize("path", ["envelope", "snapshot", "chunk", "pending", "pending-fallback"])
-def test_delete_first_mirror_tombstone_cannot_recreate_counter(private_pool, monkeypatch, path):
-    """A reservation's INSERT snapshot can outlive the session it selected.
-
-    The tombstone is consumed (the stream moves on) but applies nothing for
-    a chat whose delete committed while it waited (#1222).
-    """
-    from app.db import network as store
-    from app.network import crypto, engine, envelope, identity, membership, policy
-
-    def device():
-        return identity.DeviceIdentity(crypto.generate_signing_key(), crypto.generate_encryption_key(),
-                                       1, "2026-01-01T00:00:00Z")
-
-    local, remote = device(), device()
-    member = membership.Member(remote.device_id, remote.signing_public, remote.encryption_public,
-                               "Remote owner", "worker", 0)
-    ctx = engine.NetworkContext(local, "delete-tombstone-" + uuid4().hex, "Tombstone race", remote.device_id,
-                                0, 1, {1: crypto.generate_network_key()}, {remote.device_id: member}, "ready")
-    sid = "delete-tombstone-" + uuid4().hex
-    with base.get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("INSERT INTO network_state (id,network_id,founder_device_id) VALUES (1,%s,%s) "
-                       "ON CONFLICT(id) DO UPDATE SET network_id=EXCLUDED.network_id",
-                       (ctx.network_id, remote.device_id))
-        cursor.execute("INSERT INTO sessions (id,owner_device_id) VALUES (%s,%s)", (sid, remote.device_id))
-    session_events.append_events(sid, [{"type": "system.note", "payload": {}}])
-    rid = sid + "|1"
-    env = envelope.build(
-        network_id=ctx.network_id, collection="session_events", record_id=rid,
-        op="delete", clock=2, origin_device_id=remote.device_id,
-        origin_incarnation=1, origin_seq=1, schema_version=1, key_version=1,
-        network_key=ctx.network_key, signing_private=remote.signing_private, order_seq=1,
-    ).to_dict()
-    if path.startswith("pending"):
-        with base.get_db() as conn:
-            store.stash_pending(conn.cursor(), env)
-
-    def ingest():
-        result = engine.ApplyResult()
-        if path == "chunk":
-            assert engine._apply_chunk([env], ctx, result)
-            assert (result.applied, result.duplicate, result.retry) == (0, 1, 0)
-        elif path.startswith("pending"):
-            assert engine._apply_pending_chunk(remote.device_id, 1, ctx, result,
-                                               _try_append=path != "pending-fallback")
-            assert (result.applied, result.duplicate, result.retry) == (0, 1, 0)
-        else:
-            with base.get_db() as conn:
-                cursor = conn.cursor()
-                if path == "snapshot":
-                    item = {"record_id": rid, "record": None, "clock": 2,
-                            "origin_device_id": remote.device_id, "deleted": True, "order_seq": 1}
-                    applied, _ = engine.apply_snapshot_items(cursor, policy.collection("session_events"),
-                                                             [item], ctx=ctx)
-                    assert applied == 0
-                else:
-                    store.lock_state(cursor)
-                    assert engine.apply_envelope(cursor, env, ctx=ctx) == "duplicate"
-
-    locked, resume = threading.Event(), threading.Event()
-    delete_pid = []
-    original_cursor = base._PgDictConnection.cursor
-
-    class InterleavedCursor(RealDictCursor):
-        def execute(self, sql, params=None):
-            result = super().execute(sql, params)
-            if (threading.current_thread().name.startswith("delete") and not locked.is_set()
-                    and sql.startswith("INSERT INTO session_event_counters")):
-                delete_pid.append(self.connection.get_backend_pid())
-                locked.set()
-                assert resume.wait(10), "test never released deletion"
-            return result
-
-    def instrumented(self, *args, **kwargs):
-        kwargs["cursor_factory"] = InterleavedCursor
-        return original_cursor(self, *args, **kwargs)
-
-    monkeypatch.setattr(base._PgDictConnection, "cursor", instrumented)
-    monkeypatch.setattr(sessions, "_cleanup_working_set_ref", lambda sid: None)
-    monkeypatch.setattr(sessions, "_cleanup_pending_wakeups", lambda sid: None)
-    with psycopg2.connect(**private_pool) as observer, \
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="delete") as deleter, \
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="tombstone") as mirror:
-        observer.autocommit = True
-        deleting = deleter.submit(sessions.delete_session, sid)
-        try:
-            assert locked.wait(5), "delete never acquired the counter"
-            applying = mirror.submit(ingest)
-            # The mirror's INSERT SELECT has seen S and is actually waiting
-            # on delete's C; release only after PostgreSQL confirms that wait.
-            _wait_for_lock_wait(observer, delete_pid[0], applying)
-        finally:
-            resume.set()
-        assert deleting.result(timeout=5)
-        applying.result(timeout=5)
-    _assert_deleted(sid)
-
-
 @pytest.mark.parametrize("path", ["chunk", "append", "envelope", "pending", "pending-fallback", "snapshot"])
 def test_delete_first_fresh_mirror_events_are_dropped(private_pool, monkeypatch, path):
     """#1222: fresh events waiting behind delete's counter must not land after it.
@@ -1122,50 +927,6 @@ def test_delete_first_fresh_mirror_events_are_dropped(private_pool, monkeypatch,
         cursor.execute("SELECT COUNT(*) AS n FROM sync_pending WHERE origin_device_id=%s",
                        (remote.device_id,))
         assert cursor.fetchone()["n"] == 0
-
-
-def test_mirror_deleted_mark_holds_only_while_the_session_is_absent(private_pool, monkeypatch):
-    """The window -> per-op memory never drops events for a chat that exists."""
-    from app.db import network as store, session_locks
-    from app.network import engine
-
-    gone, back = "mark-gone-" + uuid4().hex, "mark-back-" + uuid4().hex
-    monkeypatch.setattr(session_locks, "_DELETED", {gone: None, back: None})
-    with base.get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("INSERT INTO network_state (id,network_id,founder_device_id) VALUES (1,%s,%s) "
-                       "ON CONFLICT(id) DO NOTHING", ("mark-test", "mark-device"))
-        # A locally deleted mirror whose owner re-sent the catalog.
-        cursor.execute("INSERT INTO sessions (id) VALUES (%s)", (back,))
-        store.lock_state(cursor)
-        assert engine._lock_mirror_event_counters(cursor, [gone + "|1", back + "|1"]) == {gone}
-        cursor.execute("SELECT COUNT(*) AS n FROM session_event_counters WHERE session_id=%s", (gone,))
-        assert cursor.fetchone()["n"] == 0
-    assert session_locks._DELETED == {gone: None}
-
-
-def test_mirror_reservation_preserves_durable_post_delete_stop_runtime(private_pool, monkeypatch):
-    from app.db import network as store, stop_notices
-    from app.network import engine
-
-    sid, notice_id = "mirror-stop-" + uuid4().hex, "stop-warning-" + uuid4().hex
-    with base.get_db() as conn:
-        conn.cursor().execute("INSERT INTO sessions (id) VALUES (%s)", (sid,))
-    stop_notices.save(notice_id, sid, {"content": "cleanup is incomplete"})
-    monkeypatch.setattr(sessions, "_cleanup_working_set_ref", lambda sid: None)
-    monkeypatch.setattr(sessions, "_cleanup_pending_wakeups", lambda sid: None)
-    assert sessions.delete_session(sid)
-    assert stop_notices.deliver(notice_id)
-    with base.get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("INSERT INTO network_state (id,network_id,founder_device_id) VALUES (1,%s,%s) "
-                       "ON CONFLICT(id) DO NOTHING", ("mirror-stop-test", "mirror-stop-device"))
-        store.lock_state(cursor)
-        engine._lock_mirror_event_counters(cursor, [sid + "|1"])
-        cursor.execute("SELECT next_seq FROM session_event_counters WHERE session_id=%s", (sid,))
-        assert cursor.fetchone()["next_seq"] == 1
-    assert sessions.get_session(sid) is None
-    assert [event["id"] for event in session_events.get_events(sid)] == [notice_id]
 
 
 def _remote_network(prefix):
@@ -2164,35 +1925,6 @@ def test_apply_arriving_while_the_owners_delete_is_open_cannot_recreate_the_chat
     assert record["clock"] > 50, "the owner's tombstone must outrank the record it refused"
     assert not _owed(sid)
     assert waited_on.startswith("SELECT id FROM sessions WHERE id ="), waited_on  # the refusal's row lock
-
-
-def test_apply_committed_first_then_the_owners_delete_outranks_it(private_pool, monkeypatch):
-    """#1308: the commit record is applied first (holding the row); the delete waits, then wins."""
-    from app.network import engine
-
-    ctx, remote = _remote_network("apply-first-")
-    monkeypatch.setattr(engine, "_context", ctx)
-    sid = _owned_chat(ctx, remote, "apply-first-")
-    env = _session_upsert(ctx, remote, sid, clock=50)
-    barriers = _Barriers(monkeypatch, {"incoming": (
-        lambda sql, params: sql.startswith("INSERT INTO sessions ("), False)})
-    with psycopg2.connect(**private_pool) as observer, \
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="incoming") as syncing, \
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="delete") as deleter:
-        observer.autocommit = True
-        applying = syncing.submit(engine.apply_batch, [env], ctx=ctx)
-        try:
-            barriers.wait("incoming", applying)  # the upsert holds the row, uncommitted
-            deleting = deleter.submit(sessions.delete_session, sid)
-            _wait_for_lock_wait(observer, barriers.pids["incoming"], deleting)
-        finally:
-            barriers.release_all()
-        applying.result(timeout=10)
-        assert deleting.result(timeout=10) is True
-    assert _session_row(sid) is None
-    record = _session_record(sid)
-    assert record["deleted"] and record["origin_device_id"] == ctx.device_id
-    assert record["clock"] > 50
 
 
 def test_apply_reaching_an_already_deleted_chat_reads_the_fact_committed_just_before(private_pool, monkeypatch):

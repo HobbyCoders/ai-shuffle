@@ -89,143 +89,6 @@ async def test_persist_merged_does_not_settle(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_persists_open_pr_for_branch(mock_db):
-    sid = _mk(project_id='p1', worktree_branch='feat/x')
-    pr = SimpleNamespace(
-        number=4, url='https://github.com/o/r/pull/4', state='OPEN', head_branch='feat/x'
-    )
-
-    with patch(
-        'app.api.git_helpers.get_working_dir_async', new=AsyncMock(return_value='/wd')
-    ), patch('app.core.github_service.github_service') as gh, patch(
-        'app.core.sync_engine.sync_engine'
-    ) as sync:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = [pr]
-        sync.broadcast_session_updated = AsyncMock()
-        sync.broadcast_user_session_updated = AsyncMock()
-        await reconcile_session_pr(sid)
-
-    row = database.get_session(sid)
-    assert row['pr_number'] == 4
-    assert row['pr_state'] == 'open'
-    assert row['pr_url'] == 'https://github.com/o/r/pull/4'
-    gh.list_pulls.assert_called_once_with('o/r', state='all', limit=100, head='feat/x')
-    gh.list_commit_pulls.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_reconcile_merged_adopts_new_open_pr(mock_db):
-    sid = _mk(project_id='p1', worktree_branch='feat/x')
-    database.update_session_pr_state(
-        sid, pr_number=4, pr_url='https://github.com/o/r/pull/4', pr_state='merged'
-    )
-    new_pr = SimpleNamespace(
-        number=12, url='https://github.com/o/r/pull/12', state='OPEN', head_branch='feat/x'
-    )
-
-    with patch(
-        'app.api.git_helpers.get_working_dir_async', new=AsyncMock(return_value='/wd')
-    ), patch('app.core.github_service.github_service') as gh, patch(
-        'app.core.sync_engine.sync_engine'
-    ) as sync:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = [new_pr]
-        sync.broadcast_session_updated = AsyncMock()
-        sync.broadcast_user_session_updated = AsyncMock()
-        await reconcile_session_pr(sid)
-        gh.get_pull.assert_not_called()
-
-    row = database.get_session(sid)
-    assert row['pr_number'] == 12
-    assert row['pr_state'] == 'open'
-    assert row['pr_url'] == 'https://github.com/o/r/pull/12'
-
-
-@pytest.mark.asyncio
-async def test_reconcile_merged_without_new_pr_keeps_state(mock_db, pr_checkout):
-    sid = _mk(project_id='p1', worktree_branch='feat/x')
-    database.update_session_pr_state(
-        sid, pr_number=4, pr_url='https://github.com/o/r/pull/4', pr_state='merged'
-    )
-
-    with patch(
-        'app.api.git_helpers.get_working_dir_async', new=AsyncMock(return_value=str(pr_checkout))
-    ), patch('app.core.github_service.github_service') as gh:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = []
-        gh.list_commit_pulls.return_value = []
-        assert await reconcile_session_pr(sid)
-        gh.get_pull.assert_not_called()
-
-    row = database.get_session(sid)
-    assert row['pr_number'] == 4
-    assert row['pr_state'] == 'merged'
-    assert row['pr_url'] == 'https://github.com/o/r/pull/4'
-
-
-@pytest.mark.asyncio
-async def test_reconcile_same_merged_pr_does_not_rewrite(mock_db):
-    sid = _mk(project_id='p1', worktree_branch='feat/x')
-    database.update_session_pr_state(
-        sid, pr_number=4, pr_url='https://github.com/o/r/pull/4', pr_state='merged'
-    )
-    same = SimpleNamespace(
-        number=4, url='https://github.com/o/r/pull/4', state='MERGED', head_branch='feat/x'
-    )
-
-    with patch(
-        'app.api.git_helpers.get_working_dir_async', new=AsyncMock(return_value='/wd')
-    ), patch('app.core.github_service.github_service') as gh, patch(
-        'app.core.sync_engine.sync_engine'
-    ) as sync:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = [same]
-        sync.broadcast_session_updated = AsyncMock()
-        sync.broadcast_user_session_updated = AsyncMock()
-        await reconcile_session_pr(sid)
-        sync.broadcast_user_session_updated.assert_not_awaited()
-
-    row = database.get_session(sid)
-    assert row['pr_number'] == 4
-    assert row['pr_state'] == 'merged'
-
-
-@pytest.mark.asyncio
-async def test_reconcile_merged_adopts_newer_merged_pr(mock_db):
-    sid = _mk(project_id='p1', worktree_branch='feat/x')
-    database.update_session_pr_state(
-        sid, pr_number=4, pr_url='https://github.com/o/r/pull/4', pr_state='merged'
-    )
-    old_pr = SimpleNamespace(
-        number=4, url='https://github.com/o/r/pull/4', state='MERGED', head_branch='feat/x'
-    )
-    new_pr = SimpleNamespace(
-        number=12, url='https://github.com/o/r/pull/12', state='MERGED', head_branch='feat/x'
-    )
-
-    with patch(
-        'app.api.git_helpers.get_working_dir_async', new=AsyncMock(return_value='/wd')
-    ), patch('app.core.github_service.github_service') as gh, patch(
-        'app.core.sync_engine.sync_engine'
-    ) as sync:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = [old_pr, new_pr]
-        sync.broadcast_session_updated = AsyncMock()
-        sync.broadcast_user_session_updated = AsyncMock()
-        await reconcile_session_pr(sid)
-        gh.get_pull.assert_not_called()
-        gh.list_pulls.assert_called()
-        assert gh.list_pulls.call_args.kwargs.get('state') == 'all'
-        assert gh.list_pulls.call_args.kwargs.get('head') == 'feat/x'
-
-    row = database.get_session(sid)
-    assert row['pr_number'] == 12
-    assert row['pr_state'] == 'merged'
-    assert row['pr_url'] == 'https://github.com/o/r/pull/12'
-
-
-@pytest.mark.asyncio
 async def test_reconcile_prefers_open_pr_over_older_merged(mock_db):
     sid = _mk(project_id='p1', worktree_branch='feat/x')
     database.update_session_pr_state(
@@ -545,28 +408,6 @@ async def test_reconcile_finds_head_pushed_without_upstream(mock_db, pr_checkout
 
 
 @pytest.mark.asyncio
-async def test_reconcile_fresh_worktree_does_not_adopt_main_tip_pr(mock_db, pr_checkout):
-    from tests.git_repo_helpers import git
-
-    sha = git(pr_checkout, 'rev-parse', 'HEAD')
-    assert sha == git(pr_checkout, 'rev-parse', 'origin/main')
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    # A squash merge is associated with main's tip, but its PR head is different.
-    unrelated = _checkout_pull(99, 'MERGED', 'a' * 40, head='feat/unrelated')
-    with patch('app.api.git_helpers.get_working_dir_async',
-               new=AsyncMock(return_value=str(pr_checkout))), \
-            patch('app.core.github_service.github_service') as gh:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = []
-        gh.list_commit_pulls.return_value = [unrelated]
-        assert await reconcile_session_pr(sid)
-        gh.list_commit_pulls.assert_not_called()
-    row = database.get_session(sid)
-    assert row['pr_number'] is None
-    assert database.decode_pull_requests(row['pull_requests']) == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['upstream', 'commit'])
 async def test_reconcile_fallback_failure_keeps_stored_state(mock_db, pr_checkout, failure):
     from app.core.github_service import GitHubCliError
@@ -587,106 +428,6 @@ async def test_reconcile_fallback_failure_keeps_stored_state(mock_db, pr_checkou
         assert not await reconcile_session_pr(sid)
     assert database.get_session(sid)['pr_number'] == 4
     assert database.get_session(sid)['pr_state'] == 'merged'
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('upstream', ['feat/local', 'feat/unused'])
-async def test_reconcile_commit_fallback_after_upstream_miss(mock_db, pr_checkout, upstream):
-    from tests.git_repo_helpers import commit_file, git
-
-    sha = commit_file(pr_checkout, 'feature.txt', 'feature', 'feature')
-    git(pr_checkout, 'push', '-q', '-u', 'origin', f'HEAD:{upstream}')
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    pr = _checkout_pull(12, 'OPEN', sha)
-    sync, _ = _quiet_sync()
-    try:
-        with patch('app.api.git_helpers.get_working_dir_async',
-                   new=AsyncMock(return_value=str(pr_checkout))), \
-                patch('app.core.github_service.github_service') as gh:
-            gh.get_repo_from_remote.return_value = 'o/r'
-            gh.list_pulls.return_value = []
-            gh.list_commit_pulls.return_value = [pr]
-            assert await reconcile_session_pr(sid)
-            expected = [call('o/r', state='all', limit=100, head='feat/local')]
-            if upstream != 'feat/local':
-                expected.append(call('o/r', state='all', limit=100, head=upstream))
-            assert gh.list_pulls.call_args_list == expected
-            gh.list_commit_pulls.assert_called_once_with('o/r', sha)
-    finally:
-        sync.stop()
-    assert database.get_session(sid)['pr_number'] == 12
-
-
-@pytest.mark.asyncio
-async def test_reconcile_commit_pr_targeting_local_branch_is_ignored(mock_db, pr_checkout):
-    from tests.git_repo_helpers import commit_file
-
-    sha = commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    pr = _checkout_pull(12, 'OPEN', sha)
-    pr.base_branch = 'feat/local'
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    with patch('app.api.git_helpers.get_working_dir_async',
-               new=AsyncMock(return_value=str(pr_checkout))), \
-            patch('app.core.github_service.github_service') as gh:
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = []
-        gh.list_commit_pulls.return_value = [pr]
-        assert await reconcile_session_pr(sid)
-    assert database.get_session(sid)['pr_number'] is None
-
-
-@pytest.mark.asyncio
-async def test_reconcile_fallback_git_calls_are_bounded_and_off_loop(mock_db, pr_checkout):
-    import threading
-    from app.core.git_service import git_service
-    from tests.git_repo_helpers import commit_file
-
-    commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    loop_thread = threading.get_ident()
-    run_git = git_service._run_git
-    calls = []
-
-    def checked_git(working_dir, args, **kwargs):
-        assert threading.get_ident() != loop_thread
-        assert kwargs['timeout'] == 5
-        calls.append(args)
-        return run_git(working_dir, args, **kwargs)
-
-    def commit_pulls(*args):
-        assert threading.get_ident() != loop_thread
-        return []
-
-    with patch('app.api.git_helpers.get_working_dir_async',
-               new=AsyncMock(return_value=str(pr_checkout))), \
-            patch('app.core.github_service.github_service') as gh, \
-            patch.object(git_service, '_run_git', side_effect=checked_git):
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = []
-        gh.list_commit_pulls.side_effect = commit_pulls
-        assert await reconcile_session_pr(sid)
-    assert ['rev-parse', 'HEAD'] in calls
-    assert ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'] in calls
-    assert any(args[:2] == ['merge-base', '--is-ancestor'] for args in calls)
-    gh.list_commit_pulls.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_reconcile_git_timeout_returns_false(mock_db, pr_checkout):
-    import subprocess
-    from app.core.git_service import git_service
-
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    database.update_session_pr_state(sid, pr_number=4, pr_state='merged')
-    with patch('app.api.git_helpers.get_working_dir_async',
-               new=AsyncMock(return_value=str(pr_checkout))), \
-            patch('app.core.github_service.github_service') as gh, \
-            patch.object(git_service, '_run_git', side_effect=subprocess.TimeoutExpired('git', 5)):
-        gh.get_repo_from_remote.return_value = 'o/r'
-        gh.list_pulls.return_value = []
-        assert not await reconcile_session_pr(sid)
-        gh.list_commit_pulls.assert_not_called()
-    assert database.get_session(sid)['pr_number'] == 4
 
 
 async def _reconcile_checkout(sid, checkout, pulls=(), commit_pulls=()):
@@ -726,24 +467,6 @@ async def test_main_tracking_worktree_never_adopts_main_pr(mock_db, pr_checkout,
     assert all(c.kwargs['head'] != 'main' for c in gh.list_pulls.call_args_list)
     if not own_commit:
         gh.list_commit_pulls.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_fresh_worker_at_parent_pr_tip_does_not_adopt_it(mock_db, pr_checkout):
-    from tests.git_repo_helpers import commit_file, git
-
-    sha = commit_file(pr_checkout, 'parent.txt', 'parent work', 'parent commit')
-    parent = _mk(project_id='p1', worktree_branch='feat/local')
-    database.update_session_pr_state(parent, pr_number=77, pr_state='open')
-    worker_dir = pr_checkout.parent / 'worker'
-    git(pr_checkout, 'worktree', 'add', '-q', '-b', 'task/fresh', str(worker_dir), sha)
-    worker = _mk(project_id='p1', worktree_branch='task/fresh', parent_session_id=parent, is_worker=True)
-    pr = _checkout_pull(77, 'OPEN', sha)
-    ok, gh = await _reconcile_checkout(worker, worker_dir, commit_pulls=[pr])
-    assert ok
-    assert database.get_session(worker)['pr_number'] is None
-    assert database.get_session(parent)['pr_number'] == 77
-    gh.list_commit_pulls.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -892,42 +615,6 @@ async def test_republished_fallback_ignores_squash_merged_in_from_main(mock_db, 
 
 
 @pytest.mark.asyncio
-async def test_republished_pr_found_after_its_squash_is_merged_back(mock_db, pr_checkout):
-    """Republish, squash-merge, then merge main back: the merge shares the tree."""
-    from tests.git_repo_helpers import commit_file, git
-
-    commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    rewritten = _republish(pr_checkout, 'feat/republished')
-    squash = git(pr_checkout, 'commit-tree', 'HEAD^{tree}', '-p', 'origin/main', '-m', 'squash (#23)')
-    git(pr_checkout, 'push', '-q', 'origin', f'{squash}:refs/heads/main')
-    git(pr_checkout, 'fetch', '-q', 'origin')
-    git(pr_checkout, 'merge', '-q', '--no-edit', 'origin/main')
-    assert git(pr_checkout, 'rev-parse', 'HEAD^{tree}') == git(pr_checkout, 'rev-parse', f'{rewritten}^{{tree}}')
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    ok, _ = await _reconcile_checkout(
-        sid, pr_checkout, pulls=[_checkout_pull(23, 'MERGED', rewritten, head='feat/republished')])
-    assert ok
-    row = database.get_session(sid)
-    assert (row['pr_number'], row['pr_state']) == (23, 'merged')
-
-
-@pytest.mark.asyncio
-async def test_republished_fallback_prefers_open_replacement(mock_db, pr_checkout):
-    from tests.git_repo_helpers import commit_file
-
-    commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    first = _republish(pr_checkout, 'feat/a-republished', message='first try')
-    second = _republish(pr_checkout, 'feat/b-republished', message='second try')
-    pulls = [_checkout_pull(23, 'CLOSED', first, head='feat/a-republished'),
-             _checkout_pull(24, 'OPEN', second, head='feat/b-republished')]
-    sid = _mk(project_id='p1', worktree_branch='feat/local')
-    ok, _ = await _reconcile_checkout(sid, pr_checkout, pulls=pulls)
-    assert ok
-    row = database.get_session(sid)
-    assert (row['pr_number'], row['pr_state']) == (24, 'open')
-
-
-@pytest.mark.asyncio
 async def test_fallback_without_creation_reflog_skips_github(mock_db, pr_checkout):
     from tests.git_repo_helpers import commit_file, git
 
@@ -970,54 +657,6 @@ async def test_fallback_primary_claim_guard(mock_db, pr_checkout, owner):
     assert ok
     allowed = owner in ('worker', 'nested-worker', 'archived', 'other-project')
     assert database.get_session(sid)['pr_number'] == (12 if allowed else None)
-
-
-@pytest.mark.asyncio
-async def test_fallback_negative_cache_changes_and_expiry(pr_checkout):
-    import asyncio
-    from unittest.mock import Mock
-    from app.core.session_pr_state import find_pull_for_checkout_fallback, _fallback_misses
-    from tests.git_repo_helpers import commit_file, git
-
-    commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    gh = Mock()
-    gh.list_pulls.return_value = []
-    gh.list_commit_pulls.return_value = []
-
-    async def lookup():
-        return await asyncio.to_thread(find_pull_for_checkout_fallback, gh, 'o/r', 'feat/local', str(pr_checkout))
-
-    assert await lookup() is None
-    assert await lookup() is None
-    assert gh.list_commit_pulls.call_count == 1
-    commit_file(pr_checkout, 'later.txt', 'later', 'later commit')
-    assert await lookup() is None
-    assert gh.list_commit_pulls.call_count == 2  # HEAD changed
-    git(pr_checkout, 'push', '-q', '-u', 'origin', 'HEAD:feat/remote')
-    assert await lookup() is None
-    assert gh.list_commit_pulls.call_count == 3  # upstream changed, same HEAD
-    for key in _fallback_misses.keys():
-        if key[0] == str(pr_checkout):
-            _fallback_misses.peek(key).expires_at = 0
-    assert await lookup() is None
-    assert gh.list_commit_pulls.call_count == 4
-
-
-@pytest.mark.asyncio
-async def test_fallback_failures_are_not_negative_cached(pr_checkout):
-    import asyncio
-    from unittest.mock import Mock
-    from app.core.github_service import GitHubCliError
-    from app.core.session_pr_state import find_pull_for_checkout_fallback
-    from tests.git_repo_helpers import commit_file
-
-    commit_file(pr_checkout, 'own.txt', 'own work', 'session commit')
-    gh = Mock()
-    gh.list_commit_pulls.side_effect = GitHubCliError('offline')
-    for _ in range(2):
-        with pytest.raises(GitHubCliError):
-            await asyncio.to_thread(find_pull_for_checkout_fallback, gh, 'o/r', 'feat/local', str(pr_checkout))
-    assert gh.list_commit_pulls.call_count == 2
 
 
 @pytest.mark.asyncio

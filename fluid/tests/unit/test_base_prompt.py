@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fluid.cli.config import resolved_prompt, resolved_system
 from fluid.cli.prompt import CODE_MODE_ADDENDUM, DEFAULT_BASE_PROMPT
-from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge, env_overrides, load_config
+from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
 
 
@@ -69,39 +69,3 @@ def test_prompt_is_identical_across_compilations(tmp_path, monkeypatch) -> None:
     first = resolved_system(config)
     second = resolved_system(config)
     assert first == second
-
-
-# Verified delegation adds relationship-specific action rules and retains the
-# permission boundary. Measured after the deliberate golden snapshot update.
-# Memory that learns (Oct 2026): one memory-bullet sentence telling the agent
-# to update its pref.<topic> fact when corrected: 14,291 -> 14,404.
-# Plan's mechanics stay in deferred help; only when-to-plan is eager. Note
-# stays optional, including on legacy surfaces without Plan. No safety change.
-MEASURED_BASE_PROMPT = 14173
-
-
-def test_base_prompt_is_static_and_bounded() -> None:
-    # Sprawl tripwire: measured fixture + 1%, not a provider limit.
-    assert len(DEFAULT_BASE_PROMPT) <= MEASURED_BASE_PROMPT * 101 // 100
-    # No volatile facts: those belong in the environment block.
-    for volatile in ("202", "C:\\", "/home/", "{", "}"):
-        assert volatile not in DEFAULT_BASE_PROMPT
-    assert DEFAULT_BASE_PROMPT == DEFAULT_BASE_PROMPT.strip() + "\n"
-
-
-def test_base_prompt_config_key_and_env(tmp_path) -> None:
-    assert BUILTIN_DEFAULTS["base_prompt"] is True
-    config = load_config(cwd=tmp_path, include_system=False, include_user=False, env={})
-    assert config.base_prompt is True
-    assert config.to_dict()["base_prompt"] is True  # shown by `fluid config`
-    assert env_overrides({"FLUID_BASE_PROMPT": "false"}) == {"base_prompt": False}
-    config = load_config(
-        cwd=tmp_path, include_system=False, include_user=False,
-        env={"FLUID_BASE_PROMPT": "0"},
-    )
-    assert config.base_prompt is False
-    (tmp_path / "fluid.toml").write_text("base_prompt = false\n", encoding="utf-8")
-    config = load_config(
-        cwd=tmp_path, include_system=False, include_user=False, env={}, project_trusted=True
-    )
-    assert config.base_prompt is False

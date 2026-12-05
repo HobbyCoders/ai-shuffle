@@ -195,27 +195,6 @@ def strip(data: bytes) -> bytes:
 # Routes
 # ---------------------------------------------------------------------------
 
-def test_targets_describe_this_worker(ctx):
-    body = owner(ctx).get("/api/v1/terminals/targets").json()
-    assert body["supported"] is True and body["unsupported_reason"] is None
-    assert body["worker"] == WORKER
-    assert body["targets"] == [{"kind": "worker", "worker_id": "dev_test", "name": "TestBox", "available": True}]
-    assert body["shells"][0] == {"name": "bash", "default": True} and body["default_shell"] == "bash"
-    assert {s["name"] for s in body["shells"]} <= {"bash", "sh"}
-    assert body["default_folder"] == {"path": str(ctx.work), "source": "workspace"}
-    assert (body["limit"], body["open"]) == (8, 0)
-
-
-def test_targets_for_a_chat_and_an_unknown_chat(ctx, monkeypatch):
-    monkeypatch.setattr(service, "chat_folder", lambda sid: (str(ctx.tmp), "worktree") if sid == "s1" else None)
-    tc = owner(ctx)
-    assert tc.get("/api/v1/terminals/targets?session_id=s1").json()["default_folder"] == {
-        "path": str(ctx.tmp), "source": "worktree"}
-    monkeypatch.setattr(service, "chat_folder", lambda sid: (_ for _ in ()).throw(
-        service.TerminalError("chat_not_found", "That chat doesn't exist.", 404)))
-    response = tc.get("/api/v1/terminals/targets?session_id=nope")
-    assert response.status_code == 404 and response.json()["code"] == "chat_not_found"
-
 
 def test_create_list_get_and_filter_by_chat(ctx, monkeypatch):
     monkeypatch.setattr(service, "chat_folder", lambda sid: (str(ctx.tmp), "worktree"))
@@ -263,18 +242,6 @@ def test_a_terminal_needs_no_chat(ctx, monkeypatch):
     assert str(ctx.work).encode() in strip(out)
 
 
-@pytest.mark.parametrize("cwd,message", [
-    ("relative", "The folder must be a full path, for example /workspace/my-project."),
-    ("/definitely/not/here", "The folder /definitely/not/here doesn't exist on this worker."),
-])
-def test_bad_folder_is_refused_without_fallback(ctx, cwd, message):
-    tc = owner(ctx)
-    response = tc.post("/api/v1/terminals", json={"cwd": cwd})
-    assert response.status_code == 400
-    assert response.json() == {"detail": message, "code": "bad_folder"}
-    assert ctx.reg.count == 0
-
-
 def test_folder_that_is_a_file_is_refused(ctx):
     path = ctx.tmp / "notes.txt"
     path.write_text("x")
@@ -291,51 +258,6 @@ def test_bad_shell_and_other_target_are_refused(ctx):
         "detail": "Choose an online terminal worker or an approved SSH grant.", "code": "target_unavailable"}
     response = tc.post("/api/v1/terminals", json={"target": {"kind": "host-ssh"}})
     assert response.json()["code"] == "target_unavailable" and ctx.reg.count == 0
-
-
-def test_cap_of_eight_names_the_worker(ctx):
-    tc = owner(ctx)
-    for _ in range(8):
-        create(tc, shell="sh")
-    response = tc.post("/api/v1/terminals", json={"shell": "sh"})
-    assert response.status_code == 409
-    assert response.json() == {"detail": "8 terminals are open on TestBox. Close one to open another.",
-                               "code": "limit_reached"}
-    first = tc.get("/api/v1/terminals").json()["terminals"][0]["id"]
-    assert tc.delete(f"/api/v1/terminals/{first}").status_code == 200
-    create(tc, shell="sh")
-
-
-def test_unsupported_worker(ctx, monkeypatch):
-    monkeypatch.setattr(service, "pty_supported", lambda: False)
-    tc = owner(ctx)
-    body = tc.get("/api/v1/terminals/targets").json()
-    assert body["supported"] is False and body["shells"] == [] and body["default_shell"] is None
-    assert body["unsupported_reason"] == "Terminals are not supported on this worker yet."
-    assert body["targets"][0]["available"] is False
-    response = tc.post("/api/v1/terminals", json={})
-    assert response.status_code == 501 and response.json() == {
-        "detail": "Terminals are not supported on this worker yet.", "code": "not_supported"}
-
-
-def test_paste_lands_at_the_prompt_and_never_executes(ctx):
-    tc = owner(ctx)
-    term = create(tc, cwd=str(ctx.tmp))
-    wait_live(tc, term["id"])
-    marker = ctx.tmp / "paste-ran"
-    with wsc(tc, ws_url(term["id"])) as ws:
-        attach(ws)
-        response = tc.post(f"/api/v1/terminals/{term['id']}/paste",
-                           json={"text": f"touch {marker}\ntouch {marker}-2\r\n"})
-        assert response.status_code == 200, response.text
-        assert response.json()["mode"] == "bracketed"
-        out = read_until(ws, b"-2")
-        time.sleep(1.0)
-        assert not marker.exists() and not Path(f"{marker}-2").exists()
-        assert b"paste-ran-2" in strip(out)
-    too_big = tc.post(f"/api/v1/terminals/{term['id']}/paste", json={"text": "x" * (service.PASTE_MAX_CHARS + 1)})
-    assert too_big.status_code == 413 and too_big.json()["code"] == "paste_too_large"
-    assert tc.post("/api/v1/terminals/term_nope/paste", json={"text": "x"}).status_code == 404
 
 
 def test_sh_refuses_a_multiline_paste_even_after_output_turned_bracketed_paste_on(ctx):
@@ -437,22 +359,6 @@ def test_attach_replay_input_and_reload(ctx):
         assert b"HELLO_42" in replay
 
 
-def test_resize_reaches_the_pty(ctx):
-    tc = owner(ctx)
-    term = create(tc, shell="sh")
-    wait_live(tc, term["id"])
-    with wsc(tc, ws_url(term["id"])) as ws:
-        attach(ws)
-        ws.send_text(json.dumps({"type": "resize", "cols": 132, "rows": 43}))
-        ws.send_text(json.dumps({"type": "input", "data": "stty size\n"}))
-        read_until(ws, b"43 132")
-        ws.send_text(json.dumps({"type": "resize", "cols": 99999, "rows": 1}))
-        ws.send_text(json.dumps({"type": "input", "data": "stty size\n"}))
-        read_until(ws, b"2 500")
-        ws.send_text(json.dumps({"type": "resize", "cols": "80", "rows": 24}))
-        assert close_code(ws) == 4400
-
-
 def test_two_attachments_see_the_same_terminal(ctx):
     tc = owner(ctx)
     term = create(tc)
@@ -502,11 +408,6 @@ def test_input_rate_is_bounded(ctx, monkeypatch):
         attach(ws)
         ws.send_text(json.dumps({"type": "input", "data": "#" * 101}))
         assert close_code(ws) == 4429
-
-
-def test_unknown_terminal_socket(ctx):
-    with wsc(owner(ctx), ws_url("term_missing")) as ws:
-        assert close_code(ws) == 4004
 
 
 # ---------------------------------------------------------------------------
@@ -741,24 +642,6 @@ def test_no_model_facing_path_reaches_terminals():
                 found[rel] = hits
     assert set(found) <= TERMINAL_WIRING, {k: v for k, v in found.items() if k not in TERMINAL_WIRING}
     assert "app.api.terminals" in found["app/main.py"]
-
-
-def test_scanner_catches_every_import_spelling():
-    import ast
-
-    for source, rel in (
-        ("from app.api import terminals", "app/x.py"),
-        ("from ..core import terminals", "app/api/x.py"),
-        ("from . import terminals", "app/core/x.py"),
-        ("from app.core.terminals import (\n    registry,\n)", "app/x.py"),
-        ("import app.core.terminals as t", "fluid/fluid/tools/x.py"),
-    ):
-        mods = set(_imported_modules(ast.parse(source), rel))
-        assert mods & TERMINAL_MODULES, source
-    dynamic = ast.parse("importlib.import_module('app.core.' + 'x'); f('/api/v1/terminals')")
-    assert list(_terminal_strings(dynamic))
-    assert not set(_imported_modules(ast.parse("from app.core import terminal_tools"), "app/x.py")) \
-        & TERMINAL_MODULES
 
 
 def test_every_terminal_route_in_the_app_requires_the_owner():

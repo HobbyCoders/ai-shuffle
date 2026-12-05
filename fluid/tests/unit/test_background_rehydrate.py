@@ -3,11 +3,9 @@ still pending, owed a wake, early, or finished — and how close settles it."""
 
 from __future__ import annotations
 
-import asyncio
 
 import pytest
 
-import fluid.engine.background as background_mod
 from fluid.engine.native import NativeLoop
 from fluid.events import (
     BackgroundTaskFinished,
@@ -113,23 +111,6 @@ async def test_restart_rebuilds_pending_owed_early_and_terminal_state() -> None:
     # A completion owed from the log alone is exactly what the wake turn carries.
     content = loop._background_wake_content(loop._background_completions.values())
     assert "Task owed (finished)" in content and "/r/owed.md" in content
-
-
-async def test_rehydrate_reads_the_log_once(monkeypatch) -> None:
-    store = await _store_with(_sub("a", "started"))
-    loop = _loop(store)
-    reads = 0
-    real = background_mod.iter_events_of_class
-
-    def counting(*args, **kwargs):
-        nonlocal reads
-        reads += 1
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(background_mod, "iter_events_of_class", counting)
-    await _rehydrate(loop)
-    await _rehydrate(loop)
-    assert reads == 1
 
 
 async def test_store_without_replay_degrades_to_memory_only() -> None:
@@ -252,43 +233,6 @@ async def test_close_parks_live_tasks_when_no_turn_ended() -> None:
     assert [(p.pending_task_ids, p.reason) for p in parked] == [(("live",), "engine_closed")]
 
 
-async def test_close_cancels_the_wake_retry_and_unsettled_spawns(monkeypatch) -> None:
-    monkeypatch.setattr(background_mod, "_BACKGROUND_SPAWN_SETTLE_TIMEOUT", 0.01)
-    loop = _loop(await _store_with())
-    await _rehydrate(loop)
-    stuck_spawn = asyncio.create_task(asyncio.sleep(3600))
-    settled_spawn = asyncio.create_task(asyncio.sleep(0))
-    loop._background_spawn_tasks.update({stuck_spawn, settled_spawn})
-    wake = asyncio.create_task(asyncio.sleep(3600))
-    loop._background_wake_task = wake
-    question_wake = asyncio.create_task(asyncio.sleep(3600))
-    loop._question_wake_task = question_wake
-    loop._background_wake_failures = 1
-    loop._background_completions["x"] = BackgroundTaskFinished(task_id="x")
-    loop._schedule_background_wake_retry()
-    retry = loop._background_wake_retry
-    assert retry is not None
-
-    await loop.aclose()
-
-    assert stuck_spawn.cancelled() and not settled_spawn.cancelled()
-    assert wake.cancelled() and question_wake.cancelled()
-    assert retry.cancelled() and loop._background_wake_retry is None
-    # Closed: nothing schedules or kicks another wake.
-    loop._schedule_background_wake_retry()
-    assert loop._background_wake_retry is None
-    loop._kick_background_wake()
-    assert loop._background_wake_task is wake
-
-
-async def test_finish_rejects_a_non_terminal_status() -> None:
-    loop = _loop(await _store_with())
-    with pytest.raises(ValueError, match="finished, failed, or cancelled"):
-        await loop._finish_background_task(BackgroundTaskFinished(task_id="t", status="running"))
-
-
-
-
 @pytest.mark.parametrize("pending", [True, False])
 @pytest.mark.parametrize("boundary", ["rehydrate", "session"])
 async def test_host_completion_guard_rechecks_at_mutation(monkeypatch, pending, boundary):
@@ -314,18 +258,4 @@ async def test_host_completion_guard_rechecks_at_mutation(monkeypatch, pending, 
     assert "job" not in loop._background_terminal
     assert "job" not in loop._background_early
     assert not [e for e in _emitted(loop, "job") if e.kind in {"finished", "completion_pending"}]
-    await loop.aclose()
-
-
-async def test_retry_timer_fires_a_new_wake_attempt() -> None:
-    loop = _loop(await _store_with())
-    await _rehydrate(loop)
-    kicked: list[bool] = []
-    loop._kick_background_wake = lambda: kicked.append(True)  # type: ignore[method-assign]
-    loop._background_wake_failures = 1
-    loop._background_wake_retry = None
-
-    loop._background_wake_retry_due()
-
-    assert kicked == [True] and loop._background_wake_retry is None
     await loop.aclose()

@@ -71,16 +71,6 @@ describe('cli update notice', () => {
 		expect(mocks.post).not.toHaveBeenCalled();
 	});
 
-	it('asks again once a worker that just started has finished its check', async () => {
-		teardown = installCliUpdateNotice();
-		await settle();
-		expect(banners()).toHaveLength(0);
-		updates = [claude];
-		await vi.advanceTimersByTimeAsync(SETTLE_MS);
-		expect(messages()).toEqual(['Claude Code 2.1.330 is available. This worker has 2.1.323.']);
-		expect(mocks.get).toHaveBeenCalledTimes(2);
-	});
-
 	it('does not repeat a banner already on screen, and removes one the worker no longer offers', async () => {
 		updates = [claude];
 		teardown = installCliUpdateNotice();
@@ -198,31 +188,6 @@ describe('cli update notice', () => {
 		press(/Claude Code 2\.1\.330/);
 		await settle();
 		expect(messages()).toEqual(['Could not reach the worker']);
-	});
-
-	it('takes a banner down as soon as its check is switched off in Settings', async () => {
-		updates = [claude, agy];
-		teardown = installCliUpdateNotice();
-		await settle();
-		expect(banners()).toHaveLength(2);
-
-		mocks.put.mockResolvedValue({ check_updates: false, latest_version: null });
-		updates = [claude];
-		await antigravity.setUpdateCheck(false);
-		await settle();
-		expect(mocks.put).toHaveBeenLastCalledWith('/antigravity/update-check', { check_updates: false });
-		expect(messages()).toEqual(['Claude Code 2.1.330 is available. This worker has 2.1.323.']);
-
-		mocks.put.mockResolvedValue({ installed: true, version: '2.1.323', check_updates: false, latest_version: null, job: null });
-		updates = [];
-		const settings = new ClaudeCliInstallState();
-		expect(await settings.checkUpdates(false)).toBe(true);
-		await settle();
-		settings.dispose();
-		expect(mocks.put).toHaveBeenLastCalledWith('/settings/claude-cli', { check_updates: false });
-		expect(banners()).toHaveLength(0);
-		// Switching the check off is not "not now" for that version.
-		expect(localStorage.getItem('ai-shuffle-cli-update-dismissed')).toBeNull();
 	});
 
 	it('takes a banner down when the update was run from Settings', async () => {

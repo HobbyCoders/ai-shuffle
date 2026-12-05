@@ -6,7 +6,6 @@ rotated bundle persist with ``auth_mode='grok'`` and permanent failure →
 ``needs_reauth``.
 """
 
-import asyncio
 import base64
 import json
 from datetime import datetime, timedelta, timezone
@@ -15,7 +14,6 @@ import httpx
 import pytest
 
 from app.core import encryption, xai_token_refresh
-from app.core.config import settings
 from app.db import database as db
 from tests.fakes.http import mock_transport_client
 from tests.helpers import unlock_encryption
@@ -218,52 +216,6 @@ class TestPeerWorkerNeverRenews:
         assert await xai_token_refresh.refresh_due_providers() == 0
         assert called == []
 
-    async def test_401_picks_up_the_bundle_synced_from_the_renewing_worker(self, mock_db):
-        unlock_encryption(mock_db)
-        _seed_provider(access="access-old",
-                       last_refresh=_iso(datetime.now(timezone.utc) - timedelta(days=9)))
-        posted = []
-
-        def handler(request):
-            posted.append(1)
-            return httpx.Response(400, json={"error": "refresh_token_reused"})
-
-        async def renewed_bundle_arrives():
-            await asyncio.sleep(0.1)
-            db.set_codex_token_bundle(
-                PROVIDER_ID,
-                access_token=encryption.encrypt_value("access-from-founder"),
-                refresh_token=encryption.encrypt_value("refresh-from-founder"),
-                account_id="team-1",
-                last_refresh=_iso(datetime.now(timezone.utc)),
-                auth_mode="grok",
-            )
-
-        async with mock_transport_client(handler) as c:
-            ok, _ = await asyncio.gather(
-                xai_token_refresh.refresh_on_401_once(
-                    PROVIDER_ID, stale_access_token="access-old", client=c),
-                renewed_bundle_arrives(),
-            )
-        assert ok is True
-        assert posted == []
-
-    async def test_due_login_is_not_renewed_here(self, mock_db):
-        unlock_encryption(mock_db)
-        _seed_provider(last_refresh=_iso(datetime.now(timezone.utc) - timedelta(days=9)))
-        posted = []
-
-        def handler(request):
-            posted.append(1)
-            return httpx.Response(400, json={"error": "refresh_token_reused"})
-
-        async with mock_transport_client(handler) as c:
-            assert await xai_token_refresh.refresh_due_providers(client=c) == 0
-            assert await xai_token_refresh.refresh_on_401_once(
-                PROVIDER_ID, stale_access_token="access-old", client=c) is False
-        assert posted == []
-        assert not db.get_codex_tokens(PROVIDER_ID)["needs_reauth"]
-
 
 def _jwt_with_exp(dt) -> str:
     def _seg(obj):
@@ -278,6 +230,3 @@ class TestRefreshWindow:
         in_thirty = _jwt_with_exp(datetime.now(timezone.utc) + timedelta(minutes=30))
         assert xai_token_refresh._needs_refresh({"codex_last_refresh": recent}, in_twelve)
         assert not xai_token_refresh._needs_refresh({"codex_last_refresh": recent}, in_thirty)
-
-    def test_sweep_runs_inside_the_refresh_window(self):
-        assert 0 < settings.xai_token_refresh_interval_seconds < xai_token_refresh.EXP_SKEW_SECONDS

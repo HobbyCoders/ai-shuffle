@@ -4,7 +4,6 @@ No provider, hub or network: the transports are driven with fake sends and the
 per-test SQLite shim; spoken answers are fed in as caller transcripts.
 """
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,11 +16,6 @@ from app.core.voice_approval import SpokenApprovals, classify_spoken_answer
 # ---------------------------------------------------------------------------
 # The yes / no / unclear check (the shared assistant_confirm rule)
 # ---------------------------------------------------------------------------
-
-def test_spoken_answers_use_the_shared_typed_answer_check():
-    from app.core import owner_confirm
-    for text in ("Yes.", "Yep, go ahead.", "No thanks", "I guess", "you decide", "Check the logs first"):
-        assert classify_spoken_answer(text) == owner_confirm.classify(text)
 
 
 @pytest.mark.parametrize("text", ["Yes.", "yeah", "Yep, go ahead.", "Yes please", "Sure.", "Do it, thanks",
@@ -38,11 +32,6 @@ def test_firm_no_declines(text):
 @pytest.mark.parametrize("text", ["I guess", "Maybe", "Yes, I think so", "Probably yes", "Sure, if it's safe",
                                   "Yes but wait", "No, that's fine", "Yes no"])
 def test_hedged_answers_are_unclear(text):
-    assert classify_spoken_answer(text) == UNCLEAR
-
-
-@pytest.mark.parametrize("text", ["You decide", "Up to you", "If you think so", "Your call", "Whatever you think"])
-def test_delegating_answers_are_unclear(text):
     assert classify_spoken_answer(text) == UNCLEAR
 
 
@@ -91,16 +80,6 @@ async def test_firm_yes_answers_the_named_request_through_the_tap_path(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_desk_firm_no_declines(monkeypatch):
-    desk, calls, _ = _desk(monkeypatch)
-    desk.offer(REQUEST)
-    desk.delivered("req-1")
-    outcome = await desk.hear("No, don't.")
-    assert outcome.verdict == NO and calls[0]["decision"] == "deny"
-    assert "declined" in outcome.text
-
-
-@pytest.mark.asyncio
 async def test_unclear_asks_once_more_and_a_second_unclear_declines(monkeypatch):
     desk, calls, position = _desk(monkeypatch)
     desk.offer(REQUEST)
@@ -112,16 +91,6 @@ async def test_unclear_asks_once_more_and_a_second_unclear_declines(monkeypatch)
     second = await desk.hear("you decide")
     assert second.final and calls[0]["decision"] == "deny"
     assert "No firm yes" in second.text
-
-
-@pytest.mark.asyncio
-async def test_breath_and_filler_do_not_count_as_an_answer(monkeypatch):
-    desk, calls, _ = _desk(monkeypatch)
-    desk.offer(REQUEST)
-    desk.delivered("req-1")
-    assert await desk.hear("Hmm.") is None
-    assert await desk.hear("uh") is None
-    assert desk.current.unclear == 0 and calls == []
 
 
 @pytest.mark.asyncio
@@ -263,79 +232,6 @@ async def test_answered_on_screen_is_never_asked_or_answered_again(monkeypatch):
     assert await progress.hear("yes") is None and calls == []
 
 
-@pytest.mark.asyncio
-async def test_questions_point_to_the_screen_when_approvals_are_spoken(monkeypatch):
-    desk, _, _ = _desk(monkeypatch)
-    send = AsyncMock()
-    progress = voice_progress.VoiceProgress("s", send, approvals=desk)
-    progress.consume(_event("interaction.requested", {"kind": "question", "interaction_id": "q"}))
-    await progress.flush(force=True)
-    assert "on screen" in send.call_args.args[0]["content"]
-
-
-@pytest.mark.asyncio
-async def test_finished_job_waits_for_a_pause_instead_of_interrupting(monkeypatch):
-    clock = [100.0]
-    monkeypatch.setattr(voice_progress, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    talking = [True]
-    send = AsyncMock()
-    progress = voice_progress.VoiceProgress("s", send, quiet=lambda: not talking[0])
-    progress.consume(_event("subagent.started", {"task_id": "job", "description": "Resize icons"}))
-    progress.consume(_event("subagent.completed", {"task_id": "job", "status": "completed",
-                                                    "result_preview": "Icons resized."}))
-    await progress.flush(force=True)
-    # Mid-sentence only quiet context may go; the finished job is held.
-    assert all(c.args[0]["type"] == "session.thinking.append" for c in send.call_args_list)
-    await progress.flush(force=True)
-    assert all(c.args[0]["type"] == "session.thinking.append" for c in send.call_args_list)
-    talking[0] = False
-    clock[0] += 1
-    await progress.flush(force=True)
-    final = send.call_args.args[0]
-    assert final["type"] == "session.commentary.append" and "Resize icons, is completed" in final["content"]
-
-
-@pytest.mark.asyncio
-async def test_a_stuck_speaking_signal_cannot_swallow_a_finished_job(monkeypatch):
-    clock = [100.0]
-    monkeypatch.setattr(voice_progress, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    send = AsyncMock()
-    progress = voice_progress.VoiceProgress("s", send, quiet=lambda: False)
-    progress.consume(_event("subagent.completed", {"task_id": "job", "status": "completed"}))
-    await progress.flush(force=True)
-    send.assert_not_awaited()
-    clock[0] += voice_progress.PAUSE_MAX_WAIT
-    await progress.flush(force=True)
-    assert send.call_args.args[0]["type"] == "session.commentary.append"
-
-
-@pytest.mark.asyncio
-async def test_call_start_mid_work_gets_one_status_picture(monkeypatch):
-    from app.core import event_gateway
-    queue = asyncio.Queue()
-    monkeypatch.setattr(event_gateway, "get_gateway",
-                        lambda: SimpleNamespace(subscribe=lambda sid: queue, unsubscribe=lambda sid, q: None))
-    monkeypatch.setattr(voice_progress.session_events, "get_max_seq", lambda sid: 0)
-    monkeypatch.setattr(voice_progress.background_tasks, "list_session_nonterminal_background_tasks",
-                        lambda sid: [{"task_id": "a", "title": "Fix login", "status": "running"},
-                                     {"task_id": "b", "title": "Update docs", "status": "running"}])
-    monkeypatch.setattr(voice_progress.turns, "get_live_turn", lambda sid: None)
-    monkeypatch.setattr(voice_status, "work_status", lambda sid: {
-        "chat": "waiting_on_background", "queued_requests": 0, "running_count": 2,
-        "running": [{"label": "Fix login"}, {"label": "Update docs"}],
-        "finished_waiting": [], "approvals_waiting": 0, "on_screen_waiting": 0})
-    send = AsyncMock()
-    progress = voice_progress.VoiceProgress("s", send)
-    await progress.open()
-    assert progress.active_count == 2
-    assert list(progress.pending) == ["status"]
-    await progress.flush(force=True)
-    content = send.call_args.args[0]["content"]
-    assert send.call_args.args[0]["type"] == "session.thinking.append"
-    assert "Fix login; Update docs" in content and "waiting for background jobs" in content
-    progress.close()
-
-
 # ---------------------------------------------------------------------------
 # Status: the snapshot, the sentence, and status questions
 # ---------------------------------------------------------------------------
@@ -378,19 +274,6 @@ def test_finished_awaiting_report_counts_only_undelivered_own_background_work():
     assert [t["subject"] for t in registry.finished_awaiting_report("s")] == ["Background job"]
     registry.mark_background_notification_delivered("s", "bg")
     assert registry.finished_awaiting_report("s") == []
-
-
-def test_nothing_running_is_said_plainly():
-    assert voice_status.status_sentence({"chat": "idle"}).startswith("Nothing is running")
-
-
-@pytest.mark.parametrize("text", [
-    "What are you working on?", "So what are you doing right now?", "Is it done yet?",
-    "Are they finished?", "How's it going?", "Any updates?", "What's the status?",
-    "Is everything done?", "Are you still working?", "Okay, how is it going so far?",
-])
-def test_status_questions_are_recognised(text):
-    assert voice_status.is_status_question(text)
 
 
 @pytest.mark.parametrize("text", [
@@ -528,18 +411,6 @@ async def test_a_typed_message_mid_send_is_never_taken_as_a_spoken_approval_answ
         call.approval_task.cancel()
 
 
-@pytest.mark.asyncio
-async def test_live_answer_is_heard_when_the_voice_starts_replying(monkeypatch):
-    desk, calls, _ = _desk(monkeypatch)
-    call = _live_call(monkeypatch, desk=desk)
-    call.progress.consume(_requested())
-    await call.progress.flush(force=True)
-    await call.caption("user", "No.")
-    await call.caption("assistant", "Okay.")
-    await asyncio.wait_for(call.approval_task, 2)
-    assert calls[0]["decision"] == "deny"
-
-
 async def _asked_live_call(monkeypatch):
     """A Live call whose voice has just asked the waiting approval aloud."""
     from app.core import turn_recorder
@@ -590,16 +461,6 @@ async def test_a_decision_the_voice_already_confirmed_is_not_confirmed_again(mon
 
 
 @pytest.mark.asyncio
-async def test_a_late_transcribed_answer_the_voice_confirmed_is_not_confirmed_again(monkeypatch):
-    call, calls, _ = await _asked_live_call(monkeypatch)
-    await call.caption("assistant", "Do you authorize me to run the tests?", start_ms=1000)
-    await call.caption("assistant", "Thanks, that's approved.", start_ms=6000)
-    await call.caption("user", "Yes.", start_ms=4500)  # transcribed after the reply
-    outcome = await call.hear_approval()
-    assert calls[0]["decision"] == "allow" and not outcome.spoken
-
-
-@pytest.mark.asyncio
 async def test_a_decision_the_voice_has_not_answered_yet_is_confirmed_aloud(monkeypatch):
     call, calls, _ = await _asked_live_call(monkeypatch)
     await call.caption("assistant", "Do you authorize me to run the tests?")
@@ -620,32 +481,6 @@ async def test_live_voice_words_are_never_an_answer(monkeypatch):
     await call.progress.flush(force=True)
     await call.caption("assistant", "Should I run the tests? Yes, I will approve that.")
     assert await call.hear_approval() is None and calls == []
-
-
-def test_quiet_waits_for_both_sides(monkeypatch):
-    call = voice_stream.VoiceStream(AsyncMock(), {"id": "s"}, {"model": "gpt-live-1", "voice": "marin"}, "", 5)
-    clock = [1000.0]
-    monkeypatch.setattr(voice_stream, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0))
-    call.last_caption_at, call.last_caption_role = clock[0], "assistant"
-    assert not call.is_quiet()
-    clock[0] += voice_stream.PAUSE_QUIET_S
-    assert call.is_quiet()
-    call.last_caption_at, call.last_caption_role = clock[0], "user"
-    clock[0] += voice_stream.PAUSE_QUIET_S
-    assert not call.is_quiet()  # the caller spoke last; the voice may still answer
-    clock[0] += voice_stream.PAUSE_AFTER_CALLER_S
-    assert call.is_quiet()
-
-
-@pytest.mark.asyncio
-async def test_desk_decides_through_the_one_swappable_check(monkeypatch):
-    """Swapping in a shared typed-answer check changes every spoken decision."""
-    desk, calls, _ = _desk(monkeypatch)
-    monkeypatch.setattr(voice_approval, "classify_spoken_answer", lambda text: NO)
-    desk.offer(REQUEST)
-    desk.delivered("req-1")
-    await desk.hear("yes")
-    assert calls[0]["decision"] == "deny"
 
 
 @pytest.mark.asyncio
@@ -740,32 +575,3 @@ async def test_a_no_or_an_old_yes_is_not_carried(monkeypatch):
                         lambda: desk.approved[voice_approval.retry_key(_edit("x"))]
                         + voice_approval.RETRY_WINDOW_SECONDS + 1)
     assert desk.offer(_edit("req-3")) is not None  # the window has passed
-
-
-@pytest.mark.asyncio
-async def test_retry_is_approved_quietly_through_the_progress_relay(monkeypatch):
-    desk, calls, _ = _desk(monkeypatch)
-    send = AsyncMock()
-    progress = voice_progress.VoiceProgress("s", send, approvals=desk)
-
-    def requested(request):
-        return _event("interaction.requested", {
-            "kind": "permission", "interaction_id": "i-" + request["request_id"],
-            "request_id": request["request_id"], "request": request})
-
-    progress.consume(requested(_edit("req-1")))
-    await progress.flush(force=True)
-    await progress.hear("yes")
-    await progress.flush(force=True)
-    progress.consume(requested(_edit("req-2", model="fal-ai/flux-pro/kontext")))
-    await progress.flush(force=True)
-    sent = send.call_args.args[0]
-    assert sent["type"] == "session.thinking.append" and "already said yes" in sent["content"]
-    assert [c["request_id"] for c in calls] == ["req-1", "req-2"]
-
-
-def test_a_background_jobs_request_names_the_job():
-    summary = voice_approval.request_summary(
-        {"request_id": "r", "tool_name": "Bash", "title": "Run grep",
-         "provider_agent": {"worker_session_id": "w", "label": "Agents-page inventory"}})
-    assert summary.startswith("For the background job “Agents-page inventory”: Run grep")

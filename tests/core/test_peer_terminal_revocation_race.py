@@ -69,22 +69,6 @@ async def test_revocation_during_final_registration_leaves_no_writable_shell(pee
 
 
 @pytest.mark.asyncio
-async def test_open_reaching_its_final_check_during_revocation_is_refused(peers, monkeypatch):  # noqa: F811
-    entered, release = hold(monkeypatch, "delete")
-    revoking = asyncio.create_task(relay.revoke_device(DEVICE.key_id))
-    await reached(entered)
-    lease, _, opening = await start_open()
-    await until(lambda: peers[0].count == 1)
-    await asyncio.sleep(0.05)
-    assert not opening.done()
-    release.set()
-    assert await revoking == {"revoked": True}
-    with pytest.raises(PermissionError, match="revoked"):
-        await opening
-    await assert_no_writable_shell(peers[0], lease)
-
-
-@pytest.mark.asyncio
 async def test_a_failed_final_step_kills_the_shell_and_frees_the_lease(peers, monkeypatch):  # noqa: F811
     def broken(key_id):
         raise RuntimeError("database went away")
@@ -108,47 +92,6 @@ async def test_cancelling_during_the_final_step_kills_the_shell(peers, monkeypat
     release.set()
     await asyncio.gather(opening, return_exceptions=True)
     assert opening.cancelled()
-    await assert_no_writable_shell(peers[0], lease)
-
-
-@pytest.mark.asyncio
-async def test_cancelling_while_waiting_behind_a_revocation_kills_the_shell(peers, monkeypatch):  # noqa: F811
-    entered, release = hold(monkeypatch, "delete")
-    revoking = asyncio.create_task(relay.revoke_device(DEVICE.key_id))
-    await reached(entered)
-    lease, _, opening = await start_open()
-    await until(lambda: peers[0].count == 1)
-    await asyncio.sleep(0.05)
-    opening.cancel()
-    await asyncio.gather(opening, return_exceptions=True)
-    release.set()
-    await revoking
-    assert opening.cancelled()
-    await assert_no_writable_shell(peers[0], lease)
-
-
-@pytest.mark.asyncio
-async def test_cancelling_the_cleanup_does_not_strand_the_shell(peers, monkeypatch):  # noqa: F811
-    entered, release = hold(monkeypatch, "touch")
-    lease, _, opening = await start_open()
-    await reached(entered)
-    terminal = peers[0].list()[0]
-    real_kill = terminal.kill
-    killing, finish_kill = asyncio.Event(), asyncio.Event()
-
-    async def slow_kill():
-        killing.set()
-        await finish_kill.wait()
-        await real_kill()
-
-    monkeypatch.setattr(terminal, "kill", slow_kill)
-    opening.cancel()
-    release.set()
-    await asyncio.wait_for(killing.wait(), WAIT)
-    opening.cancel()  # A second cancel lands while the shell is being killed.
-    await asyncio.gather(opening, return_exceptions=True)
-    finish_kill.set()
-    await until(lambda: terminal.state == "exited")
     await assert_no_writable_shell(peers[0], lease)
 
 

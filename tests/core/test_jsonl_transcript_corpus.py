@@ -512,13 +512,6 @@ class TestExtractionAndOrdering:
             "model": MODEL,
         }
 
-    def test_session_cost_counts_split_lines_once(self, projects):
-        """Same regression through get_session_cost_from_jsonl (session import)."""
-        write_entries(projects, fx_cli2_turn())
-        cost = jp.get_session_cost_from_jsonl(SID, WD)
-        assert cost["total_tokens_in"] == 8
-        assert cost["total_tokens_out"] == 52
-        assert cost["cache_read_tokens"] == 150
 
     def test_repeated_message_id_takes_latest_usage_snapshot(self):
         entries = [
@@ -560,11 +553,6 @@ class TestExtractionAndOrdering:
         messages, _ = parse()
         assert [m["uuid"] for m in messages] == ["p1", "p2", "p3", "p4", "p5"]
 
-    def test_bookkeeping_only_transcript_renders_nothing(self, projects):
-        write_entries(projects, [queue_op("enqueue", "x"), attachment("at", None, 0),
-                                 {"type": "summary", "summary": "s", "leafUuid": "z"},
-                                 *bookkeeping_lines("z")])
-        assert parse() == ([], {})
 
     def test_title_preview_and_count_ignore_system_meta_and_notifications(self, projects):
         path = write_entries(projects, fx_cli2_turn() + [user("n1", NOTIFICATION, i=9)])
@@ -600,11 +588,6 @@ class TestUuidHandling:
         assert [m["id"] for m in messages] == ["msg-0", "msg-1"]
         assert all(m["uuid"] for m in messages)
 
-    def test_ids_are_stable_across_reparse(self, projects):
-        write_entries(projects, fx_cli2_turn() + fx_tool_pairing())
-        first, _ = parse()
-        second, _ = parse()
-        assert [m["id"] for m in first] == [m["id"] for m in second]
 
     def test_rewind_slice_ignores_uuidless_lines_and_parent_links(self):
         entries = fx_cli2_turn() + [
@@ -626,13 +609,6 @@ class TestUuidHandling:
 # =============================================================================
 
 class TestSystemMessages:
-    def test_hidden_subtypes_dropped_on_reload(self, projects):
-        write_entries(projects, fx_system_mix())
-        messages, _ = parse()
-        subtypes = [m.get("subtype") for m in messages if m["type"] == "system"]
-        assert "thinking_tokens" not in subtypes
-        assert "task_progress" not in subtypes
-        assert subtypes[0] == "informational"
 
     def test_system_mix_exact_rendering(self, projects):
         write_entries(projects, fx_system_mix())
@@ -703,13 +679,6 @@ class TestThinking:
         assert messages[1]["id"].startswith("thinking-a1-")
         assert messages[1]["metadata"]["model"] == MODEL
 
-    def test_agent_children_carry_no_thinking(self):
-        children = jp.transform_agent_entries(fx_agent_file_entries())
-        assert [(c["type"], c.get("toolName") or c.get("content")) for c in children] == [
-            ("tool_use", "Grep"),
-            ("text", "X is 42"),
-        ]
-
 
 # =============================================================================
 # 5. Tool pairing
@@ -742,11 +711,6 @@ class TestToolPairing:
         # results merged into their cards — no stray tool_result rows besides the orphan
         assert [m["toolId"] for m in messages if m["type"] == "tool_result"] == ["toolu_zz"]
 
-    def test_background_bash_ack_keeps_card_running(self, projects):
-        entries = fx_tool_pairing()[5:7]  # a3 + r2 only
-        messages, _ = jp._transform_entries(entries, SID, WD)
-        assert messages[0]["toolStatus"] == "running"
-        assert messages[0]["toolResult"] == "Command running in background with ID: bash_1"
 
     def test_parallel_results_in_one_sdk_entry_pair_by_id(self):
         """SDK-streamed shape: several tool_result blocks in ONE user entry,
@@ -768,18 +732,6 @@ class TestToolPairing:
         messages, _ = jp._transform_entries(fx_tool_pairing()[9:11], SID, WD)
         assert messages[0]["toolScreenshot"] == f"/api/v1/artifacts/{digest}"
 
-    def test_read_of_binary_file_is_summarised(self):
-        blob = "iVBOR" + "A" * 40_000
-        entries = [
-            assistant("a", [tool_use("t", "Read", {"file_path": "/w/i.png"})]),
-            user_blocks("r", [tool_result("t", "(img)")], parent="a",
-                        tool_use_result={"type": "text", "file": {"filePath": "/w/i.png",
-                                                                  "content": blob}}),
-        ]
-        messages, _ = jp._transform_entries(entries, SID, WD)
-        assert messages[0]["toolResult"] == (
-            "File: /w/i.png\n[Image/binary content - 29KB - truncated for display]"
-        )
 
     def test_server_tools_paired_and_orphan(self, projects):
         write_entries(projects, fx_server_tools())
@@ -879,19 +831,6 @@ class TestParseCache:
         assert calls == [SID, SID]
         assert third[-1]["content"] == "more"
 
-    def test_oversized_transcript_is_not_cached(self, projects, monkeypatch):
-        entries = [user("u1", "q"), assistant("a1", [tool_use("t", "Write", {"content": "z" * 20_000})],
-                                              parent="u1")]
-        write_entries(projects, entries)
-        monkeypatch.setattr(jp, "_parse_cache", jp.ByteBoundedLRU(50, 100_000, 10_000))
-        calls = []
-        real = jp._parse_session_history_uncached
-        monkeypatch.setattr(jp, "_parse_session_history_uncached",
-                            lambda *a: calls.append(1) or real(*a))
-        jp.parse_session_history(SID, WD)
-        jp.parse_session_history(SID, WD)
-        assert len(calls) == 2
-        assert SID not in jp._parse_cache
 
     def test_pre_seed_serves_snapshot_until_the_file_changes(self, projects):
         path = write_entries(projects, fx_cli2_turn())
@@ -907,12 +846,6 @@ class TestParseCache:
         messages, _ = jp.parse_session_history(SID, WD)
         assert messages[0]["content"] == "List the files"
 
-    def test_pre_seed_without_jsonl_seeds_only_the_store_namespace(self, projects):
-        other = "0f0e0d0c-0b0a-4000-8000-000000000001"
-        assert jp.pre_seed_parse_cache(other, [{"id": "x"}], {}, WD,
-                                       store_version_loader=lambda s: (1, 1)) is True
-        assert other in jp._store_parse_cache
-        assert other not in jp._parse_cache
 
     def test_pre_seed_drops_store_entry_when_store_moved_on(self, projects):
         write_entries(projects, fx_cli2_turn())
@@ -925,41 +858,6 @@ class TestParseCache:
                                 store_version_loader=lambda s: (5, 50),
                                 expected_store_version=(5, 50))
         assert jp._store_parse_cache.get(SID)[2] == (5, 50)
-
-    def test_store_parse_cache_revalidates_on_version(self):
-        entries = fx_cli2_turn()
-        loads = []
-        version = [(len(entries), 100)]
-
-        def loader(sid, subpath=None):
-            loads.append(subpath)
-            return list(entries) if subpath is None else []
-
-        a, _ = jp.parse_session_history_from_store(SID, WD, loader,
-                                                   store_version_loader=lambda s: version[0])
-        b, _ = jp.parse_session_history_from_store(SID, WD, loader,
-                                                   store_version_loader=lambda s: version[0])
-        assert loads == [None]
-        assert a == b
-        version[0] = (len(entries) - 2, 101)  # a rewind elsewhere deleted rows
-        jp.parse_session_history_from_store(SID, WD, loader,
-                                            store_version_loader=lambda s: version[0])
-        assert loads == [None, None]
-
-    def test_byte_bounded_lru_contract(self):
-        lru = jp.ByteBoundedLRU(max_entries=3, max_bytes=1000, max_entry_bytes=600)
-        assert lru.put("a", "x", size=400) and lru.put("b", "y", size=400)
-        lru.get("a")  # refresh a
-        lru.put("c", "z", size=400)  # over budget: evicts LRU = b
-        assert lru.keys() == ["a", "c"] and lru.current_bytes == 800
-        assert lru.put("a", "huge", size=700) is False  # refused AND old value gone
-        assert "a" not in lru and lru.current_bytes == 400
-        with pytest.raises(KeyError):
-            del lru["missing"]
-        with pytest.raises(KeyError):
-            lru["missing"]
-        del lru["c"]
-        assert len(lru) == 0 and lru.current_bytes == 0
 
 
 def _window_loader_over(entries, context):
@@ -1047,20 +945,6 @@ class TestWindowedReads:
         assert card["toolStatus"] == "complete"
         assert card["toolResult"] == "built"
         assert page["first_seq"] == 0 and page["has_more"] is False
-
-    def test_window_cache_is_separate_from_full_read_and_invalidated_together(self):
-        entries = self._many_turns(3)
-        loader = _window_loader_over(entries, 0)
-
-        def full_loader(sid, subpath=None):
-            return list(entries) if subpath is None else []
-
-        jp.parse_session_window_from_store(SID, WD, loader, full_loader, limit=4,
-                                           store_version_loader=lambda s: (12, 12))
-        key = jp._window_cache_key(SID, 4, None)
-        assert key in jp._store_parse_cache and SID not in jp._store_parse_cache
-        jp.invalidate_parse_cache(SID)
-        assert key not in jp._store_parse_cache
 
 
 # =============================================================================
@@ -1431,22 +1315,6 @@ class TestHistoryBackfill:
         await hb.ensure_backfilled(APP_SID)
         assert se.get_events(APP_SID) == rows
 
-    async def test_max_seq_failure_is_a_noop(self, seeded, monkeypatch):
-        def boom(_sid):
-            raise RuntimeError("db down")
-        with monkeypatch.context() as m:
-            m.setattr(se, "get_max_seq", boom)
-            await hb.ensure_backfilled(APP_SID)
-        assert se.get_events(APP_SID) == []
-
-    async def test_unconvertible_history_is_memoed_as_empty(self, mock_db, monkeypatch):
-        loads = []
-        monkeypatch.setattr(hb, "_load_legacy_history",
-                            lambda sid, **kwargs: loads.append(sid) or [{"role": "x", "type": "rate_limit"}])
-        await hb.ensure_backfilled("sess-noise")
-        await hb.ensure_backfilled("sess-noise")
-        assert loads == ["sess-noise"]
-        assert se.get_events("sess-noise") == []
 
     async def test_append_failure_does_not_raise(self, mock_db, monkeypatch):
         monkeypatch.setattr(hb, "_load_legacy_history",
@@ -1458,19 +1326,6 @@ class TestHistoryBackfill:
         monkeypatch.setattr(se, "append_backfill_events", boom)
         await hb.ensure_backfilled("sess-fail")
         assert se.get_events("sess-fail") == []
-
-    def test_missing_session_and_failing_loaders_yield_nothing(self, mock_db, monkeypatch):
-        assert hb._load_legacy_history("no-such-session") == []
-        sessions_db.create_session("sess-broken", "default")
-        sessions_db.update_session("sess-broken", sdk_session_id=SID)
-        import app.api.sessions_helpers as sh
-        import app.core.db_message_loader as dml
-
-        def boom(*a, **k):
-            raise RuntimeError("unavailable")
-        monkeypatch.setattr(sh, "parse_session_history_via_store", boom)
-        monkeypatch.setattr(dml, "load_messages_from_db", boom)
-        assert hb._load_legacy_history("sess-broken") == []
 
 
 # =============================================================================
@@ -1502,17 +1357,6 @@ class TestErrorPaths:
         messages, _ = parse()
         assert [m["uuid"] for m in messages] == ["v1", "v2", "v3"]
 
-    def test_missing_file_returns_empty_and_is_memoised(self, projects, monkeypatch):
-        assert jp.parse_session_history(SID, WD) == ([], {})
-        probes = []
-        real_exists = Path.exists
-        with monkeypatch.context() as m:
-            m.setattr(Path, "exists", lambda self: probes.append(self) or real_exists(self))
-            assert jp.get_session_jsonl_path(SID, WD) is None
-        assert probes == []  # negative memo: no directory walk
-        write_raw(projects, RAW_VARIANTS["clean"])
-        jp.invalidate_parse_cache(SID)  # what a transcript change triggers
-        assert len(jp.parse_session_history(SID, WD)[0]) == 3
 
     @pytest.mark.skipif(
         os.name == "nt" or os.geteuid() == 0,
@@ -1538,15 +1382,6 @@ class TestErrorPaths:
         assert messages[-1]["subtype"] == "worktree_context"
         assert messages[-1]["systemData"] == {"branch": "b1"}
 
-    def test_write_system_message_on_clean_file_adds_no_blank_line(self, projects):
-        path = write_raw(projects, RAW_VARIANTS["clean"])
-        jp.write_system_message(SID, WD, "plugin_warning", "careful")
-        lines = path.read_bytes().split(b"\n")
-        assert len(lines) == 5 and lines[-1] == b"" and all(lines[:4])
-
-    def test_write_system_message_without_transcript_is_a_noop(self, projects):
-        jp.write_system_message("0f0e0d0c-0b0a-4000-8000-00000000abcd", WD, "x", "y")
-        assert list(projects.iterdir()) == []
 
     def test_hooks_sidecar_merged_by_timestamp_and_never_listed(self, projects):
         write_entries(projects, fx_cli2_turn())

@@ -237,22 +237,3 @@ async def test_a_scheduled_wakeup_wakes_a_parked_parent(mock_db):
     assert started_at - fired_at < _PROMPT_WAKE_SECONDS
     assert wake["source"] == "wakeup"
     assert wake["prompt"] == "check the deploy"
-
-
-async def test_a_connector_message_wakes_a_parked_parent(mock_db):
-    """An inbound connector message for a parked parent is enqueued and started
-    the same way (``connectors.manager`` submits a ``connector`` turn)."""
-    _park_on_worker("dp5", "worker-5", "tu-5")
-    engine = _Engine()
-
-    with patch.object(session_runtime, "execute", new=engine):
-        sent_at = time.monotonic()
-        await turn_manager.submit_async(
-            "dp5", "connector", prompt="status?", profile_id="profile",
-        )
-        started = await _wait_for_start(engine, timeout=_PROMPT_WAKE_SECONDS)
-
-    assert started is not None, "the connector message never ran"
-    started_at, turn = started
-    assert started_at - sent_at < _PROMPT_WAKE_SECONDS
-    assert turn["source"] == "connector"

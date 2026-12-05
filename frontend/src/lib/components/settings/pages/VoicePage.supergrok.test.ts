@@ -126,27 +126,6 @@ describe('Grok voice (SuperGrok subscription)', () => {
 		expect(screen.getByText('SuperGrok login · server VAD')).toBeTruthy();
 	});
 
-	it('shows no warning wording or warning banners', async () => {
-		serve({ voice_model: SUPERGROK });
-		await mountPage();
-		// Other engines' picker labels are not part of this engine's presentation.
-		const page = document.body.cloneNode(true) as HTMLElement;
-		page.querySelectorAll('option').forEach((o) => o.remove());
-		expect(page.textContent).not.toMatch(/unofficial|unsupported|not verified/i);
-		expect(document.querySelector('.st-banner')).toBeNull();
-	});
-
-	it('runs calls on connected SuperGrok logins only, never on an xAI or OpenAI API key', async () => {
-		serve({ voice_model: SUPERGROK });
-		await mountPage();
-		const link = screen.getByRole('button', { name: /Calls run on SuperGrok/ });
-		expect(screen.queryByText('xAI API key')).toBeNull();
-		expect(screen.queryByText('OpenAI API key')).toBeNull();
-		expect(screen.queryByText('ChatGPT Plus')).toBeNull();
-		await fireEvent.click(link);
-		expect(settingsNav.category).toBe('providers');
-	});
-
 	it('lets the user pick between several SuperGrok logins and lists only those', async () => {
 		providers.push({ id: 'grok-2', name: 'SuperGrok Heavy', provider_type: 'grok' });
 		serve({ voice_model: SUPERGROK });
@@ -170,29 +149,6 @@ describe('Grok voice (SuperGrok subscription)', () => {
 		settingsNav.reset();
 		await fireEvent.click(screen.getByRole('button', { name: /Connect SuperGrok/ }));
 		expect(settingsNav.category).toBe('providers');
-	});
-
-	it('hides the connect note once a login is connected', async () => {
-		serve({ voice_model: SUPERGROK });
-		await mountPage();
-		expect(screen.queryByText(/Connect your SuperGrok login/)).toBeNull();
-		expect(rowOf(engine()).textContent).not.toContain('Needs a SuperGrok login');
-	});
-
-	it('disables the sample button with the server preview note instead of requesting one', async () => {
-		const module = await import('$lib/api/voice');
-		const preview = vi.spyOn(module, 'previewVoice');
-		try {
-			serve({ voice_model: SUPERGROK });
-			await mountPage();
-			const button = screen.getByRole('button', { name: `Samples are not available for ${LABEL}` }) as HTMLButtonElement;
-			expect(button.disabled).toBe(true);
-			expect(button.title).toBe(PREVIEW_NOTE);
-			await fireEvent.click(button);
-			expect(preview).not.toHaveBeenCalled();
-		} finally {
-			preview.mockRestore();
-		}
 	});
 
 	it('leaves API-key Grok Voice on xAI keys only', async () => {

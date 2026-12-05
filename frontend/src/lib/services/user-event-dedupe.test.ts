@@ -10,10 +10,4 @@ describe('row updates heard on two sockets', () => {
 		expect(acceptUserEvent(rename, 'global')).toBe(false);
 		expect(acceptUserEvent(rename, 'global')).toBe(true);
 	});
-
-	it('gives an old suggested-task count no socket of its own', () => {
-		const count = { type: 'user_session_updated', session_id: 'chat', updates: { pending_task_chips: 1 } };
-		expect(acceptUserEvent(count, 'chat')).toBe(true);
-		expect(acceptUserEvent(count, 'global')).toBe(false);
-	});
 });

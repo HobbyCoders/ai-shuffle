@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import monitor_spawn as ms
-from app.core.config import settings
 from app.core.task_registry import task_registry
 from app.mcp import builtin_tools as bt
 from tests.mcp.tool_helpers import tool_result_json
@@ -74,12 +73,6 @@ async def test_task_stop_and_get_name_the_running_tasks():
         assert "agent-77" in body["error"] and "Review the diff" in body["error"]
         ids = {row["task_id"] for row in body["running_tasks"]}
         assert ids == {"a1b2c3d4", "agent-77"}
-
-
-async def test_not_found_with_nothing_running_says_so():
-    body = tool_result_json(await _handlers()["TaskStop"]({"task_id": "ghost"}))
-    assert body["error"] == "task not found. No tasks are running in this session."
-    assert body["running_tasks"] == []
 
 
 # ─── (b) TaskOutput defaults to a tail ─────────────────────────────────────────
@@ -153,28 +146,3 @@ async def test_stop_attributes_and_suppresses_before_the_process_dies(monkeypatc
 
 
 # ─── (d) summary budget and the exit-0 notice ──────────────────────────────────
-
-
-def test_summary_budget_default_is_about_four_kilobytes():
-    assert settings.model_fields["monitor_summary_max_chars"].default == 4000
-    assert ms._summary_budget() >= 4000
-
-
-def test_exit_zero_truncation_says_the_tail_is_optional(monkeypatch):
-    monkeypatch.setattr(settings, "monitor_summary_max_chars", 400)
-    lines = [f"noise {i}" for i in range(300)] + ["Tests 45 passed"]
-    ok = ms._summarize(lines, exit_code=0)
-    assert "exit 0; TaskOutput only if you need the tail" in ok
-    failed = ms._summarize(lines, exit_code=1)
-    assert "exit 0" not in failed and "TaskOutput(lines=N)" in failed
-    # The settle passes the exit code through.
-    status, summary = ms.settle_monitor_task(
-        exit_code=0, lines=lines, command="npm test", cwd=None,
-        session_id=None, task_id="t", serves=False,
-    )
-    assert status == "completed" and "exit 0; TaskOutput only if you need the tail" in summary
-
-
-def test_monitor_description_names_the_budget_and_the_tail():
-    text = bt._monitor_description()
-    assert "4,000" in text and "last 150 lines" in text

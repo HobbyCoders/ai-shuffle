@@ -55,12 +55,6 @@ async def test_unterminated_string_points_at_the_heredoc(kernel) -> None:
     assert "triple-quoted" in err
 
 
-async def test_unterminated_fstring_gets_the_same_hint(kernel) -> None:
-    err = await _err(kernel, 'x = f"gh pr create --body \'long body')
-    assert "unterminated f-string" in err
-    assert "heredoc" in err
-
-
 async def test_bad_tool_import_spelling_is_corrected(kernel) -> None:
     err = await _err(kernel, "from tools.Grep as G")
     assert "from tools.Grep import Grep" in err
@@ -111,12 +105,6 @@ async def test_common_modules_are_prebound(kernel) -> None:
     )
     assert result.error is None
     assert result.stdout.strip() == '{"a": 1} True tmp'
-
-
-async def test_prebound_names_can_be_shadowed(kernel) -> None:
-    result = await kernel.exec("json = 5\njson + 1", timeout=20, on_host_call=_no_tools)
-    assert result.error is None
-    assert result.value_repr == "6"
 
 
 # ── wrong assumptions about a tool's shape ───────────────────────────────

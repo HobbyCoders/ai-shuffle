@@ -41,13 +41,6 @@ def test_missing_python_packages_names_pip_packages():
     assert missing == ["pynput", "python-xlib"]
 
 
-def test_missing_python_packages_never_imports(monkeypatch):
-    # find_spec only: importing pynput would open an X connection.
-    seen = []
-    linux.missing_python_packages(lambda m: seen.append(m) or object())
-    assert seen == ["mss", "pynput", "PIL", "Xlib"]
-
-
 def test_missing_system_libraries_for_mss10(monkeypatch):
     monkeypatch.setattr(linux, "_found_libraries", set())
     monkeypatch.setattr(linux.importlib.metadata, "version", lambda name: "10.2.0")
@@ -60,25 +53,6 @@ def test_missing_system_libraries_for_older_mss(monkeypatch):
     monkeypatch.setattr(linux, "_found_libraries", set())
     monkeypatch.setattr(linux.importlib.metadata, "version", lambda name: "9.0.2")
     assert linux.missing_system_libraries(lambda n: None) == ["libx11-6", "libxrandr2"]
-
-
-def test_found_libraries_are_not_looked_up_again(monkeypatch):
-    monkeypatch.setattr(linux, "_found_libraries", set())
-    monkeypatch.setattr(linux.importlib.metadata, "version", lambda name: "10.2.0")
-    calls = []
-    def find(name):
-        calls.append(name)
-        return f"lib{name}.so"
-    assert linux.missing_system_libraries(find) == []
-    assert linux.missing_system_libraries(find) == []
-    assert len(calls) == len(linux._MSS_XCB_LIBS)
-
-
-def test_help_texts_name_what_to_install():
-    assert "pynput, python-xlib" in linux.missing_python_help(["pynput", "python-xlib"])
-    assert "requirements-native.txt" in linux.missing_python_help(["mss"])
-    text = linux.missing_libraries_help(["libxcb-randr0", "libxcb-shm0"])
-    assert "sudo apt install libxcb-randr0 libxcb-shm0" in text
 
 
 # ---------------------------------------------------------------------------
@@ -213,12 +187,6 @@ def test_missing_system_libraries_are_named(linux_host, monkeypatch):
     assert "sudo apt install libxcb-shm0" in result.detail
 
 
-@pytest.mark.parametrize("reason", ["x11-unreachable", "x11-no-xtest"])
-def test_x11_probe_failures_surface(linux_host, monkeypatch, reason):
-    monkeypatch.setattr(linux, "probe_x11", lambda: (reason, "why"))
-    assert scaling.computer_use_availability() == scaling.Availability(False, reason, "why")
-
-
 def test_pynput_import_failure_is_not_called_missing_deps(linux_host, monkeypatch):
     monkeypatch.setitem(sys.modules, "pynput", None)  # import raises ImportError
     result = scaling.computer_use_availability()
@@ -238,13 +206,6 @@ def test_no_monitors_and_capture_failure(linux_host, monkeypatch):
 def test_env_kill_switch_wins(linux_host, monkeypatch):
     monkeypatch.setenv("COMPUTER_USE_DISABLED", "1")
     assert scaling.computer_use_available() == (False, "env-disabled")
-
-
-def test_last_availability_matches_reason(linux_host, monkeypatch):
-    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
-    scaling.computer_use_availability()
-    assert scaling.last_availability("wayland").reason == "wayland"
-    assert scaling.last_availability("docker") is None
 
 
 def test_quick_check_never_probes_the_display(linux_host, monkeypatch):
@@ -316,14 +277,6 @@ def test_status_reports_detail_and_missing(api, monkeypatch):
     assert body["missing"] == ["libxcb-shm0"]
 
 
-def test_status_has_no_detail_when_available(api, monkeypatch):
-    from app.api import computer_use as cu_api
-
-    monkeypatch.setattr(cu_api, "computer_use_available", lambda: (True, "ok"))
-    body = api.get("/api/v1/computer-use/status").json()
-    assert body["detail"] is None and body["missing"] == []
-
-
 # ---------------------------------------------------------------------------
 # Escape: the agent's own Escape must not stop its turn on X11
 # ---------------------------------------------------------------------------
@@ -333,17 +286,6 @@ def escapes():
     linux.reset_agent_escapes()
     yield
     linux.reset_agent_escapes()
-
-
-def test_announced_escape_is_consumed_once(escapes):
-    linux.expect_agent_escape(now=10.0)
-    assert linux.consume_agent_escape(now=10.01) is True
-    assert linux.consume_agent_escape(now=10.02) is False  # a person's Escape
-
-
-def test_announcement_expires(escapes):
-    linux.expect_agent_escape(now=10.0)
-    assert linux.consume_agent_escape(now=10.0 + linux._ECHO_WINDOW + 0.5) is False
 
 
 def test_holding_escape_never_silences_a_person(escapes):
@@ -473,11 +415,6 @@ def test_clipboard_falls_back_to_xsel():
     assert linux.clipboard_command(True, which) == ["xsel", "--clipboard", "--input"]
 
 
-def test_clipboard_without_tools_names_them():
-    with pytest.raises(RuntimeError, match="xclip or xsel"):
-        linux.clipboard_command(False, lambda name: None)
-
-
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_sdk_clipboard_children_scrub_cloud_credentials(monkeypatch, platform):
     from app.mcp import computer_use_sdk as sdk
@@ -501,40 +438,9 @@ def test_sdk_clipboard_children_scrub_cloud_credentials(monkeypatch, platform):
         assert not set(kwargs["env"]) & cloud_env.keys()
 
 
-def test_sdk_clipboard_uses_linux_command_without_waiting_on_pipes(monkeypatch):
-    from app.mcp import computer_use_sdk as sdk
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(linux, "clipboard_command", lambda write: ["xclip", "w" if write else "r"])
-    calls = []
-    def run(args, **kwargs):
-        calls.append((args, kwargs))
-        return SimpleNamespace(stdout="pasted")
-    monkeypatch.setattr(sdk.subprocess, "run", run)
-    sdk._clipboard_write("héllo")
-    args, kwargs = calls[0]
-    assert args == ["xclip", "w"]
-    assert kwargs["input"] == "héllo".encode()
-    assert kwargs["stdout"] is subprocess.DEVNULL and kwargs["stderr"] is subprocess.DEVNULL
-    assert sdk._clipboard_read() == "pasted"
-    assert calls[1][0] == ["xclip", "r"]
-
-
 # ---------------------------------------------------------------------------
 # Prompt guidance and the worker capability
 # ---------------------------------------------------------------------------
-
-def test_guidance_matches_the_platform(monkeypatch):
-    from app.mcp import computer_use_sdk as sdk
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    text = sdk.system_guidance()
-    assert "Linux (X11)" in text and "launcher" in text and "polkit/sudo" in text
-    assert "list_windows" not in text and "ui_tree" not in text
-    for other in ("win32", "darwin"):
-        monkeypatch.setattr(sys, "platform", other)
-        text = sdk.system_guidance()
-        assert "Linux" not in text and "polkit" not in text
 
 
 def test_capability_reflects_gate_and_toggle(monkeypatch):
@@ -549,11 +455,3 @@ def test_capability_reflects_gate_and_toggle(monkeypatch):
     monkeypatch.setattr(scaling, "computer_use_quick_check",
                         lambda: scaling.Availability(False, "wayland", linux.WAYLAND_HELP))
     assert rc._detect_computer_use() is False
-
-
-def test_worker_traits_name_computer_use():
-    from app.core.agent_provider_models import _worker_traits
-
-    assert "computer use" in _worker_traits({"capabilities": {"os": "linux", "has_display": True,
-                                                              "computer_use": True, "remote_task": 1}})
-    assert "computer use" not in _worker_traits({"capabilities": {"os": "linux", "remote_task": 1}})

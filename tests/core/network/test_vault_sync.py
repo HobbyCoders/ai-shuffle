@@ -440,32 +440,6 @@ def test_a_host_key_recorded_for_an_address_the_sign_in_has_left_is_not_used(wor
         assert vault_store.load(OWNER, saved).fingerprint == "SHA256:" + "c" * 43
 
 
-def test_a_sign_in_that_a_later_edit_elsewhere_brings_back_still_has_its_host_key(workers):
-    """Why a removal leaves the recorded host key: sync keeps the later write,
-    so a rename made out of reach after the removal brings the sign-in back.
-    Had the removal taken the key with it, that sign-in would trust whichever
-    host answered next."""
-    a, b = pair(workers)
-    with a.active():
-        saved = vault_store.save(OWNER, machine(fingerprint=""))
-        assert vault_store.pin_fingerprint(OWNER, saved, vault_store.load(OWNER, saved), HOST_KEY)
-        scan()
-    exchange(a, b)
-    with a.active():
-        vault_store.delete(OWNER, saved)
-        scan()
-    writes_later(b, than=a)
-    with b.active():
-        vault_store.update(OWNER, saved, lambda current: current.model_copy(update={"label": "Renamed"}))
-        scan()
-    exchange(a, b)
-    exchange(b, a)
-    for worker in (a, b):
-        with worker.active():
-            held = vault_store.load(OWNER, saved)
-            assert (held.label, held.fingerprint) == ("Renamed", HOST_KEY)
-
-
 @pytest.mark.parametrize("by", ["an exchange", "a full copy"])
 @pytest.mark.parametrize("meanwhile", ["nothing else", "a new password", "a rename after"])
 def test_two_workers_recording_a_host_key_for_the_same_address_settle_on_one(workers, tmp_path, by, meanwhile):

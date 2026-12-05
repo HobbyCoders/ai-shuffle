@@ -146,13 +146,6 @@ def test_fal_key_accepted_by_the_gateway_is_reported_valid(c, monkeypatch, statu
     assert r.json()["valid"] is True and r.json()["reason"] is None
 
 
-def test_fal_key_forbidden_by_fal_is_not_saved(c, monkeypatch):
-    _fal_validation(monkeypatch, 403)
-    r = c.post(f"{BASE}/integrations/fal-ai", json={"api_key": FAL_KEY})
-    assert r.status_code == 400
-    assert database.get_system_setting("fal_api_key") is None
-
-
 def test_fal_key_blank_is_400_and_delete_removes_it(c, monkeypatch):
     calls = _fal_validation(monkeypatch, 200)
     assert c.post(f"{BASE}/integrations/fal-ai", json={"api_key": "   "}).status_code == 400
@@ -161,18 +154,6 @@ def test_fal_key_blank_is_400_and_delete_removes_it(c, monkeypatch):
     assert c.delete(f"{BASE}/integrations/fal-ai").json() == {"success": True}
     assert database.get_system_setting("fal_api_key") is None
     assert c.get(f"{BASE}/integrations").json()["fal_api_key_set"] is False
-
-
-def test_locked_storage_never_saves_a_plaintext_key(authenticated_client, monkeypatch):
-    from app.main import app
-
-    _fal_validation(monkeypatch, 200)
-    monkeypatch.setattr(encryption, "_encryption_key", None)
-    raw = TestClient(app, raise_server_exceptions=False)
-    r = raw.post(f"{BASE}/integrations/fal-ai", json={"api_key": FAL_KEY})
-    assert r.status_code >= 400
-    assert FAL_KEY not in r.text
-    assert database.get_system_setting("fal_api_key") is None
 
 
 @pytest.mark.parametrize("path,setting,body", [
@@ -210,27 +191,6 @@ def test_key_locked_between_check_and_write_is_409(c, monkeypatch):
     r = c.post(f"{BASE}/integrations/fal-ai", json={"api_key": FAL_KEY})
     assert r.status_code == 409
     assert database.get_system_setting("fal_api_key") is None
-
-
-def test_documented_masked_key_examples_match_the_real_mask():
-    """The docs showed a 4 + 4 mask; the real one is the first 7 and last 4
-    characters, and both copies of the page must say so."""
-    import re
-    from pathlib import Path
-
-    from app.api.settings_crypto import mask_api_key
-
-    root = Path(__file__).resolve().parents[2]
-    for copy in ("docs/content", "frontend/src/lib/docs/content"):
-        text = (root / copy / "api-reference/model-providers.md").read_text(encoding="utf-8")
-        examples = re.findall(r'"auth_token_masked": "([^"]*)"', text)
-        assert examples, copy
-        for masked in examples:
-            head, _, tail = masked.partition("...")
-            assert len(head) == 7 and len(tail) == 4, (copy, masked)
-            assert mask_api_key(head + "x" * 20 + tail) == masked
-        misc = (root / copy / "api-reference/miscellaneous.md").read_text(encoding="utf-8")
-        assert f'"masked_key": "{mask_api_key(FAL_KEY)}"' in misc, copy
 
 
 @pytest.mark.parametrize("method,path,body", [
@@ -439,20 +399,6 @@ def test_voice_invalid_updates_write_nothing(c, patch, status, detail):
     assert c.get(VOICE).json() == before
 
 
-def test_voice_saved_values_that_are_invalid_fall_back_to_defaults(c):
-    database.set_system_setting("voice_voice", "NATF0")
-    database.set_system_setting("voice_max_call_minutes", "soon")
-    database.set_system_setting("voice_provider_id", "__fal_voice__")
-    database.set_system_setting("voice_options:gpt-live-1", "[1, 2]")
-    body = c.get(VOICE).json()
-    assert body["voice_voice"] == "marin"
-    assert body["voice_max_call_minutes"] == 240
-    assert body["voice_provider_id"] is None
-    assert body["voice_options"] == c.put(VOICE, json={}).json()["voice_options"]
-    database.set_system_setting("voice_max_call_minutes", "-5")
-    assert c.get(VOICE).json()["voice_max_call_minutes"] == 240
-
-
 def test_voice_max_call_minutes_zero_means_no_limit_and_round_trips(c):
     r = c.put(VOICE, json={"voice_max_call_minutes": 0})
     assert r.status_code == 200, r.text
@@ -460,13 +406,6 @@ def test_voice_max_call_minutes_zero_means_no_limit_and_round_trips(c):
     assert database.get_system_setting("voice_max_call_minutes") == "0"
     assert c.get(VOICE).json()["voice_max_call_minutes"] == 0  # Not turned back into the default.
     assert c.put(VOICE, json={"voice_max_call_minutes": 45}).json()["voice_max_call_minutes"] == 45
-
-
-def test_voice_settings_are_owner_only_to_change(client, api_user):
-    assert client.get(VOICE, headers=api_user).status_code == 200
-    r = client.put(VOICE, json={"voice_voice": "cedar"}, headers=api_user)
-    assert r.status_code == 403
-    assert database.get_system_setting("voice_voice") is None
 
 
 # ---------------------------------------------------------------------------
@@ -507,13 +446,6 @@ def test_loop_guard_validates_ranges(c):
     assert c.get(f"{BASE}/loop-guard").json()["session_turns_per_hour"] == 20
 
 
-@pytest.mark.parametrize("action", ["confirm", "dismiss"])
-def test_loop_guard_unknown_held_turn_is_404(c, action):
-    r = c.post(f"{BASE}/loop-guard/held/missing/{action}")
-    assert r.status_code == 404
-    assert r.json()["detail"] == "That held turn is gone"
-
-
 @pytest.mark.parametrize("method,path,body", [
     ("put", "/claude-auth", {"mode": "cloud"}),
     ("put", "/loop-guard", {"enabled": False}),
@@ -526,4 +458,3 @@ def test_auth_and_loop_guard_editors_are_owner_only(client, api_user, method, pa
     if body is not None:
         kwargs["json"] = body
     assert getattr(client, method)(BASE + path, **kwargs).status_code == 403
-

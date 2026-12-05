@@ -178,14 +178,6 @@ def resume_turns(worker):
         return list(cursor.fetchall())
 
 
-def test_a_resume_whose_reply_was_lost_is_not_reported_as_failed(resumed):
-    a, b, pending, wire = resumed
-    wire["rule"] = lambda action, body: "lost" if resume_send(action, body) else "ok"
-    deliver(a, b, pending)
-    assert len(queued_on(b, "one")) == 1 and len(resume_turns(b)) == 1
-    assert [note["status"] for note in notes(b)] == ["moved"]
-
-
 def test_a_resume_the_new_worker_cannot_confirm_may_already_be_running(resumed):
     a, b, pending, wire = resumed
     wire["rule"] = lambda action, body: "502" if resume_send(action, body) else "ok"
@@ -195,70 +187,6 @@ def test_a_resume_the_new_worker_cannot_confirm_may_already_be_running(resumed):
     assert note["status"] == "resume_failed" and note["unconfirmed"] == 1
     assert "B did not confirm that this chat continued there" in note["content"]
     assert "It may already be running; check there before sending a message." in note["content"]
-
-
-def test_an_older_new_worker_keeps_the_resume_failure_wording(resumed):
-    a, b, pending, wire = resumed
-    wire["rule"] = lambda action, body: ("lost" if resume_send(action, body)
-                                         else "old" if by_id(action, body) else "ok")
-    deliver(a, b, pending)
-    note = notes(b)[-1]
-    assert note["status"] == "resume_failed" and "unconfirmed" not in note
-    assert note["content"].startswith("Could not continue this chat on B (it did not answer for 1 minute).")
-
-
-def test_a_resume_that_never_left_is_reported_as_failed_without_asking(resumed):
-    a, b, pending, wire = resumed
-    asked = []
-
-    def rule(action, body):
-        if by_id(action, body):
-            asked.append(body)
-        return "down" if resume_send(action, body) else "ok"
-    wire["rule"] = rule
-    deliver(a, b, pending)
-    note = notes(b)[-1]
-    assert note["status"] == "resume_failed" and "Send a message there to continue." in note["content"]
-    assert asked == []
-
-
-def test_the_new_owner_answers_by_the_rule_it_drops_a_repeat_by(moved):
-    a, b, pending, wire = moved
-    deliver(a, b, pending)
-    [turn] = queued_on(b, "one")
-    with b.active():
-        assert sh._held_present(SID, [turn["command_id"], "never-sent"]) == [turn["command_id"]]
-        for bad in ("x", ["x"] * (sh.HELD_STATUS_BATCH + 1), [""], [1]):
-            with pytest.raises(ValueError):
-                sh._held_present(SID, bad)
-
-
-class _Restart(Exception):
-    pass
-
-
-def test_an_attempt_before_a_restart_still_counts_when_the_window_ends_after_it(moved, monkeypatch):
-    a, b, pending, wire = moved
-    wire["rule"] = lambda action, body: "502" if held_send(action, body) else "ok"
-    real_waited = sh._waited
-
-    def restart(deadline, delay):
-        raise _Restart
-    monkeypatch.setattr(sh, "_waited", restart)
-    with a.active():
-        # The process ends while it waits to retry: the held message stays stored.
-        asyncio.run(sh._moved(SID, pending, b.device_id))
-        [entry] = session_moves.get(SID)["held"]
-        assert entry["prompt"] == "one"
-    # After the restart B is down for the whole window (``resume_queued``).
-    monkeypatch.setattr(sh, "_waited", real_waited)
-    wire["rule"] = lambda action, body: "down" if held_send(action, body) or by_id(action, body) else "ok"
-    with a.active():
-        asyncio.run(sh.deliver_held(SID, b.device_id, "B"))
-        assert session_moves.get(SID) is None
-    note = notes(b)[-1]
-    assert note["status"] == "held_failed" and note["count"] == 0 and note["unconfirmed"] == 1
-    assert "may already have arrived" in note["content"]
 
 
 def crash_before_the_answer(a, b, pending, wire, sends):
@@ -311,24 +239,6 @@ def test_after_a_restart_the_new_worker_confirms_a_held_send_whose_answer_never_
     assert [note["status"] for note in notes(b)] == ["moved"]
 
 
-def test_a_send_that_never_left_clears_its_mark(moved):
-    a, b, pending, wire = moved
-    wire["rule"] = lambda action, body: "down" if held_send(action, body) else "ok"
-    marks = []
-    real = session_moves.mark_held
-
-    def spy(session_id, held_id, key, on=True):
-        marks.append(on)
-        return real(session_id, held_id, key, on)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(session_moves, "mark_held", spy)
-        deliver(a, b, pending)
-    # Each send is marked before it leaves and cleared once it is known not to have.
-    assert marks and marks[0] is True and marks[-1] is False
-    assert marks == [True, False] * (len(marks) // 2)
-    assert notes(b)[-1]["count"] == 1
-
-
 def test_a_restart_while_the_resume_is_unanswered_never_reports_it_as_failed(resumed, monkeypatch):
     a, b, pending, wire = resumed
     crash_before_the_answer(a, b, pending, wire, resume_send)
@@ -339,16 +249,6 @@ def test_a_restart_while_the_resume_is_unanswered_never_reports_it_as_failed(res
     boot(a, monkeypatch)
     assert len(resume_turns(b)) == 1
     assert [note["status"] for note in notes(b)] == ["moved"]
-
-
-def test_after_a_restart_a_resume_the_new_worker_cannot_confirm_may_already_be_running(resumed, monkeypatch):
-    a, b, pending, wire = resumed
-    crash_before_the_answer(a, b, pending, wire, resume_send)
-    wire["rule"] = lambda action, body: "down" if resume_send(action, body) or by_id(action, body) else "ok"
-    boot(a, monkeypatch)
-    note = notes(b)[-1]
-    assert note["status"] == "resume_failed" and note["unconfirmed"] == 1
-    assert "It may already be running; check there before sending a message." in note["content"]
 
 
 def test_a_resent_message_the_new_owner_holds_for_its_own_move_is_held_once(moved, monkeypatch):

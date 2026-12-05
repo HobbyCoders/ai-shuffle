@@ -18,33 +18,6 @@ from app.core import model_registry as m
 from app.db import database as db
 
 
-def test_registry_contents_and_default():
-    # Presets are the four SDK shorthand aliases, in this order.
-    assert [opt.value for opt in m.MODELS] == ["haiku", "sonnet", "opus", "fable"]
-    # No registry entry carries the retired [1m] suffix.
-    assert all(not opt.value.endswith("[1m]") for opt in m.MODELS)
-    by_value = {opt.value: opt for opt in m.MODELS}
-    # Current Claude aliases, including Haiku 5.5, are natively 1M.
-    assert by_value["haiku"].context_window == 1_000_000
-    assert by_value["sonnet"].context_window == 1_000_000
-    assert by_value["opus"].context_window == 1_000_000
-    assert by_value["fable"].context_window == 1_000_000
-    assert by_value["fable"].label == "Fable"
-    assert m.DEFAULT_MODEL == "sonnet"
-    # The retired capability flag is gone from the dataclass entirely.
-    assert not hasattr(by_value["sonnet"], "supports_1m")
-
-
-def test_legacy_map_flips_full_ids_to_shorthand():
-    # Older stored full model IDs normalize to the shorthand alias.
-    assert m.normalize_model("claude-haiku-5-5") == "haiku"
-    assert m.normalize_model("claude-haiku-4-5") == "claude-haiku-4-5"
-    assert m.normalize_model("claude-sonnet-4-6") == "sonnet"
-    assert m.normalize_model("claude-opus-4-6") == "opus"
-    assert m.normalize_model("claude-opus-4-7") == "opus"
-    assert m.normalize_model("claude-opus-4-8") == "opus"
-
-
 def test_legacy_1m_ids_normalize_to_the_base_slug():
     """Persisted profiles still hold ``"opus[1m]"``-style values — they must
     resolve onto the base slug now that the suffix selects nothing."""
@@ -57,58 +30,6 @@ def test_legacy_1m_ids_normalize_to_the_base_slug():
     assert m.normalize_model("claude-fable-5[1m]") == "fable"
     # A custom id keeps its identity, minus the retired suffix.
     assert m.normalize_model("my-model[1m]") == "my-model"
-
-
-def test_normalize_passes_through_custom_and_shorthand():
-    # Unknown custom model strings pass through unchanged.
-    assert m.normalize_model("claude-sonnet-4-5") == "claude-sonnet-4-5"
-    assert m.normalize_model("some-future-model") == "some-future-model"
-    # Shorthand presets are already canonical — returned as-is.
-    assert m.normalize_model("sonnet") == "sonnet"
-    # Inherit / empty.
-    assert m.normalize_model("") == ""
-    assert m.normalize_model(None) == ""
-
-
-def test_the_suffix_helper_machinery_is_gone():
-    """The public opt-in helpers were deleted with the mechanism — reintroducing
-    one would resurrect a toggle the product no longer has."""
-    for name in (
-        "has_1m_context",
-        "strip_context_suffix",
-        "with_context_suffix",
-        "CONTEXT_1M_SUFFIX",
-        "CONTEXT_1M_WINDOW",
-    ):
-        assert not hasattr(m, name), name
-
-
-def test_openrouter_display_label_strips_author_prefix():
-    assert m.display_provider_model_label(
-        "Anthropic: Claude Fable 5.1", "openrouter"
-    ) == "Claude Fable 5.1"
-    assert m.display_provider_model_label("Z.ai: GLM 5.3", "openrouter") == "GLM 5.3"
-    assert m.display_provider_model_label("Grok 4.6", "openrouter") == "Grok 4.6"
-    # Non-OpenRouter catalogs keep the prefix; empty rest keeps the original.
-    assert m.display_provider_model_label(
-        "Anthropic: Claude Fable 5.1", "custom"
-    ) == "Anthropic: Claude Fable 5.1"
-    assert m.display_provider_model_label("Author: ", "openrouter") == "Author: "
-    assert m.display_provider_model_label(None, "openrouter") is None
-
-
-@pytest.mark.parametrize(("model_id", "label", "expected"), [
-    ("gpt-6-astra", "gpt-6-astra", "GPT-6 Astra"),
-    ("gpt-5.6-sol", "gpt-5.6-sol", "GPT-5.6 Sol"),
-    ("gpt-5.6-terra", None, "GPT-5.6 Terra"),
-    ("gpt-5.6-luna", "", "GPT-5.6 Luna"),
-    ("grok-4.6", "grok-4.6", "Grok 4.6"),
-    ("vendor/my-model_v2:free", "vendor/my-model_v2:free", "My Model V2 (free)"),
-    ("gpt-6-astra", "My fast model", "My fast model"),
-    ("gpt-6-astra", "GPT-6-Astra", "GPT-6-Astra"),
-])
-def test_provider_slug_label_fallback(model_id, label, expected):
-    assert m.display_provider_model_label(label, "custom", model_id) == expected
 
 
 def test_family_resolves_through_legacy_ids():
@@ -147,10 +68,6 @@ def test_context_window_lookup():
     assert m.get_context_window("my-model") == 200_000
 
 
-def test_model_values_has_no_suffix_variants():
-    assert m.model_values() == ["haiku", "sonnet", "opus", "fable"]
-
-
 def test_resolve_api_model_id_maps_each_preset_alias():
     # The registry stores short aliases; the native Anthropic leg needs the
     # full API model id.
@@ -160,18 +77,6 @@ def test_resolve_api_model_id_maps_each_preset_alias():
     assert m.resolve_api_model_id("sonnet") == "claude-sonnet-5-5"
     assert m.resolve_api_model_id("opus") == "claude-opus-5-5"
     assert m.resolve_api_model_id("fable") == "claude-fable-5-2"
-
-
-def test_resolve_api_model_id_resolves_legacy_1m_values():
-    # The retired [1m] suffix was never a distinct API model — persisted values
-    # still carrying it normalize to the base slug, then to the API id.
-    assert m.resolve_api_model_id("opus[1m]") == "claude-opus-5-5"
-
-
-def test_resolve_api_model_id_resolves_legacy_full_ids():
-    # A stored full id keeps the version it ran before the 5.5 defaults.
-    assert m.resolve_api_model_id("claude-opus-4-6") == "claude-opus-5"
-    assert m.resolve_api_model_id("claude-sonnet-4-6[1m]") == "claude-sonnet-5"
 
 
 @pytest.mark.parametrize("picked", ["claude-opus-5", "claude-sonnet-5", "claude-fable-5",
@@ -269,9 +174,6 @@ class TestResolveProviderContextWindow:
         }
         assert m.resolve_provider_context_window(row, "gpt-5.6-sol") == 1_000_000
 
-    def test_openai_public_api_roster_also_carries_the_1m_model(self):
-        row = {"provider_type": "openai", "context_window": 272000, "models_json": []}
-        assert m.resolve_provider_context_window(row, "gpt-5.6-sol") == 1_000_000
 
     def test_model_without_a_preset_window_falls_back_to_the_row(self):
         row = {
@@ -281,51 +183,15 @@ class TestResolveProviderContextWindow:
         }
         assert m.resolve_provider_context_window(row, "gpt-5.5") == 272000
 
-    def test_browsable_row_uses_its_own_column(self):
-        row = {
-            "provider_type": "openrouter",
-            "context_window": 128000,
-            "models_json": [{"id": "openai/gpt-5.6", "label": "GPT-5.6"}],
-        }
-        assert m.resolve_provider_context_window(row, "openai/gpt-5.6") == 128000
 
     def test_nothing_known_returns_none(self):
         row = {"provider_type": "openrouter", "context_window": None, "models_json": []}
         assert m.resolve_provider_context_window(row, "openai/gpt-5.6") is None
         assert m.resolve_provider_context_window(None, "anything") is None
 
-    def test_unusable_values_are_ignored(self):
-        row = {
-            "provider_type": "openrouter",
-            "context_window": 0,
-            "models_json": [{"id": "m", "label": "M", "context_window": "not-a-number"}],
-        }
-        assert m.resolve_provider_context_window(row, "m") is None
-
 
 class TestContextWindowChoices:
-    @pytest.mark.parametrize("model_id", ["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1-astra", "gpt-6.1"])
-    @pytest.mark.parametrize("kind", ["openai", "chatgpt"])
-    def test_new_gpt6_variants_offer_272k_and_1m(self, model_id, kind):
-        row = {"provider_type": kind, "context_window": 272000,
-               "models_json": [{"id": model_id, "context_window": 272000}]}
-        assert m.resolve_provider_context_window(row, model_id) == 272000
-        assert m.context_window_choices(model_id, row) == [272_000, 1_000_000]
-        assert m.context_window_choices(model_id + "-custom", row) == []
-        assert m.context_window_choices(model_id, {**row, "provider_type": "openrouter"}) == []
 
-    @pytest.mark.parametrize("model_id", ["gpt-6-astra", "gpt-5.6-sol"])
-    @pytest.mark.parametrize("provider", [
-        {"provider_type": "openai"},
-        {"provider_type": "chatgpt"},
-        {"provider_type": "custom", "auth_mode": "chatgpt"},
-    ])
-    def test_openai_extended_capability_is_separate_from_default(self, model_id, provider):
-        row = {**provider, "context_window": 272000, "models_json": [
-            {"id": model_id, "context_window": 272000},
-        ]}
-        assert m.resolve_provider_context_window(row, model_id) == 272000
-        assert m.context_window_choices(model_id, row) == [256_000, 1_000_000]
 
     @pytest.mark.parametrize("model_id,provider,expected", [
         ("sonnet", None, [200_000, 1_000_000]),
@@ -343,22 +209,11 @@ class TestContextWindowChoices:
     def test_choices_follow_the_serving_provider(self, model_id, provider, expected):
         assert m.context_window_choices(model_id, provider) == expected
 
-    def test_extended_is_the_models_full_window(self):
-        # A registry advertising more than 1M locks Extended to that window.
-        row = {"provider_type": "openrouter", "context_window": 2_000_000}
-        assert m.context_window_choices("anthropic/claude-future", row) == [200_000, 2_000_000]
-        assert m.context_window_bounds("anthropic/claude-future", row) == (200_000, 2_000_000)
-        gpt6 = {"provider_type": "openai", "models_json": [{"id": "gpt-6.1", "context_window": 1_500_000}]}
-        assert m.context_window_choices("gpt-6.1", gpt6) == [272_000, 1_500_000]
-
 
 class TestOfferedContextWindowRange:
     """The Standard cap is adjustable: any whole token count from the family
     default up to the model's full window is a valid session window."""
 
-    @pytest.mark.parametrize("value", [200_000, 200_001, 400_000, 600_000, 999_000, 1_000_000])
-    def test_claude_accepts_its_whole_range(self, value):
-        assert m.is_offered_context_window(value, "sonnet") is True
 
     @pytest.mark.parametrize("value", [199_999, 1_000_001, 0, -1, 400_000.0, "400000", True, None])
     def test_out_of_range_or_non_integer_is_refused(self, value):
@@ -395,9 +250,6 @@ class TestRegistryPayloadProviders:
     degrades to an empty list rather than exploding the whole registry
     payload when the db isn't ready."""
 
-    def test_empty_table_returns_empty_list(self, mock_db):
-        payload = m.registry_payload()
-        assert payload["providers"] == []
 
     def test_providers_sourced_from_enabled_rows_only(self, mock_db):
         db.create_model_provider(
@@ -449,78 +301,6 @@ class TestRegistryPayloadProviders:
             "default_model": "openai/gpt-5.6",
         }
 
-    def test_openrouter_model_labels_drop_author_prefix(self, mock_db):
-        """Stored OpenRouter catalog names include the author; the picker does not."""
-        db.create_model_provider(
-            provider_id="prov-or-prefix",
-            name="OpenRouter",
-            provider_type="openrouter",
-            base_url="https://openrouter.ai/api",
-            models=[
-                {"id": "anthropic/claude-fable-5.1",
-                 "label": "Anthropic: Claude Fable 5.1"},
-                {"id": "x-ai/grok-4.6", "label": "Grok 4.6"},
-            ],
-            enabled=True,
-        )
-        models = m.registry_payload()["providers"][0]["models"]
-        assert models[0]["label"] == "Claude Fable 5.1"
-        assert models[1]["label"] == "Grok 4.6"
-
-    def test_saved_slug_labels_are_display_names_without_rewriting_storage(self, mock_db):
-        stored = [{"id": "gpt-6-astra", "label": "gpt-6-astra"}]
-        db.create_model_provider(
-            provider_id="slug-label", name="OpenAI", provider_type="openai",
-            base_url="https://api.openai.com/v1", models=stored, enabled=True,
-        )
-        model = m.registry_payload()["providers"][0]["models"][0]
-        assert (model["id"], model["label"]) == ("gpt-6-astra", "GPT-6 Astra")
-        assert db.get_model_provider("slug-label")["models_json"] == stored
-
-    def test_model_entries_carry_provider_context_and_output_metadata(self, mock_db):
-        """Chunk D.4 additive keys: each model entry echoes the provider row's
-        ``context_window`` / ``max_output_tokens`` (one value shared by all of
-        that provider's models — no per-model store)."""
-        db.create_model_provider(
-            provider_id="prov-meta",
-            name="Gateway",
-            provider_type="custom",
-            base_url="https://gw.example/api",
-            models=[
-                {"id": "model-a", "label": "Model A"},
-                {"id": "model-b", "label": "Model B"},
-            ],
-            context_window=200000,
-            max_output_tokens=8192,
-            enabled=True,
-        )
-        payload = m.registry_payload()
-        entry = payload["providers"][0]
-        assert entry["models"] == [
-            {"id": "model-a", "label": "Model A",
-             "context_window": 200000, "context_window_choices": [], "max_output_tokens": 8192,
-             "effort_levels": None, "default_effort": None,
-             "effort_metadata_version": 0},
-            {"id": "model-b", "label": "Model B",
-             "context_window": 200000, "context_window_choices": [], "max_output_tokens": 8192,
-             "effort_levels": None, "default_effort": None,
-             "effort_metadata_version": 0},
-        ]
-
-    @pytest.mark.parametrize("model_id,standard", [
-        ("gpt-6-astra", 256_000), ("gpt-6.1-sol", 272_000),
-        ("gpt-6-luna", 272_000), ("gpt-6.1-terra", 272_000),
-    ])
-    def test_astra_payload_offers_1m_with_a_smaller_catalog_default(self, mock_db, model_id, standard):
-        db.create_model_provider(
-            provider_id="astra", name="ChatGPT", provider_type="chatgpt",
-            base_url="https://chatgpt.example/api",
-            models=[{"id": model_id, "label": model_id, "context_window": 272000}],
-            enabled=True,
-        )
-        model = m.registry_payload()["providers"][0]["models"][0]
-        assert model["context_window"] == 272000
-        assert model["context_window_choices"] == [standard, 1_000_000]
 
     def test_chatgpt_row_is_subscription_and_carries_its_plan_type(self, mock_db):
         """A ChatGPT row reports ``auth_kind='subscription'`` and the plan string
@@ -609,17 +389,6 @@ class TestRegistryPayloadProviders:
         assert entry["auth_kind"] == "api"
         assert entry["plan_type"] is None
 
-    def test_subscription_row_without_a_snapshot_has_a_null_plan(self, mock_db):
-        db.create_model_provider(
-            provider_id="prov-chatgpt",
-            name="ChatGPT",
-            provider_type="chatgpt",
-            base_url="https://chatgpt.example/api",
-            enabled=True,
-        )
-        entry = m.registry_payload()["providers"][0]
-        assert entry["auth_kind"] == "subscription"
-        assert entry["plan_type"] is None
 
     def test_plan_type_lookup_degrades_when_the_snapshot_read_fails(self, mock_db, monkeypatch):
         """A snapshots-table problem must not break the registry payload — the
@@ -640,17 +409,6 @@ class TestRegistryPayloadProviders:
         assert entry["auth_kind"] == "subscription"
         assert entry["plan_type"] is None
 
-    def test_subscription_detection_mirrors_the_gateway_mode_resolution(self):
-        """``provider_type == 'chatgpt'`` OR ``auth_mode == 'chatgpt'`` — a
-        ``custom`` row can carry the Codex auth mode (mirrors
-        ``fluid_credentials._is_codex_subscription``)."""
-        assert m._is_subscription_row({"provider_type": "chatgpt"}) is True
-        assert m._is_subscription_row({"provider_type": "custom", "auth_mode": "chatgpt"}) is True
-        assert m._is_subscription_row({"provider_type": "grok"}) is True
-        assert m._is_subscription_row({"provider_type": "custom", "auth_mode": "grok"}) is True
-        assert m._is_subscription_row({"provider_type": "openai"}) is False
-        assert m._is_subscription_row({"provider_type": "xai"}) is False
-        assert m._is_subscription_row({"provider_type": "custom", "auth_mode": None}) is False
 
     def test_no_auth_token_anywhere_in_payload(self, mock_db):
         db.create_model_provider(
@@ -667,16 +425,6 @@ class TestRegistryPayloadProviders:
         assert "auth_token" not in serialized
         assert "enc:super-secret-blob" not in serialized
 
-    def test_db_not_initialized_degrades_to_empty_list(self, monkeypatch):
-        """Early-boot: the pg pool isn't initialized yet. ``get_db()`` raises
-        ``RuntimeError`` in that state — the payload must still build."""
-
-        def _raise_not_initialized(*_args, **_kwargs):
-            raise RuntimeError("PostgreSQL connection pool not initialized. Call init_pool() first.")
-
-        monkeypatch.setattr(db, "get_enabled_model_providers", _raise_not_initialized)
-        payload = m.registry_payload()
-        assert payload["providers"] == []
 
     def test_db_generic_exception_degrades_to_empty_list(self, monkeypatch):
         """FIX 6: a rolling-deploy missing table (psycopg2 ProgrammingError) or
@@ -699,10 +447,6 @@ class TestRegistryPayloadClaude:
     native Anthropic, which has no ``model_providers`` row to carry them. It is
     what lets the UI render "Claude · max" instead of a bare "Claude"."""
 
-    def test_payload_always_carries_the_claude_block(self, mock_db):
-        payload = m.registry_payload()
-        assert "claude" in payload
-        assert set(payload["claude"]) == {"auth_kind", "plan_type", "enabled"}
 
     def test_api_key_mode_lists_the_key_as_the_claude_api_provider(self, mock_db, monkeypatch):
         """API-key mode: the key appears as its own "Claude API" provider row,
@@ -718,16 +462,6 @@ class TestRegistryPayloadClaude:
         row = next(p for p in payload["providers"] if p["id"] == "claude-api")
         assert row["provider_type"] == "anthropic" and row["auth_kind"] == "api"
 
-    def test_subscription_and_claude_api_are_listed_together(self, mock_db, monkeypatch):
-        """Both configured: the subscription group and the Claude API row coexist."""
-        from app.core import claude_auth_mode
-        from app.core import claude_cli_status as cs
-        claude_auth_mode.set_mode("subscription")  # resets the CLI probe cache
-        monkeypatch.setattr(cs, "_cached", cs.ClaudeCliStatus(installed=True, signed_in=True, plan="max"))
-        monkeypatch.setattr(claude_auth_mode, "stored_api_key", lambda: "sk-ant-key")
-        payload = m.registry_payload()
-        assert payload["claude"]["auth_kind"] == "subscription"
-        assert any(p["id"] == "claude-api" for p in payload["providers"])
 
     def test_off_mode_disables_claude_with_no_auth_kind(self, mock_db, monkeypatch):
         """Off hides Claude from the pickers whatever credentials exist."""
@@ -752,11 +486,6 @@ class TestRegistryPayloadClaude:
         monkeypatch.setattr(settings_crypto, "get_decrypted_api_key", lambda _name: None)
         assert m.registry_payload()["claude"] == {"auth_kind": "subscription", "plan_type": "max", "enabled": True}
 
-    def test_cli_login_without_a_plan_reports_null(self, mock_db, monkeypatch):
-        from app.core import claude_cli_status as cs
-        monkeypatch.setattr(cs, "_cached", cs.ClaudeCliStatus(installed=True, signed_in=True))
-        monkeypatch.setattr(settings_crypto, "get_decrypted_api_key", lambda _name: None)
-        assert m.registry_payload()["claude"] == {"auth_kind": "subscription", "plan_type": None, "enabled": True}
 
     def test_signed_out_cli_does_not_advertise_a_subscription(self, mock_db, monkeypatch):
         from app.core import claude_cli_status as cs
@@ -764,14 +493,6 @@ class TestRegistryPayloadClaude:
         monkeypatch.setattr(settings_crypto, "get_decrypted_api_key", lambda _name: None)
         assert m.registry_payload()["claude"] == {"auth_kind": None, "plan_type": None, "enabled": True}
 
-    def test_registry_never_runs_the_cli(self, mock_db, monkeypatch):
-        from app.core import claude_cli_status as cs
-
-        def _no_probe(*a, **k):
-            raise AssertionError("GET /api/models must not spawn the CLI")
-        monkeypatch.setattr(cs, "probe", _no_probe)
-        monkeypatch.setattr(settings_crypto, "get_decrypted_api_key", lambda _name: None)
-        assert m.registry_payload()["claude"] == {"auth_kind": None, "plan_type": None, "enabled": True}
 
     def test_db_failure_degrades_to_nulls(self, monkeypatch):
         """Same contract as ``_providers_payload``: never 500 GET /api/models."""

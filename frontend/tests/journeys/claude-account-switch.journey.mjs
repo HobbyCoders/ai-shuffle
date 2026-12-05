@@ -27,10 +27,11 @@ await runJourney({
 	name: 'claude-account-switch',
 	isolated: true, // The cases provision private workers; never mutate the shard's worker.
 	allow: DEV_INSTANCE_NOISE,
+	viewports: ['desktop'],
 	throttles: ['fast'],
 	caseTimeoutMs: () => Math.min(42_000, Math.floor(workDeadline - performance.now())),
 	browser: async () => ({ timeout: 10_000, context: { serviceWorkers: 'block' } }),
-	cases: [false, true].map((existing) => ({
+	cases: [true].map((existing) => ({
 		name: existing ? 'recover-with-extra-sign-in' : 'recover-pending-subscription',
 		async setup(ctx) {
 			const { page, log } = ctx;

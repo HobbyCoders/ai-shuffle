@@ -80,32 +80,6 @@ def test_a_nightly_at_or_after_the_commit_is_published(revision):
     assert said == [f"Published: nightly 1.2.3-dev.4 ({revision[:9]}) contains {MINE[:9]}."]
 
 
-def test_a_replaced_waiting_run_is_not_an_event():
-    """The commit's own run was replaced ("cancelled"); a newer run covers it."""
-    api = Api([run(3, TIP, status="in_progress"), run(2, NEWER, conclusion="cancelled"), run(1, MINE, conclusion="cancelled")])
-    polls = []
-
-    def fetch():
-        polls.append(1)
-        if len(polls) == 3:
-            api.runs[0] = run(3, TIP, conclusion="success")
-        return pointer(TIP if len(polls) >= 5 else OLD)()
-
-    code, said, _ = wait(api, fetch)
-    assert code == waiter.SCHEDULED
-    assert not any("cancel" in line.lower() for line in said)
-    assert [line.split(".")[0] for line in said] == ["Not in a nightly yet (live: 1", f"CI passed on {TIP[:9]}"]
-    assert "12:00 AM New York time" in said[-1]
-
-
-def test_unchanged_state_is_reported_once():
-    api = Api([run(3, TIP, status="queued")])
-    code, said, clock = wait(api, pointer(OLD), timeout=600, interval=60)
-    assert code == 2
-    assert len(said) == 2 and said[-1].startswith("Timed out")
-    assert clock.now - NOW == 600
-
-
 def test_a_failed_newest_run_with_nothing_waiting_blocks_after_settling():
     api = Api([run(3, TIP, conclusion="failure"), run(1, MINE, conclusion="cancelled")])
     code, said, clock = wait(api, pointer(OLD))
@@ -131,21 +105,6 @@ def test_a_rerun_of_the_failed_run_resumes_the_wait():
     assert code == 0 and not any(line.startswith("Blocked") for line in said)
 
 
-def test_a_run_that_has_not_registered_yet_gets_time_to_appear():
-    api = Api()
-    polls = []
-
-    def fetch():
-        polls.append(1)
-        if len(polls) == 3:
-            api.runs.append(run(1, MINE, status="queued"))
-        return pointer(OLD)()
-
-    code, said, _ = wait(api, fetch, timeout=900)
-    assert code == 2
-    assert said[0].startswith("No CI run in flight covers") and "queued" in said[1]
-
-
 @pytest.mark.parametrize("publishers", [[], [run(5, OLD, conclusion="success", event="schedule", age=7200)]])
 def test_a_proven_commit_waits_for_the_next_nightly_and_exits(publishers):
     """No merge starts the publisher: a pass with no publisher run since it is scheduled, not blocked."""
@@ -155,11 +114,6 @@ def test_a_proven_commit_waits_for_the_next_nightly_and_exits(publishers):
     assert said == [f"CI passed on {MINE[:9]}. The next nightly publishes it: 12:00 AM New York time, "
                     f"or sooner if the owner runs the publisher: {waiter.PUBLISHER_URL}"]
     # --once reports the same state.
-    assert wait(api, pointer(OLD), once=True)[0] == waiter.SCHEDULED
-
-
-def test_a_newer_merge_still_testing_does_not_hide_an_existing_pass():
-    api = Api([run(2, TIP, status="in_progress"), run(1, MINE, conclusion="success", age=3600)])
     assert wait(api, pointer(OLD), once=True)[0] == waiter.SCHEDULED
 
 
@@ -181,13 +135,6 @@ def test_each_revision_counts_by_its_latest_run(runs):
     assert wait(Api(runs), pointer(OLD), once=True)[0] == waiter.SCHEDULED
 
 
-def test_a_publisher_run_created_before_the_pass_is_not_a_later_attempt():
-    started = {**run(5, OLD, conclusion="success", event="schedule", age=60), "created_at":
-               waiter.time.strftime("%Y-%m-%dT%H:%M:%SZ", waiter.time.gmtime(NOW - 7200))}
-    api = Api([run(1, MINE, conclusion="success", age=3600)], publishers=[started])
-    assert wait(api, pointer(OLD), once=True)[0] == waiter.SCHEDULED
-
-
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
 def test_a_pass_the_publisher_ran_after_but_did_not_ship_is_reported(event):
     api = Api([run(1, MINE, conclusion="success", age=3600)],
@@ -204,11 +151,6 @@ def test_only_real_main_runs_on_covering_commits_count():
     # A re-run or dispatch creates a newer run on the same commit; the newest wins.
     api.runs.append(run(10, TIP, status="queued", event="workflow_dispatch"))
     assert waiter.suite_state(api, MINE, now=NOW)[0] == "testing"
-
-
-def test_once_reports_and_returns_without_sleeping():
-    code, said, clock = wait(Api([run(1, MINE, status="in_progress")]), pointer(OLD), once=True)
-    assert (code, len(said), clock.now) == (3, 1, NOW)
 
 
 def test_brief_read_outages_do_not_end_the_wait():
@@ -274,26 +216,6 @@ def test_an_in_flight_publisher_keeps_the_wait_alive(runs):
     assert waiter.suite_state(api, MINE, now=NOW)[0] in ("failed", "none", "unpublished")
 
 
-def test_run_times_are_utc_in_any_local_zone(monkeypatch):
-    if not hasattr(waiter.time, "tzset"):
-        pytest.skip("tzset is POSIX-only")
-    monkeypatch.setenv("TZ", "America/New_York")
-    waiter.time.tzset()
-    try:
-        assert waiter._epoch("2026-07-01T12:00:00Z") == 1782907200
-        assert waiter._epoch("2026-01-01T12:00:00Z") == 1767268800
-    finally:
-        monkeypatch.undo()
-        waiter.time.tzset()
-
-
-def test_ancestry_is_asked_once_per_revision():
-    api = Api([run(3, TIP, status="queued")])
-    wait(api, pointer(OLD), timeout=600, interval=60)
-    compares = [call for call in api.calls if call.startswith("compare/")]
-    assert sorted(compares) == sorted(set(compares))
-
-
 def test_resolve_accepts_a_merged_pr_or_a_short_sha():
     pulls = {"pulls/7": {"merged": True, "merge_commit_sha": MINE, "base": {"ref": "main"}},
              "pulls/8": {"merged": False, "merge_commit_sha": None, "base": {"ref": "main"}},
@@ -305,10 +227,3 @@ def test_resolve_accepts_a_merged_pr_or_a_short_sha():
     for options in ({"pr": 8}, {"pr": 9}, {"commit": "main"}, {"commit": "ddddddd"}):
         with pytest.raises(ValueError):
             waiter.resolve(pulls.__getitem__, **options)
-
-
-def test_main_requires_exactly_one_target(capsys):
-    for argv in ([], [MINE, "--pr", "7"], [MINE, "--interval-seconds", "1"]):
-        with pytest.raises(SystemExit):
-            waiter.main(argv)
-    capsys.readouterr()

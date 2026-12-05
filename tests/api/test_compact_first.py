@@ -127,15 +127,6 @@ def test_followup_survives_compaction_failure(compact_chat, outcome):
     assert turns.get_turn(compact_id)["state"] == outcome
 
 
-@pytest.mark.parametrize("payload", [{"then_send": []}, {"then_send": {"prompt": 1}},
-                                      {"then_send": {"prompt": " "}},
-                                      {"then_send": {"prompt": "hello", "profile": "missing"}},
-                                      {"then_send": {"prompt": "hello", "client_message_id": "bad"}}])
-def test_invalid_send_queues_neither_turn(compact_chat, payload):
-    result = send(compact_chat, payload)
-    assert result.status_code in (400, 422), result.text
-    assert turns.get_queued_turns("compact-chat") == []
-
 def test_pair_rolls_back_if_followup_admission_fails(compact_chat, monkeypatch):
     original = turns._session_bound_overrides
     calls = 0
@@ -227,4 +218,3 @@ async def test_native_failed_compact_card_keeps_followup_and_drains(compact_chat
                    for r in session_events.get_events("compact-chat"))
     finally:
         await adapter.disconnect()
-

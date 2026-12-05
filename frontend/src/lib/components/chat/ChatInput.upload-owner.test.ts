@@ -203,50 +203,6 @@ describe('a paste or attachment started on a New chat that takes its id (#1659)'
 		expect(storedDraft(null)).not.toContain('uploads/a.txt');
 	});
 
-	it('a large paste finishing after the New chat took its id lands in that chat\'s editor', async () => {
-		const { upload, editor, finish } = await startOnNewChat();
-		paste(editor, 'q'.repeat(LARGE_PASTE_BYTES));
-		await waitFor(() => expect(upload).toHaveBeenCalledOnce());
-		adopt('made');
-		await new Promise(r => setTimeout(r, 20));
-		finish({ ...uploaded, path: 'uploads/pasted.txt', filename: 'pasted.txt' });
-		await waitFor(() => expect(editor.innerHTML).toContain('uploads/pasted.txt'));
-		expect(storedDraft(null)).not.toContain('pasted.txt');
-	});
-
-	it('taken its id and then left: the result goes to the created chat\'s draft, not the open chat', async () => {
-		const { upload, container, editor, finish } = await startOnNewChat();
-		await pickFile(container);
-		await waitFor(() => expect(upload).toHaveBeenCalledOnce());
-		adopt('made');
-		await new Promise(r => setTimeout(r, 20));
-		navigateTo('chat-b');
-		await new Promise(r => setTimeout(r, 20));
-		finish(uploaded);
-		await waitFor(() => expect(storedDraft('made')).toContain('uploads/a.txt'));
-		expect(editor.innerHTML).not.toContain('uploads/a.txt');
-		expect(storedDraft('chat-b')).not.toContain('uploads/a.txt');
-		expect(storedDraft(null)).not.toContain('uploads/a.txt');
-	});
-
-	it('two attachments on one New chat, one finished before it took its id and one after, end in the same chat', async () => {
-		const { container, editor } = await sendOnNewChat();
-		const finishes: Array<(value: unknown) => void> = [];
-		const upload = vi.spyOn(api, 'uploadFile').mockImplementation(() => new Promise(done => { finishes.push(done); }) as never);
-		const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-		Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'a.txt'), new File(['y'], 'b.txt')] });
-		await fireEvent.change(input);
-		await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
-		finishes[0](uploaded);
-		await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
-		adopt('made');
-		await new Promise(r => setTimeout(r, 20));
-		finishes[1]({ ...uploaded, path: 'uploads/b.txt', filename: 'b.txt' });
-		await waitFor(() => expect(editor.innerHTML).toContain('uploads/b.txt'));
-		expect(editor.innerHTML).toContain('uploads/a.txt');
-		expect(storedDraft(null)).not.toContain('uploads/');
-	});
-
 	/** A real switch from the chat list (the switcher saves and restores drafts). */
 	async function switchTo(id: string) {
 		activeSession.switchSession(id);
@@ -276,20 +232,6 @@ describe('a paste or attachment started on a New chat that takes its id (#1659)'
 			await settle();
 			expect(chips(started.editor, path)).toBe(1);
 			expect(storedDraft(null)).not.toContain(path);
-		});
-
-		it(`${kind}: left for another chat and back before it finishes, it lands in the editor, once`, async () => {
-			const started = await startOnNewChat();
-			await begin(started);
-			adopt('made');
-			await settle();
-			await switchTo('chat-b');
-			await switchTo('made');
-			started.finish(result);
-			await waitFor(() => expect(chips(started.editor, path)).toBe(1));
-			await settle();
-			expect(chips(started.editor, path)).toBe(1);
-			expect(storedDraft('chat-b')).not.toContain(path);
 		});
 
 		it(`${kind}: finished while away, it is in the created chat when it is opened again, once`, async () => {

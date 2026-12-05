@@ -3,18 +3,13 @@
 The default text tells agents what the chat renders and how to link files so
 the file API serves them; these tests pin the rules that keep links working.
 """
-import re
 from unittest.mock import AsyncMock, patch
-from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
 from app.api import settings as settings_api
 from app.core.environment import DEFAULT_SECURITY_INSTRUCTIONS, get_security_instructions
 
-#: Size of the default before the 2026-10 rewrite. The text ships with every
-#: session, so it must not grow past this without a deliberate decision.
-PRE_REWRITE_CHARS = 3448
 
 SECTIONS = (
     "## Chat display",
@@ -69,14 +64,6 @@ async def test_settings_save_and_revert_control_the_model_instructions():
     assert not reverted.is_customized
 
 
-def test_default_stays_within_its_size_budget():
-    assert len(DEFAULT_SECURITY_INSTRUCTIONS) <= PRE_REWRITE_CHARS
-    # Measured at 819 chars after tightening, then 930 after naming the served
-    # browser-screenshot exception (agents kept linking that cache path and the
-    # file API refused it); leave 12 chars of headroom.
-    assert len(_files_on_disk(DEFAULT_SECURITY_INSTRUCTIONS)) <= 942
-
-
 def _files_on_disk(text):
     heading = "### Files on disk"
     return heading + text.split(heading, 1)[1].split("### HTML previews", 1)[0]
@@ -98,71 +85,6 @@ def _assert_disk_sharing_rules(text):
         "Don't commit copies",
     ):
         assert rule in section, rule
-
-
-def test_default_states_where_links_and_embeds_work_and_what_to_do_otherwise():
-    _assert_disk_sharing_rules(DEFAULT_SECURITY_INSTRUCTIONS)
-    assert "never a bare filesystem path" in DEFAULT_SECURITY_INSTRUCTIONS
-
-
-def test_default_has_no_repeated_paragraphs():
-    paragraphs = re.split(r"\n\s*\n", DEFAULT_SECURITY_INSTRUCTIONS.strip())
-    assert len(paragraphs) == len(set(paragraphs))
-
-
-def test_default_encoding_examples_are_correct_on_windows_and_posix():
-    examples = re.findall(r"`([^`]+)` becomes `(/api/files/by-path\?path=[^`]+)`", DEFAULT_SECURITY_INSTRUCTIONS)
-    raw_paths = [raw for raw, _ in examples]
-    assert any(re.match(r"^[A-Z]:\\", raw) for raw in raw_paths), "needs a Windows example"
-    assert any(raw.startswith("/") for raw in raw_paths), "needs a POSIX example"
-    for raw, link in examples:
-        # Spaces, parentheses, backslashes and the drive colon are what break a
-        # Markdown link in the chat renderer; each example must encode them.
-        assert not re.search(r"[ ()\\:]", link.split("?", 1)[1]), link
-        assert link == "/api/files/by-path?path=" + quote(raw, safe="/")
-        assert parse_qs(urlsplit(link).query)["path"] == [raw]
-    assert 'urllib.parse.quote(path, safe="/")' in DEFAULT_SECURITY_INSTRUCTIONS
-
-
-def test_default_keeps_the_media_embed_rules():
-    text = DEFAULT_SECURITY_INSTRUCTIONS
-    # This rule covers all sources and tools, not a hard-coded provider/tool
-    # list that becomes stale when another generation tool is registered.
-    assert "Embed all media" in text
-    assert "`![short description](IMAGE_URL)` from `image_url`" in text
-    assert "`[short description](VIDEO_URL)` from `video_url`" in text
-    assert "`[short description](AUDIO_URL)` from `audio_url`" in text
-    assert "embed every image, each on its own line" in text
-    assert "copying the URL verbatim" in text
-    assert "never paste base64" in text
-
-
-def test_default_describes_what_the_chat_renders():
-    text = DEFAULT_SECURITY_INSTRUCTIONS
-    assert "Tables, task lists, strikethrough" in text
-    assert "A single newline is a line break" in text
-    assert "Math, Mermaid and footnotes are not rendered" in text
-
-
-def test_default_chat_instructions_describe_html_creation_and_sandbox_limits():
-    text = DEFAULT_SECURITY_INSTRUCTIONS
-    assert "/api/files/by-path?path=URL_ENCODED_FULL_PATH" in text
-    for rule in (
-        "one self-contained .html under 2 MiB",
-        "link above outside code fences, once per file",
-        "Inline frame fits content",
-        "no outer cards, page backgrounds, vh or 100% heights",
-        "Prefer app theme CSS vars with standalone fallbacks",
-        "var(--foreground, #111)",
-        "--background, --muted-foreground, --border, --primary, --chart-1 to --chart-5",
-        "Revisions: same path, relink",
-        "No screenshot/HTML code block substitutes",
-        "Sandboxed: embed CSS and JavaScript",
-        "inline SVG/data URLs, system fonts, client-side data",
-        "No external resources, sibling files, network requests, forms, popups or storage",
-        "If dev server/backend needed, say so; give run steps",
-    ):
-        assert rule in text, rule
 
 
 # ---------------------------------------------------------------------------

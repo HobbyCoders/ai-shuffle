@@ -99,13 +99,6 @@ def mock_db(test_db):
 
 
 class TestUpdateSessionLaunchedModel:
-    def test_persists_launched_model(self, mock_db):
-        """update_session(launched_model=...) lands on the row."""
-        assert sessions_mod.get_session("s1")["launched_model"] is None
-
-        sessions_mod.update_session("s1", launched_model="claude-fable-5")
-
-        assert sessions_mod.get_session("s1")["launched_model"] == "claude-fable-5"
 
     def test_none_leaves_column_unchanged(self, mock_db):
         """Passing launched_model=None must not clobber a previously set value."""

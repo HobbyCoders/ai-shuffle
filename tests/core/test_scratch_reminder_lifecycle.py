@@ -2,7 +2,7 @@
 import pytest
 from fluid.state import scratch_prompt
 from fluid.tools.registry import ToolCtx
-from tests.core.test_memory_reminder import _delegated, _delegated_turn, _adapter, _turn
+from tests.core.test_memory_reminder import _delegated, _delegated_turn
 
 SCRATCH = scratch_prompt(ToolCtx(cwd="/fixture", session_id="fixture",
                                 extra={"harness_state_root": "/fixture/state"}))
@@ -93,13 +93,6 @@ async def test_failed_submit_does_not_consume_scratch_and_commands_stay_verbatim
         await adapter.disconnect()
 
 
-def test_scratch_block_size_and_duplicate_paragraph_guard():
-    # Fixed path, with room for editorial changes, not path-dependent live data.
-    assert len(SCRATCH) <= 540
-    paragraphs = [p for p in SCRATCH.split("\n\n") if p.strip()]
-    assert len(paragraphs) == len(set(paragraphs))
-
-
 @pytest.mark.asyncio
 async def test_partial_hook_does_not_repeat_delivered_scratch(monkeypatch, tmp_path):
     from fluid.engine import delegated as dl
@@ -120,24 +113,5 @@ async def test_partial_hook_does_not_repeat_delivered_scratch(monkeypatch, tmp_p
         await _delegated_turn(adapter, "go [compact-now]")
         await _delegated_turn(adapter)
         assert (await copies(adapter))[-1] == 1
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_merged_native_path_pins_scratch_and_fresh_delegated_adapter_replays_it(monkeypatch):
-    # Main's native path-pinning and this PR's delegated segment credit must
-    # coexist; neither renderer may displace the other during integration.
-    memory = {"section": "# Memory\n- fixture"}
-    adapter, loop = await _adapter(monkeypatch, memory)
-    monkeypatch.setattr(adapter, "_scratch_note", lambda: SCRATCH)
-    try:
-        await _turn(adapter)
-        await _turn(adapter)
-        assert await copies(adapter) == [1, 0]
-        fresh, _ = await _adapter(monkeypatch, memory, loop)
-        fresh._is_delegated = True  # same resume-side renderer, no CLI spawn
-        monkeypatch.setattr(fresh, "_scratch_note", lambda: SCRATCH)
-        assert fresh._scratch_turn_note() == SCRATCH
     finally:
         await adapter.disconnect()

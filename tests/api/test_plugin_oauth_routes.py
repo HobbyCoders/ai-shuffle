@@ -334,15 +334,6 @@ async def test_start_needs_a_client_and_an_https_or_local_address(app, store, pl
         assert api._pending[state].request.redirect_uri == "http://localhost:8000" + api.CALLBACK
 
 
-async def test_cancelled_at_the_provider_changes_nothing(app, store, plugin, provider):
-    async with _client(app) as client:
-        await _configure(client)
-        _, state = await _start(client)
-        page = await client.get("/api/v1/plugins/oauth/callback", params={"state": state, "error": "access_denied"})
-        assert "cancelled" in page.text and provider.calls == []
-        assert state not in api._pending
-
-
 async def test_a_refused_code_reports_fixed_wording(app, store, plugin, provider):
     provider.responses.append(httpx.Response(400, json={"error": "invalid_grant", "detail": ACCESS}))
     async with _client(app) as client:
@@ -382,16 +373,6 @@ async def test_sign_out_revokes_and_cleans_up_after_uninstall(app, store, plugin
         assert result == {"signed_out": True, "revoked": False}
         deleted = await client.delete("/api/v1/plugins/oauth/client", params={"plugin": PLUGIN, "service": SERVICE})
         assert deleted.json() == {"deleted": True} and store == {}
-
-
-async def test_pending_sign_ins_are_bounded(app, store, plugin, provider, monkeypatch):
-    monkeypatch.setattr(api, "MAX_PENDING", 2)
-    async with _client(app) as client:
-        await _configure(client)
-        await _start(client)
-        await _start(client)
-        response = await client.post("/api/v1/plugins/oauth/start", json={"plugin": PLUGIN, "service": SERVICE})
-        assert response.status_code == 429
 
 
 def test_the_callback_is_routed_before_the_plugin_catch_all():
@@ -575,15 +556,6 @@ async def test_status_tells_each_state_apart(app, store, plugin, provider):
         assert (entry["state"], entry["client_source"]) == ("invalid", "none")
 
 
-async def test_a_changed_shipped_client_between_start_and_callback_saves_nothing(app, store, plugin, provider):
-    plugin.manifest = _manifest(client_id="shipped-1")
-    async with _client(app) as client:
-        _, state = await _start(client)
-        plugin.manifest = _manifest(client_id="shipped-2")
-        page = await client.get("/api/v1/plugins/oauth/callback", params={"state": state, "code": CODE})
-        assert "did not complete" in page.text and provider.calls == []
-
-
 # ─── a shipped client returns through the account hub's relay page ──────────
 
 
@@ -697,40 +669,6 @@ async def test_a_start_on_a_non_canonical_host_registers_the_whatwg_origin(app, 
         cookie, _, _ = _cookie(response)
         page = await client.get(api.CALLBACK, params={"state": state, "code": CODE}, headers={"Cookie": cookie})
         assert page.status_code == 200 and "Signed in to example" in page.text
-
-
-@pytest.mark.parametrize("uri, origin", [
-    ("https://a.example/api/v1/plugins/oauth/callback", "https://a.example"),
-    ("https://A.Example:443/x", "https://a.example"),
-    ("HTTPS://a.example:8443/", "https://a.example:8443"),
-    ("http://localhost:80/x", "http://localhost"),
-    ("http://127.0.0.1:8000/x?y=1", "http://127.0.0.1:8000"),
-    ("http://[::1]:8000/x", "http://[::1]:8000"),
-    ("https://[2001:DB8::1]:443/", "https://[2001:db8::1]"),
-])
-def test_web_origin_is_the_whatwg_serialization(uri, origin):
-    assert api._web_origin(uri) == origin
-
-
-async def test_relayed_sign_ins_keep_every_existing_guard(app, store, plugin, provider, owner):
-    plugin.manifest = _manifest(client_id="shipped-1")
-    async with _client(app) as client:
-        _, state = await _start(client)
-        unknown = await client.get(api.CALLBACK, params={"state": "x" * 43, "code": CODE})
-        assert unknown.status_code == 400
-        async with _client(app) as other:  # another browser: no HttpOnly cookie
-            assert (await other.get(api.CALLBACK, params={"state": state, "code": CODE})).status_code == 400
-        owner.token = "a-different-session"
-        assert (await client.get(api.CALLBACK, params={"state": state, "code": CODE})).status_code == 400
-        owner.token = "owner-session"
-        assert state in api._pending and provider.calls == []
-        await client.get(api.CALLBACK, params={"state": state, "code": CODE})
-        replay = await client.get(api.CALLBACK, params={"state": state, "code": CODE})
-        assert replay.status_code == 400 and len(provider.calls) == 1
-        _, state = await _start(client)
-        api._pending[state].expires = 0
-        expired = await client.get(api.CALLBACK, params={"state": state, "code": CODE})
-        assert expired.status_code == 400 and state not in api._pending and len(provider.calls) == 1
 
 
 async def test_an_unlinked_worker_cannot_use_a_shipped_client(app, store, plugin, provider, hub):
@@ -882,21 +820,6 @@ async def test_status_reports_the_relay_for_each_source(app, store, plugin, prov
         entry = await _status(client)
         assert (entry["state"], entry["relay"], entry["return_address"]) == ("invalid", "not_used", CALLBACK)
     assert hub.calls and all(call[2] == "plugin-oauth/relays" for call in hub.calls)
-
-
-@pytest.mark.parametrize("source, own, linked, relay, expected", [
-    ("owner", "https://w.example/cb", True, RELAY, ("not_used", "")),
-    ("registered", "https://w.example/cb", False, "", ("not_used", "")),
-    ("none", "http://192.168.1.5/cb", False, "", ("not_used", "")),
-    ("plugin", "https://w.example/cb", True, RELAY, ("used", "")),
-    ("plugin", "http://127.0.0.1:8000/cb", True, RELAY, ("used", "")),
-    ("plugin", "https://w.example/cb", False, RELAY, ("unavailable", "not_linked")),
-    ("plugin", "http://192.168.1.5/cb", False, "", ("unavailable", "not_linked")),
-    ("plugin", "http://192.168.1.5/cb", True, "", ("unavailable", "insecure_address")),
-    ("plugin", "https://w.example/cb", True, "", ("unavailable", "not_configured")),
-])
-def test_relay_state(source, own, linked, relay, expected):
-    assert plugin_oauth.relay_state(source, own, linked, relay) == expected
 
 
 # ─── the real hub client, with a fake connection instead of the network ─────

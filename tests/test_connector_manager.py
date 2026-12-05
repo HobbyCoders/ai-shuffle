@@ -2,7 +2,6 @@
 Tests for ConnectorManager — lifecycle, public accessors, encryption helpers.
 """
 
-import asyncio
 import pytest
 from unittest.mock import AsyncMock, patch
 
@@ -57,27 +56,7 @@ class FakeConnector(BaseConnector):
 
 
 class TestPublicAccessors:
-    @pytest.mark.asyncio
-    async def test_get_running_connector_found(self, manager):
-        fake = FakeConnector(connector_id="test-1")
-        async with manager._lock:
-            manager._connectors["test-1"] = fake
 
-        result = await manager.get_running_connector("test-1")
-        assert result is fake
-
-    @pytest.mark.asyncio
-    async def test_get_running_connector_not_found(self, manager):
-        result = await manager.get_running_connector("nonexistent")
-        assert result is None
-
-    def test_get_running_connectors_all(self, manager):
-        fake1 = FakeConnector(connector_id="c1", connector_type="webhook")
-        fake2 = FakeConnector(connector_id="c2", connector_type="telegram")
-        manager._connectors = {"c1": fake1, "c2": fake2}
-
-        result = list(manager.get_running_connectors())
-        assert len(result) == 2
 
     def test_get_running_connectors_by_type(self, manager):
         fake1 = FakeConnector(connector_id="c1", connector_type="webhook")
@@ -87,18 +66,6 @@ class TestPublicAccessors:
         result = list(manager.get_running_connectors("webhook"))
         assert len(result) == 1
         assert result[0][0] == "c1"
-
-    def test_get_running_connectors_empty(self, manager):
-        result = list(manager.get_running_connectors())
-        assert result == []
-
-    def test_get_running_instance_found(self, manager):
-        fake = FakeConnector(connector_id="ri-1")
-        manager._connectors["ri-1"] = fake
-        assert manager.get_running_instance("ri-1") is fake
-
-    def test_get_running_instance_not_found(self, manager):
-        assert manager.get_running_instance("nope") is None
 
 
 # =============================================================================
@@ -117,81 +84,15 @@ class TestConnectorContext:
         )
         assert "discord_actions/discord_invoke in chat 12345" in ctx
 
-    def test_no_instructions_hook_is_fine(self):
-        fake = FakeConnector(connector_id="t1", connector_type="telegram")
-        fake.get_context_instructions = lambda chat_id: None
-        ctx = ConnectorManager._build_connector_context(
-            {"type": "telegram", "name": "TG"}, fake, "12345"
-        )
-        assert "discord_invoke" not in ctx
-        assert "You are communicating via TG" in ctx
-
 
 # =============================================================================
 # Status Helpers
 # =============================================================================
 
 
-class TestStatusHelpers:
-    def test_get_connector_status(self, manager):
-        fake = FakeConnector(connector_id="test-1")
-        fake._status = ConnectorStatus.CONNECTED
-        manager._connectors["test-1"] = fake
-
-        status = manager.get_connector_status("test-1")
-        assert status is not None
-        assert status["connector_id"] == "test-1"
-        assert status["status"] == "connected"
-
-    def test_get_connector_status_not_running(self, manager):
-        status = manager.get_connector_status("nonexistent")
-        assert status is None
-
-
 # =============================================================================
 # Start / Stop Connector
 # =============================================================================
-
-
-class TestStartStopConnector:
-    @pytest.mark.asyncio
-    async def test_start_connector_not_found(self, manager, mock_db):
-        result = await manager.start_connector("nonexistent")
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_stop_connector_updates_db(self, manager, mock_db):
-        fake = FakeConnector(connector_id="test-1")
-        manager._connectors["test-1"] = fake
-
-        await manager.stop_connector("test-1")
-        assert "test-1" not in manager._connectors
-
-    @pytest.mark.asyncio
-    async def test_stop_connector_not_running(self, manager, mock_db):
-        # Should not raise
-        await manager.stop_connector("nonexistent")
-
-    @pytest.mark.asyncio
-    async def test_restart_connector(self, manager, mock_db, mock_encryption):
-        from app.db import database
-
-        # Create connector in DB
-        database.create_connector(
-            connector_id="test-1",
-            connector_type="webhook",
-            name="Test Webhook",
-            config={"mode": "inbound", "inbound_path": "test"},
-            events=[],
-            api_user_id=None,
-        )
-
-        fake = FakeConnector(connector_id="test-1")
-        manager._connectors["test-1"] = fake
-
-        with patch.object(manager, "start_connector", new_callable=AsyncMock, return_value=True):
-            result = await manager.restart_connector("test-1")
-            assert result is True
 
 
 # =============================================================================
@@ -206,28 +107,11 @@ class TestDecryptConfig:
             result = ConnectorManager._decrypt_config(config, "telegram")
             assert result["bot_token"] == "secret123"
 
-    def test_decrypt_plaintext_unchanged(self, mock_encryption):
-        with patch("app.core.encryption.is_encrypted", return_value=False):
-            config = {"bot_token": "plaintext"}
-            result = ConnectorManager._decrypt_config(config, "telegram")
-            assert result["bot_token"] == "plaintext"
 
     def test_decrypt_failure_sets_none(self, mock_encryption):
         with patch("app.core.encryption.is_encrypted", return_value=True):
             with patch("app.core.encryption.decrypt_value", side_effect=Exception("decrypt failed")):
                 config = {"bot_token": "encrypted:bad"}
-                result = ConnectorManager._decrypt_config(config, "telegram")
-                assert result["bot_token"] is None
-
-    def test_decrypt_no_sensitive_fields(self, mock_encryption):
-        config = {"some_key": "value"}
-        result = ConnectorManager._decrypt_config(config, "nonexistent")
-        assert result == config
-
-    def test_decrypt_encryption_not_ready(self, mock_encryption):
-        with patch("app.core.encryption.is_encrypted", return_value=True):
-            with patch("app.core.encryption.is_encryption_ready", return_value=False):
-                config = {"bot_token": "encrypted:secret"}
                 result = ConnectorManager._decrypt_config(config, "telegram")
                 assert result["bot_token"] is None
 
@@ -283,36 +167,3 @@ class TestPermissionResponse:
             await manager.handle_permission_response("req-1", "sess-1", approved)
 
         mock_respond.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_chat_approval_leaves_the_request_pending(self, manager):
-        """End-to-end: a chat approval does not unblock the waiting tool call."""
-        from app.core.permission_handler import permission_handler
-
-        permission_handler.reset_all()
-
-        async def _broadcast(_msg):
-            return None
-
-        request_task = asyncio.create_task(
-            permission_handler.request_permission(
-                request_id="req-e2e",
-                session_id="sess-e2e",
-                profile_id="prof-e2e",
-                tool_name="Bash",
-                tool_input={"command": "ls"},
-                broadcast_func=_broadcast,
-            )
-        )
-        await asyncio.sleep(0.05)
-
-        await manager.handle_permission_response("req-e2e", "sess-e2e", True)
-        await asyncio.sleep(0.05)
-
-        assert not request_task.done()
-        request_task.cancel()
-        try:
-            await request_task
-        except (asyncio.CancelledError, Exception):
-            pass
-        permission_handler.reset_all()

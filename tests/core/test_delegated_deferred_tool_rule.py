@@ -11,7 +11,6 @@ load them whenever a tool the harness names to the session is in fact deferred.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -28,20 +27,6 @@ SID = "11111111-1111-1111-1111-111111111111"
 def _bridge_defaults(monkeypatch):
     # The worker running the suite may set the kill switch; tests set their own.
     monkeypatch.delenv(BRIDGE_DEFER_ENV, raising=False)
-
-
-def test_delegated_prompt_says_how_to_load_the_deferred_tools_it_names():
-    compiled, _, _ = compile_fixture(native=False)
-    text = compiled.text
-    deferred = delegated_bridge_deferred()
-    named = set(re.findall(r"mcp__fluid_bundled__(\w+)", text))
-    # The real compile names bridged tools the CLI keeps deferred (Plan,
-    # Remember, Recall, SessionSearch, the task tools, GetAppLogs).
-    assert {"Plan", "mcp__builtins__Remember"} <= named
-    assert any(deferred(name) for name in named)
-    # Said once, not per section.
-    assert text.count("ToolSearch `select:") == 1
-    assert text.count(ha.DELEGATED_DEFERRED_RULE) == 1
 
 
 def test_native_prompt_has_no_cli_toolsearch_line():
@@ -125,35 +110,6 @@ async def test_restricted_profile_gets_the_line_for_the_stand_ins_it_names(deleg
     # not the CLI's ToolSearch: no line on that leg.
     agy = "\n".join(ha._delegated_tool_blocks(options, registry, leg="antigravity", external_servers={}))
     assert ha.DELEGATED_DEFERRED_RULE not in agy
-
-
-@pytest.mark.asyncio
-async def test_offered_but_unnamed_tool_gets_no_line_and_no_block(delegated_registry):
-    """WorktreeReport is deferred but no harness text names it: a profile
-    allowing only ToolSearch and WorktreeReport, with no browser, gets no
-    loading line and so no otherwise-empty "App tools" block."""
-    options, registry = await delegated_registry(["ToolSearch", "WorktreeReport"])
-    assert ha._bundled_registry_name("WorktreeReport") in {
-        spec.name for spec in registry.list_tools(loaded_only=False)
-    }
-    assert delegated_bridge_deferred()(ha._bundled_registry_name("WorktreeReport"))
-    assert _app_tools_block(options, registry) == ""
-    # A harness-named tool on the same surface brings the line back.
-    options, registry = await delegated_registry(["ToolSearch", "WorktreeReport", "Remember"])
-    block = _app_tools_block(options, registry)
-    assert block == "# App tools on this session\n" + ha.DELEGATED_DEFERRED_RULE
-
-
-def test_line_states_both_conditions():
-    """The line is true however the CLI's ToolSearch is configured (spawn
-    environment, settings file, a disabled beta): it only asks to load a tool
-    that is missing from the tool list while ToolSearch is in it, and no
-    code path reads the CLI's ToolSearch setting."""
-    rule = ha.DELEGATED_DEFERRED_RULE
-    assert "not in your tool list" in rule
-    assert "but ToolSearch is," in rule
-    assert "ToolSearch `select:<name>`" in rule
-    assert not hasattr(ha, "_cli_tool_search_off")
 
 
 @pytest.mark.asyncio

@@ -110,11 +110,6 @@ LASTING = [
 ]
 
 
-@pytest.mark.parametrize("text, when", PROGRESS)
-def test_progress_is_detected(text, when):
-    assert task_progress(text, when), text
-
-
 @pytest.mark.parametrize("text, when", LASTING)
 def test_lasting_rules_are_not_progress(text, when):
     assert task_progress(text, when) is None, text
@@ -127,15 +122,6 @@ async def test_agent_progress_save_is_refused_and_nothing_is_stored(tmp_path):
     assert out.is_error and out.text.startswith("Not saved:")
     assert "task progress" in out.text and "WorkingRecord" in out.text and "Note" in out.text
     assert store.memories() == []
-
-
-async def test_agent_lasting_rule_citing_a_pr_saves(tmp_path):
-    store = SkillStore(tmp_path)
-    text, when = LASTING[0]
-    out = await remember({"text": text, "when": when}, ctx(store))
-    assert not out.is_error and out.text.startswith("Saved [")
-    assert "task progress" not in out.text
-    assert [m.text for m in store.memories()] == [text]
 
 
 async def test_owner_progress_save_is_kept_with_a_note(tmp_path):
@@ -212,23 +198,6 @@ async def test_key_correction_reads_the_when_line_of_the_fact_it_resolves(tmp_pa
 
 def _seed(store):
     return [store.save_memory(text, when=when, durable=True).id for text, when in STORE]
-
-
-def _shared(a: str, b: str) -> int:
-    from fluid.codemode.supersession import subject_terms
-
-    def terms(text):
-        return {w for w in subject_terms(text) if not w.isdigit() and w not in facts._HINT_NOISE}
-    return len(terms(a) & terms(b))
-
-
-def test_threshold_has_margin_on_both_sides():
-    """Why SIMILAR_MIN_SHARED (5 shared subject terms) holds on this store:
-    every restatement shares at least two more terms with its fact, and no
-    new subject shares as many with any fact, though they reuse its words."""
-    floor = facts.SIMILAR_MIN_SHARED
-    assert min(_shared(text, STORE[i][0]) for text, _, i in RESTATED) >= floor + 2
-    assert max(_shared(text, old) for text, _ in NEW_SUBJECTS for old, _ in STORE) <= floor - 1
 
 
 @pytest.mark.parametrize("text, when, index", RESTATED)

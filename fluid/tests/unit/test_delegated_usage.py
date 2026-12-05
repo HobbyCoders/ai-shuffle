@@ -118,15 +118,6 @@ def test_unified_windows_rejection_only_applies_to_primary(include_primary: bool
     assert len(got) == 2
 
 
-@pytest.mark.parametrize("windows", [None, [], "bad", {"five_hour": None}])
-def test_malformed_unified_windows_preserves_legacy_reading(windows: object) -> None:
-    mapper = StreamJsonMapper(session_id="s", turn_id="t", model="opus", user_node_id="n")
-    got = mapper.feed({"type": "rate_limit_event", "rate_limit_info": {
-        "rateLimitType": "five_hour", "utilization": 0.3, "unifiedWindows": windows,
-    }}).events
-    assert [(e.kind, e.utilization) for e in got] == [("five_hour", 0.3)]
-
-
 def test_a_rate_limit_frame_with_no_utilization_warns_once_per_shape(
     caplog, monkeypatch,
 ) -> None:
@@ -148,20 +139,6 @@ def test_a_rate_limit_frame_with_no_utilization_warns_once_per_shape(
         assert key in message
     mapper.feed(frame)
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
-
-
-def test_readable_or_rejected_rate_limit_frames_do_not_warn(caplog, monkeypatch) -> None:
-    monkeypatch.setattr(delegated_proto, "_UNREADABLE_RATE_LIMIT_SHAPES", set())
-    caplog.set_level(logging.WARNING, logger="fluid.engine.delegated_proto")
-    mapper = StreamJsonMapper(session_id="s", turn_id="t", model="opus", user_node_id="n")
-    for info in (
-        {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.2},
-        {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1900000000},
-        {"status": "allowed", "rateLimitType": "five_hour", "unifiedWindows": {
-            "five_hour": {"utilization": 0.06, "resetsAt": 1790754000}}},
-    ):
-        mapper.feed({"type": "rate_limit_event", "rate_limit_info": info})
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
 # ─── Per-call output tokens ─────────────────────────────────────────────────

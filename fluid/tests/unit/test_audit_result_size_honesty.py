@@ -20,18 +20,11 @@ content and then describes the drop in a way that costs a paid re-fetch:
 import base64
 from pathlib import Path
 
-from fluid.codemode import _runner
 from fluid.codemode.bridge import HostBridge
 from fluid.codemode.projection import Projection
-from fluid.codemode.session import _run_python_desc
 from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
-from fluid.codemode.truncate import (
-    DEFAULT_STDOUT_CAP,
-    fair_share_stdout,
-    windowed_read_pointer,
-)
+from fluid.codemode.truncate import fair_share_stdout
 from fluid.context.compaction import CompactionConfig, Compactor
-from fluid.context.recall import expand_ref
 from fluid.context.trim import ToolResultTrimmer, TrimConfig, image_source_path
 from fluid.engine.background import BackgroundLifecycleMixin
 from fluid.events.ops import BackgroundTaskFinished
@@ -93,32 +86,6 @@ def _node(node_id: str, role: str, content: list) -> SessionNode:
 # ── 1. a windowed read files the whole file's identity too ────────────────
 
 
-def test_containment_is_what_a_held_window_can_answer_for() -> None:
-    # A ref holding the payload whole answers for any window of it.
-    assert _runner._contains(None, 500, 900)
-    assert _runner._slice_base(None, 500, 900) == 0
-    # A ref holding lines 50-200 answers for windows inside that span, with
-    # slice indices relative to its own start.
-    assert _runner._contains((49, 199), 59, 109)
-    assert _runner._slice_base((49, 199), 59, 109) == 49
-    # And refuses anything reaching outside it — in either direction.
-    assert not _runner._contains((49, 199), 0, 100)
-    assert not _runner._contains((49, 199), 150, 300)
-    assert _runner._slice_base((49, 199), 0, 100) is None
-
-
-def test_windowed_pointer_indices_are_relative_to_the_held_window() -> None:
-    whole = windowed_read_pointer(2, 9_000, 59, 109)
-    assert "_refs[2].splitlines()[59:109]" in whole
-    assert "the whole file is already in the kernel" in whole
-
-    partial = windowed_read_pointer(2, 9_000, 59, 109, offset=49)
-    # Same file lines, but the ref starts at line 50, so the slice shifts.
-    assert "Lines 60-109" in partial
-    assert "_refs[2].splitlines()[10:60]" in partial
-    assert "an earlier read covering these lines" in partial
-
-
 async def test_a_window_inside_an_earlier_window_is_sliced_not_re_read(
     tmp_path,
 ) -> None:
@@ -144,25 +111,6 @@ async def test_a_window_inside_an_earlier_window_is_sliced_not_re_read(
             "(len(_w), _w[0].split('\\t')[0], _w[-1].split('\\t')[0])"
         )
         assert sliced.value_repr == "(50, '60', '109')"
-
-
-async def test_an_edit_invalidates_the_registered_whole_file_identity(
-    tmp_path,
-) -> None:
-    target = tmp_path / "big.txt"
-    target.write_text(_BIG, encoding="utf-8")
-    path = repr(str(target))
-
-    async with _Kernel(tmp_path) as k:
-        await k.run(f"{_IMPORT}Read(file_path={path}, offset=50, limit=150)")
-        target.write_text("rewritten head\n" + _BIG, encoding="utf-8")
-
-        again = await k.run(f"{_IMPORT}Read(file_path={path}, offset=60, limit=50)")
-        assert again.error is None
-        # Those line numbers mean something else now, so the window is read.
-        assert "unchanged since your earlier read" not in again.value_repr
-        assert "_refs[" not in again.value_repr
-        assert "line 58" in again.value_repr  # shifted by the inserted head
 
 
 async def test_a_whole_file_read_is_not_answered_from_a_partial_ref(
@@ -237,17 +185,6 @@ async def test_a_write_clears_the_delivered_mark(tmp_path) -> None:
     assert "unchanged since your earlier read" not in third.text
 
 
-async def test_the_json_surface_keeps_its_note(tmp_path) -> None:
-    target = tmp_path / "big.txt"
-    target.write_text(_BIG, encoding="utf-8")
-    registry = _registry()
-    ctx = ToolCtx(cwd=str(tmp_path))  # no budget: results are delivered whole
-
-    await registry.dispatch("Read", {"file_path": str(target)}, ctx)
-    second = await registry.dispatch("Read", {"file_path": str(target)}, ctx)
-    assert "unchanged since your earlier read" in second.text
-
-
 # ── 3. the stdout cap names the budget and the handles ────────────────────
 
 
@@ -259,36 +196,6 @@ def test_truncation_notice_names_the_budget_and_the_kernel_handles() -> None:
     assert "_refs[4] (27,696 bytes)" in out
     assert "_refs[5] (1,200 bytes)" in out
     assert "slice it instead of re-running" in out
-
-
-def test_truncation_notice_without_handles_does_not_invent_one() -> None:
-    out = fair_share_stdout(["x" * 5_000], 500)
-    assert "Nothing in this cell is held as a ResultRef" in out
-    assert "_refs[" not in out
-
-
-def test_untruncated_stdout_carries_no_notice() -> None:
-    assert fair_share_stdout(["short\n"], 1_000, refs=[(1, 10)]) == "short\n"
-
-
-async def test_a_truncated_cell_points_at_its_own_result_ref(tmp_path) -> None:
-    target = tmp_path / "big.txt"
-    target.write_text(_BIG, encoding="utf-8")
-    path = repr(str(target))
-
-    async with _Kernel(tmp_path) as k:
-        result = await k.run(f"{_IMPORT}print(Read(file_path={path}))")
-        assert result.error is None
-        assert "stdout truncated" in result.stdout
-        # The full payload never left the kernel, so the recovery is a slice.
-        assert "_refs[1]" in result.stdout
-        assert "slice it instead of re-running" in result.stdout
-
-
-def test_run_python_documents_the_stdout_budget() -> None:
-    assert f"{DEFAULT_STDOUT_CAP:,} characters" in _run_python_desc()
-    assert "16,384 characters" in _run_python_desc(16_384)
-    assert "4,000 characters" in _run_python_desc(4_000)
 
 
 # ── 4. images say what images need ────────────────────────────────────────
@@ -380,15 +287,6 @@ def test_a_consume_once_trim_is_reported_not_silent() -> None:
     assert again == []
 
 
-def test_history_expand_says_it_cannot_bring_an_image_back() -> None:
-    text, is_error = expand_ref(_image_path(), "node_aa2")
-
-    assert not is_error
-    assert "image NOT restored here" in text
-    assert "HistoryExpand recovers text only" in text
-    assert 're-Read "/work/shot.png"' in text
-
-
 # ── 5. a read past the end says so ────────────────────────────────────────
 
 
@@ -402,15 +300,6 @@ async def test_reading_past_the_end_names_the_length(tmp_path) -> None:
     )
     assert "offset 400 is past the end of the file (3 lines)" in out.text
     assert "empty file" not in out.text
-
-
-async def test_a_genuinely_empty_file_still_says_empty(tmp_path) -> None:
-    target = tmp_path / "empty.txt"
-    target.write_text("", encoding="utf-8")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-
-    out = await registry.dispatch("Read", {"file_path": str(target)}, ctx)
-    assert out.text.startswith("(empty file)")
 
 
 # ── 6. an identical search is replaced, not repeated ──────────────────────

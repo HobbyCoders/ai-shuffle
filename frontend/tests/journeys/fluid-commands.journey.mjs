@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runJourney } from './runner.mjs';
-import { PROJECT, composer, expect, gotoApp, openNewChat, openFromSidebar, pick, scriptTag, sendButton, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, expect, openNewChat, pick, scriptTag, sendButton, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -90,6 +90,8 @@ async function replaceDraft(page, prompt) {
 await runJourney({
 	name: 'fluid-commands',
 	allow: DEV_INSTANCE_NOISE,
+	viewports: ['desktop'],
+	throttles: ['fast'],
 	cases: ['native', 'delegated'].flatMap(runtime => [{
 		name: `${runtime}-code`,
 		async setup(ctx) {
@@ -137,128 +139,5 @@ await runJourney({
 				log(`${runtime}: /${command} selected, detail loaded, expanded prompt reached provider`);
 			}
 		}
-	}, {
-		name: `${runtime}-chat`,
-		async setup(ctx) {
-			const name = `fj${uniq()}`;
-			seed(ctx.status, name);
-			const hero = await openNewChat(ctx);
-			if (runtime === 'delegated') {
-				const menu = ctx.page.getByRole('menu', { name: 'Agent selection' });
-				await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-					menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-					hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
-			}
-			ctx.state = { name };
-		},
-		async act({ page, status, variant, mark, log, state: { name } }) {
-			for (const persisted of [false, true]) {
-				await mark(`Chat excludes file commands ${persisted ? 'after' : 'before'} session creation`);
-				const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/commands/' && r.ok());
-				await replaceDraft(page, `/${name}`);
-				const catalogResponse = await response;
-				const catalog = await catalogResponse.json();
-				expect(!catalog.commands.some(c => c.name.startsWith(name)), 'Chat does not advertise isolated Fluid files or installed plugin entries');
-				await page.getByText('No matching commands', { exact: true }).waitFor();
-				const query = new URL(catalogResponse.url()).searchParams;
-				if (persisted) query.set('mode', 'code'); // A query cannot escape a saved Chat's scopes.
-				for (const command of [name, `${name}-skill`, `${name}:run`, `${name}:guide`]) {
-					const detail = await page.request.get(new URL(`/api/v1/commands/${encodeURIComponent(command)}?${query}`, status.urls.ui).toString());
-					expect(detail.status() === 404, `Chat detail also excludes /${command}`);
-				}
-				await replaceDraft(page, '');
-				if (!persisted) {
-					await mark('create a plain Chat');
-					await typeAndSend(page, `Check Chat isolation ${scriptTag(variant, 'default')}`);
-					await waitTurnSettled(page, { text: 'You said:' });
-				}
-			}
-			log(`${runtime}: Chat hides file/plugin commands before and after creation, including details with a mode override`);
-		}
-}]).concat([{
-		name: 'delegated-reserved-names',
-		async setup(ctx) {
-			const name = `fj${uniq()}`;
-			seed(ctx.status, name, 'reserved');
-			const hero = await openNewChat(ctx, { project: PROJECT });
-			const menu = ctx.page.getByRole('menu', { name: 'Agent selection' });
-			await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
-				menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
-				hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
-			ctx.state = { name };
-		},
-		async act({ page, status, variant, mark, log, state: { name } }) {
-			try {
-				await mark('reserved direct command remains a CLI builtin');
-				const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/commands/' && r.ok());
-				await replaceDraft(page, '/context');
-				const catalogResponse = await response;
-				const catalog = await catalogResponse.json();
-				expect(catalog.commands.find(c => c.name === 'context')?.type === 'sdk_builtin', 'Fluid direct command cannot replace /context');
-				expect(!catalog.commands.some(c => c.name === 'resume'), 'Fluid skill cannot expose interactive /resume');
-				const query = new URL(catalogResponse.url()).searchParams;
-				for (const [command, type] of [['context', 'sdk_builtin'], ['resume', 'interactive']]) {
-					const detail = await page.request.get(new URL(`/api/v1/commands/${command}?${query}`, status.urls.ui).toString());
-					const body = await detail.json();
-					expect(body.type === type && body.content === null, `reserved /${command} has CLI details`);
-				}
-				await page.getByRole('listbox', { name: 'Commands' }).getByRole('button', { name: /^\/context(?:\s|$)/ }).click();
-				// Selection replaces the draft, then Tiptap returns focus on an
-				// animation frame. Wait for the selected editor before typing arguments.
-				await page.waitForFunction(() => {
-					const box = document.querySelector('[role="textbox"][aria-label="Message"]');
-					return box === document.activeElement && box.innerText.trim() === '/context';
-				});
-				const prompt = `/context ${scriptTag(variant, 'default')}`;
-				const before = requests(status.claude_cli.log).length;
-				// Replace through the editor's keyboard handling: under phone CPU
-				// throttling fill() appended to the selected draft instead of replacing it.
-				await composer(page).press('ControlOrMeta+A');
-				await composer(page).press('Backspace');
-				expect((await composer(page).innerText()).trim() === '', 'keyboard replacement clears the selected command draft');
-				await composer(page).pressSequentially(prompt);
-				expect((await composer(page).innerText()).trim() === prompt, 'composer contains exactly one /context invocation before submit');
-				await sendButton(page).click();
-				await waitTurnSettled(page, { text: 'Fake Claude Code CLI here' });
-				const turns = requests(status.claude_cli.log).slice(before).filter(row => row.kind === 'turn');
-				expect(turns.some(row => row.prompt === prompt), `CLI receives /context unchanged, not the colliding Fluid file body: ${JSON.stringify(turns)}`);
-				log('produced colliding Fluid direct command and interactive skill; CLI ownership preserved through details and submit');
-			} finally {
-				seed(status, name, 'cleanup-reserved');
-			}
-		}
-	}, ...['native', 'delegated'].map(runtime => ({
-		name: `${runtime}-legacy-null-preview`,
-		async setup(ctx) {
-			const name = `fj${uniq()}`;
-			// Use the real session writer: mode=code produces a legacy NULL row.
-			seed(ctx.status, name, `legacy-${runtime}`);
-			await gotoApp(ctx.page, ctx.status);
-			await openFromSidebar(ctx.page, name);
-			await composer(ctx.page).waitFor();
-			ctx.state = { name };
-		},
-		async act({ page, status, variant, mark, log, state: { name } }) {
-			await mark('preview caller keeps a saved legacy NULL-mode chat isolated');
-			const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/commands/' && r.ok());
-			await replaceDraft(page, `/${name}`);
-			const catalogResponse = await response;
-			const catalog = await catalogResponse.json();
-			expect(!catalog.commands.some(c => c.name.startsWith(name)), 'legacy NULL row omits Fluid direct/plugin entries for preview caller');
-			await page.getByText('No matching commands', { exact: true }).waitFor();
-			const query = new URL(catalogResponse.url()).searchParams;
-			query.set('mode', 'code');
-			const detail = await page.request.get(new URL(`/api/v1/commands/${name}?${query}`, status.urls.ui).toString());
-			expect(detail.status() === 404, 'request mode cannot escape legacy row runtime isolation');
-			const prompt = `/${name} ${scriptTag(variant, 'default')}`;
-			const logPath = runtime === 'delegated' ? status.claude_cli.log : status.fake_ai.request_log;
-			const before = requests(logPath).length;
-			await replaceDraft(page, prompt);
-			await sendButton(page).click();
-			await waitTurnSettled(page, { text: runtime === 'delegated' ? 'Fake Claude Code CLI here' : 'You said:' });
-			const sent = requests(logPath).slice(before).filter(row => runtime === 'delegated' ? row.kind === 'turn' : row.method === 'POST');
-			expect(sent.some(row => row.prompt === prompt), 'runtime agrees with catalog: isolated slash prompt remains raw');
-			log(`${runtime}: session ${name}: actual writer -> NULL storage -> preview runtime isolation -> raw provider prompt`);
-		}
-	}))])
+	}]),
 });

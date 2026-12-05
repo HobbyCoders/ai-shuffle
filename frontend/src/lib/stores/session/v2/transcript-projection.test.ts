@@ -68,14 +68,6 @@ function ingest(store: Store, events: WireEvent[]) {
 }
 
 describe('dark transcript projection protocol', () => {
-	it('keeps exact full state and origin order at every cut while sealing detached history', () => {
-		const event = makeEvents(), store = new Store();
-		ingest(store, ordinaryHistory(event));
-		expect(store.rows.size).toBeGreaterThan(0);
-		expect(store.rows.size).toBeLessThan(PROJECTION_LIMITS.referencedRows);
-		store.assertFullParity();
-	});
-
 	it('keeps implicit interrupt prose and its user barrier beyond the visible margin', () => {
 		const event = makeEvents(), store = new Store();
 		store.append([event('message.user', { content: 'First' }),
@@ -139,13 +131,6 @@ describe('dark transcript projection protocol', () => {
 		const actual = store.assertFullParity();
 		expect(actual.messages.filter(message => message.role === 'assistant')
 			.every(message => message.proseQuestionDismissedAt === redismiss.seq)).toBe(true);
-	});
-
-	it('stays exact when rewind retains only messages older than the loaded window', () => {
-		const event = makeEvents(), store = new Store();
-		ingest(store, ordinaryHistory(event));
-		store.append([event('transcript.rewound', { from_seq: 30 })]);
-		store.assertFullParity();
 	});
 
 	it('retains background cards before the window and handles park then real terminal delivery', () => {

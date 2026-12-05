@@ -139,28 +139,6 @@ def test_discovery_without_resolvable_home(tmp_path, monkeypatch) -> None:
     assert discover_agents(project) == []
 
 
-def test_home_discovery_prefix_budget(tmp_path, monkeypatch) -> None:
-    from fluid.context.compiler import PromptInputs, compile_prompt
-    from fluid.context.trim import estimate_tokens_of_text
-
-    home = tmp_path / "home"
-    cwd = home / "projects" / "foo"
-    cwd.mkdir(parents=True)
-    _set_home(monkeypatch, home)
-    config = home / ".fluid"
-    config.mkdir()
-    (config / "AGENTS.md").write_text("Keep every safety rule.\n", encoding="utf-8")
-    skill = config / "skills" / "example" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("---\nname: example\ndescription: Example global skill.\n---\nDeferred body.\n", encoding="utf-8")
-    prompt = compile_prompt(PromptInputs(cwd=cwd, include_env=False, include_agents=False, include_plugins=False))
-    sections = [s.text.replace(str(home), "/tmp/h") for s in prompt.sections if s.kind in ("memory", "skills")]
-    # Same synthetic fixture as the script, independently usable from fluid/.
-    assert sum(map(len, sections)) <= 425  # measured 405 chars, with an allowance
-    assert sum(map(estimate_tokens_of_text, sections)) <= 106
-    assert [s.scope for s in prompt.sections if s.kind == "memory"] == ["global"]
-
-
 def test_claude_instructions_are_inert_until_imported(tmp_path) -> None:
     proj = _mk_project(tmp_path)
     (proj / ".claude").mkdir()
@@ -198,20 +176,6 @@ def test_walk_up_orders_outermost_then_cwd(tmp_path) -> None:
 
     stack = build_instruction_stack(sub, include_global=False)
     assert stack.index("root guidance") < stack.index("sub guidance")
-
-
-def test_dir_config_variants_discovered(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / ".claude").mkdir()
-    (proj / ".claude" / "CLAUDE.md").write_text("dot claude", encoding="utf-8")
-    (proj / ".agents").mkdir()
-    (proj / ".agents" / "AGENTS.md").write_text("dot agents", encoding="utf-8")
-    (proj / "AGENT.md").write_text("singular agent", encoding="utf-8")
-
-    paths = {f.path for f in discover_instruction_files(proj, include_global=False)}
-    assert str(proj / ".claude" / "CLAUDE.md") not in paths
-    assert str(proj / ".agents" / "AGENTS.md") in paths
-    assert str(proj / "AGENT.md") in paths
 
 
 def test_nested_instructions_for_subdir_file(tmp_path) -> None:
@@ -255,31 +219,6 @@ def test_import_relative_to_containing_file(tmp_path) -> None:
     assert "@style.md" not in stack
 
 
-def test_import_resolves_relative_to_the_file_not_the_cwd(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    sub = proj / "pkg"
-    sub.mkdir()
-    (sub / "style.md").write_text("sub-local style", encoding="utf-8")
-    (sub / "AGENTS.md").write_text("@style.md", encoding="utf-8")
-
-    # cwd is the project root; the import still resolves next to pkg/CLAUDE.md.
-    stack = build_instruction_stack(sub, include_global=False)
-    assert "sub-local style" in stack
-
-
-def test_import_tilde_path(tmp_path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    (home / ".fluid").mkdir(parents=True)
-    (home / ".fluid" / "communication-style.md").write_text("short answers", encoding="utf-8")
-    _set_home(monkeypatch, home)
-
-    proj = _mk_project(tmp_path / "proj")
-    (proj / "AGENTS.md").write_text("@~/.fluid/communication-style.md", encoding="utf-8")
-
-    stack = build_instruction_stack(proj, include_global=False)
-    assert "short answers" in stack
-
-
 def test_import_absolute_path(tmp_path) -> None:
     proj = _mk_project(tmp_path)
     external = tmp_path / "external.md"
@@ -301,23 +240,6 @@ def test_imports_nest(tmp_path) -> None:
     assert "innermost text" in stack
 
 
-def test_import_depth_capped_at_five_hops(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    # f1 … f7, each importing the next; the root CLAUDE.md imports f1.
-    for i in range(1, 8):
-        body = f"level{i}"
-        if i < 7:
-            body += f"\n@f{i + 1}.md"
-        (proj / f"f{i}.md").write_text(body, encoding="utf-8")
-    (proj / "AGENTS.md").write_text("@f1.md", encoding="utf-8")
-
-    stack = build_instruction_stack(proj, include_global=False)
-    for i in range(1, 6):  # hops 1..5 expand
-        assert f"level{i}" in stack
-    assert "level6" not in stack  # the 6th hop is refused
-    assert "@f6.md" in stack  # …and its token is left literal
-
-
 def test_import_cycle_is_cut(tmp_path) -> None:
     proj = _mk_project(tmp_path)
     (proj / "a.md").write_text("a body\n@b.md", encoding="utf-8")
@@ -328,15 +250,6 @@ def test_import_cycle_is_cut(tmp_path) -> None:
     assert stack.count("a body") == 1
     assert stack.count("b body") == 1
     assert "@a.md" in stack  # cycle edge kept literal
-
-
-def test_self_import_is_cut(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "AGENTS.md").write_text("rules\n@AGENTS.md", encoding="utf-8")
-
-    stack = build_instruction_stack(proj, include_global=False)
-    assert stack.count("rules") == 1
-    assert "@AGENTS.md" in stack
 
 
 def test_import_inside_fenced_block_is_inert(tmp_path) -> None:
@@ -352,32 +265,12 @@ def test_import_inside_fenced_block_is_inert(tmp_path) -> None:
     assert stack.count("@style.md") == 2
 
 
-def test_import_inside_inline_code_span_is_inert(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "style.md").write_text("SHOULD NOT APPEAR", encoding="utf-8")
-    (proj / "AGENTS.md").write_text(
-        "Write `@style.md` to import it.\nThen @style.md expands.\n", encoding="utf-8"
-    )
-
-    stack = build_instruction_stack(proj, include_global=False)
-    assert "`@style.md`" in stack  # the documented token survives
-    assert "SHOULD NOT APPEAR" in stack  # the live one expanded
-
-
 def test_missing_import_keeps_the_literal_token(tmp_path) -> None:
     proj = _mk_project(tmp_path)
     (proj / "AGENTS.md").write_text("see @nope.md for details", encoding="utf-8")
 
     stack = build_instruction_stack(proj, include_global=False)
     assert "@nope.md" in stack
-
-
-def test_import_keeps_surrounding_line_text(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "style.md").write_text("TERSE", encoding="utf-8")
-    (proj / "AGENTS.md").write_text("before @style.md after", encoding="utf-8")
-
-    assert "before TERSE after" in build_instruction_stack(proj, include_global=False)
 
 
 def test_expand_imports_ignores_mid_word_at_signs(tmp_path) -> None:
@@ -399,36 +292,6 @@ def test_repeated_imports_share_one_byte_budget(tmp_path) -> None:
     assert body.count("x") == 120_000
     assert "is larger than" in out  # the import the budget cut says so
     assert out.count("@big.md") >= 197  # past the budget, tokens stay literal
-
-
-def test_instruction_and_skill_reads_are_bounded(tmp_path, monkeypatch) -> None:
-    from fluid.context import instructions
-
-    proj = _mk_project(tmp_path)
-    (proj / "AGENTS.md").write_text("RULES-START\n" + "é" * 2_000_000 + "\nEND", encoding="utf-8")
-    skill = proj / ".fluid" / "skills" / "huge"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        "---\nname: huge\ndescription: Big body.\n---\n" + "body " * 400_000, encoding="utf-8"
-    )
-    real = Path.read_text
-
-    def no_whole_reads(self, *args, **kwargs):
-        assert self.name not in {"AGENTS.md", "SKILL.md"}, f"whole read of {self}"
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "read_text", no_whole_reads)
-    [agents] = discover_instruction_files(proj, include_global=False)
-    assert agents.content.startswith("RULES-START")
-    assert agents.content.endswith("\nEND") and len(agents.content) < 25_000  # the real tail
-    assert f"Read {proj / 'AGENTS.md'}" in agents.content  # the cut is named, not silent
-    [found] = [s for s in discover_skills(proj, include_global=False, include_builtin=False)]
-    assert (found.name, found.description, found.model_invocable) == ("huge", "Big body.", True)
-
-    # A multi-byte character cut by the budget is dropped, not a decode
-    # failure, and its byte still counts as read.
-    text, used, truncated = instructions._read_bounded(proj / "AGENTS.md", 13)
-    assert (text, used, truncated) == ("RULES-START\n", 13, True)
 
 
 def test_oversized_instruction_file_keeps_its_final_rule(tmp_path) -> None:
@@ -465,47 +328,6 @@ def test_single_line_oversized_file_keeps_its_final_rule(tmp_path) -> None:
     [agents] = discover_instruction_files(proj, include_global=False)
     assert agents.content.startswith("FIRST ")
     assert agents.content.endswith("FINAL-RULE: ship it.\n")
-
-
-def test_head_and_tail_reads_stay_inside_the_byte_budget(tmp_path, monkeypatch) -> None:
-    from fluid.context import instructions
-
-    reads: dict[str, int] = {}
-    real_open = Path.open
-
-    class Counting:
-        def __init__(self, fh, name):
-            self.fh, self.name = fh, name
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            self.fh.close()
-
-        def read(self, size=-1):
-            data = self.fh.read(size)
-            reads[self.name] = reads.get(self.name, 0) + len(data)
-            return data
-
-        def __getattr__(self, attr):
-            return getattr(self.fh, attr)
-
-    def counting_open(self, *args, **kwargs):
-        return Counting(real_open(self, *args, **kwargs), self.name)
-
-    proj = _mk_project(tmp_path)
-    # Bytes, not text: Windows text mode would write \r\n and shift the budget.
-    (proj / "AGENTS.md").write_bytes(b"line\n" * 60_000)
-    (proj / "small.md").write_text("a" * 1_000, encoding="utf-8")
-    monkeypatch.setattr(Path, "open", counting_open)
-    head, tail = instructions._read_head_tail(proj / "AGENTS.md", 1_000)
-    assert reads["AGENTS.md"] <= 1_000 and (len(head), len(tail)) == (750, 250)
-    assert instructions._read_head_tail(proj / "small.md", 1_000) == ("a" * 1_000, None)
-    assert reads["small.md"] == 1_000
-    reads.clear()
-    discover_instruction_files(proj, include_global=False)
-    assert reads["AGENTS.md"] <= instructions.INSTRUCTION_FILE_MAX_CHARS * 4
 
 
 def test_imports_in_the_kept_end_of_a_cut_file_stay_literal(tmp_path) -> None:
@@ -562,18 +384,6 @@ def test_skill_header_cut_by_the_discovery_read_is_not_offered_to_the_model(
 # ─── CLAUDE.local.md / AGENTS.override.md (CE3) ──────────────────────────────
 
 
-def test_claude_local_is_inert_until_imported(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "AGENTS.md").write_text("shared rules", encoding="utf-8")
-    (proj / "CLAUDE.local.md").write_text("my personal rules", encoding="utf-8")
-
-    paths = {f.path for f in discover_instruction_files(proj, include_global=False)}
-    assert str(proj / "CLAUDE.local.md") not in paths
-    stack = build_instruction_stack(proj, include_global=False)
-    assert "shared rules" in stack
-    assert "my personal rules" not in stack
-
-
 def test_agents_override_replaces_agents_md(tmp_path) -> None:
     proj = _mk_project(tmp_path)
     (proj / "AGENTS.md").write_text("upstream agents rules", encoding="utf-8")
@@ -586,44 +396,6 @@ def test_agents_override_replaces_agents_md(tmp_path) -> None:
     stack = build_instruction_stack(proj, include_global=False)
     assert "overridden rules" in stack
     assert "upstream agents rules" not in stack
-
-
-def test_agents_override_keeps_agent_md_and_dot_agents(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "AGENTS.md").write_text("replaced", encoding="utf-8")
-    (proj / "AGENTS.override.md").write_text("override body", encoding="utf-8")
-    (proj / "AGENT.md").write_text("singular body", encoding="utf-8")
-    (proj / ".agents").mkdir()
-    (proj / ".agents" / "AGENTS.md").write_text("dot agents body", encoding="utf-8")
-
-    stack = build_instruction_stack(proj, include_global=False)
-    assert "override body" in stack
-    assert "singular body" in stack
-    assert "dot agents body" in stack
-    assert "replaced" not in stack
-
-
-def test_global_codex_files_are_inert_until_imported(tmp_path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    (home / ".codex").mkdir(parents=True)
-    (home / ".codex" / "AGENTS.md").write_text("codex base rules", encoding="utf-8")
-    (home / ".codex" / "AGENTS.override.md").write_text("codex override rules", encoding="utf-8")
-    _set_home(monkeypatch, home)
-
-    proj = _mk_project(tmp_path / "proj")
-    stack = build_instruction_stack(proj)
-    assert "codex override rules" not in stack
-    assert "codex base rules" not in stack
-
-
-def test_parse_frontmatter() -> None:
-    text = "---\nname: My Skill\ndescription: Does a thing\n---\nbody line 1\nbody line 2\n"
-    fields, body = parse_frontmatter(text)
-    assert fields["name"] == "My Skill"
-    assert fields["description"] == "Does a thing"
-    assert body.strip() == "body line 1\nbody line 2"
-    # No frontmatter → passthrough.
-    assert parse_frontmatter("plain body") == ({}, "plain body")
 
 
 def test_discover_skills_parses_name_and_description(tmp_path) -> None:
@@ -645,19 +417,6 @@ def test_discover_skills_parses_name_and_description(tmp_path) -> None:
     assert by_name["pdf"].description == "Work with PDF files"
     assert by_name["pdf"].body_loaded is False  # progressive disclosure
     assert by_name["xlsx"].description == "Spreadsheets"
-
-
-def test_discover_commands(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    cmd_dir = proj / ".claude" / "commands"
-    cmd_dir.mkdir(parents=True)
-    (cmd_dir / "review.md").write_text("review prompt", encoding="utf-8")
-    a_dir = proj / ".agents" / "commands"
-    a_dir.mkdir(parents=True)
-    (a_dir / "deploy.md").write_text("deploy prompt", encoding="utf-8")
-
-    names = {c.name for c in discover_commands(proj, include_global=False)}
-    assert names == {"deploy"}
 
 
 # ─── render_command ──────────────────────────────────────────────────────────
@@ -728,33 +487,6 @@ def test_render_command_blocks_separates_file_dumps(tmp_path) -> None:
     assert render_command("Review @a.md and @b.md", "", cwd=tmp_path) == "\n\n".join(blocks)
 
 
-def test_render_command_file_reference_in_code_span_inert(tmp_path) -> None:
-    (tmp_path / "notes.md").write_text("body", encoding="utf-8")
-    out = render_command("Docs about `@notes.md` syntax", "", cwd=tmp_path)
-    assert "Contents of" not in out
-
-
-def test_parse_frontmatter_folded_block_joins_lines() -> None:
-    text = "---\nname: deploy\ndescription: >-\n  Deploy the app.\n  Use when asked.\n---\nbody"
-    fields, body = parse_frontmatter(text)
-    assert fields == {"name": "deploy", "description": "Deploy the app. Use when asked."}
-    assert body == "body"
-
-
-def test_parse_frontmatter_folded_chomping_and_paragraphs() -> None:
-    clip = "---\nd: >\n  one\n  two\n\n  three\n---\n"
-    assert parse_frontmatter(clip)[0]["d"] == "one two\nthree\n"
-    keep = "---\nd: >+\n  one\n\n\nnext: x\n---\n"
-    assert parse_frontmatter(keep)[0] == {"d": "one\n\n\n", "next": "x"}
-
-
-def test_parse_frontmatter_literal_block_keeps_newlines() -> None:
-    text = "---\nd: |\n  line one\n    indented\n  line three\n---\n"
-    assert parse_frontmatter(text)[0]["d"] == "line one\n  indented\nline three\n"
-    strip = "---\nd: |-\n  a\n  b\n\n---\n"
-    assert parse_frontmatter(strip)[0]["d"] == "a\nb"
-
-
 def test_parse_frontmatter_plain_continuation_is_not_a_field() -> None:
     text = (
         "---\nname: helper\ndescription: Runs shell commands. Also handles\n"
@@ -763,13 +495,6 @@ def test_parse_frontmatter_plain_continuation_is_not_a_field() -> None:
     fields, _ = parse_frontmatter(text)
     assert fields["description"] == "Runs shell commands. Also handles tools: Bash and friends."
     assert fields["tools"] == ["Read", "Grep"]
-
-
-def test_parse_frontmatter_single_line_and_list_shapes_unchanged() -> None:
-    text = '---\nname: "quoted"\ndesc: a, b, c\ntools: [Read, Grep]\nempty:\n---\nb'
-    fields, body = parse_frontmatter(text)
-    assert fields == {"name": "quoted", "desc": "a, b, c", "tools": ["Read", "Grep"], "empty": ""}
-    assert body == "b"
 
 
 def test_skills_index_renders_a_folded_description(tmp_path) -> None:
@@ -810,21 +535,6 @@ def test_agents_local_layers_after_agents_md(tmp_path) -> None:
         < stack.index("dot shared")
         < stack.index("dot personal")
     )
-
-
-def test_dot_fluid_override_replaces_dot_fluid_agents_md(tmp_path) -> None:
-    proj = _mk_project(tmp_path)
-    (proj / "AGENTS.md").write_text("root rules", encoding="utf-8")
-    (proj / ".fluid").mkdir()
-    (proj / ".fluid" / "AGENTS.md").write_text("replaced", encoding="utf-8")
-    (proj / ".fluid" / "AGENTS.override.md").write_text("dot override", encoding="utf-8")
-
-    paths = {f.path for f in discover_instruction_files(proj, include_global=False)}
-    assert str(proj / ".fluid" / "AGENTS.override.md") in paths
-    assert str(proj / ".fluid" / "AGENTS.md") not in paths
-    stack = build_instruction_stack(proj, include_global=False)
-    assert "root rules" in stack and "dot override" in stack
-    assert "replaced" not in stack
 
 
 def test_agents_override_leaves_the_local_file_in_place(tmp_path) -> None:

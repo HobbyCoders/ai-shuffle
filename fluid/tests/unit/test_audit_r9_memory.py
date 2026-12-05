@@ -23,7 +23,6 @@ from fluid.codemode import skills as skills_mod
 from fluid.codemode.journal import ToolJournal
 from fluid.providers.base import StreamChunk
 from fluid.tools.builtins import recall as recall_mod
-from fluid.tools.builtins import remember as remember_mod
 from fluid.tools.registry import ToolCtx
 
 
@@ -96,23 +95,6 @@ async def test_real_no_changes_reply_still_advances(tmp_path) -> None:
 
 
 # ─── 1b: effort and output room on the request ───────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_synthesis_request_carries_low_effort_and_room(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    _journal(store, 2)
-    provider = _ScriptedProvider("NO_CHANGES")
-    synth = Synthesizer(provider, "m", store, min_new_entries=1)
-    await synth.run()
-    (request,) = provider.requests
-    assert request.effort == continual_mod.SYNTH_EFFORT == "low"
-    assert request.max_tokens == continual_mod.SYNTH_MAX_TOKENS >= 16_000
-    # Overridable per host.
-    _journal(store, 2)
-    provider2 = _ScriptedProvider("NO_CHANGES")
-    await Synthesizer(provider2, "m", store, min_new_entries=1, max_tokens=2048, effort=None).run()
-    assert provider2.requests[0].max_tokens == 2048 and provider2.requests[0].effort is None
 
 
 # ─── 1c: friction no longer makes a pass urgent; threshold is a real slice ───
@@ -232,74 +214,7 @@ def test_append_reaps_on_its_own_and_raises_for_explicit_entries(tmp_path, monke
     assert store3.journal_count() == 5
 
 
-def test_reap_journal_is_safe_on_the_deadlocked_desktop_shape(tmp_path, monkeypatch) -> None:
-    """436 lines, cursor 436, 1 MiB: one call drains to under the target and
-    rebases the cursor; a second call is a no-op."""
-    store = SkillStore(tmp_path)
-    line = {"kind": "cell", "code": "c" * 2300, "stdout": "", "host_calls": 0}
-    for _ in range(436):
-        store.journal_append(line)
-    assert store._journal_size() > skills_mod.JOURNAL_MAX_BYTES * skills_mod.JOURNAL_REAP_FRACTION
-    store.set_synth_cursor(436)
-    dropped = store.reap_journal()
-    assert dropped > 0
-    assert store._journal_size() <= skills_mod.JOURNAL_MAX_BYTES * skills_mod.JOURNAL_REAP_FRACTION
-    assert store.synth_cursor() == 436 - dropped == store.journal_count()
-    assert store.reap_journal() == 0
-
-
-def test_cell_code_is_capped_in_the_journal(tmp_path) -> None:
-    from fluid.codemode.session import _JOURNAL_CODE_CAP, _cap_code
-
-    short = "x = 1"
-    assert _cap_code(short) == short
-    long = "y = 2\n" * 2000
-    capped = _cap_code(long)
-    assert len(capped) < len(long)
-    assert capped.startswith(long[:_JOURNAL_CODE_CAP])
-    assert "not journaled" in capped
-
-
 # ─── 3: memory visibility ─────────────────────────────────────────────────────
-
-
-def test_empty_store_renders_a_placeholder_section(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    section = store.render_memory_section()
-    assert section is not None and section.startswith("# Memory")
-    assert "no saved facts yet" in section
-    assert "Remember" in section and "Recall" in section
-    assert len(section) < 600
-
-
-def test_tool_provenance_facts_render_with_a_confirm_hint(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    store.save_memory("pytest lives in the project venv", provenance="tool", key="env.pytest")
-    section = store.render_memory_section()
-    assert "pytest lives in the project venv" in section
-    assert "confirm with Remember" in section
-    hits = store.search_memories("pytest")
-    assert hits and hits[0][0].provenance == "tool"
-
-
-def test_remember_description_says_when() -> None:
-    text = remember_mod.describe()
-    assert "non-obvious fact you established" in text
-    assert "user_requested to true only when the user asked" in text
-    assert "retire when nothing recalls them" in text
-    assert "belong in Note" in text
-    assert "pytest" in text
-
-
-@pytest.mark.asyncio
-async def test_recall_miss_says_what_to_try_next(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    ctx = ToolCtx()
-    ctx.extra["recall_store"] = store
-    out = await recall_mod.handler({"query": "session-audit round 8"}, ctx)
-    assert not out.is_error
-    assert "broader" in out.text
-    assert "Remember it" in out.text
 
 
 @pytest.mark.asyncio

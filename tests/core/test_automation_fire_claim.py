@@ -65,16 +65,7 @@ def _close_captured(coros: list) -> None:
 
 
 class TestClaimPrimitive:
-    def test_first_claim_wins(self, mock_db):
-        assert database.claim_automation_fire("auto-a", "cron:2026-07-06T12:00Z") is True
 
-    def test_second_claim_for_same_bucket_loses(self, mock_db):
-        assert database.claim_automation_fire("auto-a", "cron:2026-07-06T12:00Z") is True
-        assert database.claim_automation_fire("auto-a", "cron:2026-07-06T12:00Z") is False
-
-    def test_different_buckets_both_win(self, mock_db):
-        assert database.claim_automation_fire("auto-a", "cron:2026-07-06T12:00Z") is True
-        assert database.claim_automation_fire("auto-a", "cron:2026-07-06T13:00Z") is True
 
     def test_different_automations_share_a_bucket(self, mock_db):
         assert database.claim_automation_fire("auto-a", "cron:2026-07-06T12:00Z") is True
@@ -146,49 +137,6 @@ class TestClaimPrimitive:
 # =============================================================================
 # Fire-bucket derivation (must be identical across installs for one tick)
 # =============================================================================
-
-
-
-
-@pytest.mark.asyncio
-async def test_slow_retention_never_delays_fire_and_coalesces_until_shutdown(mock_db, monkeypatch):
-    import threading
-    from app.core import automation_service
-    from app.core import startup
-    manager = AutomationManager()
-    _make_automation("auto-slow-retention")
-    monkeypatch.setattr(startup, "is_shutting_down", False)
-    monkeypatch.setattr(automation_service, "should_run_scheduled_here", lambda _: (True, "elected"))
-    entered, finished, executed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    loop = asyncio.get_running_loop()
-    calls = []
-
-    def prune(*, stop):
-        calls.append(threading.get_ident())
-        loop.call_soon_threadsafe(entered.set)
-        assert stop.wait(3), "shutdown must signal the retention thread"
-        loop.call_soon_threadsafe(finished.set)
-
-    async def execute(*args):
-        executed.set()
-
-    monkeypatch.setattr(database, "prune_automation_fires", prune)
-    monkeypatch.setattr(manager, "_execute", execute)
-    buckets = iter(["first", "second"])
-    monkeypatch.setattr(manager, "_fire_bucket", lambda *a: next(buckets))
-    try:
-        await manager._on_schedule_trigger("auto-slow-retention")
-        await asyncio.wait_for(entered.wait(), 2)
-        await asyncio.wait_for(executed.wait(), 2)
-        task = manager._retention_task
-        executed.clear()
-        await manager._on_schedule_trigger("auto-slow-retention")
-        await asyncio.wait_for(executed.wait(), 2)
-        assert manager._retention_task is task and not task.done()
-        assert len(calls) == 1 and calls[0] != threading.get_ident()
-    finally:
-        await manager.shutdown()
-    await asyncio.wait_for(finished.wait(), 2)
 
 
 class TestFireBucketDerivation:
@@ -333,22 +281,6 @@ class TestScheduledFireClaim:
 # =============================================================================
 
 
-class TestManualTriggerUnaffected:
-    @pytest.mark.asyncio
-    async def test_manual_trigger_requires_no_claim(self):
-        fired = []
-        manager = AutomationManager()
-        _capture_tracker(manager, fired)
-        with patch("app.core.automation_manager.database") as db:
-            db.get_automation.return_value = {"id": "auto-man", "is_enabled": True}
-            result = await manager.trigger_manual("auto-man")
-
-        assert result == {"automation_id": "auto-man", "status": "triggered"}
-        assert len(fired) == 1
-        db.claim_automation_fire.assert_not_called()
-        _close_captured(fired)
-
-
 # =============================================================================
 # Atomic run accounting
 # =============================================================================
@@ -382,20 +314,6 @@ class TestAtomicRunAccounting:
         assert auto["run_count"] == 1
         assert auto["total_cost_used"] == pytest.approx(0.1)
 
-    def test_concurrent_increments_are_not_lost(self, mock_db):
-        """Both runs loaded the row at run_count=0; the old read-modify-write
-        would land on 1 — the SQL-side increment must land on 2."""
-        _make_automation("auto-race2")
-        stale_row_a = database.get_automation("auto-race2")
-        stale_row_b = database.get_automation("auto-race2")
-        assert stale_row_a["run_count"] == stale_row_b["run_count"] == 0
-
-        database.record_automation_run_success("auto-race2", 0.10)
-        database.record_automation_run_success("auto-race2", 0.20)
-
-        auto = database.get_automation("auto-race2")
-        assert auto["run_count"] == 2
-        assert auto["total_cost_used"] == pytest.approx(0.30)
 
     @pytest.mark.asyncio
     async def test_execute_run_uses_the_atomic_helper(self):

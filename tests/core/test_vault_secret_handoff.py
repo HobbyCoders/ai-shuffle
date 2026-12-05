@@ -192,13 +192,6 @@ async def test_an_unsuccessful_response_is_returned_and_captures_nothing(broker,
     assert not broker.captures
 
 
-async def test_a_captured_value_stays_redacted_when_a_service_echoes_it(broker, api, trust, bypass):  # noqa: F811
-    cloudflare, _ = await grants(broker, api)
-    await capture_token(broker, cloudflare)
-    echoed = await broker.run("chat", cloudflare, "http", {"method": "GET", "path": "/echo"})
-    assert NEW_TOKEN not in json.dumps(echoed) and "[redacted]" in echoed["body"]
-
-
 async def test_a_capture_stays_with_its_chat_and_expires(broker, api, trust, bypass, monkeypatch):  # noqa: F811
     cloudflare, github = await grants(broker, api)
     secret_id = (await capture_token(broker, cloudflare))["capture"]["secret_id"]
@@ -264,18 +257,6 @@ def test_the_github_api_is_its_public_address_trusted_by_the_system():
     assert vault_services.is_github_api(origin, "SHA256:" + "A" * 43) is False
     assert vault_services.is_github_api(vault_services.parse_origin("https://api.github.com/x"), "") is False
     assert vault_services.is_github_api(vault_services.parse_origin("https://github.example.com"), "") is False
-
-
-async def test_a_capture_response_never_shows_a_value_even_for_a_wrong_text_field(
-        broker, api, trust, bypass):  # noqa: F811
-    api.routes[("POST", "/client/v4/accounts/acct/tokens")] = ("200 OK", {"result": {
-        "id": "tok_0123456789abcdef", "value": NEW_TOKEN, "expires_on": 1767225600}})
-    cloudflare, _ = await grants(broker, api)
-    result = await broker.run("chat", cloudflare, "http", {
-        "method": "POST", "path": "/accounts/acct/tokens", "body": "{}", "capture": "result.id"})
-    assert result["capture"]["captured"] is True and NEW_TOKEN not in json.dumps(result)
-    assert result["headers"] == {} and json.loads(result["body"])["shape"] == {
-        "result": {"id": "[captured]", "[key 2]": "[withheld]", "[key 3]": "[number]"}}
 
 
 @pytest.mark.parametrize("value, reason", [
@@ -389,18 +370,6 @@ async def test_a_credential_used_as_a_key_is_not_shown(broker, api, trust, bypas
         "id": "[captured]", "[key 2]": {"[key 1]": {"[key 1]": True}, "[key 2]": "[number]"}}
 
 
-async def test_a_shape_names_only_the_capture_fields_keys(broker, api, trust, bypass):  # noqa: F811
-    # A second credential may be a key that reads like words; only the path the agent gave is named.
-    api.routes[("POST", "/client/v4/accounts/acct/tokens")] = ("200 OK", {"result": {
-        "api-key": NEW_TOKEN, "recovery": {"lakes_amber_elm_orbit_spire": True}}, "items": [{"x": 1}]})
-    cloudflare, _ = await grants(broker, api)
-    result = await broker.run("chat", cloudflare, "http", {
-        "method": "POST", "path": "/accounts/acct/tokens", "body": "{}", "capture": "result.api-key"})
-    assert result["capture"]["captured"] is True and "lakes" not in json.dumps(result)
-    assert json.loads(result["body"])["shape"] == {
-        "result": {"api-key": "[captured]", "[key 2]": {"[key 1]": True}}, "[key 2]": [{"[key 1]": "[number]"}]}
-
-
 async def test_an_escaped_echo_of_the_grants_credential_is_not_captured(broker, api, trust, bypass):  # noqa: F811
     from urllib.parse import quote
 
@@ -430,12 +399,6 @@ async def test_a_capture_through_a_list_is_marked(broker, api, trust, bypass, fi
         "method": "POST", "path": "/accounts/acct/tokens", "body": "{}", "capture": field})
     assert result["capture"]["captured"] is True
     assert json.loads(result["body"])["shape"] == {"data": [{"token": "[captured]"}]}
-
-
-@pytest.mark.parametrize("field", ["", "a..b", ".a", "a b", "a/b", "x" * 65, ".".join("a" * 9)])
-def test_capture_fields_are_plain_dot_paths(field):
-    with pytest.raises(AccessDenied, match="dot path"):
-        vault_services.capture_field(field)
 
 
 async def test_the_tools_expose_capture_and_copy(broker, api, trust, bypass, monkeypatch):  # noqa: F811

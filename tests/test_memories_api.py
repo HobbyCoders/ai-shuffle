@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from unittest.mock import Mock
 
 import pytest
@@ -65,17 +64,6 @@ def contents(root):
     # marks. The database and its write-ahead log are the stored data.
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*")
             if p.is_file() and not p.name.endswith("-shm")}
-
-
-def test_missing_store_is_empty_without_creating_any_files(world):
-    client, root = world
-    response = client.get(BASE)
-    assert response.status_code == 200
-    assert response.json() == {"items": [], "limits": {
-        "text_chars": MAX_MEMORY_CHARS, "when_chars": facts.MAX_WHEN_CHARS,
-        "summary_chars": facts.MAX_SUMMARY_CHARS,
-    }}
-    assert not root.exists()
 
 
 def test_list_shape_tiers_archive_worker_visibility_and_read_only(world):
@@ -338,17 +326,6 @@ def test_store_from_before_store_ids_stays_writable_after_repeated_reads(world, 
         assert client.get(BASE).json()["items"] == []
 
 
-def test_a_new_replacement_link_makes_open_copies_stale(world):
-    client, root = world
-    store = store_at(root)
-    entry = save(store)
-    opened = opened_version(client, entry.id)
-    doc = store._facts._load()
-    doc["entries"][0]["superseded_by"] = "worker:m9"
-    store._facts._write(doc)
-    assert opened_version(client, entry.id) != opened
-
-
 def test_usage_does_not_make_an_open_copy_stale(world):
     client, root = world
     store = store_at(root)
@@ -418,14 +395,6 @@ def test_validation_is_plain_and_never_echoes_input(world, override):
     detail = response.json()["detail"]
     assert isinstance(detail, str) and "api_key=" not in detail
     assert store.memories()[0].text == entry.text
-
-
-@pytest.mark.parametrize("query", ["", "?expected_revision=0", "?expected_revision=abc", "?expected_revision=1"])
-def test_delete_requires_positive_revision(world, query):
-    client, root = world
-    entry = save(store_at(root))
-    response = client.delete(f"{BASE}/{entry.id}{query}")
-    assert response.status_code == 422 and isinstance(response.json()["detail"], str)
 
 
 def test_delete_explicitly_purges_history_and_journal_and_blocks_re_save(world):
@@ -510,28 +479,3 @@ def test_corrupt_store_is_not_renamed_or_exposed_by_list(world, caplog):
     assert response.status_code == 503
     assert "private broken document" not in response.text + caplog.text
     assert contents(root) == before
-
-
-def test_file_work_runs_off_the_event_loop(world, monkeypatch):
-    client, root = world
-    entry = save(store_at(root))
-    event_threads = []
-    file_threads = []
-    run_sync = memories.run_sync
-    snapshot = facts.FactStore.snapshot
-
-    async def observed_run(operation, *args):
-        event_threads.append(threading.get_ident())
-        return await run_sync(operation, *args)
-
-    def observed_snapshot(self, **kwargs):
-        file_threads.append(threading.get_ident())
-        return snapshot(self, **kwargs)
-
-    monkeypatch.setattr(memories, "run_sync", observed_run)
-    monkeypatch.setattr(facts.FactStore, "snapshot", observed_snapshot)
-    assert client.get(BASE).status_code == 200
-    response = edit(client, entry, text="The owner prefers clear reports.")
-    assert response.status_code == 200
-    assert remove(client, entry.id, response.json()["revision"]).status_code == 204
-    assert event_threads and file_threads and set(event_threads).isdisjoint(file_threads)

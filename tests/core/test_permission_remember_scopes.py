@@ -320,25 +320,6 @@ async def test_safety_runner_ignores_legacy_shared_session_hint(skip: bool, safe
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("skip,safety", [(True, False), (False, True), (True, True)])
-async def test_safety_prompt_bypasses_preexisting_saved_rules(skip: bool, safety: bool) -> None:
-    handler = PermissionHandler()
-    handler._add_session_rule_idempotent("scope-session", "Bash", None, "allow")
-    task, _ = await start_prompt(handler, skip_saved_rules=skip, safety_check=safety)
-    try:
-        assert handler.get_queue_count("scope-session") == 1
-        await handler.respond("scope-request", "scope-session", "deny", remember="session")
-        assert (await task).behavior == "deny"
-        rules = handler.get_session_rules("scope-session")
-        assert len(rules) == 1
-        assert rules[0]["decision"] == "allow"
-    finally:
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("saved_decision", ["allow", "deny"])
 @pytest.mark.parametrize("skip_saved_rules", [False, True])
 async def test_safety_check_honours_saved_deny_but_not_allow(

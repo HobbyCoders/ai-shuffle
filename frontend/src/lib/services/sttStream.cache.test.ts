@@ -21,11 +21,6 @@ describe('voice input model capability cache', () => {
   expect((await fetchSttCapability()).model).toBe('openai/gpt-4o-transcribe');
   expect(fetch).toHaveBeenCalledTimes(2);
  });
- it('drops the probe on remote settings changes', async () => {
-  const fetch=vi.fn().mockResolvedValue(response('fal-ai/whisper')); vi.stubGlobal('fetch',fetch);
-  await fetchSttCapability(); resourceSync.invalidate(['settings']); await vi.advanceTimersByTimeAsync(100); await fetchSttCapability();
-  expect(fetch).toHaveBeenCalledTimes(2);
- });
  it('does not cache an old response that arrives after invalidation', async () => {
   let finish!: (value:unknown)=>void;
   const fetch=vi.fn().mockReturnValueOnce(new Promise(resolve=>finish=resolve)).mockResolvedValue(response('openai/gpt-4o-transcribe'));

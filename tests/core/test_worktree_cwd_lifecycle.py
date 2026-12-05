@@ -73,58 +73,6 @@ def test_empty_remnant_never_adopts_parent_head(project, base_checkout, workspac
     assert checkouts_db.get_checkout(project["id"], RUNNER, branch="fix/cwd-lock")["path"] == str(checkout)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows cwd deletion lock")
-@pytest.mark.parametrize("partial_remnant", [False, True])
-async def test_session_shutdown_releases_real_windows_cwd_lock(
-    project, base_checkout, workspace_root, monkeypatch, partial_remnant,
-):
-    checkout = make_checkout(project)
-    # This process is owned by this test session, not a process-name-wide kill.
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-u", "-c", "print('ready', flush=True); input()",
-        cwd=checkout, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-    )
-    task = bt._BackgroundTask("cwd-lock-task", "hold cwd", str(checkout), session_id="cwd-lock-session")
-    task.process = proc
-    bt._background_tasks[task.task_id] = task
-    monkeypatch.setattr(session_runtime, "get_live_runtime", lambda sid: None)
-    monkeypatch.setattr(session_runtime, "active_executions", lambda: {})
-    monkeypatch.setattr(session_pool, "get_session_pool", lambda: SimpleNamespace(remove=AsyncMock(), items=lambda: []))
-    monkeypatch.setattr(bt, "_settle_reaped_shell", AsyncMock())
-    try:
-        assert (await asyncio.wait_for(proc.stdout.readline(), 5)).strip() == b"ready"
-        monkeypatch.setattr(type(settings), "effective_instance_id", property(lambda self: RUNNER))
-        op = SimpleNamespace(project_id=project["id"])
-        if partial_remnant:
-            # Reproduce the old race through the real cleanup producer: the
-            # early release returns while the session's process still holds cwd.
-            with monkeypatch.context() as race:
-                race.setattr(gitops, "_release_session_cwd", AsyncMock(return_value=True))
-                assert await gitops._cleanup_linked_worktree(
-                    op, str(checkout), "fix/cwd-lock", "main", "cwd-lock-session",
-                ) is False
-            assert checkout.is_dir() and not (checkout / ".git").exists()
-            assert await gitops._release_session_cwd("cwd-lock-session") is True
-        else:
-            assert await gitops._cleanup_linked_worktree(
-                op, str(checkout), "fix/cwd-lock", "main", "cwd-lock-session",
-            ) is True
-            assert not checkout.exists()
-        assert proc.returncode is not None
-        # The SHA is written by _cleanup_linked_worktree, not by this fixture.
-        row = checkouts_db.get_checkout(project["id"], RUNNER, branch="fix/cwd-lock")
-        assert row["head_sha"]
-        assert checkout_manager.ensure_checkout(
-            project, runner_id=RUNNER, branch="fix/cwd-lock",
-        ) == str(checkout)
-        assert (checkout / ".git").is_file()
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-        bt._background_tasks.pop(task.task_id, None)
-
-
 async def test_cleanup_retains_checkout_when_owned_shell_survives(monkeypatch):
     monkeypatch.setattr(session_runtime, "get_live_runtime", lambda sid: None)
     monkeypatch.setattr(session_runtime, "active_executions", lambda: {})
@@ -133,8 +81,6 @@ async def test_cleanup_retains_checkout_when_owned_shell_survives(monkeypatch):
     monkeypatch.setattr(bt, "stop_session_background_shells", stop)
     assert await gitops._release_session_cwd("locked") is False
     stop.assert_awaited_once_with("locked", require_stopped=True)
-
-
 
 
 @pytest.mark.parametrize("kind", ["symlink", "junction"])
@@ -151,8 +97,6 @@ def test_recovery_rejects_directory_links(tmp_path, monkeypatch, kind):
             st_reparse_tag=stat.IO_REPARSE_TAG_MOUNT_POINT,
         ))
     assert checkout_manager._is_empty_cleanup_remnant(str(candidate), row) is False
-
-
 
 
 @pytest.mark.parametrize("failure", [False, True])

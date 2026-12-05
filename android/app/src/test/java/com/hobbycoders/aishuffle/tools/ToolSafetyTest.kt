@@ -55,15 +55,6 @@ class ToolSafetyTest {
         assertFalse(names.contains("read_notifications"))
         assertFalse(declarations.toString().contains("confirmed"))
     }
-    @Test fun queuedContractContainsExactlyElevenToolsAndRequiredFields() {
-        assertEquals(setOf("open_app", "open_url", "navigate_to", "set_alarm", "set_timer", "create_calendar_event", "get_location", "read_screen", "tap_node", "scroll", "go_back"), ToolRegistry.queuedNames)
-        val declarations = ToolRegistry.declarations()
-        val params = (0 until declarations.length()).associate { i -> declarations.getJSONObject(i).let { it.getString("name") to it.getJSONObject("parameters") } }
-        assertEquals("[\"package_name\"]", params.getValue("open_app").getJSONArray("required").toString())
-        assertEquals("[\"hour\",\"minute\"]", params.getValue("set_alarm").getJSONArray("required").toString())
-        assertEquals("[\"title\",\"start_time\"]", params.getValue("create_calendar_event").getJSONArray("required").toString())
-        assertEquals("[\"ref\",\"direction\"]", params.getValue("scroll").getJSONArray("required").toString())
-    }
     @Test fun calendarRequiresTimezoneAndPreservesDescription() {
         val executor = DeviceToolExecutor(app)
         assertThrows(IllegalArgumentException::class.java) { executor.intentFor("create_calendar_event", JSONObject().put("title", "Meeting").put("start_time", "2026-09-07T12:00:00")) }

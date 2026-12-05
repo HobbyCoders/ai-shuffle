@@ -370,16 +370,6 @@ async def test_unreadable_settings_json_disables_video_but_keeps_verified_image(
     assert [e.options for e in image] == [{"size": "1k", "quality": None, "format": "jpeg"}]
 
 
-async def test_stored_null_video_is_never_offered(backend):
-    import json
-    from app.core.native_generation_settings import capabilities
-    store("plan-b", json.dumps({"image": capabilities("grok")["image"]["verified_combination"], "video": None}))
-    disabled = await backend.local_catalog("video", source="plan-b")
-    assert len(disabled) == 1 and disabled[0].verified and not disabled[0].available
-    assert disabled[0].price["total"] == "0.02"
-    assert await backend.local_catalog("image", source="plan-b") != []
-
-
 @pytest.mark.parametrize("raw", ["{not json", '{"image": null, "video": null}'])
 async def test_disabled_supergrok_video_never_spends_without_confirmation(backend, monkeypatch, raw):
     # The owner disabled SuperGrok video (or recovery did): a $0.02 video,

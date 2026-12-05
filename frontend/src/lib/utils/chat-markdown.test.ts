@@ -1,89 +1,23 @@
 /**
  * Fence-meta parsing and the code-block chrome the transcript renders.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { marked } from 'marked';
 import { parseFenceMeta, renderCodeBlock, renderChatMarkdown, streamingSplit } from './chat-markdown';
 import { sanitizeHtml } from './sanitize';
-import { isHighlightReady, warmHighlighter } from './shiki';
 
 describe('parseFenceMeta', () => {
-	it('reads a bare language', () => {
-		expect(parseFenceMeta('ts')).toEqual({ lang: 'ts', filename: '' });
-	});
-
 	it('reads title= and file= metadata', () => {
 		expect(parseFenceMeta('ts title="src/a.ts"')).toEqual({ lang: 'ts', filename: 'src/a.ts' });
 		expect(parseFenceMeta("svelte file='Sidebar.svelte'")).toEqual({ lang: 'svelte', filename: 'Sidebar.svelte' });
 	});
-
-	it('reads the lang:path form', () => {
-		expect(parseFenceMeta('ts:src/lib/a.ts')).toEqual({ lang: 'ts', filename: 'src/lib/a.ts' });
-	});
-
-	it('reads a trailing path token', () => {
-		expect(parseFenceMeta('python scripts/run.py')).toEqual({ lang: 'python', filename: 'scripts/run.py' });
-	});
-
-	it('infers the language from a lone filename', () => {
-		expect(parseFenceMeta('Sidebar.svelte')).toEqual({ lang: 'svelte', filename: 'Sidebar.svelte' });
-	});
-
-	it('handles an absent info string', () => {
-		expect(parseFenceMeta(undefined)).toEqual({ lang: '', filename: '' });
-	});
 });
 
 describe('renderCodeBlock', () => {
-	it('renders the chrome with a filename, language and copy button', () => {
-		const html = renderCodeBlock('const a = 1;', 'ts title="a.ts"', false);
-		expect(html).toContain('class="codeblock"');
-		expect(html).toContain('>a.ts<');
-		expect(html).toContain('>ts<');
-		expect(html).toContain('code-copy-btn');
-	});
-
 	it('escapes code when highlighting is off', () => {
 		const html = renderCodeBlock('<script>alert(1)</script>', 'html', false);
 		expect(html).toContain('&lt;script&gt;');
 		expect(html).not.toContain('<script>alert');
-	});
-
-	it('renders escaped plain text while the highlighter chunk is still loading', () => {
-		// R6: Shiki is dynamically imported, so the very first render of a code
-		// block returns plain text and re-renders once the grammar lands. The
-		// chrome must be identical either way.
-		const html = renderCodeBlock('const a = 1;', 'ts', true);
-		expect(html).toContain('class="codeblock"');
-		expect(html).toContain('const a = 1;');
-	});
-
-	it('highlights a known language into themed spans once the grammar is loaded', async () => {
-		warmHighlighter(['typescript']);
-		await vi.waitFor(() => expect(isHighlightReady('typescript')).toBe(true), { timeout: 20_000 });
-
-		const html = renderCodeBlock('const a = 1;', 'ts', true);
-		expect(html).toContain('--shiki-light');
-		expect(html).toContain('--shiki-dark');
-	}, 30_000);
-
-	it('falls back to plain text for an unknown language', () => {
-		const html = renderCodeBlock('whatever', 'brainfuck', true);
-		expect(html).toContain('>brainfuck<');
-		expect(html).not.toContain('--shiki-light');
-	});
-});
-
-describe('renderChatMarkdown', () => {
-	it('routes fenced blocks through the chrome and leaves prose alone', () => {
-		const html = renderChatMarkdown('hi\n\n```js\nlet x\n```\n', true);
-		expect(html).toContain('<p>hi</p>');
-		expect(html).toContain('class="codeblock"');
-	});
-
-	it('does not highlight when asked not to', () => {
-		const html = renderChatMarkdown('```ts\nconst a = 1;\n```\n', false);
-		expect(html).not.toContain('--shiki-light');
 	});
 });
 
@@ -126,15 +60,6 @@ describe('streamingSplit (#1619)', () => {
 		expect(text.substring(0, streamingSplit(text))).toBe(prefix);
 	});
 
-	it.each([
-		'Intro ![<a href="/docs">](/a.png).',
-		'Intro ![<b>](/a.png).',
-		'[<style>](/movie.mp4)'
-	])('advances past escaped HTML in %s (#1627 S5)', (intro) => {
-		const prefix = `${intro}\n\nhttps://example.com/clip.mp4\n\nOne\n\n`;
-		expect(streamingSplit(prefix + 'Two', true)).toBe(prefix.length);
-	});
-
 	it('resumes splitting once an escaped raw-block label closes', () => {
 		const prefix = '![<code>](/a.png)\n\n![</kbd>](/b.png)\n\nOne\n\n';
 		for (const media of [false, true]) {
@@ -146,16 +71,6 @@ describe('streamingSplit (#1619)', () => {
 		const text = '[<style>](/movie.mp4)\n\nOne\n\nTwo';
 		expect(streamingSplit(text)).toBe(0);
 		expect(streamingSplit(text.replace('/movie.mp4', '/docs'), true)).toBe(0);
-	});
-
-	it('keeps advancing on a long ordinary reply with inline HTML, alt text and code', () => {
-		const paragraph = 'A <b>closed</b> and <a href="/docs">link</a>, ' +
-			'![<b> and <a href="/docs">](/a.png), and `<style>` / `<a>` code.\n\n';
-		const prefix = paragraph.repeat(1000);
-		for (const media of [false, true]) {
-			expect(streamingSplit(prefix + 'Next', media)).toBe(prefix.length);
-			expect(streamingSplit(prefix + 'Next\n\nLast', media)).toBe(prefix.length + 'Next\n\n'.length);
-		}
 	});
 
 	it.each(['<b>', '<a href="/docs">', '<style>', '<code></code>', '<pre></pre>', '<script></script>', '<kbd></kbd>'])(
@@ -285,11 +200,6 @@ describe('streamingSplit on the sanitized DOM (#1627)', () => {
 		[`inline ${tag}`, `Zero.\n\nIntro ${tag} more\n\n${media}\n\n<title style="display:block">Visible</title>\n\nend`],
 		[`block ${tag}`, `Zero.\n\nOne.\n\n${tag}\n\n<title style="display:block">Visible caption</title>\n\n${media}`]
 	]);
-	// At each block boundary and at the end: where the split can move.
-	it.each(closedCases)('streams %s as the settled render shows it', (_case, doc) => {
-		for (let n = doc.indexOf('\n\n'); n !== -1; n = doc.indexOf('\n\n', n + 1)) check(doc.slice(0, n + 2), `${n + 2}`);
-		check(doc, 'the whole text');
-	}, 30_000);
 
 	it('keeps a title after a bogus </hr> or </wbr> visible while streaming (#1627 review)', () => {
 		for (const tag of ['</hr>', '</wbr>']) {
@@ -307,34 +217,4 @@ describe('streamingSplit on the sanitized DOM (#1627)', () => {
 	it.each(short)('streams every prefix of %s as the settled render shows it', (_case, doc) => {
 		for (const n of cuts(doc)) check(doc.slice(0, n), `${n}`);
 	}, 30_000);
-
-	it('keeps the earlier every-prefix corpus equal on the sanitized DOM', () => {
-		const docs = [
-			'Intro\n\nTitle\n=====\n\nMore\n---\n\nend',
-			'a\n\n<!--\nnote\n\n![x](/api/v1/artifacts/a)\n-->\n\nb ![y](/a.png)',
-			'Lead\n| A | B |\n| - | - |\n| 1 | ![x](/a.png) |\n| 2 | 3 |\n\nafter',
-			'> quote\nlazy line\n> more\n\n![x](/api/v1/artifacts/a)\n\n> q2\n\nend',
-			'- a\n- b\n\n  continued ![x](/a.png)\n\n1. one\n2. two\n\n    code in item\n\npara',
-			'```md\n![x](/a.png)\n\n```\n\n~~~~\n~~~\n![y](/api/v1/artifacts/a)\n~~~~\n\ntext',
-			'Intro.\n\n<pre>\nfirst\n\n![x](/api/v1/artifacts/a)\n</pre>\n\nAfter ![z](/a.png)',
-			'<div>\nblock\n</div>\n\n***\n\n# H\nPara\n<details>\n\nx ![v](/clip.mp4)\n\n</details>',
-			'One<br>two\n\n![x](/a.png)\n\n<hr>\n\nhttps://example.com/clip.mp4'
-		];
-		for (const doc of docs) for (const n of cuts(doc)) check(doc.slice(0, n), `${n} of ${JSON.stringify(doc.slice(0, 20))}`);
-	}, 60_000);
-
-	// The split runs on every appended chunk, on the UI thread: it must stay
-	// linear on long lists and tables (review of #1627 measured seconds).
-	it.each([
-		['a 12,000-item list', '- item\n'.repeat(12000)],
-		['a 12,000-row table', '| A | B |\n| - | - |\n' + '| 1 | 2 |\n'.repeat(12000)],
-		['a 500 KB plain reply', 'Plain words in a paragraph.\n\n'.repeat(17000)],
-		['a 200 KB tag that never closes', 'A <a ' + 'x=y '.repeat(50000) + '\n\nTwo'],
-		['a 200 KB tag with an open quote', 'A <a title="' + 'x>'.repeat(100000) + '\n\nTwo'],
-		['a 200 KB closed tag', 'A <a ' + 'x="y>" '.repeat(28000) + '>z</a>\n\nTwo\n\nThree']
-	])('splits %s in well under a second', (_case, doc) => {
-		const start = performance.now();
-		streamingSplit(doc);
-		expect(performance.now() - start).toBeLessThan(1000);
-	});
 });

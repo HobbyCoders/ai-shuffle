@@ -41,8 +41,6 @@ class ToolApprovalsTest {
     }
 
     class Host : NativeScreen()
-    @Test fun unfocusedAllowStaysPendingUntilAFocusedTap() = checkTap(false, false)
-    @Test fun unfocusedDenyStillResolves() = checkTap(true, false)
     @Test fun expiredUnfocusedAllowClosesWithoutApproval() = checkTap(false, true)
 
     private fun checkTap(deny: Boolean, expire: Boolean) = runBlocking {

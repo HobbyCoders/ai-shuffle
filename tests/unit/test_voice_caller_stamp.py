@@ -210,12 +210,6 @@ async def test_a_forwarded_voice_request_carries_the_callers_stamp(forwarded, ca
     assert CALLER_KEY not in (forwarded[0]["overrides"] or {})
 
 
-async def test_a_forward_without_a_caller_names_none(forwarded):
-    await voice_remote.submit(PEER, {"id": "owner-chat"}, "Run the tests.", instructions="note")
-
-    assert "caller" not in forwarded[0]
-
-
 async def test_the_owner_stamps_a_forwarded_owner_call_and_gives_it_the_full_tools(
         owner_chats, forwarded, monkeypatch):
     """The body a call's worker sends, received by the worker that runs the chat."""

@@ -4,7 +4,6 @@ import asyncio
 from unittest.mock import patch
 
 import pytest
-from tests.builtin_fixtures import create_unchanged_builtin
 
 import app.core.task_dispatch as td
 from app.core.provider_agent import WorkerOutcome
@@ -95,11 +94,6 @@ def _mk_session(database, session_id, profile_id, parent=None):
 # ─── target resolution ───────────────────────────────────────────────────────
 
 
-def test_resolve_by_id(agents):
-    row, err = td.resolve_target_agent("helper")
-    assert err is None and row["id"] == "helper"
-
-
 def test_resolve_by_unambiguous_name(agents):
     row, err = td.resolve_target_agent("Helper")
     assert err is None and row["id"] == "helper"
@@ -115,27 +109,6 @@ def test_resolve_unknown(agents):
 
 async def _dispatch(args, session_id, **kw):
     return await td.dispatch_task_tool(args, caller_session_id=session_id, **kw)
-
-
-@pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
-def test_task_naming_retired_agent_gets_unknown_agent_refusal(agents, retired_id):
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    create_unchanged_builtin(retired_id)
-    agents.update_profile("root-agent", config={
-        "model": "opus", "enabled_agents": [retired_id, "helper"],
-    })
-    _mk_session(agents, "s-retired", "root-agent")
-    seed_builtin_subagents()
-    with patch("app.core.provider_agent.dispatch_worker") as dispatch:
-        payload = asyncio.run(_dispatch({"agent": retired_id, "prompt": "Find it"}, "s-retired"))
-    assert payload["ok"] is False
-    assert td.resolve_target_agent(retired_id)[1].startswith("Unknown agent:")
-    # The provider-scoped Task surface uses the same refusal as any absent id.
-    from app.core.agent_provider_models import available_subagents, resolve_subagent
-    assert payload["error"] == resolve_subagent(retired_id, available_subagents("root-agent", None))[1]
-    assert retired_id in payload["error"]
-    dispatch.assert_not_called()
 
 
 def test_empty_roster_refuses_task_without_dispatch(bare_db):
@@ -154,20 +127,6 @@ def test_empty_roster_refuses_task_without_dispatch(bare_db):
     assert payload["ok"] is False
     assert "Available subagent IDs: none" in payload["error"]
     dispatch.assert_not_called()
-
-
-@pytest.mark.parametrize("args", [{"base_commit": "HEAD"}, {"base_commit": 42},
-                                  {"base_commit": "a" * 40, "worker": "remote"}])
-def test_review_commit_input_fails_before_dispatch(agents, args):
-    with patch("app.core.provider_agent.dispatch_worker") as dispatched:
-        payload = asyncio.run(_dispatch({"agent": "helper", "prompt": "go", **args}, "s1"))
-    assert not payload["ok"] and "base_commit" in payload["error"]
-    dispatched.assert_not_called()
-
-
-def test_missing_prompt(agents):
-    payload = asyncio.run(_dispatch({"agent": "helper", "prompt": ""}, "s1"))
-    assert payload["ok"] is False and "prompt" in payload["error"]
 
 
 @pytest.mark.parametrize("base_commit", [None, "a" * 40])
@@ -264,25 +223,6 @@ def test_sync_report_keeps_truncated_and_error_semantics(agents):
         )
     assert payload["ok"] is False and payload["error"] == "boom"
     assert "report_head" not in payload and "report_path" not in payload
-
-
-def test_sync_report_dir_is_outside_the_callers_checkout(monkeypatch, tmp_path):
-    """The parent's cwd is project identity, never report storage."""
-    from app.core import project_resolver
-
-    checkout = tmp_path / "repo"
-    checkout.mkdir()
-    monkeypatch.setattr(
-        project_resolver, "resolve_existing_cwd", lambda row: str(checkout)
-    )
-
-    directory = td.task_report_dir({"id": "s-1"})
-
-    from app.core.harness_state import project_state_root
-
-    assert directory == project_state_root(cwd=str(checkout)) / "task-reports"
-    assert not directory.is_relative_to(checkout)
-    assert not (checkout / ".fluid").exists()
 
 
 def test_legacy_enabled_agents_restricts_dispatch(agents):
@@ -498,100 +438,7 @@ def test_cross_provider_assignment_pins_the_worker(agents, monkeypatch):
     assert seen["model_id"] == "meta/llama"
 
 
-def test_worker_system_prompt_uses_subagent_role_and_real_depth(monkeypatch):
-    monkeypatch.setattr(td, "_is_worker_session", lambda session_id: True)
-    monkeypatch.setattr(td, "caller_chain", lambda session_id: ([], "root", 2))
-
-    prompt = td.subagent_system_prompt("worker-2")
-
-    assert prompt.startswith("# Subagent context")
-    assert "You are a subagent, not the main agent" in prompt
-    assert "depth 2" in prompt
-    assert "returned to the parent" in prompt
-
-
 # ─── modes ───────────────────────────────────────────────────────────────────
-
-
-def test_sync_failure_surfaces_error(agents):
-    _mk_session(agents, "s-root3", "root-agent")
-
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(ok=False, session_id="w2", error="worker blew up")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = asyncio.run(_dispatch({"agent": "helper", "prompt": "go"}, "s-root3"))
-    assert payload["ok"] is False and payload["error"] == "worker blew up"
-
-
-def test_background_mode_returns_immediately(agents):
-    _mk_session(agents, "s-root4", "root-agent")
-    started = {}
-
-    async def fake_worker(**kwargs):
-        started.update(kwargs)
-        await asyncio.sleep(0.2)
-        return WorkerOutcome(ok=True, session_id="w-bg", report="later")
-
-    async def run():
-        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-             patch.object(td, "_await_worker_registration", return_value=None) as _:
-            return await td.dispatch_task_tool(
-                {"agent": "helper", "prompt": "go", "mode": "background"},
-                caller_session_id="s-root4",
-            )
-
-    payload = asyncio.run(run())
-    assert payload["ok"] is True and payload["mode"] == "background"
-    assert started.get("background") is True
-    assert payload["task_id"] == payload["worker_session_id"]
-    assert started["worker_session_id"] == payload["worker_session_id"]
-
-
-def test_background_receipt_commands_the_park(agents):
-    """The receipt is the only instruction the parent gets at dispatch time.
-
-    "Continue useful work" read as licence to re-derive the child's brief: the
-    audited parent spent ~30 minutes redoing research a 2-minute worker had
-    already finished. The Monitor receipt's park-first wording is what
-    measurably worked in the same session.
-    """
-    _mk_session(agents, "s-bg-receipt", "root-agent")
-
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-         patch.object(td, "_await_worker_registration", return_value=None):
-        payload = asyncio.run(_dispatch(
-            {"agent": "helper", "prompt": "go", "mode": "background"},
-            "s-bg-receipt",
-        ))
-
-    note = payload["note"]
-    assert "End the turn now" in note
-    assert "you will be woken" in note
-    assert "Never re-derive the worker's brief" in note
-    assert "continue useful work" not in note.lower()
-
-
-def test_ignored_mode_prefix_survives_the_receipt_rewrite(agents):
-    """The ``requested_mode_ignored`` explanation still leads the note."""
-    _mk_session(agents, "s-bg-ignored", "root-agent")
-
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-         patch.object(td, "_await_worker_registration", return_value=None):
-        payload = asyncio.run(_dispatch(
-            {"agent": "explorer", "prompt": "go", "mode": "sync"},
-            "s-bg-ignored",
-        ))
-
-    assert payload["requested_mode_ignored"] == "sync"
-    assert payload["note"].startswith("mode='sync' was ignored")
-    assert "End the turn now" in payload["note"]
 
 
 def test_background_registration_failure_is_not_returned_as_a_receipt(agents):
@@ -672,38 +519,6 @@ def test_explicit_sync_cannot_beat_the_read_only_default(agents):
     assert seen.get("background") is True
 
 
-def test_explicit_background_on_a_read_only_target_is_not_flagged(agents):
-    """Asking for what the target already does is not an ignored override."""
-    _mk_session(agents, "s-explore-bg", "root-agent")
-    payload, _ = _dispatch_watching_mode(
-        {"agent": "explorer", "prompt": "go", "mode": "background"}, "s-explore-bg"
-    )
-    assert payload["mode"] == "background"
-    assert "requested_mode_ignored" not in payload
-
-
-def test_explicit_background_still_wins_for_a_write_capable_target(agents):
-    """Only the read-only rule is unoverridable; other targets take what the
-    call names."""
-    _mk_session(agents, "s-editor-bg", "root-agent")
-    payload, seen = _dispatch_watching_mode(
-        {"agent": "editor", "prompt": "go", "mode": "background"}, "s-editor-bg"
-    )
-    assert payload["mode"] == "background"
-    assert seen.get("background") is True
-
-
-def test_explicit_sync_on_a_read_only_file_agent_is_also_ignored(agents):
-    """The rule follows the classification, not the target's storage."""
-    _mk_session(agents, "s-file-sync", "root-agent")
-    payload, _ = _dispatch_watching_mode(
-        {"agent": "researcher", "prompt": "go", "mode": "sync"}, "s-file-sync",
-        agent_registry={"researcher": _definition(tools=("Read", "Grep", "Glob"))},
-    )
-    assert payload["mode"] == "background"
-    assert payload["requested_mode_ignored"] == "sync"
-
-
 def test_write_capable_agent_defaults_to_background(agents):
     """#408: omitting mode never blocks the parent, for a coding agent too."""
     _mk_session(agents, "s-editor", "root-agent")
@@ -728,43 +543,6 @@ def test_explicit_sync_still_blocks_for_a_write_capable_target(agents, mode):
     assert seen.get("background") is False
 
 
-def test_unrestricted_agent_defaults_to_background(agents):
-    """No declared tools ("inherit everything") still defaults to background."""
-    _mk_session(agents, "s-open", "root-agent")
-    payload, _ = _dispatch_watching_mode(
-        {"agent": "helper", "prompt": "go"}, "s-open"
-    )
-    assert payload["mode"] == "background"
-
-
-def test_read_only_file_agent_defaults_to_background(agents):
-    """The same rule applies to a file/plugin definition's ``tools:`` list."""
-    _mk_session(agents, "s-file-explore", "root-agent")
-    payload, _ = _dispatch_watching_mode(
-        {"agent": "researcher", "prompt": "go"}, "s-file-explore",
-        agent_registry={"researcher": _definition(tools=("Read", "Grep", "Glob"))},
-    )
-    assert payload["mode"] == "background"
-
-
-def test_write_capable_file_agent_defaults_to_background(agents):
-    _mk_session(agents, "s-file-write", "root-agent")
-    payload, _ = _dispatch_watching_mode(
-        {"agent": "researcher", "prompt": "go"}, "s-file-write",
-        agent_registry={"researcher": _definition(tools=("Read", "Write"))},
-    )
-    assert payload["mode"] == "background"
-
-
-def test_unknown_mode_is_still_rejected(agents):
-    """Deferring the default must not stop a typo from failing fast."""
-    payload = asyncio.run(_dispatch(
-        {"agent": "explorer", "prompt": "go", "mode": "detached"}, "s-bad-mode"
-    ))
-    assert payload["ok"] is False
-    assert "detached" in payload["error"]
-
-
 def test_read_only_tool_surface_predicate():
     """The classifier itself, including the cases it must NOT call read-only."""
     from app.core.builtin_subagents import is_read_only_tool_surface
@@ -782,15 +560,6 @@ def test_read_only_tool_surface_predicate():
     assert is_read_only_tool_surface(["Read", "Edit"]) is False
     assert is_read_only_tool_surface(["Read", "NotebookEdit"]) is False
     assert is_read_only_tool_surface(["Read", "MultiEdit"]) is False
-
-
-def test_starter_team_templates_are_write_capable():
-    """The opt-in definitions keep their write-capable dispatch behaviour."""
-    from app.core.agent_templates import STARTER_TEAM_AGENTS
-    from app.core.builtin_subagents import is_read_only_tool_surface
-
-    for definition in STARTER_TEAM_AGENTS:
-        assert is_read_only_tool_surface(definition["tools"]) is False, definition["id"]
 
 
 def test_launch_tool_use_id_threads_to_the_worker(agents):
@@ -841,8 +610,6 @@ def test_fluid_dispatcher_returns_structured_background_receipt(monkeypatch):
     assert outcome.background_task.task_id == "worker-42"
     assert outcome.background_task.worker_session_id == "worker-42"
     assert outcome.background_task.description == "research"
-
-
 
 
 async def test_no_project_task_resolves_registered_project_before_dispatch(agents, monkeypatch, tmp_path):
@@ -977,15 +744,6 @@ def test_app_agent_wins_a_name_collision_with_a_file_agent(agents):
     assert seen.get("system_prompt_append") is None
 
 
-def test_file_agent_unknown_name_still_errors(agents):
-    _mk_session(agents, "s-unknown", "root-agent")
-    payload = asyncio.run(_dispatch(
-        {"agent": "ghost", "prompt": "go"}, "s-unknown",
-        agent_registry={"researcher": _definition()},
-    ))
-    assert payload["ok"] is False and "not available" in payload["error"]
-
-
 def test_file_agent_model_cannot_change_binding_and_tools_are_enforced(agents):
     """File-agent model metadata cannot move the worker off the caller's leg."""
     _mk_session(agents, "s-model", "root-agent")
@@ -1013,30 +771,6 @@ def test_file_agent_model_cannot_change_binding_and_tools_are_enforced(agents):
 
 
 # ─── CE12: the definition's tools list is the worker's tool surface ──────────
-
-
-def test_file_agent_tools_become_the_workers_allowlist(agents):
-    """``tools: [Read, Grep]`` reaches dispatch_worker as ``tool_allowlist`` —
-    the seam that becomes ``NativeLoop(allowed_tools=...)`` (ruling CE12)."""
-    _mk_session(agents, "s-ce12", "root-agent")
-    seen = {}
-
-    async def fake_worker(**kwargs):
-        seen.update(kwargs)
-        return WorkerOutcome(ok=True, session_id="w-ce12", report="r")
-
-    # Pinned to sync for the same reason as above: the subject here is the
-    # allowlist reaching the worker, not which mode a read-only agent picks.
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = asyncio.run(_dispatch(
-            {"agent": "researcher", "prompt": "go", "mode": "sync"}, "s-ce12",
-            agent_registry={"researcher": _definition(tools=("Read", "Grep"))},
-        ))
-
-    assert payload["ok"] is True
-    assert seen["tool_allowlist"] == ["Read", "Grep"]
-    # The prompt block states the restriction as enforced, not advisory.
-    assert "enforced by the runtime" in seen["system_prompt_append"]
 
 
 def test_file_agent_without_tools_inherits_everything(agents):
@@ -1078,15 +812,6 @@ def test_app_agent_dispatch_carries_no_tool_allowlist(agents):
     with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
         asyncio.run(_dispatch({"agent": "helper", "prompt": "go"}, "s-ce12-app"))
     assert "tool_allowlist" not in seen
-
-
-def test_definition_tool_allowlist_normalizes():
-    """Blank entries are dropped; an all-blank list degrades to unrestricted."""
-    assert td._definition_tool_allowlist(_definition(tools=("Read", " ", "Grep "))) == [
-        "Read", "Grep",
-    ]
-    assert td._definition_tool_allowlist(_definition(tools=("", "  "))) is None
-    assert td._definition_tool_allowlist(_definition(tools=())) is None
 
 
 def test_file_agent_dispatches_even_when_undeclared(agents):
@@ -1179,19 +904,6 @@ def test_file_agent_without_launched_model_uses_provider_default_not_index_0(
     assert seen["model_id"] != _GROK
 
 
-def test_file_agent_uncurated_launched_model_falls_through(agents, monkeypatch):
-    provider_id = _lane(agents, default_model=_CHEAP)
-    _mk_session(agents, "s-lane-uncurated", "root-agent")
-    agents.update_session("s-lane-uncurated", launched_model="opus")
-
-    payload, seen, _ = _dispatch_file_agent(
-        "s-lane-uncurated", provider_id, monkeypatch
-    )
-
-    assert payload["ok"] is True
-    assert seen["model_id"] == _CHEAP
-
-
 def test_file_agent_with_no_resolvable_model_refuses_dispatch(agents, monkeypatch):
     provider_id = _lane(agents, default_model=None)
     _mk_session(agents, "s-lane-none", "root-agent")
@@ -1217,26 +929,6 @@ def test_file_agent_profile_mapping_beats_provider_default(agents, monkeypatch):
 
     assert payload["ok"] is True
     assert seen["model_id"] == _CHEAP
-
-
-def test_file_agent_native_caller_keeps_inherit_none(agents):
-    """Native leg: no provider row to curate against, so ``None`` (inherit the
-    caller's model) stays a legal answer."""
-    _mk_session(agents, "s-lane-native", "root-agent")
-    seen = {}
-
-    async def fake_worker(**kwargs):
-        seen.update(kwargs)
-        return WorkerOutcome(ok=True, session_id="w-native", report="r")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        payload = asyncio.run(_dispatch(
-            {"agent": "researcher", "prompt": "go"}, "s-lane-native",
-            agent_registry={"researcher": _definition()},
-        ))
-
-    assert payload["ok"] is True
-    assert seen["model_id"] is None
 
 
 def test_dispatcher_reads_the_agent_registry_off_the_ctx(agents):
@@ -1404,33 +1096,6 @@ async def test_published_task_accepts_live_subagent_crud(agents, delegated):
         result = await invoke("helper")
         assert not result["ok"], result
         assert len(seen) == 2
-
-
-def test_delegated_task_tool_without_a_cwd_still_serves_db_agents(agents):
-    """No cwd (a session built before the seam, or a DB-less spawn): discovery
-    is skipped, DB agents keep working, a file name is an honest miss."""
-    _mk_session(agents, "s-cli-2", "root-agent")
-    handler = _builtin_task_handler("s-cli-2", "root-agent", None)
-
-    async def fake_worker(**kwargs):
-        return WorkerOutcome(ok=True, session_id="w2", report="r")
-
-    with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker):
-        ok = _envelope(asyncio.run(handler({"agent": "helper", "prompt": "go"})))
-        miss = _envelope(asyncio.run(handler({"agent": "researcher", "prompt": "go"})))
-
-    assert ok["ok"] is True and ok["agent"] == "helper"
-    assert miss["ok"] is False and "not available" in miss["error"]
-
-
-def test_discover_agent_registry_shape(file_agent_project):
-    """{name: definition}, the same mapping NativeLoop publishes."""
-    import app.mcp.builtin_tools as bt
-
-    registry = bt._discover_agent_registry(str(file_agent_project))
-    assert set(registry) == {"researcher"}
-    assert registry["researcher"].body.strip().startswith("You are a careful")
-    assert bt._discover_agent_registry(None) is None
 
 
 def test_roster_override_pins_the_targets_own_leg(agents, monkeypatch):

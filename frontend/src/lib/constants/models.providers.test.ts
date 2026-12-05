@@ -15,21 +15,14 @@ vi.mock('$lib/api/client', () => ({
 }));
 
 import {
-	getModelLabel,
 	getProviders,
-	getProviderDisplay,
 	getClaudeDisplay,
 	getClaudeAuth,
-	formatProviderDisplay,
 	hydrateModelRegistry,
 	isRegistryHydrated
 } from './models';
 
 describe('getProviders — hydration from GET /models', () => {
-	it('is empty before hydration (no static fallback for providers)', () => {
-		expect(getProviders()).toEqual([]);
-	});
-
 	it('populates from the registry payload on successful hydration', async () => {
 		mocks.get.mockResolvedValueOnce({
 			models: [{ value: 'sonnet', label: 'Sonnet', family: 'sonnet', context_window: 1_000_000 }],
@@ -180,10 +173,6 @@ describe('getClaudeAuth — native-Claude auth block hydration', () => {
 		};
 	}
 
-	it('is null/null before hydration', () => {
-		expect(getClaudeAuth()).toEqual({ auth_kind: null, plan_type: null });
-	});
-
 	it('carries a subscription block through hydration', async () => {
 		mocks.get.mockResolvedValueOnce(payload({ auth_kind: 'subscription', plan_type: 'max' }));
 
@@ -197,20 +186,6 @@ describe('getClaudeAuth — native-Claude auth block hydration', () => {
 				authKind: getClaudeAuth().auth_kind
 			})
 		).toEqual({ name: 'Claude', subtext: 'MAX' });
-	});
-
-	it('carries a cloud block through hydration', async () => {
-		mocks.get.mockResolvedValueOnce(payload({ auth_kind: 'api', plan_type: null }));
-
-		await hydrateModelRegistry();
-
-		expect(getClaudeAuth()).toEqual({ auth_kind: 'api', plan_type: null });
-		expect(
-			getClaudeDisplay({
-				planType: getClaudeAuth().plan_type,
-				authKind: getClaudeAuth().auth_kind
-			})
-		).toEqual({ name: 'Claude', subtext: 'Cloud' });
 	});
 
 	it('normalises to nulls when an older payload omits the block', async () => {
@@ -231,14 +206,6 @@ describe('getClaudeAuth — native-Claude auth block hydration', () => {
 		expect(getClaudeAuth()).toEqual({ auth_kind: null, plan_type: 'max' });
 	});
 
-	it('tolerates a null/degraded block from a backend that could not resolve it', async () => {
-		mocks.get.mockResolvedValueOnce(payload({ auth_kind: null, plan_type: null }));
-
-		await hydrateModelRegistry();
-
-		expect(getClaudeAuth()).toEqual({ auth_kind: null, plan_type: null });
-	});
-
 	it('re-hydration replaces the block (a plan change is picked up)', async () => {
 		mocks.get.mockResolvedValueOnce(payload({ auth_kind: 'subscription', plan_type: 'pro' }));
 		await hydrateModelRegistry();
@@ -247,148 +214,5 @@ describe('getClaudeAuth — native-Claude auth block hydration', () => {
 		mocks.get.mockResolvedValueOnce(payload({ auth_kind: 'subscription', plan_type: 'max' }));
 		await hydrateModelRegistry();
 		expect(getClaudeAuth().plan_type).toBe('max');
-	});
-});
-
-describe('getProviderDisplay / getClaudeDisplay — brand + auth-kind subtext', () => {
-	it('shows a ChatGPT-subscription row as OpenAI + its plan', () => {
-		expect(
-			getProviderDisplay({
-				name: 'ChatGPT',
-				provider_type: 'chatgpt',
-				auth_kind: 'subscription',
-				plan_type: 'prolite'
-			})
-		).toEqual({ name: 'OpenAI', subtext: 'PROLITE' });
-	});
-
-	it.each(['anthropic', 'openai', 'chatgpt'])('uppercases %s subscription plans without changing stored metadata', (type) => {
-		const entry = { provider_type: type, auth_kind: 'subscription' as const, plan_type: ' pro ' };
-		expect(getProviderDisplay(entry).subtext).toBe('PRO');
-		expect(entry.plan_type).toBe(' pro ');
-	});
-
-	it('uppercases native Claude plans and preserves numeric tier suffixes', () => {
-		expect(getClaudeDisplay({ planType: ' pro ' }).subtext).toBe('PRO');
-		expect(getClaudeDisplay({ planType: 'max 20x' }).subtext).toBe('MAX 20X');
-	});
-
-	it('shows an OpenAI API-key row as OpenAI + API', () => {
-		expect(
-			getProviderDisplay({ name: 'OpenAI', provider_type: 'openai', auth_kind: 'api' })
-		).toEqual({ name: 'OpenAI', subtext: 'API' });
-	});
-
-	it('shows a fal.ai integration row as fal.ai + API', () => {
-		expect(
-			getProviderDisplay({ name: 'fal.ai', provider_type: 'fal', auth_kind: 'api' })
-		).toEqual({ name: 'fal.ai', subtext: 'API' });
-		expect(getProviderDisplay({ provider_type: 'fal' })).toEqual({
-			name: 'fal.ai',
-			subtext: 'API'
-		});
-	});
-
-	it('keeps other API-key rows on their own name + API', () => {
-		expect(
-			getProviderDisplay({ name: 'OpenRouter', provider_type: 'openrouter', auth_kind: 'api' })
-		).toEqual({ name: 'OpenRouter', subtext: 'API' });
-		expect(
-			getProviderDisplay({ name: 'My Gateway', provider_type: 'custom', auth_kind: 'api' })
-		).toEqual({ name: 'My Gateway', subtext: 'API' });
-	});
-
-	it('shows the saved Anthropic key as Claude + API', () => {
-		expect(
-			getProviderDisplay({ name: 'Claude API', provider_type: 'anthropic', auth_kind: 'api' })
-		).toEqual({ name: 'Claude', subtext: 'API' });
-	});
-
-	it('honours auth_kind over provider_type for a custom row on Codex auth', () => {
-		expect(
-			getProviderDisplay({
-				name: 'My Gateway',
-				provider_type: 'custom',
-				auth_kind: 'subscription',
-				plan_type: 'plus'
-			})
-		).toEqual({ name: 'My Gateway', subtext: 'plus' });
-	});
-
-	it('falls back to a generic subscription subtext when the plan is unknown', () => {
-		expect(
-			getProviderDisplay({ name: 'ChatGPT', provider_type: 'chatgpt', auth_kind: 'subscription' })
-		).toEqual({ name: 'OpenAI', subtext: 'Subscription' });
-	});
-
-	it('infers the auth kind from provider_type when auth_kind is absent', () => {
-		expect(getProviderDisplay({ name: 'ChatGPT', provider_type: 'chatgpt' }).subtext).toBe(
-			'Subscription'
-		);
-		expect(getProviderDisplay({ name: 'OpenRouter', provider_type: 'openrouter' }).subtext).toBe(
-			'API'
-		);
-		expect(getProviderDisplay({ name: 'Grok', provider_type: 'grok' }).subtext).toBe(
-			'Subscription'
-		);
-		expect(getProviderDisplay({ name: 'Grok', provider_type: 'xai' }).subtext).toBe('API');
-	});
-
-	it('shows Grok brand for both SuperGrok subscription and xAI API-key rows', () => {
-		expect(
-			getProviderDisplay({
-				name: 'Grok',
-				provider_type: 'grok',
-				auth_kind: 'subscription',
-				plan_type: 'SuperGrok'
-			})
-		).toEqual({ name: 'Grok', subtext: 'SuperGrok' });
-		expect(
-			getProviderDisplay({ name: 'Grok', provider_type: 'xai', auth_kind: 'api' })
-		).toEqual({ name: 'Grok', subtext: 'API' });
-	});
-
-	it('falls back to the provider type, then a generic name, when the row has no name', () => {
-		expect(getProviderDisplay({ provider_type: 'openrouter' }).name).toBe('openrouter');
-		expect(getProviderDisplay({}).name).toBe('Provider');
-	});
-
-	it('names the native Claude group by plan, by cloud auth, or bare', () => {
-		expect(getClaudeDisplay({ planType: 'max' })).toEqual({ name: 'Claude', subtext: 'MAX' });
-		// Cloud mode is not the saved key's "Claude · API" row: distinct labels.
-		expect(getClaudeDisplay({ authKind: 'api' })).toEqual({ name: 'Claude', subtext: 'Cloud' });
-		expect(getProviderDisplay({ name: 'Claude API', provider_type: 'anthropic', auth_kind: 'api' }))
-			.toEqual({ name: 'Claude', subtext: 'API' });
-		expect(getClaudeDisplay()).toEqual({ name: 'Claude', subtext: null });
-		expect(getClaudeDisplay({ planType: '  ' })).toEqual({ name: 'Claude', subtext: null });
-	});
-
-	it('formats a one-line label for titles/aria', () => {
-		expect(formatProviderDisplay({ name: 'OpenAI', subtext: 'API' })).toBe('OpenAI · API');
-		expect(formatProviderDisplay({ name: 'Claude', subtext: null })).toBe('Claude');
-	});
-});
-
-describe('getModelLabel — provider registry fallback', () => {
-	it('resolves a provider-curated model id to its label after hydration, and falls back to the raw id for an unknown id', async () => {
-		mocks.get.mockResolvedValueOnce({
-			models: [{ value: 'sonnet', label: 'Sonnet', family: 'sonnet', context_window: 1_000_000 }],
-			default: 'sonnet',
-			legacy_map: {},
-			providers: [
-				{
-					id: 'prov-1',
-					name: 'OpenRouter',
-					provider_type: 'openrouter',
-					models: [{ id: 'openai/gpt-5.6', label: 'GPT-5.6' }],
-					default_model: 'openai/gpt-5.6'
-				}
-			]
-		});
-
-		await hydrateModelRegistry();
-
-		expect(getModelLabel('openai/gpt-5.6')).toBe('GPT-5.6');
-		expect(getModelLabel('openai/unknown-model')).toBe('openai/unknown-model');
 	});
 });

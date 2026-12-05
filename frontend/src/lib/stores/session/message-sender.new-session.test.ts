@@ -230,13 +230,6 @@ describe('the surface only moves forward while a new session binds', () => {
 		expect(surfaces(history)).toEqual(['new', 'active']);
 	});
 
-	it('explicit branch, socket already up', async () => {
-		post.mockResolvedValueOnce(created('wt-branch'));
-		const { sender, history } = setup({ worktreeBranch: 'feat/picked' });
-		await sender.createWorktree('hello');
-		expect(surfaces(history)).toEqual(['new', 'active']);
-	});
-
 	it('auto worktree, both when the backend started the turn and on its WebSocket fallback', async () => {
 		post.mockResolvedValueOnce(created('wt-auto', { query_started: true }));
 		const started = setup();

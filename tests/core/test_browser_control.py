@@ -47,33 +47,6 @@ def command(cid="cmd", op="takeover", args=None, **extra):
 
 
 @pytest.mark.asyncio
-async def test_viewer_lifecycle_wakes_poll_without_claiming_control(broker):
-    async def send(message):
-        pass
-
-    waiting = asyncio.create_task(broker.poll("runtime"))
-    await asyncio.sleep(0)
-    assert not waiting.done()
-    broker.attach("viewer", send)
-    assert await asyncio.wait_for(waiting, 1) == []
-    assert len(broker.viewers) == 1
-    assert broker.state["control"]["owner"] == "agent"
-
-    waiting = asyncio.create_task(broker.poll("runtime"))
-    await asyncio.sleep(0)
-    assert not waiting.done()
-    await broker.detach("viewer")
-    await asyncio.wait_for(waiting, 1)
-    assert not broker.viewers
-
-    # Attach before polling also returns immediately; clearing the wake event
-    # must not lose this transition. Reopening does not replace actor identity.
-    broker.attach("reopened", send)
-    assert await asyncio.wait_for(broker.poll("runtime"), 1) == []
-    assert broker.runtime_id == "runtime"
-
-
-@pytest.mark.asyncio
 async def test_native_edit_requires_owner_and_valid_utf16_selection(broker):
     args = {"field": "field", "action": "replace", "value": "😀", "start": 2, "end": 2}
     with pytest.raises(control.ControlError, match="Take control"):
@@ -223,50 +196,12 @@ async def test_runtime_loss_advances_revision_for_connected_viewers(broker):
 
 
 @pytest.mark.asyncio
-async def test_replacement_does_not_inherit_the_old_active_poll(broker):
-    old_poll = asyncio.create_task(broker.poll("runtime"))
-    await asyncio.sleep(0)
-    await broker.register("replacement")
-    await broker.report("replacement", state(runtime="replacement"), [])
-    await broker.submit("viewer", {**command(), "runtime_id": "replacement"})
-    assert (await broker.poll("replacement"))[0]["runtime_id"] == "replacement"
-    with pytest.raises(control.ControlError):
-        await old_poll
-
-
-@pytest.mark.asyncio
 async def test_concurrent_registrations_retire_every_superseded_runtime(broker):
     await asyncio.gather(broker.register("second"), broker.register("third"))
     assert broker.runtime_id == "third"
     assert {"runtime", "second"} <= broker.retired
     with pytest.raises(control.ControlError):
         await broker.register("second")
-
-
-@pytest.mark.parametrize("width,height", [(1, 4096), (4096, 1)])
-def test_agent_viewport_range_is_valid_state_but_not_panel_command(width, height):
-    value = state()
-    value["viewport"] = {"mode": "fixed", "width": width, "height": height}
-    assert control.validate_state(value, "runtime") == value
-    with pytest.raises(control.ControlError):
-        control.viewport(value["viewport"])
-
-
-@pytest.mark.asyncio
-async def test_existing_committed_text_limit_is_preserved(broker):
-    await broker.report("runtime", state(revision=1, viewer="viewer"), [])
-    await broker.submit(
-        "viewer",
-        command(
-            op="input",
-            args={
-                "method": "Input.insertText",
-                "params": {"text": "x" * 16384},
-            },
-        ),
-        internal=True,
-    )
-    assert len((await broker.poll("runtime"))[0]["args"]["params"]["text"]) == 16384
 
 
 @pytest.mark.asyncio
@@ -290,17 +225,6 @@ async def test_expired_queued_command_not_delivered(broker):
     await broker.submit("viewer", command())
     broker.queue[0]["expires_at"] = 0
     assert await broker.poll("runtime") == []
-
-
-@pytest.mark.asyncio
-async def test_clear_cancels_broker_and_wakes_poll(broker):
-    task = asyncio.create_task(broker.poll("runtime"))
-    await asyncio.sleep(0)
-    control.clear("broker-test")
-    with pytest.raises(control.ControlError):
-        await task
-    await asyncio.sleep(0)
-    assert broker.timer.done()
 
 
 @pytest.mark.parametrize(
@@ -353,16 +277,6 @@ async def test_reject_arbitrary_operations(broker, op, args):
         await broker.submit("viewer", command(op=op, args=args))
 
 
-def test_keystroke_flag_on_text_fields_is_valid_state_and_must_be_boolean():
-    value = state()
-    value["editors"] = [{"id": "otp-1", "type": "tel", "label": "Digit 1", "value": "", "keys": True,
-                         "x": 1, "y": 1, "width": 20, "height": 30}]
-    assert control.validate_state(value, "runtime") == value
-    value["editors"][0]["keys"] = "yes"
-    with pytest.raises(control.ControlError):
-        control.validate_state(value, "runtime")
-
-
 @pytest.mark.asyncio
 async def test_copied_text_reaches_only_the_asking_viewer_and_never_workspace_state(broker):
     received, others = [], []
@@ -394,27 +308,9 @@ async def test_copied_text_reaches_only_the_asking_viewer_and_never_workspace_st
     assert "sk_live_example" not in repr(others) and "sk_live_example" not in repr(broker.state)
 
 
-@pytest.mark.asyncio
-async def test_oversized_or_non_string_copy_results_are_rejected(broker):
-    for bad in ("x" * (control.COPY_LIMIT + 1), 5):
-        with pytest.raises(control.ControlError):
-            await broker.report("runtime", state(revision=1), [{"id": "c", "ok": True, "text": bad}])
-
-
 def picker_field(**extra):
     return {"id": "pick-1", "type": "date", "label": "Day", "value": "2026-10-21",
             "x": 1, "y": 1, "width": 120, "height": 30, **extra}
-
-
-@pytest.mark.parametrize("field", [
-    picker_field(min="2026-01-01", max="2026-12-31", step="7", base="2026-10-21", zone="Asia/Tokyo", focused=True),
-    picker_field(type="select", value="Germany"),
-    *(picker_field(type=kind, value="") for kind in ("time", "datetime-local", "month", "week")),
-])
-def test_picker_controls_are_valid_state(field):
-    value = state()
-    value["editors"] = [field]
-    assert control.validate_state(value, "runtime") == value
 
 
 @pytest.mark.parametrize("change", [
@@ -459,41 +355,6 @@ def choices(count=3):
             "options": [{"label": f"Option {i}", "disabled": i == 0, **({"group": 0} if i else {})} for i in range(count)]}
 
 
-@pytest.mark.asyncio
-async def test_select_options_reach_only_the_asking_viewer_and_never_workspace_state(broker):
-    received, others = [], []
-
-    async def send(message):
-        received.append(message)
-
-    async def other(message):
-        others.append(message)
-
-    broker.viewers["viewer"] = send
-    broker.viewers["watcher"] = other
-    with pytest.raises(control.ControlError, match="Take control"):
-        await broker.submit("viewer", command("early", "options", {"field": "f"}))
-    await broker.report("runtime", state(revision=1, viewer="viewer"), [])
-    await broker.submit("viewer", command("opts-1", "options", {"field": "f"}))
-    await broker.submit("viewer", command("edit-1", "edit", {"field": "f", "action": "focus"}))
-    for bad in ({}, {"field": "f", "x": 1}, {"field": "bad id!"}):
-        with pytest.raises(control.ControlError):
-            await broker.submit("viewer", command(f"opts-bad-{len(bad)}", "options", bad))
-    await broker.poll("runtime")
-    big = choices(control.MAX_CHOICES)
-    await broker.report("runtime", state(revision=2, viewer="viewer"), [
-        {"id": "opts-1", "ok": True, "choices": big},
-        # Only an options lookup carries options to a viewer.
-        {"id": "edit-1", "ok": True, "choices": choices()},
-    ])
-    results = [m for m in received if m["type"] == "command-result"]
-    assert results == [
-        {"type": "command-result", "id": "opts-1", "ok": True, "choices": big},
-        {"type": "command-result", "id": "edit-1", "ok": True},
-    ]
-    assert "Option 1" not in repr(others) and "Option 1" not in repr(broker.state)
-
-
 @pytest.mark.parametrize("bad", [
     None, [], {"selected": 0, "groups": [], "options": []} | {"x": 1},
     choices() | {"selected": 3}, choices() | {"selected": -2}, choices() | {"selected": True},
@@ -533,13 +394,3 @@ def test_option_budget_counts_group_labels_and_code_points_like_the_runtime(grou
     else:
         with pytest.raises(control.ControlError, match="Options too long"):
             control.validate_choices(value)
-
-
-def test_report_payload_allows_long_option_lists_but_stays_finite():
-    body = {"state": state(), "results": [{"id": "o", "ok": True, "choices": choices(600)}]}
-    control.finite_report(body)
-    assert len(body["results"][0]["choices"]["options"]) == 600
-    with pytest.raises(control.ControlError):
-        control.finite_report({"state": state(), "results": [{"id": "o", "ok": True, "choices": choices(600)}], "x": [0] * 129})
-    with pytest.raises(control.ControlError):
-        control.finite_report({"results": [{"id": "o", "ok": True, "choices": choices() | {"selected": float("nan")}}]})

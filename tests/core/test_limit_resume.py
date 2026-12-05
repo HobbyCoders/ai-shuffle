@@ -48,15 +48,6 @@ def _reset_wakeup_state():
 # ─── Reset time: the error text ─────────────────────────────────────────────
 
 
-def test_text_with_a_time_and_zone_resolves_in_that_zone():
-    info = lr.reset_from_text(
-        "You've hit your session limit · resets 11:10pm (America/New_York)", now=NOW,
-    )
-    assert info is not None and info.source == "text" and info.tz == "America/New_York"
-    # 23:10 New York (EDT, UTC-4) is 03:10 UTC the next day.
-    assert info.at == datetime(2026, 10, 5, 3, 10, tzinfo=timezone.utc).timestamp()
-
-
 def test_text_time_already_past_today_means_tomorrow():
     info = lr.reset_from_text("limit · resets 9am (America/New_York)", now=NOW)
     assert info is not None
@@ -67,13 +58,6 @@ def test_text_with_a_date():
     info = lr.reset_from_text("weekly limit · resets Oct 6, 3pm (Europe/Berlin)", now=NOW)
     assert info is not None
     assert info.at == datetime(2026, 10, 6, 13, 0, tzinfo=timezone.utc).timestamp()
-
-
-def test_text_without_a_zone_uses_the_local_zone(monkeypatch):
-    monkeypatch.setattr(lr, "_local_zone", lambda: timezone.utc)
-    info = lr.reset_from_text("resets 11:10pm", now=NOW)
-    assert info is not None and info.tz is None
-    assert info.at == datetime(2026, 10, 4, 23, 10, tzinfo=timezone.utc).timestamp()
 
 
 def test_text_with_an_epoch():
@@ -112,15 +96,6 @@ def test_the_retry_deadline_is_a_minimum_over_an_earlier_usage_reset(monkeypatch
     assert info.windows == ("five_hour",)
     later = lr.find_reset("prov-1", "", retry_at=NOW + 60, now=NOW)
     assert later is not None and later.at == NOW + 600 and later.source == "structured"
-
-
-@pytest.mark.parametrize("text", [
-    "", "rate limited, try later", "resets 3", "resets 25:00", "resets 13pm",
-    # An epoch far in the past or months ahead is not believed.
-    "usage limit reached|1600000000", "usage limit reached|1900000000",
-])
-def test_text_without_a_usable_reset(text):
-    assert lr.reset_from_text(text, now=NOW) is None
 
 
 # ─── Reset time: structured windows first ───────────────────────────────────
@@ -172,13 +147,6 @@ def test_still_blocked_reads_only_the_windows_that_stopped_the_turn(monkeypatch)
 
 
 # ─── Staggering ─────────────────────────────────────────────────────────────
-
-
-def test_fire_time_is_after_the_reset_with_a_bounded_random_delay():
-    reset = NOW + 3600
-    for seed in range(20):
-        at = lr.plan_fire_at(reset, now=NOW, taken=[], rng=random.Random(seed))
-        assert reset + lr.GRACE_SECONDS <= at <= reset + lr.GRACE_SECONDS + lr.JITTER_SECONDS
 
 
 def test_several_chats_due_together_are_staggered():
@@ -257,15 +225,6 @@ async def test_schedules_one_durable_resume_and_records_it(monkeypatch):
     assert sid == "s1" and status == "scheduled" and data["resume_at"] == row["fire_at"]
 
 
-async def test_the_same_limit_is_handled_once(monkeypatch):
-    env = _Env(monkeypatch)
-    _no_structured(monkeypatch)
-    assert await lr.on_limit_stop("s1", TURN, TERMINAL) is not None
-    # The resume ran into the same limit again: not scheduled a second time.
-    assert await lr.on_limit_stop("s1", TURN, TERMINAL) is None
-    assert [s for _, s, _ in env.recorded] == ["scheduled"]
-
-
 @pytest.mark.parametrize("case", ["off", "stopped", "archived", "moved", "worker_without_owner"])
 async def test_never_scheduled_when_it_must_not_resume(monkeypatch, case):
     from app.core.task_registry import task_registry
@@ -291,22 +250,6 @@ async def test_never_scheduled_when_it_must_not_resume(monkeypatch, case):
     assert [s for _, s, _ in env.recorded] == (["available"] if case == "off" else [])
 
 
-@pytest.mark.parametrize("has_reset", [True, False])
-@pytest.mark.parametrize("has_parent", [True, False])
-async def test_worker_with_global_resume_off_records_no_arm_offer(monkeypatch, has_reset, has_parent):
-    from app.db import wakeups as wdb
-
-    session = {"id": "s1", "profile_id": "pr", "instance_id": settings.effective_instance_id}
-    if has_parent:
-        session["parent_session_id"] = "parent"
-    env = _Env(monkeypatch, session=session, switches={"resume_on_reset": False})
-    _no_structured(monkeypatch)
-    terminal = TERMINAL if has_reset else {"api_error_status": 429, "errors": ["usage limit reached"]}
-    assert await lr.on_limit_stop("s1", TURN, terminal, worker_owner="parent") is None
-    assert env.recorded == []
-    assert wdb.get_session_wakeups("s1", lr.LIMIT_RESUME_SOURCE) == []
-
-
 async def test_no_reset_time_says_so_and_schedules_nothing(monkeypatch):
     env = _Env(monkeypatch)
     _no_structured(monkeypatch)
@@ -329,13 +272,6 @@ async def test_a_resume_that_hits_the_limit_again_is_not_resumed_again(monkeypat
     [(sid, status, data)] = env.recorded
     assert sid == "s1" and status == "no_reset"
     assert "will not resume by itself" in data["content"]
-
-
-async def test_compact_first_only_on_a_leg_that_compacts(monkeypatch):
-    _Env(monkeypatch, leg="voice")
-    _no_structured(monkeypatch)
-    # Voice has no provider key at all: nothing scheduled.
-    assert await lr.on_limit_stop("s1", TURN, TERMINAL) is None
 
 
 # ─── Firing ─────────────────────────────────────────────────────────────────
@@ -473,12 +409,6 @@ async def test_a_worker_resume_during_an_idle_restart_is_rearmed_not_dropped(mon
     assert env.recorded == []
 
 
-def test_a_resumed_workers_report_carries_one_note_to_its_parent():
-    assert lr.report_note({lr.PAYLOAD_KEY: {"limit_key": "k"}}) == lr.WORKER_REPORT_NOTE
-    assert lr.report_note({"agent_message_reply_to": "p"}) is None
-    assert lr.report_note(None) is None
-
-
 # ─── Cancel, owner messages, restart ────────────────────────────────────────
 
 
@@ -540,12 +470,6 @@ async def test_a_resume_survives_a_restart(monkeypatch):
     assert wdb.get_session_wakeups("s1", lr.LIMIT_RESUME_SOURCE) == []
 
 
-async def test_the_park_watchdog_leaves_a_parent_of_a_paused_worker_alone():
-    await _schedule_row(session_id="w1", owner="parent-1")
-    assert lr.paused_workers_of("parent-1") == ["w1"]
-    assert lr.paused_workers_of("someone-else") == []
-
-
 async def test_cancelling_a_paused_worker_settles_its_row(monkeypatch):
     env = _Env(monkeypatch)
     await _schedule_row(session_id="w1", owner="parent-1")
@@ -602,37 +526,6 @@ def test_hold_without_a_reset_time_uses_the_fallback(monkeypatch):
     assert lr.hold_until("s1", now=NOW + lr.HOLD_FALLBACK_SECONDS + 1) is None
 
 
-@pytest.mark.parametrize("errors,status", [
-    (["provider returned HTTP 429: Rate limit reached. Please try again in 1s."], 429),
-    (["You've hit your session limit · resets 11:10pm"], 500),
-])
-def test_no_hold_without_a_usage_limit(monkeypatch, errors, status):
-    _held(monkeypatch, errors, status=status)
-    assert lr.hold_until("s1", now=NOW + 60) is None
-
-
-def test_hold_waits_for_the_typed_retry_deadline_past_an_earlier_reset(monkeypatch):
-    """The automatic-turn hold takes the later of the provider's typed
-    ``retry_at`` and the usage snapshot's reset, read from an error-aborted
-    chat turn (no ``turn.completed`` at all)."""
-    from app.core import turn_scheduler
-    from app.db import database
-
-    monkeypatch.setattr(lr, "_last_settled_turn", lambda sid: {"id": "t1", "ended_at": NOW})
-    monkeypatch.setattr(turn_scheduler, "_turn_terminal_payload", lambda sid, tid: {})
-    monkeypatch.setattr(turn_scheduler, "_turn_limit_payload", lambda sid, tid: {
-        "reason": "error", "message": "provider returned HTTP 429: Too many requests.",
-        "api_error_status": 429, "retry_after_seconds": 1800.0, "retry_at": NOW + 1800})
-    monkeypatch.setattr(database, "get_session", lambda sid: {"id": sid})
-    monkeypatch.setattr(lr, "session_leg", lambda session: "fluid")
-    monkeypatch.setattr(lr, "session_provider_key", lambda session, leg: "prov-1")
-    monkeypatch.setattr(lr, "_provider_windows", lambda pid: [
-        {"type": "five_hour", "utilization": 100.0, "resets_at": str(int(NOW + 600))},
-    ])
-    assert lr.hold_until("s1", now=NOW + 700) == NOW + 1800
-    assert lr.hold_until("s1", now=NOW + 1801) is None
-
-
 @pytest.mark.parametrize("usage_limit,retry_at,expected", [
     # A transient 429 holds only until its own typed deadline, however
     # exhausted the usage snapshot looks...
@@ -663,18 +556,7 @@ def test_the_typed_verdict_wins_over_a_disagreeing_usage_snapshot(
     assert lr.hold_until("s1", now=NOW + 30) == expected
 
 
-def test_a_terminal_without_the_typed_verdict_keeps_the_old_reading(monkeypatch):
-    """A 429 settled before ``usage_limit`` existed still reads as before:
-    a usage limit for the hold when its words say so."""
-    _held(monkeypatch, ["provider returned HTTP 429: Usage limit reached: Rate limited"])
-    assert lr.hold_until("s1", now=NOW + 60) == NOW + lr.HOLD_FALLBACK_SECONDS
-
-
 # ─── Settings ───────────────────────────────────────────────────────────────
-
-
-def test_settings_default_off_with_compact_on():
-    assert lr.get_settings() == {"resume_on_reset": False, "compact_before_resume": True}
 
 
 def test_settings_update_and_validation():

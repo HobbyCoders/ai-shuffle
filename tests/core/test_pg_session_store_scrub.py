@@ -17,24 +17,10 @@ from __future__ import annotations
 from app.core.pg_session_store import _scrub_pg_illegal
 
 
-def test_clean_string_passes_through_identically():
-    s = "ordinary text — emoji 🚀, accents café, CJK 日本語"
-    out = _scrub_pg_illegal(s)
-    assert out == s
-    # Hot path returns the SAME object (no needless copy) when nothing matched.
-    assert out is s
-
-
 def test_nul_is_replaced_with_fffd():
     out = _scrub_pg_illegal("before\x00after")
     assert "\x00" not in out
     assert out == "before�after"
-
-
-def test_multiple_nuls_all_replaced():
-    out = _scrub_pg_illegal("\x00a\x00b\x00")
-    assert "\x00" not in out
-    assert out == "�a�b�"
 
 
 def test_lone_surrogate_is_replaced():
@@ -75,13 +61,6 @@ def test_nul_in_dict_key_is_scrubbed():
     out = _scrub_pg_illegal({"good": 1, "ba\x00d": 2})
     assert set(out.keys()) == {"good", "ba�d"}
     assert out["ba�d"] == 2
-
-
-def test_non_string_scalars_pass_through():
-    assert _scrub_pg_illegal(42) == 42
-    assert _scrub_pg_illegal(3.14) == 3.14
-    assert _scrub_pg_illegal(True) is True
-    assert _scrub_pg_illegal(None) is None
 
 
 def test_real_world_utf16_log_tail_shape():

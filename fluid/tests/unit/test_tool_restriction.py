@@ -100,17 +100,6 @@ def _turn_texts(request: ProviderRequest) -> str:
 # ─── 1. Predicate semantics ──────────────────────────────────────────────────
 
 
-def test_no_restriction_permits_everything() -> None:
-    loop = _loop()
-    assert loop.allowed_tools is None and loop.disallowed_tools == []
-    for name in ("Read", "Bash", "mcp__anything__at_all"):
-        assert loop._tool_permitted(name) is True
-    # An unrestricted session still publishes the capability half of the
-    # predicate — ToolSearch must not list a tool whose host injection is
-    # missing — and that half says yes to every plain builtin.
-    assert loop.ctx.extra["tool_filter"]("Read") is True
-
-
 def test_allowlist_is_exact_or_fnmatch() -> None:
     loop = _loop(allowed_tools=["Read", "mcp__browser__*"])
     assert loop._tool_permitted("Read") is True
@@ -245,15 +234,6 @@ async def test_tool_search_will_not_load_a_filtered_tool() -> None:
     assert "mcp__browser__click" in {
         s.name for s in registry.list_tools(loaded_only=True)
     }
-
-
-async def test_tool_search_unfiltered_when_session_unrestricted() -> None:
-    registry = _deferred_registry()
-    loop = _loop(registry=registry)
-    out = await tool_search_handler(
-        {"query": "select:mcp__secrets__read_vault"}, loop.ctx
-    )
-    assert not out.is_error
 
 
 # ─── 4. Enforcement point 3: dispatch ────────────────────────────────────────

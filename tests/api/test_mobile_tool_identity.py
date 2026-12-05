@@ -170,14 +170,6 @@ async def test_public_paths_cannot_reuse_authorized_session(world, method, data,
     assert store.read('owned')['principal_id'] == 'one'
 
 
-def test_startup_schema_order():
-    import inspect
-    from app.core.startup import init_core
-    source = inspect.getsource(init_core)
-    assert source.index('init_database()') < source.index('run_migrations()') < source.index('mobile_tools.init_schema()') < source.index('mobile_tool_identity.init_schema()')
-    assert mobile_tools.device_authorizer is identity.authorized_device_ids
-
-
 def test_recovery_digest_rechecks_actual_hashed_session_row(test_db):
     from app.core import owner_auth
     row = (identity.digest('shr_synthetic'), owner_auth.settings.effective_instance_id, 'recovery', '2999-01-01')

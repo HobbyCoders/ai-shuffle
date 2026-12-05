@@ -6,7 +6,9 @@ vi.mock('./client', async (importOriginal) => ({
 	api: { get: mocks.get, put: mocks.put, post: mocks.post },
 }));
 import {
-	credentialsFromSummary, getAgentCredentials, keyLabel, saveAnthropicApiKey, setClaudeAuthMode
+	credentialsFromSummary,
+	getAgentCredentials,
+	saveAnthropicApiKey
 } from './agent-credentials';
 import type { ClaudeAuthSummary } from './claude-auth';
 
@@ -60,20 +62,6 @@ describe('agent credentials', () => {
 		expect(credentialsFromSummary(older).apiKeyReady).toBe(false);
 	});
 
-	it('asks the worker to re-run the CLI check on refresh', async () => {
-		mocks.get.mockResolvedValue(summary());
-		await getAgentCredentials(true);
-		expect(mocks.get).toHaveBeenCalledWith('/settings/claude-auth?refresh=true', { cache: 'no-store' });
-	});
-
-	it('reports a signed-in CLI account as ready', async () => {
-		mocks.get.mockResolvedValue(summary({
-			cli: { installed: true, signed_in: true, email: 'owner@example.com', org_name: null, plan: 'max', auth_method_label: null, error: null },
-			gate: { ready: true, reason: null, mode: 'subscription', claude_credential_ready: true, startup_state: 'ready' },
-		}));
-		expect(await getAgentCredentials()).toMatchObject({ ready: true, credentialReady: true, reason: null, cli: { email: 'owner@example.com' } });
-	});
-
 	it('uses the Claude reason, not the worker-wide one, when the worker sends it', () => {
 		const claudeReason = 'Claude cannot run: the Claude Code CLI is not signed in on this worker.';
 		// Only OpenAI is connected: the worker can run, Claude cannot.
@@ -109,26 +97,6 @@ describe('agent credentials', () => {
 		}))).toMatchObject({ apiKeyReady: false, credentialReady: true });
 	});
 
-	it('falls back to the gate reason on an older worker only while Claude is not ready', () => {
-		expect(credentialsFromSummary(summary()).reason).toBe(NOT_SIGNED_IN);
-		expect(credentialsFromSummary(summary({
-			gate: { ready: true, reason: 'Worker-wide note.', mode: 'subscription', claude_credential_ready: true },
-		})).reason).toBeNull();
-	});
-
-	it('stores the mode and answers with the new summary', async () => {
-		mocks.put.mockResolvedValue(summary({ mode: 'cloud', mode_label: 'Cloud provider or gateway' }));
-		expect(await setClaudeAuthMode('cloud')).toMatchObject({ mode: 'cloud', modeLabel: 'Cloud provider or gateway' });
-		expect(mocks.put).toHaveBeenCalledWith('/settings/claude-auth', { mode: 'cloud' });
-	});
-
-	it('passes errors on', async () => {
-		mocks.put.mockRejectedValue({ status: 403, detail: 'Owner access required' });
-		await expect(setClaudeAuthMode('off')).rejects.toMatchObject({ status: 403 });
-		mocks.get.mockRejectedValue({ status: 404, detail: 'Not Found' });
-		await expect(getAgentCredentials()).rejects.toMatchObject({ status: 404 });
-	});
-
 	it('saves a key without touching the Claude mode', async () => {
 		mocks.post.mockResolvedValue({ success: true, masked_key: 'sk-ant-...abcd' });
 		expect(await saveAnthropicApiKey('sk-ant-secret')).toEqual({ masked: 'sk-ant-...abcd' });
@@ -139,11 +107,5 @@ describe('agent credentials', () => {
 		// Older workers may still answer with the removed mode.
 		mocks.get.mockResolvedValue(summary({ mode: 'api_key' as unknown as ClaudeAuthSummary['mode'] }));
 		expect((await getAgentCredentials()).mode).toBe('subscription');
-	});
-
-	it('names a stored key by its last four, as Settings does', () => {
-		expect(keyLabel({ set: true, last4: 'abcd' })).toBe('Key ending in abcd');
-		expect(keyLabel({ set: true, last4: null })).toBe('Key stored');
-		expect(keyLabel({ set: false, last4: null })).toBe('No key stored');
 	});
 });

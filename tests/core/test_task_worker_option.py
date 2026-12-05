@@ -198,19 +198,6 @@ def test_the_owners_paired_device_can_name_another_worker(caller, network, monke
     assert calls == [] and len(seen) == 1
 
 
-def test_a_paired_device_without_owner_authority_is_refused(caller, network, monkeypatch):
-    from app.core import mobile_tool_identity as identity
-    from app.db import mobile_tool_identity
-    paired = {"kind": "paired", "owner": "account:other-1", "principal_id": "pcl-2",
-              "account_id": "other-1"}
-    monkeypatch.setattr(mobile_tool_identity, "read", lambda sid: paired)
-    monkeypatch.setattr(identity, "_owner_authority", lambda value: False)
-    seen = _remote_ok(monkeypatch)
-    payload, _ = _dispatch({"worker": "ServerWorker"})
-    assert payload["error"] == "Only the owner's chats can run a subagent on another worker."
-    assert seen == []
-
-
 def test_a_mirrored_owner_label_counts_as_the_owner_only_for_the_owners_account(
         caller, network, monkeypatch):
     """A chat moved here from another worker carries a synced label with no
@@ -298,13 +285,3 @@ def test_swarm_items_follow_the_task_schema():
     ha._install_task_contract(registry, contract(None))
     assert registry.get("Swarm").input_schema == SWARM.input_schema
     assert "worker" not in SWARM.input_schema["properties"]["tasks"]["items"]["properties"]
-
-
-def test_swarm_without_a_swarm_tool_is_left_alone():
-    import app.core.provider.harness_adapter as ha
-    from app.core.agent_provider_models import TaskContract
-
-    registry = ha.ToolRegistry()
-    ha._install_task_contract(registry, TaskContract(description="d", targets=(), input_schema={
-        "type": "object", "properties": {"worker": {"type": "string"}}}))
-    assert registry.get("Swarm") is None

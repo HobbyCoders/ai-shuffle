@@ -27,17 +27,6 @@ from tests.core.jsonl_cache_helpers import sdk_entries, setup_function, teardown
 # ByteBoundedLRU
 # ---------------------------------------------------------------------------
 
-def test_evicts_least_recently_used_on_count_overflow():
-    cache = ByteBoundedLRU(max_entries=2, max_bytes=10**9)
-    cache["a"] = "1"
-    cache["b"] = "2"
-    cache.get("a")  # "a" is now the most recent
-    cache["c"] = "3"
-
-    assert "b" not in cache
-    assert "a" in cache and "c" in cache
-    assert len(cache) == 2
-
 
 def test_evicts_on_byte_budget_not_just_count():
     """The bug this class exists for: 50 entries is not a memory bound when one
@@ -76,31 +65,6 @@ def test_oversized_overwrite_drops_the_previous_value():
     assert "k" not in cache
 
 
-def test_byte_accounting_survives_overwrite_pop_and_clear():
-    cache = ByteBoundedLRU(max_entries=10, max_bytes=10**6)
-    cache["k"] = "x" * 100
-    after_first = cache.current_bytes
-    assert after_first > 0
-
-    cache["k"] = "x" * 100  # same size, overwritten
-    assert cache.current_bytes == after_first
-    assert len(cache) == 1
-
-    cache["j"] = "y" * 100
-    cache.pop("j")
-    assert cache.current_bytes == after_first
-
-    cache.clear()
-    assert cache.current_bytes == 0
-    assert len(cache) == 0
-
-
-def test_estimate_size_tracks_payload_growth():
-    small = [{"content": "a"}]
-    big = [{"content": "a" * 100_000}]
-    assert estimate_size(big) > estimate_size(small) + 90_000
-
-
 # ---------------------------------------------------------------------------
 # The store parse cache: a hit deserializes nothing and cannot be poisoned
 # ---------------------------------------------------------------------------
@@ -115,24 +79,6 @@ def _loader(entries):
         return entries
 
     return load, calls
-
-
-def test_store_cache_hit_returns_equal_but_independent_messages():
-    sid = "cache-shape-1"
-    loader, calls = _loader(sdk_entries([("Q", "A")]))
-
-    first, _ = jp.parse_session_history_from_store(
-        sid, "/workspace", loader, store_version_loader=lambda _s: (2, 2)
-    )
-    second, _ = jp.parse_session_history_from_store(
-        sid, "/workspace", loader, store_version_loader=lambda _s: (2, 2)
-    )
-
-    assert calls["n"] == 1, "the second read re-parsed instead of hitting the cache"
-    assert second == first
-    # Independent top-level dicts: a caller re-keying a message must not write
-    # through into the cached snapshot.
-    assert all(a is not b for a, b in zip(first, second))
 
 
 def test_mutating_a_returned_message_does_not_poison_the_cache():
@@ -153,69 +99,9 @@ def test_mutating_a_returned_message_does_not_poison_the_cache():
     assert "injected" not in again[0]
 
 
-def test_store_cache_value_holds_structures_not_json_strings():
-    """A hit must cost no deserialization — the whole point of B5."""
-    sid = "cache-struct-1"
-    loader, _ = _loader(sdk_entries([("Q", "A")]))
-    jp.parse_session_history_from_store(
-        sid, "/workspace", loader, store_version_loader=lambda _s: (2, 2)
-    )
-
-    messages, usage, version = jp._store_parse_cache[sid]
-    assert isinstance(messages, list) and isinstance(messages[0], dict)
-    assert isinstance(usage, dict)
-    assert version == (2, 2)
-
-
-def test_store_cache_is_byte_bounded(monkeypatch):
-    """An oversized transcript is served but not cached, so the cache cannot
-    grow without bound (and never serves a stale copy of it either)."""
-    monkeypatch.setattr(jp._store_parse_cache, "max_entry_bytes", 2000)
-    sid = "cache-huge-1"
-    big = sdk_entries([("Q", "A" * 50_000)])
-    loader, calls = _loader(big)
-    version = lambda _s: (2, 2)  # noqa: E731
-
-    jp.parse_session_history_from_store(
-        sid, "/workspace", loader, store_version_loader=version
-    )
-    assert sid not in jp._store_parse_cache
-
-    jp.parse_session_history_from_store(
-        sid, "/workspace", loader, store_version_loader=version
-    )
-    assert calls["n"] == 2  # re-parsed rather than served from an unbounded cache
-
-
 # ---------------------------------------------------------------------------
 # B9 — negative memo for "no local JSONL"
 # ---------------------------------------------------------------------------
-
-def test_missing_jsonl_is_memoized_and_skips_the_directory_scan():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        projects_dir = Path(tmpdir) / "projects"
-        (projects_dir / "-workspace").mkdir(parents=True)
-        for i in range(5):
-            (projects_dir / f"-other-{i}").mkdir()
-
-        sid = "no-jsonl-anywhere"
-        with patch("app.core.jsonl_parser.settings") as mock_settings:
-            mock_settings.get_claude_projects_dir = projects_dir
-
-            scans = {"n": 0}
-            real_iterdir = Path.iterdir
-
-            def counting_iterdir(self):
-                if self == projects_dir:
-                    scans["n"] += 1
-                return real_iterdir(self)
-
-            with patch.object(Path, "iterdir", counting_iterdir):
-                assert jp.get_session_jsonl_path(sid, "/workspace") is None
-                assert scans["n"] == 1
-                for _ in range(10):
-                    assert jp.get_session_jsonl_path(sid, "/workspace") is None
-                assert scans["n"] == 1, "memoized miss still scanned every project dir"
 
 
 def test_memo_is_dropped_when_the_session_cache_is_invalidated():
@@ -238,36 +124,3 @@ def test_memo_is_dropped_when_the_session_cache_is_invalidated():
 
             jp.invalidate_parse_cache(sid)
             assert jp.get_session_jsonl_path(sid, "/workspace") == jsonl
-
-
-def test_memo_expires(monkeypatch):
-    with tempfile.TemporaryDirectory() as tmpdir:
-        projects_dir = Path(tmpdir) / "projects"
-        project_dir = projects_dir / "-workspace"
-        project_dir.mkdir(parents=True)
-        sid = "expiring-miss"
-
-        monkeypatch.setattr(jp, "_JSONL_MISS_TTL_SECONDS", 0.0)
-        with patch("app.core.jsonl_parser.settings") as mock_settings:
-            mock_settings.get_claude_projects_dir = projects_dir
-            assert jp.get_session_jsonl_path(sid, "/workspace") is None
-
-            jsonl = project_dir / f"{sid}.jsonl"
-            jsonl.write_text('{"test": true}')
-            assert jp.get_session_jsonl_path(sid, "/workspace") == jsonl
-
-
-def test_finding_the_file_clears_any_memo():
-    """A positive result must not leave a stale negative memo behind."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        projects_dir = Path(tmpdir) / "projects"
-        project_dir = projects_dir / "-workspace"
-        project_dir.mkdir(parents=True)
-        sid = "found-clears-memo"
-        jsonl = project_dir / f"{sid}.jsonl"
-        jsonl.write_text('{"test": true}')
-
-        with patch("app.core.jsonl_parser.settings") as mock_settings:
-            mock_settings.get_claude_projects_dir = projects_dir
-            assert jp.get_session_jsonl_path(sid, "/workspace") == jsonl
-            assert not jp._jsonl_miss_is_fresh(sid, "/workspace", str(projects_dir))

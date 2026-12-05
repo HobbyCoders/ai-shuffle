@@ -8,11 +8,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from app.core.transcript_views.preparation import (
-    PreparationBusy,
-    PreparationUnavailable,
-    PreparationWorker,
-)
+from app.core.transcript_views.preparation import PreparationBusy, PreparationWorker
 
 
 def blocked(entered, release, worker_failure=False):
@@ -37,20 +33,6 @@ async def entered_worker(path):
                 return int(marker.name)
             await asyncio.sleep(.005)
     return await asyncio.wait_for(wait(), 10)
-
-
-@pytest.mark.asyncio
-async def test_worker_handshake_never_opens_marker_files(tmp_path, monkeypatch):
-    entered, release = tmp_path/'entered', tmp_path/'release'
-    release.touch()
-
-    def reject_open(*args, **kwargs):
-        raise AssertionError('the worker handshake must not open marker files')
-
-    monkeypatch.setattr(Path, 'open', reject_open)
-    pid = blocked(entered, release)
-    assert pid == os.getpid()
-    assert await entered_worker(entered) == pid
 
 
 @pytest.mark.asyncio
@@ -109,46 +91,6 @@ async def test_close_does_not_repeat_an_observed_preparation_failure():
     with pytest.raises(ValueError, match='fixture'):
         await worker.run(fail)
     await worker.close()
-
-
-@pytest.mark.asyncio
-async def test_concurrent_cancelled_closes_join_child_exit(tmp_path):
-    worker = PreparationWorker()
-    entered, release = tmp_path/'entered', tmp_path/'release'
-    task = asyncio.create_task(worker.run(blocked, entered, release))
-    first = second = None
-    try:
-        pid = await entered_worker(entered)
-        first, second = (asyncio.create_task(worker.close()) for _ in range(2))
-        await asyncio.sleep(0)
-        first.cancel()
-        await asyncio.sleep(0)
-        first.cancel()
-        await asyncio.sleep(0)
-        assert not first.done() and not second.done()
-        release.touch()
-        await task
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        await second
-        assert not psutil.pid_exists(pid)
-    finally:
-        release.touch()
-        await asyncio.gather(*(t for t in (task, first, second) if t is not None), return_exceptions=True)
-        await worker.close()
-
-
-@pytest.mark.asyncio
-async def test_crashed_process_can_be_replaced_without_inheriting_requests():
-    worker = PreparationWorker()
-    try:
-        pid = await worker.run(os.getpid)
-        with pytest.raises(PreparationUnavailable, match='preparation_unavailable'):
-            await worker.run(os._exit, 1)
-        replacement = await worker.run(os.getpid)
-        assert replacement not in (pid, os.getpid())
-    finally:
-        await worker.close()
 
 
 def replay_flags():

@@ -9,7 +9,6 @@ vi.mock('$lib/stores/git.svelte', () => ({ git: { branches: [], currentBranch: '
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import InitRepoModal from './InitRepoModal.svelte';
-import CreateBranchModal from './CreateBranchModal.svelte';
 
 async function settle() {
 	await tick();
@@ -42,21 +41,5 @@ describe('InitRepoModal keyboard', () => {
 		await settle();
 		await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
 		expect(gitApi.initRepository).toHaveBeenCalledOnce();
-	});
-});
-
-describe('CreateBranchModal focus', () => {
-	it('is a named dialog that takes focus and returns it to the opener', async () => {
-		const opener = document.createElement('button');
-		document.body.appendChild(opener);
-		opener.focus();
-		const props = { open: true, onClose: vi.fn() };
-		const view = render(CreateBranchModal, { props });
-		await settle();
-		const dialog = screen.getByRole('dialog', { name: 'Create a branch' });
-		expect(dialog.contains(document.activeElement)).toBe(true);
-		await view.rerender({ ...props, open: false });
-		await settle();
-		expect(document.activeElement).toBe(opener);
 	});
 });

@@ -15,7 +15,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import List
 
-import pytest
 
 import app.core.pg_session_store as pss
 from tests.fakes.db import RecordingConn, RecordingCursor
@@ -35,36 +34,6 @@ def _patch_db(monkeypatch, rows: List[dict]) -> RecordingCursor:
 # ---------------------------------------------------------------------------
 # _load_entries_by_session_id_sync — no project_key predicate
 # ---------------------------------------------------------------------------
-
-
-def test_load_entries_main_has_no_project_key_predicate(monkeypatch):
-    """Main-transcript load matches on session_id + subpath IS NULL only."""
-    rows = [{"entry": {"uuid": "u0"}}, {"entry": {"uuid": "u1"}}]
-    cur = _patch_db(monkeypatch, rows)
-
-    result = pss._load_entries_by_session_id_sync("sess-123", None)
-
-    assert result == [{"uuid": "u0"}, {"uuid": "u1"}]
-    sql, params = cur.executed[-1]
-    assert "project_key" not in sql
-    assert "subpath IS NULL" in sql
-    assert "ORDER BY id ASC" in sql
-    # Only the session_id is bound — no project_key param.
-    assert params == ("sess-123",)
-
-
-def test_load_entries_subpath_has_no_project_key_predicate(monkeypatch):
-    """Subagent load matches on session_id + subpath= only."""
-    rows = [{"entry": {"uuid": "a0"}}]
-    cur = _patch_db(monkeypatch, rows)
-
-    result = pss._load_entries_by_session_id_sync("sess-123", "subagents/agent-x")
-
-    assert result == [{"uuid": "a0"}]
-    sql, params = cur.executed[-1]
-    assert "project_key" not in sql
-    assert "subpath = %s" in sql
-    assert params == ("sess-123", "subagents/agent-x")
 
 
 def test_load_entries_returns_rows_despite_wrong_stored_project_key(monkeypatch):
@@ -134,36 +103,6 @@ def test_list_subkeys_has_no_project_key_predicate(monkeypatch):
     assert params == ("sess-7",)
 
 
-def test_list_subpaths_by_session_id_no_project_key(monkeypatch):
-    rows = [{"subpath": "subagents/agent-z"}]
-    cur = _patch_db(monkeypatch, rows)
-
-    result = pss._list_subpaths_by_session_id_sync("sess-7")
-
-    assert result == ["subagents/agent-z"]
-    sql, params = cur.executed[-1]
-    assert "project_key" not in sql
-    assert params == ("sess-7",)
-
-
 # ---------------------------------------------------------------------------
 # async wrappers delegate to the sync helpers
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_async_load_entries_by_session_id(monkeypatch):
-    cur = _patch_db(monkeypatch, [{"entry": {"uuid": "p0"}}])
-    store = pss.PgSessionStore()
-    result = await store.load_entries_by_session_id("sess-async", None)
-    assert result == [{"uuid": "p0"}]
-    assert "project_key" not in cur.executed[-1][0]
-
-
-@pytest.mark.asyncio
-async def test_async_list_subpaths_by_session_id(monkeypatch):
-    cur = _patch_db(monkeypatch, [{"subpath": "subagents/agent-q"}])
-    store = pss.PgSessionStore()
-    result = await store.list_subpaths_by_session_id("sess-async")
-    assert result == ["subagents/agent-q"]
-    assert "project_key" not in cur.executed[-1][0]

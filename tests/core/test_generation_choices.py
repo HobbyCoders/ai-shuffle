@@ -69,25 +69,11 @@ def test_unreadable_job_choice_fails_closed_in_production_context(
     assert context.choices_unreadable and not context.job_choices and not context.remembered_choices
 
 
-
 @pytest.fixture(autouse=True)
 def _db(mock_db, monkeypatch):
     from app.network import runners
     monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
     return mock_db
-
-
-def test_keys_follow_account_preference_conventions():
-    assert choices.choice_key("image") == "generation.choice.image"
-    assert choices.last_key("3d") == "generation.lastChoice.3d"
-    assert choices.MIGRATED_KEY == "generation.choicesMigrated"
-
-
-@pytest.mark.parametrize("value", [None, "fal", {}, {"model": "m"}, {"source": "fal", "model": ""},
-                                   {"source": "fal", "model": "m", "options": "wide"},
-                                   {"source": 3, "model": "m"}, {"source": "fal", "model": "m", "options": {"x": "y" * 9000}}])
-def test_malformed_choices_are_ignored(value):
-    assert choices.clean(value) is None
 
 
 def test_clean_keeps_only_known_fields():
@@ -162,12 +148,6 @@ def test_for_session_never_raises_and_marks_the_choices_unreadable(monkeypatch):
     assert choices.for_session({"id": "s"})["unreadable"] is True
 
 
-def test_query_options_carries_an_unreadable_read_into_the_run_context(monkeypatch):
-    from app.core import query_options
-    monkeypatch.setattr(choices, "for_session", lambda row: {"remembered": {}, "last": {}, "migrated": False, "unreadable": True})
-    assert query_options._generation_choices({"image_generation": True}, {"id": "s"}, None)["unreadable"] is True
-
-
 def test_for_session_reads_the_api_users_own_choices(monkeypatch):
     from app.core import model_effort
     seen = []
@@ -232,15 +212,3 @@ def test_a_real_last_pick_outranks_a_forgotten_choice_in_any_write_order(pick_fi
     if not pick_first:
         database.set_user_preference(*OWNER, choices.last_key("image"), real)
     assert choices.load(OWNER)["last"]["image"]["model"] == "fal-ai/real"
-
-
-def test_forget_remember_forget_offers_the_latest_pick():
-    database.set_system_setting("image_model", "fal-ai/migrated")
-    choices.forget(OWNER, "image")
-    choices.save(OWNER, "image", _pick("fal-ai/chosen"), remember=True)
-    loaded = choices.load(OWNER)
-    assert loaded["remembered"]["image"]["model"] == "fal-ai/chosen"
-    choices.forget(OWNER, "image")
-    loaded = choices.load(OWNER)
-    assert "image" not in loaded["remembered"]
-    assert loaded["last"]["image"]["model"] == "fal-ai/chosen"

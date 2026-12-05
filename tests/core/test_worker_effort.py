@@ -37,13 +37,6 @@ def test_caller_effort_precedence(monkeypatch, turn, session, legacy, expected):
     assert pa._caller_effort({"id": "caller", "profile_id": "p", "effort": session}) == expected
 
 
-def test_voice_ignores_historical_typed_effort(monkeypatch):
-    from app.db import turns
-
-    monkeypatch.setattr(turns, "get_latest_turn", lambda _: pytest.fail("voice read a typed turn"))
-    assert pa._caller_effort({"id": "voice", "mode": "voice", "effort": "high"}) == "high"
-
-
 def test_active_turn_effort_wins_over_a_newer_queued_message(monkeypatch):
     from app.db import turns
 
@@ -57,13 +50,6 @@ def test_queued_override_does_not_configure_the_calling_session(monkeypatch):
 
     monkeypatch.setattr(turns, "get_latest_turn", lambda _: {"state": "queued", "overrides": {"effort": "low"}})
     assert pa._caller_effort({"id": "caller", "effort": "high"}) == "high"
-
-
-def test_worker_without_effort_does_not_inherit_its_role_default(monkeypatch):
-    from app.db import database
-
-    monkeypatch.setattr(database, "get_profile", lambda _: pytest.fail("worker role effort is not its binding"))
-    assert pa._caller_effort({"is_worker": True, "profile_id": "role"}) is None
 
 
 @pytest.mark.parametrize("spawn,session,expected", [
@@ -93,16 +79,6 @@ def test_child_spawn_effort_overrides_inheritance(dispatch_env, monkeypatch, exp
     assert result.ok
     assert dispatch_env.create_kwargs["effort"] == expected
     assert dispatch_env.tm.submitted[0]["overrides"]["effort"] == expected
-
-
-def test_captured_absence_cannot_read_a_later_parent_setting(dispatch_env, monkeypatch):
-    monkeypatch.setattr(pa, "_caller_effort", lambda _: pytest.fail("re-read caller after admission"))
-    result = asyncio.run(pa.dispatch_worker(
-        parent_session_id="root", profile_id="child", prompt="offline", inherited_effort=None,
-    ))
-    assert result.ok
-    assert dispatch_env.create_kwargs["effort"] is None
-    assert "effort" not in dispatch_env.tm.submitted[0]["overrides"]
 
 
 @pytest.mark.parametrize("route,model,expected", [

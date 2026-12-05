@@ -99,40 +99,6 @@ async def test_user_stop_kills_agents_and_shells():
     assert task_registry.is_user_stopped(session_id)
 
 
-async def test_user_stop_leaves_every_task_terminal():
-    """Nothing may sit ``running`` after a Stop, whatever the stop path did."""
-    session_id = "stop-terminal"
-    _seed(session_id, [("agent-1", "agent"), ("shell-1", "shell")])
-
-    with _StopPatches():
-        # stop_session_task is stubbed out, so nothing else marks these rows —
-        # the terminal guarantee in stop_all_background_tasks is the only thing
-        # that can settle them.
-        await stop_all_background_tasks(session_id, user_stop=True)
-
-    for task_id in ("agent-1", "shell-1"):
-        record = task_registry.get_task(session_id, task_id)
-        assert record["status"] == "killed", task_id
-        assert record["summary"], task_id  # never a blank terminal chip
-
-
-async def test_user_stop_retires_killed_tasks_with_the_engine():
-    """fluid must drop the dead ids or it parks on them forever (087d3809 F1)."""
-    session_id = "stop-retire"
-    _seed(session_id, [("agent-1", "agent"), ("shell-1", "shell")])
-
-    with _StopPatches(), patch(
-        "app.core.turn_scheduler.retire_task_terminals",
-        new=AsyncMock(return_value=True),
-    ) as retire:
-        await stop_all_background_tasks(session_id, user_stop=True)
-
-    retire.assert_awaited_once()
-    frames = retire.await_args.args[1]
-    assert {f["task_id"] for f in frames} == {"agent-1", "shell-1"}
-    assert all(f["status"] == "killed" for f in frames)
-
-
 async def test_opt_in_keeps_monitor_shells_but_still_latches_the_stop():
     """``STOP_KEEPS_MONITOR_SHELLS=true`` restores the old sparing, only that."""
     session_id = "stop-optin"

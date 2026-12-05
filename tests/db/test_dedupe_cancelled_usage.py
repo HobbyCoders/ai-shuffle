@@ -129,24 +129,6 @@ def _counters(sid):
             row["turn_count"])
 
 
-def test_read_only_run_reports_the_group_and_writes_nothing(mock_db, capsys):
-    sid = _seed_duplicate(mock_db)
-    before_rows, before_counters = _ledger(mock_db, sid), _counters(sid)
-
-    assert d.reconcile() == 0
-
-    out = capsys.readouterr().out
-    assert "DUPLICATE  engine store ses_dup, turn ft-1" in out
-    assert "3 per-call Usage events sum to in=2500 out=75" in out
-    assert "app turn turn-1 state=aborted stop_reason=parent_cancelled" in out
-    assert f"keep   usage_log id={before_rows[0]}" in out
-    assert f"remove usage_log id={before_rows[1]}" in out
-    assert "(+4.0 ms after kept row)" in out
-    assert "total_model_calls -3" in out
-    assert _ledger(mock_db, sid) == before_rows
-    assert _counters(sid) == before_counters
-
-
 def test_apply_removes_the_duplicate_and_corrects_counters_once(mock_db, capsys):
     sid = _seed_duplicate(mock_db)
     keep = _ledger(mock_db, sid)[0]

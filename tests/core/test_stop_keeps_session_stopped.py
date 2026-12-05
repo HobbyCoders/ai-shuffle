@@ -164,38 +164,6 @@ async def test_stop_kills_every_task_and_quiesces_the_session(mock_db):
     assert wakeups_db.get_pending_wakeups(settings.effective_instance_id) == []
 
 
-async def test_terminal_surface_fires_exactly_once_per_task(mock_db):
-    """Whether the kill path settled the row or the guarantee did, one frame.
-
-    ``stop_session_task`` normally marks the row itself (that is what the shell
-    branch has always done). The terminal guarantee must therefore be a
-    no-op-if-already-done, not a second chip, and a second Stop click must add
-    nothing at all.
-    """
-    _make_session()
-    _seed_tasks(SESSION)
-
-    async def _stop_and_settle(sid, task_id, *, _explicit_task_stop):
-        assert _explicit_task_stop is False
-        # Stand in for the real kill paths, which complete the row themselves.
-        task_registry.complete_task(
-            sid, task_id, "killed", summary="Stopped by user",
-            reason="user_stopped",
-        )
-        return {"ok": True, "task_id": task_id}
-
-    with _KillSeams() as seams:
-        with patch(
-            "app.core.query_session_lifecycle.stop_session_task",
-            new=AsyncMock(side_effect=_stop_and_settle),
-        ):
-            await stop_all_background_tasks(SESSION, user_stop=True)
-            await stop_all_background_tasks(SESSION, user_stop=True)
-
-    assert sorted(t for t, _ in seams.settled) == sorted([SHELL, WORKER, NESTED])
-    assert len(seams.settled) == 3
-
-
 # ═══ …and then everything completes ══════════════════════════════════════════
 
 

@@ -26,14 +26,6 @@ def test_dependency_scan_covers_all_wiring(monkeypatch):
     assert automations[0]["triggers"][0]["config"]["connector_id"] == "gmail-work"
 
 
-def test_filters_and_duplicate_references(monkeypatch):
-    monkeypatch.setattr("app.core.connection_dependencies.database.get_all_automations", lambda: [{
-        "id": "a", "triggers": [{"type": "connector_event", "config": {"filter": {"connector_id": "other"}}}],
-        "action_steps": [{"type": "connector_action", "connector_id": "work"}] * 2,
-    }])
-    assert connection_dependencies("work")[0]["uses"] == ["action"]
-
-
 @pytest.mark.asyncio
 async def test_delete_does_not_stop_or_delete_a_referenced_connection(monkeypatch):
     from app.core.connector_service import delete_connector

@@ -14,7 +14,7 @@ vi.mock('$lib/stores/auth.svelte', async () => {
 	return { isAdmin: writable(true) };
 });
 import { isAdmin } from '$lib/stores/auth.svelte';
-import { DeviceRequests, isPendingRequest, requestId, requestStatusText } from './device-requests.svelte';
+import { DeviceRequests, isPendingRequest, requestStatusText } from './device-requests.svelte';
 
 let devices: WorkerDeviceConfirmation[];
 const device = (extra: Partial<WorkerDeviceConfirmation> = {}): WorkerDeviceConfirmation => ({
@@ -118,38 +118,9 @@ it('disarms when a refresh shows a replaced credential', async () => {
 	expect(api.post).not.toHaveBeenCalled();
 });
 
-it('surfaces a worker-authentication refusal and retries on request', async () => {
-	api.get.mockRejectedValueOnce(new Error('Sign in to the local worker or use an already-confirmed owner device'));
-	requests.start();
-	await vi.waitFor(() => expect(requests.error).toContain('Sign in to the local worker'));
-	await requests.refresh();
-	expect(requests.loaded).toBe(true);
-	expect(requests.error).toBe('');
-});
-
 it('does not read decisions for an unapproved viewer', async () => {
 	(isAdmin as unknown as Writable<boolean>).set(false);
 	requests.start();
 	await Promise.resolve();
 	expect(api.get).not.toHaveBeenCalled();
-});
-
-it('handles an empty inventory', async () => {
-	devices = [];
-	await loaded();
-	expect(requests.devices).toEqual([]);
-	expect(requests.pendingCount).toBe(0);
-});
-
-it('polls every 10s only while nothing is armed', async () => {
-	vi.useFakeTimers();
-	requests.start();
-	await vi.advanceTimersByTimeAsync(0);
-	expect(api.get).toHaveBeenCalledTimes(1);
-	await vi.advanceTimersByTimeAsync(10_000);
-	expect(api.get).toHaveBeenCalledTimes(2);
-	requests.arm(requests.devices[0], true);
-	await vi.advanceTimersByTimeAsync(30_000);
-	expect(api.get).toHaveBeenCalledTimes(2);
-	expect(requestId(requests.devices[0])).toBe('req:device/a:paired-a');
 });

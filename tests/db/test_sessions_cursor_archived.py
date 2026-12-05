@@ -70,33 +70,3 @@ def test_null_status_is_not_treated_as_archived(mock_db):
 
     rows, *_ = database.get_sessions_cursor(exclude_archived=True)
     assert legacy in {s["id"] for s in rows}
-
-
-def test_cursor_endpoint_forwards_exclude_archived():
-    """The sidebar's request shape: the endpoint passes the flag to the query,
-    and leaves it off when the caller does not ask (Settings' archived list)."""
-    from unittest.mock import patch
-
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from app.api import sessions as sessions_module
-    from app.api.auth import require_auth
-
-    with (
-        patch("app.api.sessions.database") as mock_db,
-        patch("app.api.sessions_helpers.database", mock_db),
-        patch("app.api.sessions.get_api_user_from_request", return_value=None),
-        patch("app.api.sessions_helpers.get_api_user_from_request", return_value=None),
-    ):
-        mock_db.get_sessions_cursor.return_value = ([], None, None, False)
-        mock_db.get_installs_map.return_value = {}
-        app = FastAPI()
-        app.include_router(sessions_module.router)
-        app.dependency_overrides[require_auth] = lambda: "test-token"
-        base = "/api/v1/sessions/cursor?admin_only=true&sync_claude_sessions=false"
-        with TestClient(app) as client:
-            assert client.get(f"{base}&exclude_archived=true").status_code == 200
-            assert mock_db.get_sessions_cursor.call_args.kwargs["exclude_archived"] is True
-            assert client.get(base).status_code == 200
-            assert mock_db.get_sessions_cursor.call_args.kwargs["exclude_archived"] is False

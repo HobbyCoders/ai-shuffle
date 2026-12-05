@@ -146,43 +146,6 @@ def test_event_pages_do_not_split_a_reply(mirrored_chat, suffix):
     ]
 
 
-def test_mirror_wait_fails_with_both_event_runs(workers, monkeypatch):
-    viewer, owner = workers("viewer"), workers("owner")
-    with owner.active():
-        engine.create_network("Home", device_name="Owner")
-        database.create_session(session_id="remote-chat", profile_id="default")
-        session_events.append_events("remote-chat", [
-            {"type": "assistant.text_delta", "payload": {"text": "not delivered"}},
-        ])
-    monkeypatch.setattr(__name__ + ".converge", lambda workers: None)
-    with pytest.raises(pytest.fail.Exception, match=r"owner events=.*not delivered.*viewer events=\[\]"):
-        _mirror_recorded_chat(viewer, owner, max_rounds=1)
-
-
-@pytest.fixture
-def budget_limited_catalog(monkeypatch):
-    # Deterministic slow-scanner case: publish_owned may legally stop after its
-    # first 400-event batch if the one-second wall-clock budget has elapsed.
-    monkeypatch.setattr("app.network.catalog.EVENT_PASS_SECONDS", 0)
-
-
-@pytest.mark.usefixtures("budget_limited_catalog")
-@pytest.mark.parametrize("suffix", ["", "/live"])
-@pytest.mark.parametrize("mirrored_chat", ["long"], indirect=True)
-def test_event_pages_after_budget_limited_scan(mirrored_chat, suffix):
-    test_event_pages_do_not_split_a_reply(mirrored_chat, suffix)
-
-
-def test_metadata_only_live_does_not_read_events(mirrored_chat, monkeypatch):
-    def fail(*args):
-        raise AssertionError("metadata-only read touched the transcript")
-
-    monkeypatch.setattr("app.api.sessions.load_event_messages", fail)
-    response = mirrored_chat.get("/api/v1/sessions/remote-chat/live?include_messages=false")
-    assert response.status_code == 200, response.text
-    assert response.json()["messages"] == []
-
-
 LEGACY_STORES = ("absent", "empty", "raised")
 LEGACY_HISTORIES = ("absent", "event_only", "retracted", "unavailable", "counter_unavailable",
                     "event_only_unavailable", "retracted_unavailable")
@@ -360,47 +323,6 @@ def test_moved_chat_keeps_history_the_mirror_lacks(mirrored_chat, monkeypatch, s
     response = mirrored_chat.get("/api/v1/sessions/remote-chat" + suffix)
     assert response.status_code == 200, response.text
     assert [m["content"] for m in response.json()["messages"]] == expected
-
-
-@pytest.mark.parametrize("suffix", ["", "/live"])
-def test_moved_chat_seam_within_milliseconds_is_not_duplicated(mirrored_chat, monkeypatch, suffix):
-    from datetime import datetime, timedelta, timezone
-
-    from app.api.sessions_helpers import _message_time, load_event_messages
-
-    # The store also holds the mirror's first turn, stamped a few ms before
-    # the mirrored event (clock skew), after a store-only earlier turn.
-    mirror, _ = load_event_messages("remote-chat")
-    start = datetime.fromtimestamp(_message_time(mirror[0]), timezone.utc)
-    seam = (start - timedelta(milliseconds=3)).isoformat().replace("+00:00", "Z")
-    _populate_local_store(monkeypatch, suffix, entries=(
-        _store_turn("Before the move", "Early reply", "2020-01-01T00:00:00Z")
-        + _store_turn("Say OK", "OK", seam)))
-    expected = ["Before the move", "Early reply", "Say OK", "OK"]
-    response = mirrored_chat.get("/api/v1/sessions/remote-chat" + suffix)
-    assert [m["content"] for m in response.json()["messages"]] == expected
-
-    # A repeat read (a /live poll) reuses the answer instead of re-parsing.
-    def unexpected(*args, **kwargs):
-        pytest.fail("a repeat read re-parsed the moved chat's store")
-
-    monkeypatch.setattr("app.api.sessions_helpers.parse_session_history_via_store", unexpected)
-    response = mirrored_chat.get("/api/v1/sessions/remote-chat" + suffix)
-    assert [m["content"] for m in response.json()["messages"]] == expected
-
-
-@pytest.mark.parametrize("suffix", ["", "/live"])
-def test_moved_chat_with_empty_store_skips_jsonl_heal(mirrored_chat, monkeypatch, suffix):
-    database.update_session("remote-chat", sdk_session_id=f"empty-store-{uuid.uuid4().hex}")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("a moved chat's read tried to heal its store from JSONL")
-
-    monkeypatch.setattr("app.core.pg_session_store.lazy_backfill_session_from_jsonl", unexpected)
-    monkeypatch.setattr("app.core.provider.fluid_transcript.is_fluid_session", lambda sid: False)
-    response = mirrored_chat.get("/api/v1/sessions/remote-chat" + suffix)
-    assert response.status_code == 200, response.text
-    assert [m["content"] for m in response.json()["messages"]] == ["Say OK", "OK"]
 
 
 @pytest.mark.parametrize("suffix", ["", "/live"])

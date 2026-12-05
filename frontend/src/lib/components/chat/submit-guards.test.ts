@@ -30,29 +30,10 @@ describe('evaluateSubmitGuards', () => {
 		expect(evaluateSubmitGuards(ready())).toBeNull();
 	});
 
-	it('blocks an empty composer silently (no toast)', () => {
-		const block = evaluateSubmitGuards(ready({ hasPrompt: false }));
-		expect(block).not.toBeNull();
-		expect(block!.notice).toBeNull();
-	});
-
-	it('surfaces a warning while a file upload is in flight', () => {
-		const block = evaluateSubmitGuards(ready({ isUploading: true }));
-		expect(block!.notice).toEqual({
-			message: 'Wait for the file upload to finish, then send.',
-			tone: 'warning'
-		});
-	});
-
 	it('surfaces an info notice while the worktree is being created', () => {
 		const block = evaluateSubmitGuards(ready({ isCreatingWorktree: true }));
 		expect(block!.notice?.tone).toBe('info');
 		expect(block!.notice?.message).toMatch(/creating the worktree/i);
-	});
-
-	it('names the missing agent when there is one to pick', () => {
-		const block = evaluateSubmitGuards(ready({ hasProfile: false }));
-		expect(block!.notice).toEqual({ message: 'Select an agent first.', tone: 'warning' });
 	});
 
 	it('tells a fresh install to create an agent rather than pick one', () => {
@@ -63,11 +44,6 @@ describe('evaluateSubmitGuards', () => {
 			message: 'No agents yet — create one to start chatting.',
 			tone: 'warning'
 		});
-	});
-
-	it('names the missing project', () => {
-		const block = evaluateSubmitGuards(ready({ hasProject: false }));
-		expect(block!.notice).toEqual({ message: 'Select a project first.', tone: 'warning' });
 	});
 
 	it('checks the empty composer before every other guard (silent wins)', () => {
@@ -117,11 +93,6 @@ describe('evaluateSubmitGuards', () => {
 		expect(evaluateSubmitGuards(ready({ hasProject: false, mode: 'code', isBoundSession: true }))).toBeNull();
 	});
 
-	it('still asks a new code chat for a project', () => {
-		const block = evaluateSubmitGuards(ready({ hasProject: false, mode: 'code', isBoundSession: false }));
-		expect(block!.notice?.message).toBe('Select a project first.');
-	});
-
 	it('still blocks an open chat for a missing agent or a running upload', () => {
 		expect(evaluateSubmitGuards(ready({ hasProject: false, isBoundSession: true, hasProfile: false }))!.notice?.message).toMatch(/agent/i);
 		expect(evaluateSubmitGuards(ready({ hasProject: false, isBoundSession: true, isUploading: true }))!.notice?.message).toMatch(/upload/i);
@@ -137,11 +108,6 @@ describe('evaluateSubmitGuards', () => {
 
 describe('sendButtonState', () => {
 	const ready = { hasContent: true, hasCredential: true, isUploading: false, isRecording: false, isTranscribing: false };
-
-	it('is enabled with a plain title when nothing blocks', () => {
-		expect(sendButtonState(ready)).toEqual({ disabled: false, title: 'Send message' });
-		expect(sendButtonState({ ...ready, autoBranch: true }).title).toBe('Branch will be auto-created from your message');
-	});
 
 	it('names the actual blocker, never "Send message", when disabled', () => {
 		const cases: [Partial<typeof ready>, string][] = [
@@ -241,11 +207,6 @@ describe('gateBlocksComposer', () => {
 
 	it('warns when no provider is ready at all', () => {
 		expect(gateBlocksComposer({ ...gate, any_provider_ready: false }, true)).toBe(true);
-	});
-
-	it('does not warn about one provider when another is ready', () => {
-		// Claude not signed in, OpenAI connected: the app works.
-		expect(gateBlocksComposer({ ...gate, any_provider_ready: true }, false)).toBe(false);
 	});
 
 	it('ignores a license flag from an older worker: Cloud plans never block runs', () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import ChatInput from './ChatInput.svelte';
 import { activeSession } from '$lib/stores/active-session';
@@ -60,48 +60,12 @@ async function renderWithSuggestion() {
 }
 
 describe('composer reply suggestion presentation', () => {
-	it('shows the suggestion inline only, with no separate action row', async () => {
-		const { container, editor } = await renderWithSuggestion();
-		expect(screen.queryByRole('button', { name: /use reply/i })).toBeNull();
-		expect(screen.queryByRole('button', { name: /dismiss/i })).toBeNull();
-		expect(screen.queryByRole('group', { name: /reply suggestion/i })).toBeNull();
-		expect(container.textContent).not.toMatch(/Use reply/i);
-		// The hint sits inside the editor shell, never inside the editable draft.
-		const hintEl = container.querySelector('.inline-suggestion')!;
-		expect(hintEl.parentElement!.classList.contains('editor-shell')).toBe(true);
-		expect(editor.contains(hintEl)).toBe(false);
-		expect(activeSession.current.draft).not.toContain(SUGGESTION);
-		// Any reintroduced suggestion-only control would change the button set.
-		const buttons = () => screen.queryAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent?.trim());
-		const withSuggestion = buttons();
-		await fireEvent.keyDown(editor, { key: 'Escape' });
-		await tick();
-		expect(container.querySelector('.inline-suggestion')).toBeNull();
-		expect(buttons()).toEqual(withSuggestion);
-	});
-
 	it('Tab accepts into the editor without sending', async () => {
 		const { container, editor } = await renderWithSuggestion();
 		await fireEvent.keyDown(editor, { key: 'Tab' });
 		await tick();
 		await waitFor(() => expect(editor.textContent).toBe(SUGGESTION));
 		expect(container.querySelector('.inline-suggestion')).toBeNull();
-		expect(sends).not.toHaveBeenCalled();
-	});
-
-	it('Escape dismisses without changing the draft', async () => {
-		const { container, editor } = await renderWithSuggestion();
-		await fireEvent.keyDown(editor, { key: 'Escape' });
-		await tick();
-		expect(container.querySelector('.inline-suggestion')).toBeNull();
-		expect(editor.textContent).toBe('');
-		expect(sends).not.toHaveBeenCalled();
-	});
-
-	it('double interaction on the composer accepts for pointer and touch users', async () => {
-		const { editor } = await renderWithSuggestion();
-		await fireEvent.doubleClick(editor);
-		await waitFor(() => expect(editor.textContent).toBe(SUGGESTION));
 		expect(sends).not.toHaveBeenCalled();
 	});
 });

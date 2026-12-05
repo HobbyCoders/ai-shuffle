@@ -27,20 +27,6 @@ describe("Session.runExclusive (per-session mutex)", () => {
     expect(log).toEqual(["start-a", "end-a", "start-b", "end-b"]);
   });
 
-  it("preserves FIFO order across three overlapping operations", async () => {
-    const session = makeSession();
-    const order: number[] = [];
-    await Promise.all(
-      [1, 2, 3].map((n) =>
-        session.runExclusive(async () => {
-          await delay(5 * (4 - n)); // later tasks would finish first if unserialized
-          order.push(n);
-        }),
-      ),
-    );
-    expect(order).toEqual([1, 2, 3]);
-  });
-
   it("a rejection propagates to its caller but does not poison the queue", async () => {
     const session = makeSession();
     await expect(

@@ -1,17 +1,4 @@
-import { assert, generateKeyPairSync, createHash, sign, execFileSync, fs, os, path, createRequire, vm, fileURLToPath, test, afterRename, require, SourceUpdates, RestorePointError, InstallerRequiredError, verifySourceManifest, treeDigest, requiredLauncher, startLauncher, buildEnvironment, removeSourceDirectory, extractor, repoScripts, publishedTree, LegacyUpdates, OldUpdates, A, B, C, E, KEY, fixture, installedLauncher, rollbackFixture, oldLauncherUpdate, legacyRetriedState, migratedPair, legacyFailedPair, stagedOver } from './helpers/source-updates-fixture.mjs';
-
-test('older launcher: each copy failure gets advice for its own cause',async t=>{
- for(const [error,advice] of [
-  [Object.assign(Error('EACCES: permission denied, copyfile'),{code:'EACCES'}),/not allowed to read or write a file in its data folder\. Check that folder's permissions/],
-  [Object.assign(Error('EBUSY: resource busy or locked, copyfile'),{code:'EBUSY'}),/in use\. Close other programs/],
-  [Object.assign(Error('EPERM: operation not permitted, copyfile'),{code:'EPERM'}),/in use\. Close other programs/],
-  [Error('Database restore point failed validation'),/did not match your database/],
-  [Error('something else'),/something else\. Choose Try again\./],
- ])await t.test(error.message,async t=>{
-  const o=await oldLauncherUpdate(t);o.db.snapshot=async()=>{throw error;};
-  await assert.rejects((await o.child()).requireRestorePoint(undefined,o.late),e=>e instanceof RestorePointError&&advice.test(e.message)&&(error.code==='EACCES'||!/permissions/.test(e.message)));
- });
-});
+import { assert, fs, path, vm, test, require, SourceUpdates, A, B, C, fixture, installedLauncher, rollbackFixture, legacyRetriedState, migratedPair } from './helpers/source-updates-fixture.mjs';
 
 test('signature, checksum, traversal and Windows alias failures are rejected before builds',async t=>{
  const f=await fixture(t);const r=await f.release(A);const u=f.create();await u.load();
@@ -72,7 +59,6 @@ test('an app-made restore point that cannot be discarded holds the database clos
  // Once the update started (or the point is committed), the running version is the point's own.
  assert.equal(await pointHeldFor(f.root, B), false);
 });
-
 
 test('source builds stage without replacing running files and activate on restart; offline launches work',async t=>{
  const f=await fixture(t);await f.release(A);let u=f.create();await u.load();assert.equal((await u.download()).kind,'ready');const old=await u.select();await u.healthy();
@@ -172,7 +158,6 @@ test('installed-entry factory fully hashes a real ready journal before selection
   });
  }
 });
-
 
 test('a corrupt independent marker fails closed and owner-confirmed repair preserves both quarantines',async t=>{
  const f=await fixture(t);const seed=f.create();await seed.load();await f.release(A);await seed.download();await seed.select();await seed.databaseStarting();await seed.healthy();

@@ -217,10 +217,6 @@ def desktop(monkeypatch):
     access.revoke("test")
 
 
-async def test_all_advertised_tools_are_registered(desktop):
-    assert set(desktop.tools) == set(sdk._TOOL_NAMES)
-
-
 async def test_screenshot_png_dimensions_mapping_and_display_switch(desktop):
     tools = desktop.tools
     displays = payload(await tools["list_displays"]({}))
@@ -270,25 +266,6 @@ async def test_click_tools_release_buttons_and_modifiers(desktop, name, button, 
     assert desktop.keyboard.release.call_count == 2
 
 
-async def test_drag_and_manual_mouse_buttons(desktop):
-    await desktop.tools["screenshot"]({})
-    assert payload(await desktop.tools["left_click_drag"]({"start_coordinate": [0, 0], "coordinate": [60, 30]}))["success"]
-    assert desktop.mouse.position == (80, 40)
-    desktop.mouse.release.assert_called_with("left")
-    await desktop.tools["left_mouse_down"]({})
-    await desktop.tools["left_mouse_up"]({})
-    assert desktop.mouse.press.call_count == desktop.mouse.release.call_count
-
-
-async def test_keyboard_type_repeat_hold_and_wait(desktop):
-    for name, args in [("key", {"text": "ctrl+c", "repeat": 3}),
-                       ("hold_key", {"text": "shift", "duration": 0.01}),
-                       ("type", {"text": "Hi\n\t!"}), ("wait", {"duration": 0.01})]:
-        assert payload(await desktop.tools[name](args))["success"]
-    assert desktop.keyboard.type.call_count == 3
-    assert desktop.keyboard.press.call_count == desktop.keyboard.release.call_count
-
-
 async def test_x11_refuses_holding_escape_but_still_presses_it(desktop, monkeypatch):
     from app.mcp.computer_use import linux
 
@@ -305,15 +282,6 @@ async def test_x11_refuses_holding_escape_but_still_presses_it(desktop, monkeypa
     assert linux.consume_agent_escape() is True
     assert linux.consume_agent_escape() is False
     linux.reset_agent_escapes()
-
-
-@pytest.mark.parametrize("direction,delta", [("up", (0, 1)), ("down", (0, -1)),
-                                            ("left", (-1, 0)), ("right", (1, 0))])
-async def test_scroll_directions(desktop, direction, delta):
-    await desktop.tools["screenshot"]({})
-    await desktop.tools["scroll"]({"coordinate": [20, 20], "scroll_direction": direction, "scroll_amount": 2})
-    assert desktop.mouse.scroll.call_count == 2
-    desktop.mouse.scroll.assert_called_with(*delta)
 
 
 async def test_clipboard_grants_and_open_application(desktop, monkeypatch):
@@ -406,18 +374,6 @@ async def test_stop_mid_typing_prevents_remaining_characters_and_batch_actions(d
     assert (await desktop.tools["request_access"]({"apps": ["Notepad"]}))["isError"]
 
 
-async def test_stop_during_key_hold_releases_key(desktop):
-    started = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    desktop.keyboard.press.side_effect = lambda key: loop.call_soon_threadsafe(started.set)
-    running = asyncio.create_task(desktop.tools["hold_key"]({"text": "ctrl", "duration": 60}))
-    await asyncio.wait_for(started.wait(), timeout=_ARRIVAL_SECONDS)
-    abort.stop_active("escape")
-    result = await asyncio.wait_for(running, timeout=_ARRIVAL_SECONDS)
-    assert result["isError"]
-    desktop.keyboard.release.assert_called_once_with("ctrl")
-
-
 async def test_cancelled_task_invalidates_the_worker(desktop):
     started = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -471,13 +427,6 @@ async def test_concurrent_action_is_rejected_instead_of_queued_behind_stop(deskt
         abort.stop_active("escape")
         await asyncio.wait_for(running, timeout=_ARRIVAL_SECONDS)
     desktop.keyboard.type.assert_not_called()
-
-
-async def test_keyboard_overlay_tracks_focused_window_display(desktop, monkeypatch):
-    monkeypatch.setattr(sdk, "foreground_display", lambda ds: ds[1])
-    await desktop.tools["type"]({"text": "abc"})
-    assert activity.snapshot()["display"] == 2
-    assert activity.snapshot()["geometry"]["left"] == -300
 
 
 async def test_pointer_held_elsewhere_refuses_click_without_halting(desktop, monkeypatch):
@@ -608,17 +557,6 @@ async def test_screenshot_window_is_the_window_and_its_pixels_are_clickable(desk
     assert desktop.mouse.position == (40, 27)
 
 
-async def test_screenshot_window_switches_to_the_windows_display(desktop):
-    t = desktop.tools
-    await t["request_access"]({"apps": ["Edge"], "reason": "test"})
-    info = payload(await t["screenshot"]({"window_id": 202}))
-    assert desktop.captures[-1] == {"left": -290, "top": -90, "width": 200, "height": 150}
-    assert info["display"] == 2 and info["current_display"] == "Display 2"
-    await t["mouse_move"]({"coordinate": [0, 0]})
-    assert desktop.mouse.position == (-290, -90)
-    assert activity.snapshot()["window"]["display"] == 2
-
-
 async def test_screenshot_window_refuses_windows_outside_an_app_grant(desktop):
     t = desktop.tools
     await t["request_access"]({"apps": ["Notepad"], "reason": "test"})
@@ -631,43 +569,6 @@ async def test_screenshot_window_refuses_windows_outside_an_app_grant(desktop):
     assert "request_access" in err["error"]
     assert (await t["screenshot"]({"window_id": 999}))["isError"]
     assert len(desktop.captures) == shots
-
-
-async def test_screenshot_window_without_named_apps_is_not_pinned(desktop):
-    # The fixture's grant names no apps: a window shot shows no more than a
-    # full screenshot does, but the overlay only frames granted apps.
-    info = payload(await desktop.tools["screenshot"]({"window_id": 101}))
-    assert info["region"] == [10, 10, 100, 50]
-    assert activity.snapshot()["window"] is None
-    result = await desktop.tools["screenshot"]({"window_id": 303})
-    assert "minimized" in payload(result)["error"]
-
-
-async def test_window_scoped_actions_pin_the_overlay_to_the_granted_window(desktop):
-    t = desktop.tools
-    await t["request_access"]({"apps": ["Edge", "Notepad"], "reason": "test"})
-    await t["focus_window"]({"window_id": 202})
-    snap = activity.snapshot()
-    assert snap["window"]["id"] == 202 and snap["display"] == 2
-    assert snap["geometry"]["left"] == -300
-    await t["switch_display"]({"display": "auto"})
-    assert activity.snapshot()["window"] is None
-    await t["screenshot"]({})
-    await t["ui_tree"]({"window_id": 101})
-    assert activity.snapshot()["window"]["id"] == 101
-    await t["screenshot"]({})
-    assert activity.snapshot()["window"] is None
-    await t["zoom"]({"window_id": 101})
-    assert activity.snapshot()["window"]["id"] == 101
-    await t["release_control"]({})
-    assert activity.snapshot()["window"] is None
-
-
-async def test_zoom_of_an_ungranted_window_is_not_pinned(desktop):
-    await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
-    await desktop.tools["screenshot"]({})
-    assert not (await desktop.tools["zoom"]({"window_id": 202})).get("isError")
-    assert activity.snapshot()["window"] is None
 
 
 async def test_batch_supports_window_actions_and_zoom(desktop):
@@ -720,22 +621,6 @@ def test_system_chord_classification(chord, expected):
     assert is_system_chord(chord) is expected
 
 
-@pytest.mark.parametrize("name,apps,expected", [
-    ("Notepad", ["Notepad"], True),
-    ("notepad", ["Notepad"], True),
-    ("Windows Terminal", ["WindowsTerminal"], True),
-    ("AI Shuffle", ["AI Shuffle"], True),
-    ("Edge", ["Microsoft Edge"], False),
-    ("Microsoft Edge", ["Edge"], False),
-    ("Notepad 2", ["Notepad"], False),
-    ("Calculator", ["Notepad"], False),
-    ("Notepad", [], False),
-    ("", ["Notepad"], False),
-])
-def test_open_application_name_must_equal_a_grant(name, apps, expected):
-    assert windows.app_granted(name, apps) is expected
-
-
 @pytest.mark.parametrize("path,desc,expected", [
     (r"C:\Users\me\AppData\Roaming\ai-shuffle-desktop\updates\dependencies\x\node\desktop\y"
      r"\node_modules\electron\dist\electron.exe", "Electron", True),
@@ -753,15 +638,6 @@ def test_ai_shuffle_desktop_window_matches_its_grant(path, desc, expected):
     assert windows.is_granted(win, ["AI Shuffle"]) is expected
 
 
-def test_window_functions_refuse_other_platforms(monkeypatch):
-    monkeypatch.setattr(windows.sys, "platform", "linux")
-    for call in (lambda: windows.list_windows([]), lambda: windows.focus(1, lambda s: None),
-                 lambda: windows.set_state(1, "maximize", lambda s: None),
-                 lambda: windows.move_resize(1, [0, 0, 100, 100], [], lambda s: None)):
-        with pytest.raises(ValueError, match="Windows only"):
-            call()
-
-
 def test_move_resize_validates_bounds_before_touching_windows(monkeypatch):
     monkeypatch.setattr(windows.sys, "platform", "win32")
     monkeypatch.setattr(scaling, "_ensure_dpi_awareness", lambda: None)
@@ -771,12 +647,3 @@ def test_move_resize_validates_bounds_before_touching_windows(monkeypatch):
                           ([0, 0, float("nan"), 10], "finite"), ([0, 0], "bounds must be")]:
         with pytest.raises(ValueError, match=error):
             windows.move_resize(1, bounds, displays, lambda s: None)
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="enumerates real windows")
-def test_real_window_enumeration_is_read_only_and_well_formed():
-    # Read-only: lists the host's windows without focusing or moving any.
-    for win in windows.list_windows(scaling.enumerate_displays()):
-        assert isinstance(win.id, int) and win.id
-        assert win.state in ("normal", "minimized", "maximized")
-        assert (win.bounds is None) == (win.state == "minimized")

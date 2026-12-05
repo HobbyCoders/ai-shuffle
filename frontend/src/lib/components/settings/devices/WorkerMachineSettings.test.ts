@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { tick } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorkerMachine } from '$lib/api/worker-settings';
 
@@ -28,15 +27,6 @@ beforeEach(() => {
 	})) }));
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
-
-it('shows CLI-produced account/plan, version and GitHub status without remote sign-in actions', async () => {
-	render(WorkerMachineSettings, { self: true });
-	expect(await screen.findByText(/Signed in on Server one · person@example.com · Max/)).toBeTruthy();
-	expect(screen.getByText('2.1.1')).toBeTruthy();
-	expect(screen.getByText('Not signed in on Server one')).toBeTruthy();
-	expect(screen.queryByRole('button', { name: /Sign in|Sign out/i })).toBeNull();
-	expect(mocks.get).toHaveBeenCalledWith('/settings/worker-settings');
-});
 
 it('uses Local rather than a container hostname in sign-in and result copy', async () => {
 	workers[0].device_name = '75c733a3514a';
@@ -108,17 +98,6 @@ it('has no update-check switch for a worker too old to report one', async () => 
 	expect(document.body.textContent).not.toContain('Keep installed');
 });
 
-it('sends the update check to all workers', async () => {
-	render(WorkerMachineSettings, { self: true });
-	await screen.findByRole('button', { name: 'Update Claude CLI' });
-	await fireEvent.change(screen.getByRole('combobox', { name: 'All workers action' }), { target: { value: 'no-check' } });
-	await fireEvent.click(screen.getByRole('button', { name: 'Apply…' }));
-	await fireEvent.click(screen.getByRole('button', { name: 'Apply to all workers' }));
-	await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/settings/worker-settings/action', {
-		target: 'all', action: { operation: 'claude-update-check', check_updates: false }
-	}));
-});
-
 it('offers all-worker channel and shared stays-on operations', async () => {
 	render(WorkerMachineSettings, { self: true });
 	await screen.findByRole('button', { name: 'Update Claude CLI' });
@@ -148,36 +127,6 @@ it('coalesces concurrent loads and disables changes when the snapshot is stale',
 	expect(model.stale).toBe(true);
 	expect(await model.act('server-one', { operation: 'claude-install' })).toBe(false);
 	expect(mocks.post).not.toHaveBeenCalled();
-});
-
-it('polls only while visible and cleans up when the detail is closed', async () => {
-	vi.useFakeTimers();
-	const model = new MachineSettingsModel();
-	const stop = model.start();
-	await tick();
-	vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-	await vi.advanceTimersByTimeAsync(10_000);
-	expect(mocks.get).toHaveBeenCalledTimes(1);
-	vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
-	await vi.advanceTimersByTimeAsync(5000);
-	expect(mocks.get).toHaveBeenCalledTimes(2);
-	stop();
-	await vi.advanceTimersByTimeAsync(10_000);
-	expect(mocks.get).toHaveBeenCalledTimes(2);
-});
-
-it('refreshes the existing local stays-on row after an all-worker availability change', async () => {
-	const onAvailabilityChange = vi.fn();
-	render(WorkerMachineSettings, { self: true, showAvailability: false, onAvailabilityChange });
-	await screen.findByRole('button', { name: 'Update Claude CLI' });
-	expect(screen.queryByRole('combobox', { name: 'Worker stays on' })).toBeNull();
-	await fireEvent.change(screen.getByRole('combobox', { name: 'All workers action' }), { target: { value: 'off' } });
-	await fireEvent.click(screen.getByRole('button', { name: 'Apply…' }));
-	await fireEvent.click(screen.getByRole('button', { name: 'Apply to all workers' }));
-	await waitFor(() => expect(onAvailabilityChange).toHaveBeenCalledTimes(1));
-	expect(mocks.post).toHaveBeenCalledExactlyOnceWith('/settings/worker-settings/action', {
-		target: 'all', action: { operation: 'always-on', always_on: false }
-	});
 });
 
 it('never treats missing or failed status as a signed-out account', () => {

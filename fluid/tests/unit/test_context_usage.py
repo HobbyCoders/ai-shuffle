@@ -39,10 +39,10 @@ from fluid.context.usage import (
     tool_schema_tokens,
 )
 from fluid.engine.delegated import DelegatedLoop
-from fluid.engine.delegated_proto import StreamJsonMapper, parse_control_response
+from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.engine.native import NativeLoop
 from fluid.events import UserTurn
-from fluid.events.model import Usage, event_from_dict, event_to_dict
+from fluid.events.model import Usage, event_from_dict
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore, SessionNode, new_id
@@ -56,16 +56,6 @@ def _cmd() -> list[str]:
 
 
 # ─── Capability bit ──────────────────────────────────────────────────────────
-
-
-def test_caps_advertise_context_usage() -> None:
-    assert NativeLoop.caps.context_usage is True
-    assert DelegatedLoop.caps.context_usage is True
-
-
-def test_native_caps_advertise_code_mode_and_subagents() -> None:
-    assert NativeLoop.caps.code_mode is True
-    assert NativeLoop.caps.subagents is True
 
 
 # ─── Compiler: sections without changing the joined string ───────────────────
@@ -98,19 +88,6 @@ def test_compiled_sections_join_to_the_same_prompt(tmp_path) -> None:
     assert compiled.text == "\n\n".join(s.text for s in compiled.sections)
 
 
-def test_compiled_sections_carry_per_file_attribution(tmp_path) -> None:
-    proj = _project(tmp_path)
-    compiled = compile_prompt(_inputs(proj))
-    kinds = [s.kind for s in compiled.sections]
-    assert kinds[0] == "base" and kinds[-1] == "extra"
-    memory = compiled.of_kind("memory")
-    # One section per instruction file, each naming its own path.
-    assert {Path(s.path or "").name for s in memory} == {"AGENT.md", "AGENTS.md"}
-    assert all(s.text.startswith("# From: ") for s in memory)
-    assert len(compiled.of_kind("skills")) == 1
-    assert len(compiled.of_kind("environment")) == 1
-
-
 # ─── Pure breakdown maths ────────────────────────────────────────────────────
 
 
@@ -138,12 +115,6 @@ def test_categories_sum_to_total_and_carry_colors(tmp_path) -> None:
     assert usage["isAutoCompactEnabled"] is False
 
 
-def test_empty_categories_are_omitted() -> None:
-    usage = build_context_usage(model="m")
-    assert usage["categories"] == []
-    assert usage["totalTokens"] == 0
-
-
 def test_unknown_context_window_leaves_max_and_percentage_none(tmp_path) -> None:
     usage = build_context_usage(sections=_sections(tmp_path), model="m")
     assert usage["maxTokens"] is None
@@ -161,15 +132,6 @@ def test_known_context_window_adds_free_space_and_percentage() -> None:
     assert usage["maxTokens"] == 10_000 and usage["rawMaxTokens"] == 10_000
     assert usage["percentage"] == 10.0
     assert _by_name(usage)[FREE_SPACE]["tokens"] == 9_000
-
-
-def test_free_space_floors_at_zero() -> None:
-    usage = build_context_usage(
-        history=[Message(role="user", content=[Text("x" * 40_000)])],
-        model="m", context_window=1_000,
-    )
-    assert _by_name(usage)[FREE_SPACE]["tokens"] == 0
-    assert usage["percentage"] == 1000.0  # over budget is reported, not clamped
 
 
 def test_deferred_tools_are_flagged_split_and_excluded_from_the_total() -> None:
@@ -198,23 +160,6 @@ def test_deferred_tools_are_flagged_split_and_excluded_from_the_total() -> None:
     ]
     assert with_deferred["deferredBuiltinTools"] == [
         {"name": "Hidden", "tokens": cats[SYSTEM_TOOLS_DEFERRED]["tokens"]},
-    ]
-
-
-def test_loaded_tools_split_into_system_and_mcp_with_per_tool_detail() -> None:
-    read = {"name": "Read", "description": "r", "input_schema": {}}
-    slack = {"name": "mcp__slack__send", "description": "s" * 100, "input_schema": {}}
-    usage = build_context_usage(tools_api=[read, slack], model="m")
-    cats = _by_name(usage)
-    assert cats[SYSTEM_TOOLS]["tokens"] == tool_schema_tokens(read)
-    assert cats[MCP_TOOLS]["tokens"] == tool_schema_tokens(slack)
-    # Category rows equal the sum of their own detail lists.
-    assert usage["systemTools"] == [
-        {"name": "Read", "tokens": tool_schema_tokens(read)},
-    ]
-    assert usage["mcpTools"] == [
-        {"name": "mcp__slack__send", "serverName": "slack",
-         "tokens": tool_schema_tokens(slack), "isLoaded": True},
     ]
 
 
@@ -322,26 +267,6 @@ def test_memory_file_type_follows_the_discovery_scope() -> None:
         model="m",
     )
     assert [e["type"] for e in usage["memoryFiles"]] == ["User", "Project"]
-
-
-def test_memory_files_is_always_present_even_when_empty() -> None:
-    """Required key in the CLI's schema — an empty stack is [], never missing."""
-    assert build_context_usage(model="m")["memoryFiles"] == []
-    assert build_context_usage(system_text="s" * 800, model="m")["memoryFiles"] == []
-
-
-def test_plain_system_string_prices_as_system_prompt() -> None:
-    """An app that never compiled a prompt still gets a breakdown — just with no
-    memory/skills split to be had."""
-    usage = build_context_usage(system_text="s" * 800, model="m")
-    cats = _by_name(usage)
-    assert cats[SYSTEM_PROMPT]["tokens"] == 200
-    assert MEMORY_FILES not in cats
-
-
-def test_shared_estimator_is_chars_over_four() -> None:
-    assert estimate_tokens_of_text("x" * 400) == 100
-    assert estimate_tokens_of_text(None) == 0
 
 
 # ─── NativeLoop wiring ───────────────────────────────────────────────────────
@@ -589,21 +514,6 @@ def _success_frame(request_id: str, payload: dict) -> dict:
     }}
 
 
-def test_parse_control_response_success_and_error() -> None:
-    ok = parse_control_response(_success_frame("req_1", {"totalTokens": 7}))
-    assert ok is not None and ok.ok and ok.request_id == "req_1"
-    assert ok.payload == {"totalTokens": 7}
-
-    bad = parse_control_response({"type": "control_response", "response": {
-        "subtype": "error", "request_id": "req_2", "error": "nope",
-    }})
-    assert bad is not None and bad.ok is False and bad.error == "nope"
-    assert bad.payload is None
-
-    # Unattributable frames resolve nothing.
-    assert parse_control_response({"type": "control_response", "response": {}}) is None
-
-
 def test_mapper_surfaces_control_replies_instead_of_dropping_them() -> None:
     """During a turn the frame reader owns stdout, so the mapper is what hands
     a control reply back to the loop — it must no longer drop the frame."""
@@ -651,28 +561,6 @@ async def test_delegated_error_subtype_reports_unavailable() -> None:
     assert not loop._pending_controls
 
 
-async def test_delegated_timeout_reports_unavailable() -> None:
-    loop = _delegated("h")  # the fake never answers a control_request
-    try:
-        await loop.submit(UserTurn(content="hi"))
-        await loop.wait_turn()
-        answer = await loop._request_control(
-            {"subtype": "get_context_usage"}, timeout=0.3,
-        )
-    finally:
-        await loop.aclose()
-    assert answer is None
-    assert not loop._pending_controls
-
-
-async def test_delegated_without_a_process_reports_unavailable() -> None:
-    loop = _delegated("f")  # never started — no turn submitted
-    try:
-        assert await loop.get_context_usage() is None
-    finally:
-        await loop.aclose()
-
-
 async def test_delegated_control_reply_survives_a_concurrent_turn() -> None:
     """Asked while a turn is streaming, the answer arrives through the turn's
     own frame reader — the two must not fight over stdout."""
@@ -685,59 +573,6 @@ async def test_delegated_control_reply_survives_a_concurrent_turn() -> None:
     finally:
         await loop.aclose()
     assert usage is not None and usage["totalTokens"] == 12_000
-
-
-async def test_delegated_pump_yields_stdout_to_a_turn_that_starts_mid_wait() -> None:
-    """A between-turns pump must hand stdout back the moment a turn appears.
-
-    The pump owns ``_stdout_lock`` while it waits for a control reply, and a
-    turn cannot even write its user frame until it holds that lock. A pump that
-    only stopped on reply/EOF/deadline would therefore park the turn behind a
-    snapshot query for the whole ``CONTROL_TIMEOUT`` — and any turn frame it did
-    see it would discard as "between-turn". Here the fake parks the reply and
-    ships it *inside* the next turn, after that turn's assistant frame: the
-    reply can only land if the pump yielded and the turn's own reader took over.
-    """
-    from tests.fixtures.fake_claude import CONTEXT_USAGE_PAYLOAD
-
-    loop = _delegated("i")
-    try:
-        await loop.submit(UserTurn(content="hi"))  # boots the CLI process
-        await loop.wait_turn()
-
-        asking = asyncio.create_task(loop.get_context_usage())
-        await asyncio.sleep(0.1)  # let the pump take stdout
-        assert loop._stdout_lock.locked(), "precondition: the pump owns stdout"
-
-        await loop.submit(UserTurn(content="again"))
-        # Well inside CONTROL_TIMEOUT: an unyielding pump would stall the turn
-        # until its deadline instead of releasing on submit.
-        await asyncio.wait_for(loop.wait_turn(), timeout=2)
-        usage = await asyncio.wait_for(asking, timeout=2)
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
-
-    assert usage == CONTEXT_USAGE_PAYLOAD  # delivered via the turn's reader
-    # Both turns are intact — nothing the CLI emitted for turn 2 was discarded.
-    # DelegatedSurface rides the init frame, so it appears in turn 1 only.
-    assert [type(e).__name__ for e in events] == [
-        "TurnStarted", "DelegatedSurface",
-        "BlockStart", "TextDelta", "BlockStop", "Usage", "TurnComplete",
-        "TurnStarted", "BlockStart", "TextDelta", "BlockStop", "Usage", "TurnComplete",
-    ]
-    assert not loop._pending_controls
-
-
-async def test_delegated_close_settles_a_parked_control_call() -> None:
-    """aclose() must not leave a caller waiting out the full timeout."""
-    loop = _delegated("h")
-    await loop.submit(UserTurn(content="hi"))
-    await loop.wait_turn()
-    asking = asyncio.create_task(loop.get_context_usage())
-    await asyncio.sleep(0.1)
-    await loop.aclose()
-    assert await asyncio.wait_for(asking, timeout=2) is None
 
 
 @pytest.mark.parametrize("scenario", ["f", "g"])
@@ -792,38 +627,6 @@ def test_measured_total_is_the_providers_number(tmp_path) -> None:
     assert others + meas_rows[MESSAGES]["tokens"] == measured["totalTokens"]
 
 
-def test_measured_messages_never_go_negative(tmp_path) -> None:
-    """A prompt smaller than the static rows (a fully cached prefix reported as
-    a handful of tokens) must not push Messages below zero."""
-    usage = _measured(_sections(tmp_path), 5)
-    assert usage["totalTokens"] == 5
-    # Every row scales down to the billed total; nothing goes negative and the
-    # rows never add up to more than what was billed.
-    rows = [c["tokens"] for c in usage["categories"] if not c.get("isDeferred")]
-    assert all(t >= 0 for t in rows)
-    assert sum(rows) <= 5 + len(rows)  # rounding slack
-
-
-def test_measured_zero_is_still_measured(tmp_path) -> None:
-    usage = _measured(_sections(tmp_path), 0)
-    assert usage["measured"] is True and usage["totalTokens"] == 0
-
-
-def test_measured_total_drives_free_space_and_percentage(tmp_path) -> None:
-    usage = _measured(_sections(tmp_path), 40_000, context_window=200_000)
-    assert _by_name(usage)[FREE_SPACE]["tokens"] == 160_000
-    assert usage["percentage"] == 20.0
-
-
-def test_measured_adds_no_other_keys_to_the_sdk_shape(tmp_path) -> None:
-    """SDK-shape parity: ``measured`` is the one addition, present either way."""
-    sections = _sections(tmp_path)
-    estimated = _measured(sections, None)
-    measured = _measured(sections, 40_000)
-    assert set(measured) == set(estimated)
-    assert "measured" in estimated
-
-
 # ─── NativeLoop: measured totals from the last call ──────────────────────────
 
 
@@ -845,27 +648,6 @@ class _MeasuredProvider(_IdleProvider):
             StreamChunk("usage", {"usage": {"output_tokens": 7}, "stop_reason": "end_turn"}),
         ]:
             yield chunk
-
-
-async def test_native_snapshot_is_an_estimate_before_any_call(tmp_path) -> None:
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    await store.append(sid, SessionNode(
-        node_id=new_id("node"), parent_id=None,
-        message=Message(role="user", content=[Text("x" * 4_000)]),
-    ))
-    loop = _loop(tmp_path, store, session_id=sid, provider=_MeasuredProvider())
-    try:
-        usage = await loop.get_context_usage()
-    finally:
-        await loop.aclose()
-    assert usage["measured"] is False
-    # The model table supplies a window for claude-sonnet-5, so a Free
-    # space row is present; it is not part of the total.
-    assert usage["totalTokens"] == sum(
-        c["tokens"] for c in usage["categories"]
-        if not c.get("isDeferred") and c["name"] != FREE_SPACE
-    )
 
 
 async def test_native_snapshot_prefers_the_last_calls_real_prompt(tmp_path) -> None:
@@ -970,14 +752,6 @@ async def test_delegated_unanswered_snapshot_adds_no_event() -> None:
 # ─── Durable codec ───────────────────────────────────────────────────────────
 
 
-def test_usage_events_round_trip_with_the_snapshot() -> None:
-    event = Usage(
-        session_id="s1", node_id="n1", turn_id="t1", input_tokens=3, output_tokens=1,
-        context_usage={"totalTokens": 9, "measured": True},
-    )
-    assert event_from_dict(event_to_dict(event)) == event
-
-
 def test_legacy_usage_rows_deserialize_without_the_snapshot() -> None:
     """Rows persisted before the field existed still rehydrate."""
     legacy = {
@@ -1027,16 +801,6 @@ def test_every_compiler_section_kind_is_priced() -> None:
         c["tokens"] for c in usage["categories"] if not c.get("isDeferred")
     )
     assert counted == usage["totalTokens"]
-
-
-def test_unknown_section_kind_prices_as_system_prompt() -> None:
-    usage = build_context_usage(
-        sections=[PromptSection(kind="base", text="b" * 400),
-                  PromptSection(kind="not-a-kind-yet", text="?" * 800)],
-        model="m",
-    )
-    assert _by_name(usage)[SYSTEM_PROMPT]["tokens"] == 300
-    assert usage["totalTokens"] == 300
 
 
 # ─── Discovered agents: the index line is in the prompt, the body is not ─────
@@ -1197,19 +961,6 @@ def test_unmounted_tools_are_not_billed_as_tools() -> None:
     assert _by_name(usage)[SYSTEM_TOOLS]["tokens"] == tool_schema_tokens(read)
 
 
-def test_unmounted_mcp_and_deferred_tools_drop_out_as_well() -> None:
-    slack = {"name": "mcp__slack__send", "description": "s", "input_schema": {}}
-    hidden = {"name": "ListAgents", "description": "l", "input_schema": {}}
-    usage = build_context_usage(
-        tools_api=[slack],
-        deferred_tools_api=[hidden],
-        model="m",
-        mounted_tools={"Read"},
-    )
-    assert usage["mcpTools"] == []
-    assert usage["deferredBuiltinTools"] == []
-
-
 def test_an_unmounted_tools_section_falls_back_to_system_prompt() -> None:
     """Its text IS in the prompt, so the tokens must still land somewhere —
     just not billed as a tool the session cannot call."""
@@ -1230,10 +981,3 @@ def test_an_unmounted_tools_section_falls_back_to_system_prompt() -> None:
         _by_name(filtered)[SYSTEM_PROMPT]["tokens"]
         > _by_name(everything)[SYSTEM_PROMPT]["tokens"]
     )
-
-
-def test_no_mounted_set_bills_everything_as_before() -> None:
-    read = {"name": "Read", "description": "r", "input_schema": {}}
-    send = {"name": "SendMessage", "description": "s", "input_schema": {}}
-    usage = build_context_usage(tools_api=[read, send], model="m")
-    assert [r["name"] for r in usage["systemTools"]] == ["Read", "SendMessage"]

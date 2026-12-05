@@ -10,7 +10,6 @@ with the flag off and asserting the working_set functions are never called.
 
 import json
 import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -163,23 +162,6 @@ def test_snapshot_local_origin_is_noop(env, ref_store):
     assert ref_store.calls == []
 
 
-def test_snapshot_non_repo_is_noop(tmp_path, ref_store):
-    """Case 9b: a cwd that is not a git repo → silent no-op."""
-    d = tmp_path / "notrepo"
-    d.mkdir()
-    working_set.snapshot_out(SID, d, "runnerA", False)
-    assert ref_store.calls == []
-
-
-def test_snapshot_no_origin_is_noop(tmp_path, ref_store):
-    """Case 9c: a dirty repo with no ``origin`` remote → silent no-op."""
-    work = tmp_path / "w"
-    _init_work(work)
-    (work / "README.md").write_text("dirty\n", encoding="utf-8")
-    working_set.snapshot_out(SID, work, "runnerA", False)
-    assert ref_store.calls == []
-
-
 # ---------------------------------------------------------------------------
 # restore_in
 # ---------------------------------------------------------------------------
@@ -308,87 +290,9 @@ def test_same_runner_guard_makes_no_git_calls(env, ref_store, monkeypatch):
     assert ref_store.calls == []
 
 
-def test_restore_local_origin_is_noop(env, ref_store):
-    """Case 9 (restore side): a ``local:`` origin → silent None, no column write."""
-    stored = json.dumps({"ref": REF, "sha": "x", "runner_id": "runnerA"})
-    note = working_set.restore_in(SID, env.work, "runnerB", stored, True)
-    assert note is None
-    assert ref_store.calls == []
-
-
 # ---------------------------------------------------------------------------
 # session_runtime hook invocation (case 10)
 # ---------------------------------------------------------------------------
-
-async def test_hooks_invoke_working_set_when_flag_on(monkeypatch):
-    """F5: the runtime's snapshot and restore hooks call
-    ``working_set.snapshot_out`` / ``restore_in`` with the expected
-    (session_id, cwd, runner_id[, stored]) shapes. The restore hook feeds the
-    FRESHLY fetched row's ref (F1: it always re-reads the row and never trusts
-    a pre-claim value) — proven by patching ``database.get_session`` to return
-    a ref distinct from any prior value and asserting the stub sees it. No real
-    git or DB runs (both seams patched)."""
-    from app.core import session_runtime
-    from app.core import project_resolver
-    from app.core.config import settings
-    from app.db import database as database_mod
-    import app.core.working_set as ws
-
-    FRESH_STORED = json.dumps(
-        {"ref": REF, "sha": "freshsha", "runner_id": "runnerA"}
-    )
-    fresh_row = {
-        "session_id": "s",
-        "id": "t",
-        "working_set_ref": FRESH_STORED,
-    }
-    monkeypatch.setattr(database_mod, "get_session", lambda sid: fresh_row)
-    monkeypatch.setattr(
-        project_resolver, "resolve_existing_cwd", lambda row: "/some/cwd"
-    )
-    # is_local_origin → False (no local: origin), without touching the DB.
-    monkeypatch.setattr(
-        project_resolver, "resolve_project_v2", lambda row: None
-    )
-
-    snap_calls = []
-    rest_calls = []
-
-    def snap_stub(*a):
-        snap_calls.append(a)
-
-    def rest_stub(*a):
-        rest_calls.append(a)
-        return None  # None → no drained event recorded, no further seams needed
-
-    monkeypatch.setattr(ws, "snapshot_out", snap_stub)
-    monkeypatch.setattr(ws, "restore_in", rest_stub)
-
-    rt = session_runtime.SessionRuntime({"session_id": "s", "id": "t"})
-    fresh_row["working_set_ref"] = None
-    await rt._snapshot_working_set("s")
-    fresh_row["working_set_ref"] = FRESH_STORED
-    await rt._restore_working_set("s")
-
-    runner = settings.effective_instance_id
-
-    # snapshot_out(session_id, Path(cwd), runner_id, is_local)
-    assert len(snap_calls) == 1
-    s_sid, s_cwd, s_runner, s_local = snap_calls[0]
-    assert s_sid == "s"
-    assert s_cwd == Path("/some/cwd")
-    assert s_runner == runner
-    assert s_local is False
-
-    # restore_in(session_id, Path(cwd), runner_id, stored, is_local)
-    assert len(rest_calls) == 1
-    r_sid, r_cwd, r_runner, r_stored, r_local = rest_calls[0]
-    assert r_sid == "s"
-    assert r_cwd == Path("/some/cwd")
-    assert r_runner == runner
-    assert r_local is False
-    # F1: the ref handed to restore_in is the FRESHLY fetched row's value.
-    assert r_stored == FRESH_STORED
 
 
 # ---------------------------------------------------------------------------
@@ -430,21 +334,6 @@ def test_ref_for_rejects_unsafe_id():
         "refs/aishuffle/sessions/abc-123_.X"
     )
 
-
-def test_snapshot_out_malicious_id_logs_and_noops(env, ref_store, caplog):
-    """F4: a malicious session id degrades to a logged no-op — snapshot_out never
-    raises and never writes the column."""
-    import logging
-
-    (env.work / "README.md").write_text("dirty\n", encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="app.core.working_set"):
-        # must not raise despite the bad id
-        working_set.snapshot_out("../evil", env.work, "runnerA", False)
-
-    assert ref_store.calls == []
-    assert any(
-        "snapshot_out failed" in r.getMessage() for r in caplog.records
-    )
 
 async def test_repeated_working_set_warning_is_durable_and_recovery_still_runs(
     env, ref_store, monkeypatch

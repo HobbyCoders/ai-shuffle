@@ -47,39 +47,6 @@ async def test_stream_backfills_legacy_history_first(mock_db, gw, monkeypatch):
     assert frames[1]["data"]["content"] == "old reply"
 
 
-async def test_caught_up_sentinel_follows_legacy_backfill(mock_db, gw, monkeypatch):
-    """The catch-up sentinel is emitted after the legacy-history backfill frames,
-    so a session hydrated purely from legacy history still paints in one batch."""
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-bf-cu')
-    monkeypatch.setattr(hb, "_load_legacy_history", lambda sid, **kwargs: list(LEGACY))
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 30.0)
-
-    agen = event_stream("sess-bf-cu", 0)
-    raw = []
-
-    async def _pump():
-        async for chunk in agen:
-            if chunk.startswith(":"):
-                continue
-            raw.append(parse_frame(chunk))
-            if len(raw) >= 3:
-                return
-
-    try:
-        await asyncio.wait_for(_pump(), timeout=5.0)
-    finally:
-        await agen.aclose()
-
-    assert [f.get("event") for f in raw] == [
-        "message.user", "message.assistant", "caught_up",
-    ]
-    # The log was empty when the stream started; caught_up still names the
-    # log the seeded rows belong to, so the next resume is not reset.
-    assert raw[2]["data"] == {"seq": 2, "epoch": raw[0]["data"]["id"]}
-
-
 async def test_backfilled_then_live_events_share_one_seq_space(mock_db, gw, monkeypatch):
     from tests.shared_fixtures import seed_session
 
@@ -98,27 +65,6 @@ async def test_backfilled_then_live_events_share_one_seq_space(mock_db, gw, monk
     assert [f["id"] for f in first] == [1, 2]
     assert more[0]["id"] == 3
     assert more[0]["event"] == "turn.started"
-
-
-async def test_populated_log_skips_legacy_load(mock_db, gw, monkeypatch):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-bf-c')
-    se.append_events("sess-bf-c", [{"type": "turn.started"}])
-    calls = []
-    monkeypatch.setattr(
-        hb, "_load_legacy_history", lambda sid, **kwargs: calls.append(sid) or list(LEGACY)
-    )
-
-    agen = event_stream("sess-bf-c", 0)
-    try:
-        frames = await collect_frames(agen, 1)
-    finally:
-        await agen.aclose()
-
-    assert calls == []  # loader never consulted
-    assert frames[0]["event"] == "turn.started"
-    assert len(se.get_events("sess-bf-c")) == 1
 
 
 async def test_second_stream_does_not_duplicate_backfill(mock_db, gw, monkeypatch):

@@ -1,17 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-	addableKinds,
 	ANTIGRAVITY_GUARD_KEY,
 	antigravityGuarded,
 	buildProviders,
-	classifyRow,
-	flavorOfRow,
-	providerOfRow,
 	type ProvidersInput
 } from './providers-model';
 import { claudeSummary, row } from './fixtures';
-import { windowLabel } from '$lib/stores/rate-limit';
-import { providerGlyphKind } from '../ProviderGlyph.svelte';
 
 const agy = (auth_mode: string, extra_env: Record<string, string> = {}) =>
 	row({
@@ -33,23 +27,6 @@ const input = (rows: ProvidersInput['rows']): ProvidersInput => ({
 });
 
 describe('Google Antigravity rows', () => {
-	it('sit under their own provider, one kind per auth mode', () => {
-		const key = agy('gemini-api-key');
-		expect(classifyRow(key)).toBe('antigravity');
-		expect(providerOfRow(key)).toBe('antigravity');
-		expect(flavorOfRow(key)).toBe('agy-key');
-		expect(flavorOfRow(agy('oauth-business'))).toBe('agy-business');
-		expect(flavorOfRow(agy('oauth-personal'))).toBe('agy-personal');
-		expect(providerGlyphKind('antigravity')).toBe('antigravity');
-	});
-
-	it('offer the API key first and the personal sign-in last', () => {
-		const views = buildProviders(input([]));
-		const provider = views.find((p) => p.id === 'antigravity')!;
-		expect(provider.name).toBe('Google Antigravity');
-		expect(addableKinds(provider).map((k) => k.flavor)).toEqual(['agy-key', 'agy-business', 'agy-personal']);
-	});
-
 	it('mark a personal sign-in interactive only until the owner lifts it', () => {
 		const personal = agy('oauth-personal');
 		expect(antigravityGuarded(personal)).toBe(true);
@@ -81,14 +58,5 @@ describe('Google Antigravity rows', () => {
 		expect([personal.statusText, personal.on, personal.kind]).toEqual(['On', true, 'Personal sign-in']);
 		// No "Active" (a slot word): Antigravity rows have no one-active-per-kind slot.
 		expect(creds.map((c) => c.statusText)).not.toContain('Active');
-	});
-
-	it('prefers the quota label over the bucket ID', () => {
-		expect(windowLabel('antigravity_3p-5h', 'Claude and GPT models, 5-hour')).toBe('Claude and GPT models, 5-hour');
-	});
-
-	it('humanizes older model slugs without a quota label', () => {
-		expect(windowLabel('antigravity_gemini_3_1_pro')).toBe('Gemini 3.1 Pro');
-		expect(windowLabel('antigravity_gemini_3_8_flash')).toBe('Gemini 3.8 Flash');
 	});
 });

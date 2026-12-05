@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../types';
 import {
 	dismissCapturedProse,
-	initialState,
 	reduce,
 	reduceAll,
 	reduceWithMessageEffects,
@@ -54,16 +53,6 @@ describe('shared captured-message effects', () => {
 		expect(rewindCapturedMessage(prose, 7, 6)).toBeNull();
 		expect(rewindCapturedMessage(prose, 4, 6)).toBe(prose);
 		expect(rewindCapturedMessage(prose, undefined, 1)).toBe(prose);
-	});
-
-	it('undoes later dismissals and allows a new first dismissal after rewind', () => {
-		const dismissed = dismissCapturedProse(prose, 4, 5, 8);
-		const restored = rewindCapturedMessage(dismissed, 4, 6)!;
-		expect(restored).toEqual(prose);
-		expect(dismissed.proseQuestionDismissedAt).toBe(8);
-		expect(dismissCapturedProse(restored, 4, 9, 10).proseQuestionDismissedAt).toBe(10);
-		const early = { ...prose, proseQuestionDismissedAt: 5 };
-		expect(rewindCapturedMessage(early, 4, 6)).toBe(early);
 	});
 
 	it('hydrates detached rows identically to chronological full replay across dismissal and rewind', () => {
@@ -120,10 +109,5 @@ describe('shared captured-message effects', () => {
 			expect(tracked.state).toStrictEqual(expected);
 			expect(tracked.effects).toStrictEqual(effects);
 		}
-	});
-
-	it('retains the normal two-argument reducer Array.reduce contract', () => {
-		const frames = [event(1, 'assistant.text_delta', { text: 'A' }), event(2, 'turn.aborted')];
-		expect(frames.reduce(reduce, initialState())).toStrictEqual(reduceAll(frames));
 	});
 });

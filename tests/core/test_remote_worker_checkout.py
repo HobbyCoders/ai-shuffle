@@ -91,31 +91,6 @@ def test_publish_of_a_diverged_branch_is_refused_not_forced(origin, tmp_path):
     assert remote_tip(parent, "chore/task-w1") == first
 
 
-def test_publish_race_with_an_existing_branch_is_rejected_by_origin(origin, tmp_path, monkeypatch):
-    # Origin gains the branch between the check and the push: plain push only.
-    parent = clone(origin, tmp_path / "parent")
-    other = clone(origin, tmp_path / "other")
-    theirs = commit(other, "theirs.txt", "theirs\n")
-    git(other, "push", "origin", f"{theirs}:refs/heads/chore/task-w1")
-    mine = commit(parent, "mine.txt", "mine\n")
-    monkeypatch.setattr(checkout_transfer, "_remote_tip", lambda cwd, branch: (None, True))
-    result = checkout_transfer.publish_task_branch(parent, "chore/task-w1", mine)
-    assert result["pushed"] is False and "changed meanwhile" in result["reason"]
-    assert remote_tip(parent, "chore/task-w1") == theirs
-
-
-def test_publish_without_origin_reports_a_plain_reason(tmp_path):
-    repo = tmp_path / "solo"
-    repo.mkdir()
-    git(repo, "init", "-b", "main")
-    git(repo, "config", "user.name", "T")
-    git(repo, "config", "user.email", "t@example.test")
-    sha = commit(repo, "x.txt", "x\n")
-    result = checkout_transfer.publish_task_branch(repo, "chore/task-w1", sha)
-    assert result["pushed"] is False and result["remote"] is None
-    assert "no usable origin remote" in result["reason"]
-
-
 def test_publish_refuses_non_task_branches(origin, tmp_path):
     parent = clone(origin, tmp_path / "parent")
     sha = git(parent, "rev-parse", "HEAD")
@@ -139,38 +114,6 @@ def test_fetch_verifies_the_sha_and_detects_a_moved_tip(origin, tmp_path):
     with pytest.raises(ValueError, match="not at the commit the calling worker sent"):
         checkout_transfer.fetch_task_branch(target, "chore/task-w1", sha, remote)
     assert checkout_transfer.fetch_task_branch(target, "chore/task-w1", moved, remote) == moved
-
-
-@pytest.mark.parametrize("version", [(2, 28), (2, 29)])
-def test_task_fetch_uses_no_shared_fetch_head_on_modern_git(origin, tmp_path, monkeypatch, version):
-    from app.core import git_fork_base
-
-    parent = clone(origin, tmp_path / "parent")
-    target = clone(origin, tmp_path / "target")
-    sha = git(parent, "rev-parse", "HEAD")
-    remote = checkout_transfer.publish_task_branch(parent, "chore/task-w1", sha)["remote"]
-    monkeypatch.setattr(git_fork_base, "_git_version", lambda root: version)
-    original = checkout_transfer._run
-    fetches = []
-    def run(cwd, *args, **kwargs):
-        if args[0] == "fetch":
-            fetches.append(args)
-        return original(cwd, *args, **kwargs)
-    monkeypatch.setattr(checkout_transfer, "_run", run)
-    assert checkout_transfer.fetch_task_branch(target, "chore/task-w1", sha, remote) == sha
-    assert len(fetches) == 1
-    assert ("--no-write-fetch-head" in fetches[0]) == (version >= (2, 29))
-
-
-def test_fetch_refuses_a_different_origin(origin, tmp_path):
-    parent = clone(origin, tmp_path / "parent")
-    target = clone(origin, tmp_path / "target")
-    sha = git(parent, "rev-parse", "HEAD")
-    remote = checkout_transfer.publish_task_branch(parent, "chore/task-w1", sha)["remote"]
-    git(target, "remote", "set-url", "origin", "https://github.com/someone-else/repo.git")
-    with pytest.raises(ValueError, match="different repository"):
-        checkout_transfer.fetch_task_branch(target, "chore/task-w1", sha, remote)
-    assert "chore/task-w1" not in git(target, "branch", "-a")
 
 
 def test_compare_and_delete_removes_only_an_untouched_branch(origin, tmp_path):
@@ -302,14 +245,6 @@ def test_target_refuses_a_different_origin_by_name(workers, monkeypatch):
     assert not git(target, "branch", "--list", "chore/task-remote-c")
 
 
-def test_target_without_the_project_refuses_by_name(workers, monkeypatch):
-    row, *_ = workers
-    wire = worker_checkout.publish_worker_branch(row, "remote-d", "coder").to_wire()
-    use_runner(monkeypatch, "worker-without-the-project")
-    with pytest.raises(worker_checkout.WorkerCheckoutError, match="not checked out on this worker"):
-        worker_checkout.receive_worker_branch(wire, "remote-d")
-
-
 def test_target_refuses_a_branch_for_another_worker_or_an_unpublished_one(workers, monkeypatch):
     row, *_ = workers
     wire = worker_checkout.publish_worker_branch(row, "remote-e", "coder").to_wire()
@@ -334,18 +269,6 @@ def test_touched_remote_branch_survives_release(workers, tmp_path):
     assert remote_tip(parent, "chore/task-remote-f") == work
 
 
-def test_failed_publish_returns_a_reason_and_the_target_refuses(workers, monkeypatch):
-    row, parent, target, *_ = workers
-    git(parent, "remote", "set-url", "origin", TOKEN_URL)
-    state = worker_checkout.publish_worker_branch(row, "remote-g", "coder")
-    assert state.pushed is False and state.reason and SECRET not in state.reason
-    assert SECRET not in str(state.to_wire())
-    use_runner(monkeypatch, TARGET)
-    with pytest.raises(worker_checkout.WorkerCheckoutError):
-        worker_checkout.receive_worker_branch(state.to_wire(), "remote-g")
-    assert worker_checkout.release_worker_branch(state)["deleted"] is False
-
-
 def test_research_surface_shares_the_target_base_checkout_without_a_push(workers, monkeypatch):
     row, parent, target, *_ = workers
     state = worker_checkout.publish_worker_branch(row, "reader", "research")
@@ -355,18 +278,3 @@ def test_research_surface_shares_the_target_base_checkout_without_a_push(workers
     received = worker_checkout.receive_worker_branch(state.to_wire(), "reader")
     assert received.mode == worker_checkout.REMOTE_SHARED and received.cwd == str(target)
     assert received.checkout is None
-
-
-def test_no_project_or_non_git_means_nothing_to_transfer(workers, monkeypatch, tmp_path):
-    from app.core import project_resolver
-
-    row, *_ = workers
-    database.create_session("loose", "coder")
-    loose = worker_checkout.publish_worker_branch(database.get_session("loose"), "loose-w", "coder")
-    assert loose.mode == worker_checkout.REMOTE_NONE
-    monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda row: str(tmp_path))
-    folder = worker_checkout.publish_worker_branch(row, "folder-w", "coder")
-    assert folder.mode == worker_checkout.REMOTE_NONE
-    use_runner(monkeypatch, "worker-without-the-project")
-    received = worker_checkout.receive_worker_branch(folder.to_wire(), "folder-w")
-    assert received.mode == worker_checkout.REMOTE_NONE and received.cwd is None

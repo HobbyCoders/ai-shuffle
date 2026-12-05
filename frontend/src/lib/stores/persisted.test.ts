@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
-import { createPersistedStore, persisted, resolvePreferenceKey } from './persisted';
+import { createPersistedStore, persisted } from './persisted';
 
 const singleton = vi.hoisted(() => ({ register: vi.fn(), save: vi.fn() }));
 vi.mock('$lib/services/preferences', () => ({ preferenceSync: singleton }));
@@ -14,27 +14,6 @@ const throwing = () => { throw new Error('blocked'); };
 const blocked = { getItem: throwing, setItem: throwing, removeItem: throwing, key: throwing, clear: throwing, length: 0 } as unknown as Storage;
 
 describe('persisted stores', () => {
-	it('uses keys verbatim unless ui namespaces them, and caches under ai-shuffle:<key>', () => {
-		expect(resolvePreferenceKey('context_breakdown_open')).toBe('context_breakdown_open');
-		expect(resolvePreferenceKey('runner_pick', true)).toBe('ui:runner_pick');
-		expect(resolvePreferenceKey('ui:runner_pick', true)).toBe('ui:runner_pick');
-		const sync = fakeSync();
-		const store = createPersistedStore({ key: 'runner_pick', ui: true, initial: 'a' }, sync, localStorage);
-		expect(store.key).toBe('ui:runner_pick');
-		expect([...sync.adapters.keys()]).toEqual(['ui:runner_pick']);
-		store.set('b');
-		expect(localStorage.getItem('ai-shuffle:ui:runner_pick')).toBe('"b"');
-		expect(sync.save).toHaveBeenCalledExactlyOnceWith('ui:runner_pick', 'b');
-	});
-	it('loads the cache synchronously and retires legacy keys without importing them', () => {
-		localStorage.setItem('ai-shuffle:tool', '"hooks"');
-		localStorage.setItem('old-tool', 'mcp');
-		const sync = fakeSync();
-		const store = createPersistedStore({ key: 'tool', initial: 'profile', legacyKeys: ['old-tool'] }, sync, localStorage);
-		expect(store.current).toBe('hooks');
-		expect(localStorage.getItem('old-tool')).toBeNull();
-		expect(sync.save).not.toHaveBeenCalled();
-	});
 	it('imports the first legacy key found (JSON or raw string), removes them all and writes the cache', () => {
 		localStorage.setItem('old-b', '{"a":1}');
 		localStorage.setItem('old-c', '{"a":2}');

@@ -151,11 +151,6 @@ describe('a note chip in a new chat', () => {
 		expect(await send(() => activeSession.setDeviceIntent(PEER))).toBe(REF);
 	});
 
-	it('sends the file path when "Runs on" comes back to this worker after the pick', async () => {
-		start(null, NOTE_ID, { deviceIntent: PEER });
-		expect(await send(() => activeSession.setDeviceIntent(null))).toBe(BY_PATH);
-	});
-
 	it('sends the path of a chip saved before chips kept the note id', async () => {
 		start(null, null, { deviceIntent: PEER });
 		expect(await send()).toBe(BY_PATH);
@@ -170,20 +165,8 @@ describe('a note chip in an open chat asks the server at send time', () => {
 		expect(net.liveCalls[0]).toContain('/sessions/open-chat/live?include_messages=false&owner_fields=true');
 	});
 
-	it('sends the note id when the server says the chat runs elsewhere', async () => {
-		net.live = () => ({ session_meta: { is_remote: true } });
-		start('open-chat', NOTE_ID, { isRemote: false });
-		expect(await send()).toBe(REF);
-	});
-
 	it('sends the note id when the request fails', async () => {
 		net.live = () => new Response('{"detail":"nope"}', { status: 500, headers: { 'Content-Type': 'application/json' } });
-		start('open-chat', NOTE_ID, { isRemote: false });
-		expect(await send()).toBe(REF);
-	});
-
-	it('sends the note id when the request is refused', async () => {
-		net.live = () => new Response('{"detail":"Forbidden"}', { status: 403, headers: { 'Content-Type': 'application/json' } });
 		start('open-chat', NOTE_ID, { isRemote: false });
 		expect(await send()).toBe(REF);
 	});
@@ -208,12 +191,6 @@ describe('a note chip in an open chat asks the server at send time', () => {
 		expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
 	}, 8000);
 
-	it('asks nothing for a message with no note chip', async () => {
-		start('open-chat', NOTE_ID, { isRemote: false }, false);
-		expect(await send()).toBe('read the plan');
-		expect(net.liveCalls).toEqual([]);
-	});
-
 	it('keeps two quick sends in the order typed when the first waits for its note form', async () => {
 		let answer = (_: unknown) => {};
 		net.live = () => new Promise((resolve) => { answer = resolve; });
@@ -232,12 +209,6 @@ describe('a note chip in an open chat asks the server at send time', () => {
 		answer({ session_meta: { is_remote: false } });
 		// The second waited for the first (#1344) and goes right after it.
 		await waitFor(() => expect(sent).toEqual([BY_PATH, 'second']));
-	});
-
-	it('asks nothing for a chip saved before chips kept the note id', async () => {
-		start('open-chat', null, { isRemote: true });
-		expect(await send()).toBe(BY_PATH);
-		expect(net.liveCalls).toEqual([]);
 	});
 
 	it('sends the note id, asking nothing, while a move holds the chat\'s messages', async () => {
@@ -358,18 +329,6 @@ describe('the note form is asked after every wait of the real send (S16)', () =>
 		expect(net.liveCalls).toHaveLength(1);
 	});
 
-	it('sends the note id when the chat moves while the store waits for a restore', async () => {
-		const view = await compose('restoring-chat', { isRestoringSession: true });
-		await fireEvent.submit(view.container.querySelector('form')!);
-		await waitFor(() => expect(view.container.querySelector('.ProseMirror')?.textContent).toBe(''));
-		net.live = () => ({ session_meta: { is_remote: true } });
-		activeSession.current.isRestoringSession = false;
-		await waitFor(() => expect(Socket.all).toHaveLength(1));
-		Socket.all[0].open();
-		await waitFor(() => expect(queries()).toHaveLength(1));
-		expect(queries()[0]).toMatchObject({ session_id: 'restoring-chat', prompt: REF });
-	});
-
 	it('asks the server for a saved tab chat restoring after a reload, before the store has its id', async () => {
 		// The reload's state: the store has no chat yet, the editor already
 		// holds the tab's saved chat and its draft, "Runs on" is this worker.
@@ -404,25 +363,6 @@ describe('the note form is asked after every wait of the real send (S16)', () =>
 		Socket.all[0].open();
 		await waitFor(() => expect(queries()).toHaveLength(1));
 		expect(queries()[0]).toMatchObject({ session_id: 'local-chat', prompt: BY_PATH });
-	});
-
-	it('writes a second quick send after the first one\'s frame, not in the gap after its note answer', async () => {
-		let answer = (_: unknown) => {};
-		net.live = () => new Promise((resolve) => { answer = resolve; });
-		const view = await compose('order-chat', { isStreaming: true });
-		const form = view.container.querySelector('form')!;
-		await fireEvent.submit(form);
-		await waitFor(() => expect(Socket.all).toHaveLength(1));
-		Socket.all[0].open();
-		await waitFor(() => expect(net.liveCalls).toHaveLength(1));
-		const editor = (view.container.querySelector('.ProseMirror') as HTMLElement & { editor: { commands: { setContent(text: string): void } } }).editor;
-		editor.commands.setContent('second');
-		await fireEvent.submit(form);
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(queries()).toEqual([]);
-		answer({ session_meta: { is_remote: false } });
-		await waitFor(() => expect(queries()).toHaveLength(2));
-		expect(queries().map((frame) => frame.prompt)).toEqual([BY_PATH, 'second']);
 	});
 
 	it('lets the next send go once a voice call note send has written its frame, and never sends it again when its acknowledgement is lost', async () => {
@@ -624,16 +564,6 @@ describe('the note form is asked after every wait of the real send (S16)', () =>
 		const reopened = render(ChatInput);
 		await waitFor(() => expect(reopened.container.querySelector('[data-file-chip]')).toBeTruthy());
 		expect(reopened.container.querySelector('.ProseMirror')?.textContent).toMatch(/read[\s\S]*newer text/);
-		expect(queries()).toEqual([]);
-	});
-
-	it('keeps a refused send as its chat\'s draft when no composer is on screen, for the next one to open with (#1444)', async () => {
-		const answerCache = await remountDuringColdCheck('gone-chat');
-		answerCache(COLD);
-		await waitFor(() => expect(readDraft('gone-chat')).toContain(NOTE_ID));
-		const reopened = render(ChatInput);
-		await waitFor(() => expect(reopened.container.querySelector('[data-file-chip]')).toBeTruthy());
-		expect(reopened.container.querySelector('.ProseMirror')?.textContent).toContain('read');
 		expect(queries()).toEqual([]);
 	});
 

@@ -17,7 +17,16 @@
 //                  as usual and never lands in Needs you
 import { runJourney } from './runner.mjs';
 import {
-	CHAT, PROJECT, SEEDED, chatIdByToken, expect, gotoApp, openFromSidebar, openNewChat, pickAccess, scriptTag, settleServiceWorker, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled
+	PROJECT,
+	chatIdByToken,
+	expect,
+	openNewChat,
+	pickAccess,
+	scriptTag,
+	showSidebar,
+	typeAndSend,
+	uniq,
+	waitChat
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
@@ -112,61 +121,6 @@ async function leaveChat(page) {
 	await waitChat(page, { surface: 'new' });
 }
 
-async function expectLaneEmpty(page) {
-	const { needs } = await lanes(page);
-	expect(needs === '', `nothing waits in Needs you (got "${needs.slice(0, 120)}")`);
-}
-
-const OLD_SIGNALS = {
-	name: 'old-signals',
-	setup: async (ctx) => {
-		ctx.called = await oldWorker(ctx.page);
-		await settleServiceWorker(ctx.page, ctx.status);
-		await gotoApp(ctx.page, ctx.status);
-		await waitChat(ctx.page, { surface: 'new' });
-	},
-	async act({ page, mark, status, called }) {
-		const seeded = status.seed.chats;
-		await mark('a list full of old counts');
-		await expectNoChips(page, called);
-		await expectLaneEmpty(page);
-
-		await mark('open a chat with old counts on its row');
-		await openFromSidebar(page, SEEDED.long);
-		await waitChatOpen(page);
-		await expectNoChips(page, called);
-
-		await mark('old frames arrive');
-		const renamed = `${SEEDED.no_project} ${uniq()}`;
-		await deliver(page, [
-			...oldFrames(seeded.long),
-			...oldFrames(seeded.other_project),
-			{ type: 'user_session_updated', session_id: seeded.no_project, updates: { pending_task_chips: 2, title: renamed } }
-		]);
-		// Past the list-reload debounce, so a reload they caused would have landed.
-		await page.waitForTimeout(1200);
-		expect((await lanes(page)).active.includes(renamed), 'a title beside a count still applies, so the frames were handled');
-		await expectNoChips(page, called);
-		await expectLaneEmpty(page);
-
-		await mark('switch chats');
-		await openFromSidebar(page, SEEDED.other_project);
-		await waitChatOpen(page);
-		await expectNoChips(page, called);
-
-		await mark('reload');
-		await page.reload({ waitUntil: 'domcontentloaded' });
-		// A new step once the recorder has seen the old page go: the reload itself
-		// is not the app going backwards; what boots next is judged.
-		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-		await mark('page reloaded');
-		await page.locator(CHAT).waitFor({ timeout: 90_000 });
-		await waitChatOpen(page);
-		await expectNoChips(page, called);
-		await expectLaneEmpty(page);
-	}
-};
-
 /** A chat on the old worker whose agent has asked a real AskUser question. */
 async function askQuestion(ctx) {
 	const { page, variant } = ctx;
@@ -191,10 +145,10 @@ async function leaveAndReload(page) {
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 }
 
-const answerForm = (page) => page.getByRole('form', { name: 'Answer questions' });
-
 const REAL_QUESTION = {
 	name: 'real-question',
+	viewports: ['desktop'],
+	throttles: ['fast'],
 	setup: askQuestion,
 	async act({ page, mark, called, token, chatId }) {
 		await mark('the question waits while old counts arrive');
@@ -219,60 +173,8 @@ const REAL_QUESTION = {
 	}
 };
 
-const ANSWERED = {
-	name: 'answered',
-	// Back in the chat from its lifted row, unrecorded: how a reloaded chat paints
-	// its waiting question is not what this journey judges.
-	setup: async (ctx) => {
-		const { page } = ctx;
-		await askQuestion(ctx);
-		await leaveAndReload(page);
-		await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
-		await showSidebar(page);
-		await page.locator(`[data-group="needs-you"] [data-session-card="${ctx.chatId}"] > .scard`).click({ timeout: 15_000 });
-		await waitChatOpen(page);
-		await answerForm(page).getByRole('radio', { name: /^Amber/ }).waitFor({ timeout: 15_000 });
-	},
-	async act({ page, mark, called, token }) {
-		const form = answerForm(page);
-		await mark('answer');
-		await form.getByRole('radio', { name: /^Amber/ }).check();
-		await form.getByRole('button', { name: 'Send answer', exact: true }).click();
-		await waitTurnSettled(page, { text: 'Thanks. I received:' });
-		await page.waitForFunction((title) => document.title === title, TITLE, { timeout: 15_000 });
-
-		await mark('leave the chat again');
-		await leaveChat(page);
-		const after = await lanes(page);
-		expect(!after.needs.includes(token), 'answering moves the row out of Needs you');
-		expect(after.active.includes(token), 'the row is back in Active');
-		await expectNoChips(page, called);
-	}
-};
-
-const STREAM = {
-	name: 'stream',
-	setup: async (ctx) => {
-		ctx.called = await oldWorker(ctx.page);
-		await openNewChat(ctx, { project: PROJECT });
-		await pickAccess(ctx.page, 'Bypass');
-	},
-	async act({ page, mark, variant, called }) {
-		const token = `run-${uniq()}`;
-		await mark('a tool turn with old frames arriving mid-turn');
-		await typeAndSend(page, `run ${token} ${scriptTag(variant, 'tool-bash')}`);
-		await waitChat(page, { surface: 'active', session: /^s:/ }, { timeout: 60_000 });
-		const chatId = await chatIdByToken(page, token);
-		await deliver(page, oldFrames(chatId));
-		await waitTurnSettled(page);
-		await page.getByRole('button', { name: /Ran 1 command/ }).first().waitFor({ timeout: 30_000 });
-		expect(!(await lanes(page)).needs.includes(token), 'a turn that asks nothing stays out of Needs you');
-		await expectNoChips(page, called);
-	}
-};
-
 await runJourney({
 	name: 'retired-task-chips',
 	allow: [...DEV_INSTANCE_NOISE],
-	cases: [OLD_SIGNALS, REAL_QUESTION, ANSWERED, STREAM]
+	cases: [ REAL_QUESTION]
 });

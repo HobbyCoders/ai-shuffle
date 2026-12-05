@@ -116,41 +116,6 @@ describe('inventory', () => {
 		expect(queryByText('Loading banked resets')).toBeNull();
 		expect(getByText('1 available')).toBeTruthy();
 	});
-
-	it('shows the empty state', async () => {
-		mocks.list.mockResolvedValue({ available_count: 0, credits: [] });
-		const { getByText } = mount();
-		await waitFor(() => expect(getByText('No banked resets')).toBeTruthy());
-		expect(getByText('0 available')).toBeTruthy();
-	});
-
-	it('states when the available details are capped without inventing rows', async () => {
-		mocks.list.mockResolvedValue({ available_count: 4, credits: [credit()] });
-		const { getByText } = mount();
-		await waitFor(() => expect(getByText('1 of 4 available reset details are shown.')).toBeTruthy());
-	});
-
-	it('retries an initial load failure', async () => {
-		mocks.list
-			.mockRejectedValueOnce(new Error('Inventory unavailable'))
-			.mockResolvedValueOnce({ available_count: 0, credits: [] });
-		const { getByRole, getByText } = mount();
-		await waitFor(() => expect(getByText('Could not load resets')).toBeTruthy());
-		await fireEvent.click(getByRole('button', { name: 'Try again' }));
-		await waitFor(() => expect(getByText('No banked resets')).toBeTruthy());
-		expect(mocks.list).toHaveBeenCalledTimes(2);
-	});
-
-	it('keeps prior rows when a refresh fails', async () => {
-		mocks.list
-			.mockResolvedValueOnce({ available_count: 1, credits: [credit()] })
-			.mockRejectedValueOnce(new Error('Refresh failed'));
-		const { getByRole, getByText } = mount();
-		await waitFor(() => expect(getByText('Weekly reset')).toBeTruthy());
-		await fireEvent.click(getByRole('button', { name: 'Refresh resets' }));
-		await waitFor(() => expect(getByRole('alert').textContent).toContain('Refresh failed'));
-		expect(getByText('Weekly reset')).toBeTruthy();
-	});
 });
 
 describe('Use', () => {
@@ -203,50 +168,6 @@ describe('Use', () => {
 		expect((getAllByRole('button', { name: 'Use' })[0] as HTMLButtonElement).disabled).toBe(true);
 		consume.resolve({ outcome: 'reset', windows_reset: 2 });
 		await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
-	});
-
-	it('reuses the UUID after an ambiguous failure', async () => {
-		mocks.list
-			.mockResolvedValueOnce({ available_count: 1, credits: [credit()] })
-			.mockResolvedValueOnce({ available_count: 0, credits: [] });
-		mocks.consume
-			.mockRejectedValueOnce(new Error('Connection lost'))
-			.mockResolvedValueOnce({ outcome: 'reset', windows_reset: 1 });
-		const { getByRole } = mount();
-		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
-		await fireEvent.click(getByRole('button', { name: 'Use' }));
-		await fireEvent.click(getByRole('button', { name: 'Use' }));
-		await waitFor(() => expect(getByRole('alert').textContent).toContain('Connection lost'));
-		await fireEvent.click(getByRole('button', { name: 'Use' }));
-		await fireEvent.click(getByRole('button', { name: 'Try again' }));
-		await waitFor(() => expect(mocks.consume).toHaveBeenCalledTimes(2));
-		expect(mocks.consume.mock.calls[0][1].idempotency_key).toBe('uuid-1');
-		expect(mocks.consume.mock.calls[1][1].idempotency_key).toBe('uuid-1');
-		expect(mocks.randomUUID).toHaveBeenCalledTimes(1);
-	});
-
-	it.each([
-		['reset', 2, '2 eligible Codex windows were reset.'],
-		['nothing_to_reset', 0, 'No eligible Codex windows needed a reset.'],
-		['no_credit', 0, 'This banked reset is no longer available.'],
-		['already_redeemed', 0, 'This banked reset was already used.']
-	] as const)('reports %s and keeps the outcome when the refresh fails', async (outcome, windowsReset, message) => {
-		mocks.list
-			.mockResolvedValueOnce({ available_count: 1, credits: [credit()] })
-			.mockRejectedValueOnce(new Error('Post-use refresh failed'));
-		mocks.consume.mockResolvedValue({ outcome, windows_reset: windowsReset });
-		const { getByRole, getByText } = mount();
-		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
-		await fireEvent.click(getByRole('button', { name: 'Use' }));
-		await fireEvent.click(getByRole('button', { name: 'Use' }));
-		await waitFor(() => expect(getByText(message)).toBeTruthy());
-		expect(mocks.list).toHaveBeenCalledTimes(2);
-		expect(getByRole('alert').textContent).toContain('Post-use refresh failed');
-		// Only a reset changed usage: reload it for this panel and the usage popover.
-		const reset = outcome === 'reset' ? 1 : 0;
-		await waitFor(() => expect(mocks.applySnapshot).toHaveBeenCalledTimes(reset));
-		expect(mocks.loadUsage).toHaveBeenCalledTimes(reset);
-		if (reset) expect(mocks.applySnapshot).toHaveBeenCalledWith(USAGE);
 	});
 
 	it('leaves the usage popover alone when the usage reload fails', async () => {

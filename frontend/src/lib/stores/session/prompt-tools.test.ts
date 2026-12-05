@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { createPromptRecall, promptHistory } from './prompt-recall';
-import { createPromptStash, draftPreview, stashAge, stashStorageKey, MAX_STASHED_PROMPTS } from './prompt-stash';
-import { createPlainPasteIntent, isLargePaste, LARGE_PASTE_BYTES, pastedTextFile } from '$lib/components/chat/tiptap/large-paste';
+import { createPromptStash, stashStorageKey, MAX_STASHED_PROMPTS } from './prompt-stash';
+import { isLargePaste, LARGE_PASTE_BYTES } from '$lib/components/chat/tiptap/large-paste';
 
 describe('promptHistory', () => {
 	it('lists user text prompts newest first and folds repeats', () => {
@@ -143,15 +143,6 @@ describe('prompt stash', () => {
 			expect(stash.putBack(entry)).toBe(false);
 			expect(get(stash).map(e => e.preview)).toEqual(['one']);
 		});
-
-		it('leaves the list untouched when a swap is not saved', () => {
-			const stash = createPromptStash();
-			stash.setOwner('user:a');
-			const { entry } = stash.push('stashed')!;
-			vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled'); });
-			expect(stash.swap(entry.id, 'draft')?.durable).toBe(false);
-			expect(get(stash).map(e => e.preview)).toEqual(['stashed']);
-		});
 	});
 
 	it('ignores a corrupt stored list', () => {
@@ -159,24 +150,6 @@ describe('prompt stash', () => {
 		const stash = createPromptStash();
 		stash.setOwner('user:a');
 		expect(get(stash)).toEqual([]);
-	});
-
-	it('previews chips by name on one line', () => {
-		const draft = JSON.stringify({
-			type: 'doc',
-			content: [
-				{ type: 'paragraph', content: [{ type: 'text', text: 'look at' }, { type: 'fileChip', attrs: { filename: 'a.ts' } }] },
-				{ type: 'paragraph', content: [{ type: 'text', text: 'please' }] }
-			]
-		});
-		expect(draftPreview(draft)).toBe('look at@a.ts please');
-		expect(draftPreview('x'.repeat(200), 10)).toBe(`${'x'.repeat(9)}…`);
-	});
-
-	it('describes the stash time', () => {
-		expect(stashAge(0, 30_000)).toBe('just now');
-		expect(stashAge(0, 5 * 60_000)).toBe('5 min ago');
-		expect(stashAge(0, 3 * 3_600_000)).toBe('3 h ago');
 	});
 });
 
@@ -186,24 +159,5 @@ describe('large paste', () => {
 		expect(isLargePaste('a'.repeat(LARGE_PASTE_BYTES))).toBe(true);
 		// 3 bytes per character: well under the length, over the byte count.
 		expect(isLargePaste('€'.repeat(Math.ceil(LARGE_PASTE_BYTES / 3)))).toBe(true);
-	});
-
-	it('names the attachment from the paste time', () => {
-		const file = pastedTextFile('hello', new Date(2026, 9, 2, 10, 15, 30));
-		expect(file.name).toBe('pasted-text-20261002-101530.txt');
-		expect(file.type).toBe('text/plain');
-	});
-
-	it('arms plain paste only for Ctrl/Cmd+Shift+V, once', () => {
-		let now = 0;
-		const intent = createPlainPasteIntent(() => now);
-		intent.keydown({ key: 'v', ctrlKey: true, shiftKey: false, metaKey: false, altKey: false });
-		expect(intent.consume()).toBe(false);
-		intent.keydown({ key: 'V', ctrlKey: false, shiftKey: true, metaKey: true, altKey: false });
-		expect(intent.consume()).toBe(true);
-		expect(intent.consume()).toBe(false);
-		intent.keydown({ key: 'V', ctrlKey: true, shiftKey: true, metaKey: false, altKey: false });
-		now = 5000;
-		expect(intent.consume()).toBe(false);
 	});
 });

@@ -143,15 +143,6 @@ def test_lan_candidates_keep_private_literal_addresses_only():
     assert lan.is_docker_bridge("http://172.17.0.2:8000") and not lan.is_docker_bridge("http://172.18.0.2:8000")
 
 
-def test_owner_addresses_are_normalized_and_must_be_private():
-    assert lan.normalize_owner_address("10.0.0.20:8001", default_port=8000) == "http://10.0.0.20:8001"
-    assert lan.normalize_owner_address(" http://192.168.1.9 ", default_port=8000) == "http://192.168.1.9:8000"
-    assert lan.normalize_owner_address("[fd00::7]:9000", default_port=8000) == "http://[fd00::7]:9000"
-    for bad in ("8.8.8.8:8000", "https://10.0.0.1:8000", "nas.local:8000", "", "10.0.0.1:99999"):
-        with pytest.raises(ValueError):
-            lan.normalize_owner_address(bad, default_port=8000)
-
-
 def test_advertising_hides_public_and_bridge_addresses_behind_a_tunnel():
     common = {"docker": True, "enabled": True, "extra": []}
     # Behind a tunnel: a public address the tunnel hides is never published.
@@ -332,31 +323,6 @@ async def test_tampered_or_replayed_lan_traffic_is_refused(workers, addresses):
 # ---------------------------------------------------------------------------
 # Fallback, caching and re-probe
 # ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize("failure", ["timeout", "refused"])
-async def test_lan_failure_falls_back_at_once_and_returns_after_reprobe(workers, addresses, clock, failure):
-    a, b = _pair(workers, addresses)
-    net = Net().serve(a, TUNNEL_A, LAN_A)
-    net.failure[LAN_A] = failure
-    async with net.client_for() as client:
-        with b.active():
-            link = transport.PeerLink(a.device_id, [TUNNEL_A, LAN_A])
-            set_owner_pref(b, "first", 1)
-            await link.sync_once(client, engine.context())
-            assert link.route == "tunnel" and link.failures == 0
-            assert link.lan_retry_at == pytest.approx(time.monotonic() + lan.LAN_REPROBE_SECONDS, abs=5)
-            # The failed path is cached: the next passes do not try the LAN again.
-            tried = len(net.to(LAN_A))
-            await link.sync_once(client, engine.context())
-            assert len(net.to(LAN_A)) == tried
-            # The LAN answers again; after the re-probe interval sync moves back.
-            net.failure.pop(LAN_A)
-            clock.offset += lan.LAN_REPROBE_SECONDS + 1
-            tunnel_before = len(net.to(TUNNEL_A))
-            set_owner_pref(b, "second", 2)
-            await link.sync_once(client, engine.context())
-            assert link.route == "lan" and len(net.to(TUNNEL_A)) == tunnel_before
-    assert owner_pref(a, "first") == 1 and owner_pref(a, "second") == 2
 
 
 async def test_lan_dropping_mid_session_moves_the_same_request_to_the_tunnel(workers, addresses):

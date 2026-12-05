@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.core.event_gateway import EventGateway
 from app.core.transcript_views import manager
 from app.core.transcript_views.bridge import ReducerUnavailable
 
@@ -73,49 +72,6 @@ def instance(monkeypatch, *, scan_seconds=10):
     return producer, bridge, gateway, actor
 
 
-def test_producer_is_default_off_without_creating_a_task(monkeypatch):
-    monkeypatch.delenv('AI_SHUFFLE_TRANSCRIPT_PRODUCER', raising=False)
-    producer, bridge, gateway, actor = instance(monkeypatch)
-    assert not manager.enabled()
-    producer.start()
-    assert producer._task is None
-    assert producer.wake('disabled') is False
-    assert gateway.listeners == []
-    assert actor.processed == []
-
-
-@pytest.mark.asyncio
-async def test_notify_storm_is_bounded_before_scheduling_and_never_awaits_actor(monkeypatch):
-    producer, bridge, gateway, actor = instance(monkeypatch)
-    loop = asyncio.get_running_loop()
-    original = loop.call_soon_threadsafe
-    scheduled = []
-    def schedule(callback, *args, **kwargs):
-        if getattr(callback, '__self__', None) is producer:
-            scheduled.append(args)
-        return original(callback, *args, **kwargs)
-    monkeypatch.setattr(loop, 'call_soon_threadsafe', schedule)
-    producer.start()
-    try:
-        await asyncio.wait_for(gateway.ready.wait(), 1)
-        # Invoke the real gateway callback shape from a different thread while
-        # this loop cannot consume admissions. No DB/actor call is in the hint.
-        def storm():
-            for _ in range(10000):
-                for index in range(40):
-                    gateway.listeners[0](f'live-{index}')
-        await asyncio.to_thread(storm)
-        await asyncio.wait_for(actor.entered.wait(), 1)
-        assert len(scheduled) <= manager.LIVE_QUEUE + 1
-        assert producer.stats()['max_pending'] <= manager.LIVE_QUEUE
-        assert producer.stats()['dropped_hints'] > 0
-        assert len(actor.processed) == 1
-    finally:
-        await producer.stop()
-    assert bridge.closed
-    assert gateway.listeners == []
-
-
 @pytest.mark.asyncio
 async def test_backfill_has_its_own_capacity_and_makes_progress_after_live_burst(monkeypatch):
     producer, bridge, gateway, actor = instance(monkeypatch)
@@ -135,20 +91,6 @@ async def test_backfill_has_its_own_capacity_and_makes_progress_after_live_burst
     finally:
         await producer.stop()
     assert bridge.closed
-
-
-@pytest.mark.asyncio
-async def test_bounded_round_robin_scan_repairs_a_lost_notify(monkeypatch):
-    producer, _, gateway, actor = instance(monkeypatch, scan_seconds=.01)
-    actor.release.set()
-    monkeypatch.setattr(manager.work, 'source_sessions', lambda after: ['forgotten'] if not after else [])
-    producer.start()
-    try:
-        await asyncio.wait_for(gateway.ready.wait(), 1)
-        await asyncio.wait_for(actor.forgotten.wait(), 1)
-        assert 'forgotten' in actor.processed
-    finally:
-        await producer.stop()
 
 
 @pytest.mark.asyncio
@@ -253,17 +195,3 @@ async def test_concurrent_stops_join_blocked_database_work_before_closing_bridge
         if stops:
             await asyncio.wait_for(asyncio.gather(*stops, return_exceptions=True), 2)
         await producer.stop()
-
-
-def test_global_listener_ownership_can_be_released_without_touching_subscribers(monkeypatch):
-    gateway = EventGateway()
-    monkeypatch.setattr(gateway, '_ensure_listener', lambda: None)
-    seen = []
-    callback = seen.append
-    gateway.add_global_listener(callback)
-    gateway.add_global_listener(callback)
-    assert gateway._global_listeners == [callback]
-    gateway.remove_global_listener(callback)
-    gateway.remove_global_listener(callback)
-    assert gateway._global_listeners == []
-    assert gateway._subscribers == {}

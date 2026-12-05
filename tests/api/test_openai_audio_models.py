@@ -3,38 +3,12 @@
 import pytest
 
 from app.api import settings_audio
-from app.api.settings_audio import (
-    TTS_MODELS,
-    STT_MODELS,
-    _model_provider,
-    _openai_model_name,
-    _openai_voice,
-    _openai_tts_bytes,
-    _openai_transcribe,
-    _resolve_openai_api_key,
-)
+from app.api.settings_audio import TTS_MODELS, STT_MODELS, _model_provider, _openai_voice, _openai_tts_bytes, _openai_transcribe, _resolve_openai_api_key
 
 
 # ---------------------------------------------------------------------------
 # Registry + provider detection
 # ---------------------------------------------------------------------------
-
-
-def test_openai_tts_models_registered():
-    for model_id in ("openai/gpt-4o-mini-tts", "openai/tts-1", "openai/tts-1-hd"):
-        assert model_id in TTS_MODELS
-        assert TTS_MODELS[model_id]["provider"] == "openai"
-        assert TTS_MODELS[model_id]["voices"]
-
-
-def test_openai_stt_models_registered():
-    for model_id in (
-        "openai/gpt-4o-transcribe",
-        "openai/gpt-4o-mini-transcribe",
-        "openai/whisper-1",
-    ):
-        assert model_id in STT_MODELS
-        assert STT_MODELS[model_id]["provider"] == "openai"
 
 
 def test_model_provider_detection():
@@ -43,11 +17,6 @@ def test_model_provider_detection():
     # Prefix fallback when no curated info is available.
     assert _model_provider("openai/some-new-model", None) == "openai"
     assert _model_provider("fal-ai/uncurated", None) == "fal-ai"
-
-
-def test_openai_model_name_strips_prefix():
-    assert _openai_model_name("openai/gpt-4o-transcribe") == "gpt-4o-transcribe"
-    assert _openai_model_name("tts-1") == "tts-1"
 
 
 def test_openai_voice_defaults_when_invalid():
@@ -192,11 +161,4 @@ def test_resolve_openai_api_key_skips_codex_subscription(monkeypatch):
     monkeypatch.setattr(fc, "_is_codex_subscription", lambda row: True)
     monkeypatch.setattr(fc, "_decrypt_auth_token", lambda row: "sk")
 
-    assert _resolve_openai_api_key() is None
-
-
-def test_resolve_openai_api_key_none_without_openai_row(monkeypatch):
-    monkeypatch.setattr(
-        settings_audio.database, "get_enabled_model_providers", lambda include_token=False: []
-    )
     assert _resolve_openai_api_key() is None

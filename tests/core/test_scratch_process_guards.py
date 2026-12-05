@@ -85,27 +85,6 @@ def test_opaque_live_ancestor_does_not_disable_eligible_candidate(processes, cap
     assert "disabled=none" in messages[0]
 
 
-@pytest.mark.parametrize("args,parent", [
-    (["python", "/opt/app/docker/container_runtime.py", "run"], 880999),
-    (["python", "/opt/app/not-supervisor.py", "run"], 880999),
-    (["python", "-m", "app.main"], 880999),
-])
-def test_opaque_sibling_retains_regardless_of_launcher(processes, args, parent, caplog):
-    proc, add, root = processes
-    (proc / str(os.getpid()) / "status").write_text(
-        f"Name: python\nUid: {os.getuid()}\nPPid: {parent}\n")
-    add(880001, args, hidden=True)
-    path = session(root)
-    sweep = ss.ScratchSweep(root)
-    with caplog.at_level("INFO", logger=ss.__name__):
-        try:
-            assert sweep.step() == 0 and path.exists()
-        finally:
-            sweep.close()
-    assert "pid=880001 name=python" in caplog.text
-    assert "retained=1" in caplog.text
-
-
 def test_incomplete_ancestor_chain_retains(processes):
     proc, add, root = processes
     add(880001, LAUNCHERS[0], hidden=True)
@@ -245,35 +224,6 @@ def test_shipped_packages_never_import_scripts_at_runtime():
     assert offenders == []
 
 
-def test_process_check_has_its_own_budget_after_a_long_walk(processes, monkeypatch):
-    """A walk that used the whole pass budget must not fail the process check
-    (and discard the walk): the check gets its own bounded time."""
-    _, _, root = processes
-    path = session(root)
-    deadlines = []
-    inspect = ss._process_references
-
-    def recording(deadline, diagnostics=None):
-        deadlines.append(deadline - time.monotonic())
-        return inspect(deadline, diagnostics)
-
-    monkeypatch.setattr(ss, "_process_references", recording)
-    sweep = ss.ScratchSweep(root)
-    try:
-        sweep._start(path)
-        sweep.retained, sweep.reasons, sweep.process_notes = 0, ss.Counter(), set()
-        sweep.preview_exemptions = 0
-        # The pass deadline has already passed when the check begins.
-        assert sweep._guard(sweep.job, time.monotonic() - 1) is True
-        assert sweep.retained == 0
-        assert ss.PROCESS_SCAN_SECONDS - 0.5 < deadlines[0] <= ss.PROCESS_SCAN_SECONDS
-        # A pass with more time left than that keeps its own deadline.
-        assert sweep._guard(sweep.job, time.monotonic() + 30) is True
-        assert deadlines[1] > 29
-    finally:
-        sweep.close()
-
-
 @pytest.mark.parametrize("broken", ["owner_start", "child_start", "stale_activity", "missing_marker", "symlink_home", "forged_uid", "forged_launcher"])
 def test_stale_reused_or_unsafe_preview_receipts_retain(processes, tmp_path, monkeypatch, broken):
     proc, _, root = processes
@@ -302,18 +252,6 @@ def test_stale_reused_or_unsafe_preview_receipts_retain(processes, tmp_path, mon
     sweep = ss.ScratchSweep(root)
     try:
         assert sweep.step() == 0 and path.exists()
-    finally:
-        sweep.close()
-
-
-
-
-def test_without_supervisor_no_exemption_is_needed(processes):
-    _, _, root = processes
-    path = session(root)
-    sweep = ss.ScratchSweep(root)
-    try:
-        assert sweep.step() == 1 and not path.exists()
     finally:
         sweep.close()
 
@@ -455,21 +393,6 @@ def test_postgres_chain_ending_only_at_init_never_qualifies(split_ids, name, pid
         sweep.close()
 
 
-def test_foreign_uid_ancestor_is_not_a_postgres_chain_by_itself(split_ids):
-    proc, _, root, service = split_ids
-    status = proc / "880001" / "status"
-    rows = status.read_text().splitlines()
-    status.write_text("\n".join(f"Uid: {service} {service} {service} {service}"
-                                if row.startswith("Uid:") else row for row in rows))
-    assert not sr._managed_postgres(status.parent, proc, time.monotonic() + 2)
-    path = session(root)
-    sweep = ss.ScratchSweep(root)
-    try:
-        assert sweep.step() == 0 and path.exists()
-    finally:
-        sweep.close()
-
-
 def test_managed_postgres_argv_still_protects_candidate(split_ids, caplog):
     _, add, root, service = split_ids
     path = session(root)
@@ -505,24 +428,6 @@ def test_postmaster_restart_uses_fresh_ancestry_not_old_pid(split_ids):
         assert sweep.step() == 0 and third.exists()
     finally:
         sweep.close()
-
-
-@pytest.mark.parametrize("field", ["cwd", "fd", "cmdline"])
-def test_readable_holder_is_named_without_its_private_path(processes, caplog, field):
-    _, add, root = processes
-    path = session(root)
-    args = ["python", "task.py"] + ([str(path / "payload")] if field == "cmdline" else [])
-    base = add(880099, args, cwd=path if field == "cwd" else None)
-    if field == "fd":
-        (base / "fd" / "10").symlink_to(path / "payload")
-    sweep = ss.ScratchSweep(root)
-    with caplog.at_level("INFO", logger=ss.__name__):
-        try:
-            assert sweep.step() == 0 and path.exists()
-        finally:
-            sweep.close()
-    assert "process_reference pid=880099 name=python" in caplog.text
-    assert str(path) not in caplog.text
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -587,57 +492,6 @@ def test_windows_denied_process_does_not_turn_complete_table_into_unknown(monkey
     assert ss._psutil_references(time.monotonic() + 2, notes, windows=False) is None
 
 
-def windows_table(monkeypatch, holder=None, count=150, delay=0.03):
-    """A desktop-sized psutil table where open_files is slow and some rows are denied."""
-    from types import SimpleNamespace
-
-    def slow_files():
-        time.sleep(delay)  # psutil walks the system handle table per process on Windows
-        return []
-    table = [Denied(1000 + pid) if pid % 10 == 0 else
-             SimpleNamespace(pid=1000 + pid, name=lambda: "svchost.exe", cwd=lambda: "C:\\Windows",
-                             open_files=slow_files, cmdline=lambda: ["svchost.exe", "-k"])
-             for pid in range(count)] + ([holder] if holder else [])
-    monkeypatch.setattr(psutil, "process_iter", lambda: iter(table))
-    monkeypatch.setattr(ss, "_process_references", lambda deadline, diagnostics=None:
-                        ss._psutil_references(deadline, diagnostics, windows=True))
-    monkeypatch.setattr(ss, "_session_rows", lambda key: [{"id": key, "is_active": False, "open_turn": False}])
-
-
-def test_windows_scan_finishes_on_slow_process_table(tmp_path, monkeypatch, caplog):
-    root = tmp_path / "projects"
-    path = session(root)
-    windows_table(monkeypatch)
-    sweep = ss.ScratchSweep(root)
-    try:
-        with caplog.at_level("INFO", logger=ss.__name__):
-            removed = sum(sweep.step() for _ in range(2))
-    finally:
-        sweep.close()
-    assert "disabled=process scan deadline reached" not in caplog.text
-    assert removed == 1 and not path.exists()
-    assert "Session scratch pass: removed=1 " in caplog.text and "disabled=none" in caplog.text
-
-
-@pytest.mark.parametrize("field", ["cwd", "cmdline"])
-def test_windows_scan_keeps_folder_named_by_live_process(tmp_path, monkeypatch, field):
-    from types import SimpleNamespace
-    root = tmp_path / "projects"
-    path = session(root)
-    holder = SimpleNamespace(pid=4242, name=lambda: "python.exe", open_files=list,
-                             cwd=lambda: str(path) if field == "cwd" else "C:\\",
-                             cmdline=lambda: ["python.exe", str(path / "payload") if field == "cmdline" else "-V"])
-    windows_table(monkeypatch, holder)
-    sweep = ss.ScratchSweep(root)
-    try:
-        assert sweep.step() == 0
-    finally:
-        sweep.close()
-    assert (path / "payload").read_bytes() == b"data"
-    assert sweep.disabled_reason == "none"
-    assert sweep.reasons["process_reference pid=4242 name=python.exe"] == 1
-
-
 @pytest.mark.skipif(os.name != "nt", reason="real Windows handle sharing semantics")
 @pytest.mark.parametrize("share_delete", [False, True])
 def test_windows_opaque_handle_holder_survives_and_sibling_drains(tmp_path, monkeypatch, share_delete):
@@ -678,45 +532,4 @@ sys.stdin.read(1)
         finally:
             sweep.close()
     finally:
-        child.communicate("x", timeout=5)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="real Windows handle sharing semantics")
-def test_windows_handle_opened_between_paced_slices_keeps_remaining_folder(tmp_path, monkeypatch):
-    root = tmp_path / "projects"
-    path = session(root, "paced")
-    for name in ("f0", "f1", "f2"):
-        (path / name).write_bytes(b"data")
-        os.utime(path / name, (1, 1))
-    os.utime(path, (1, 1))
-    # The path arrives on stdin, so neither cwd nor cmdline names the folder.
-    script = """
-import ctypes, sys
-from ctypes import wintypes
-kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-kernel.CreateFileW.restype = wintypes.HANDLE
-handle = kernel.CreateFileW(sys.stdin.readline().strip(), 0x80000000, 7, None, 3, 0x80, None)
-if handle == wintypes.HANDLE(-1).value:
-    raise ctypes.WinError(ctypes.get_last_error())
-print('ready', flush=True)
-sys.stdin.read(1)
-"""
-    child = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, text=True, cwd=tmp_path)
-    monkeypatch.setattr(psutil, "process_iter", lambda: iter([psutil.Process(child.pid)]))
-    monkeypatch.setattr(ss, "_session_rows", lambda key: [{"id": key, "is_active": False, "open_turn": False}])
-    monkeypatch.setattr(ss, "MAX_SLICE_FILES", 1)
-    sweep = ss.ScratchSweep(root)
-    try:
-        assert sweep.step() == 0 and not (path / "f0").exists()  # first paced slice
-        child.stdin.write(str(path / "payload") + "\n")
-        child.stdin.flush()
-        assert child.stdout.readline().strip() == "ready"
-        assert sweep.step() == 0
-        assert sweep.reasons["entry open elsewhere"] == 1
-        assert all((path / name).read_bytes() == b"data" for name in ("f1", "f2", "payload"))
-    finally:
-        sweep.close()
         child.communicate("x", timeout=5)

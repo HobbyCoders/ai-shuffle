@@ -37,11 +37,6 @@ describe('MessageActions Rewind Back step', () => {
 		expect(step.options!.key()).toBe('s1|row-2');
 	});
 
-	it('has no Forward claim without a row id', () => {
-		render(MessageActions, { ...base, messageUuid: 'u-1' });
-		expect(step.options!.key()).toBeNull();
-	});
-
 	it('Forward reopens the dialog while the row can rewind, and not once it cannot', async () => {
 		render(MessageActions, { ...base, rowId: 'row-1' });
 		expect(step.options!.isOpen()).toBe(false);

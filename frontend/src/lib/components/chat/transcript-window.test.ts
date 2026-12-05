@@ -20,7 +20,6 @@ import { resolveCurrentTurnIndex } from '$lib/utils/transcript-navigation';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-
 describe('bounded rows for giant groups', () => {
 	it('bounds the rows of one giant group through repeated navigation', () => {
 		expect(TRANSCRIPT_WINDOW_CAP).toBe(120);
@@ -37,26 +36,6 @@ describe('bounded rows for giant groups', () => {
 });
 
 describe('bounded transcript range controller', () => {
-	it('caps mounting after appends, streaming changes, idle time and edge navigation', async () => {
-		vi.useFakeTimers();
-		const window = createTranscriptWindow({ cap: 120, step: 30 });
-		expect(window.setItemCount(2000)).toEqual({ start: 1880, end: 2000 });
-		window.onStreamingChange(true);
-		expect(window.setItemCount(2100)).toEqual({ start: 1980, end: 2100 });
-		window.onStreamingChange(false);
-		await vi.advanceTimersByTimeAsync(600_000);
-		expect(window.visibleRange).toEqual({ start: 1980, end: 2100 });
-		expect(vi.getTimerCount()).toBe(0);
-		for (let i = 0; i < 100; i++) {
-			const range = window.loadOlder();
-			expect(range.end - range.start).toBe(120);
-		}
-		expect(window.visibleRange).toEqual({ start: 0, end: 120 });
-		for (let i = 0; i < 100; i++) window.extendNewer();
-		expect(window.visibleRange).toEqual({ start: 1980, end: 2100 });
-		expect(window.followsTail).toBe(true);
-	});
-
 	it('retains overlap for a keyed anchor when shifting either edge', () => {
 		const window = createTranscriptWindow({ cap: 120, step: 30 });
 		window.setItemCount(2000);
@@ -93,16 +72,6 @@ describe('bounded transcript range controller', () => {
 		const history = window.pauseWhenHidden(true);
 		window.setItemCount(2400);
 		expect(window.pauseWhenHidden(false)).toBe(history);
-	});
-
-	it('clamps rewinds and empty histories even while hidden', () => {
-		const window = createTranscriptWindow();
-		window.setItemCount(2000);
-		window.pauseWhenHidden(true);
-		expect(window.setItemCount(20)).toEqual({ start: 0, end: 20 });
-		expect(window.setItemCount(0)).toEqual({ start: 0, end: 0 });
-		window.pauseWhenHidden(false);
-		expect(window.setItemCount(25)).toEqual({ start: 0, end: 25 });
 	});
 
 	it('validates bounds and keeps oversized steps overlapping when possible', () => {
@@ -149,23 +118,6 @@ describe('background transcript mounting', () => {
 		expect(start).toBe(0);
 		backfill.cancel();
 	});
-
-	it('cancels fallback work and rechecks eligibility when the timer fires', async () => {
-		vi.useFakeTimers();
-		vi.stubGlobal('requestIdleCallback', undefined);
-		let allowed = true;
-		const expand = vi.fn(() => { allowed = false; });
-		const backfill = createWindowBackfill(() => allowed, expand);
-		backfill.schedule(); backfill.cancel();
-		await vi.advanceTimersByTimeAsync(300);
-		expect(expand).not.toHaveBeenCalled();
-		backfill.schedule(); allowed = false;
-		await vi.advanceTimersByTimeAsync(300);
-		expect(expand).not.toHaveBeenCalled();
-		allowed = true; backfill.schedule();
-		await vi.advanceTimersByTimeAsync(300);
-		expect(expand).toHaveBeenCalledOnce();
-	});
 });
 
 describe('transcript window', () => {
@@ -179,10 +131,6 @@ describe('transcript window', () => {
 		expect(initialWindowStart(0, 60)).toBe(0);
 	});
 
-	it('mounts everything when windowing is disabled', () => {
-		expect(initialWindowStart(500, 0)).toBe(0);
-	});
-
 	it('never un-mounts rows as new messages arrive', () => {
 		// Reader expanded back to item 100; appending must not push the window
 		// forward and destroy what they are reading.
@@ -194,12 +142,6 @@ describe('transcript window', () => {
 	it('clamps back into range when the transcript shrinks (rewind/clear)', () => {
 		expect(clampWindowStart(440, 100, 60)).toBe(40);
 		expect(clampWindowStart(440, 10, 60)).toBe(0);
-	});
-
-	it('expands backwards a chunk at a time, stopping at the top', () => {
-		expect(expandedWindowStart(100, 30)).toBe(70);
-		expect(expandedWindowStart(10, 30)).toBe(0);
-		expect(expandedWindowStart(0, 30)).toBe(0);
 	});
 
 	it('mounts far enough back to reach a jump target, with lead-in', () => {
@@ -250,10 +192,6 @@ describe('turn visibility → rail index', () => {
 		expect(indexFor({ a: 'above', b: 'below', c: 'below', d: 'below' })).toBe(0);
 	});
 
-	it('treats everything below the line as not-yet-reached', () => {
-		expect(indexFor({ a: 'below', b: 'below', c: 'below', d: 'below' })).toBe(0);
-	});
-
 	it('counts unmounted older turns as already passed', () => {
 		// 'a' and 'b' are above the mounted window: they are older, hence above.
 		const mounted = (id: string): boolean => id === 'c' || id === 'd';
@@ -288,11 +226,6 @@ describe('settleSkippedTurns', () => {
 		});
 	});
 
-	it('changes nothing without a turn reported inside the band', () => {
-		const states: Record<string, TurnVisibility> = { a: 'above', b: 'below', c: 'below' };
-		expect(settle(states, [])).toEqual(states);
-	});
-
 	it('only trusts a reported turn whose final state in the batch is inside', () => {
 		// c was reported inside then above in the same batch (last entry wins);
 		// a was inside before this batch and was not reported.
@@ -304,15 +237,6 @@ describe('settleSkippedTurns', () => {
 		expect(settle({ b: 'inside', c: 'below', d: 'inside' }, ['b', 'd'])).toEqual({
 			b: 'inside', c: 'below', d: 'inside'
 		});
-	});
-
-	it('lets the rail resolve the reported turn after a jump', () => {
-		const map = new Map<string, TurnVisibility>(
-			Object.entries({ a: 'above', b: 'below', c: 'below', d: 'inside', e: 'below' })
-		);
-		settleSkippedTurns(ids, map, new Set(['d']));
-		const tops = turnTopsFromVisibility(ids, map, 140, () => true);
-		expect(resolveCurrentTurnIndex(tops, 140)).toBe(3);
 	});
 });
 

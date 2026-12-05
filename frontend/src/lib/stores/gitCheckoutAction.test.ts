@@ -53,17 +53,6 @@ describe('checkoutBranchWithToast', () => {
 		expect(mocks.checkout).toHaveBeenCalledTimes(1);
 		expect(mocks.toastPush).toHaveBeenLastCalledWith(expect.stringContaining('another checkout'), {severity:'warning'});
 	});
-	it('switches successfully and runs afterSwitch with no error toast', async () => {
-		mocks.checkout.mockResolvedValue({ success: true, message: "Checked out 'feature'" });
-		const afterSwitch = vi.fn();
-
-		await checkoutBranchWithToast('feature', afterSwitch);
-
-		expect(mocks.checkout).toHaveBeenCalledWith('feature', false);
-		expect(afterSwitch).toHaveBeenCalledTimes(1);
-		// No toast on a clean (non-stash) success.
-		expect(mocks.toastPush).not.toHaveBeenCalled();
-	});
 
 	it('surfaces a non-409 failure as a plain error toast (no stash action)', async () => {
 		mocks.checkout.mockRejectedValue(apiError(400, "Failed to checkout 'gone'. It may not exist."));

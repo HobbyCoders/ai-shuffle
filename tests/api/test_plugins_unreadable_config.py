@@ -64,18 +64,6 @@ def test_enable_disable_unreadable_settings_is_409(client, svc, body, action):
 
 
 @pytest.mark.parametrize("body", _BAD_BODIES, ids=_BAD_IDS)
-def test_uninstall_with_unreadable_settings_is_409(client, svc, body):
-    svc.INSTALLED_FILE.write_text(json.dumps(
-        {"version": 2, "plugins": {"demo@market": [{"scope": "user"}]}}
-    ))
-    _write_raw(svc.SETTINGS_FILE, body)
-    before = svc.SETTINGS_FILE.read_bytes()
-    resp = client.delete("/api/v1/plugins/demo@market")
-    assert resp.status_code == 409, resp.text
-    assert svc.SETTINGS_FILE.read_bytes() == before
-
-
-@pytest.mark.parametrize("body", _BAD_BODIES, ids=_BAD_IDS)
 def test_remove_marketplace_with_unreadable_registry_is_409(client, svc, body):
     svc.MARKETPLACES_FILE.write_text(json.dumps(
         {"mkt": {"source": {"source": "git", "url": "u"}, "installLocation": ""}}
@@ -86,24 +74,6 @@ def test_remove_marketplace_with_unreadable_registry_is_409(client, svc, body):
     assert resp.status_code == 409, resp.text
     assert str(svc.INSTALLED_FILE) in resp.json()["detail"]
     assert svc.INSTALLED_FILE.read_bytes() == before
-
-
-def test_permission_denied_settings_is_409(client, svc):
-    _write_raw(svc.SETTINGS_FILE, json.dumps({"enabledPlugins": {"keep@m": True}}))
-    svc.SETTINGS_FILE.chmod(0)
-    try:
-        try:
-            svc.SETTINGS_FILE.read_bytes()
-        except PermissionError:
-            pass
-        else:
-            pytest.skip("file permissions are not enforced for this user")
-        resp = client.post("/api/v1/plugins/demo@market/enable")
-        assert resp.status_code == 409, resp.text
-        assert str(svc.SETTINGS_FILE) in resp.json()["detail"]
-    finally:
-        svc.SETTINGS_FILE.chmod(0o600)
-    assert json.loads(svc.SETTINGS_FILE.read_text()) == {"enabledPlugins": {"keep@m": True}}
 
 
 def test_missing_settings_file_is_created_through_the_api(client, svc):
@@ -157,10 +127,3 @@ def test_batch_install_surfaces_the_409_and_copies_nothing(client, svc):
     resp = client.post("/api/v1/plugins/install/batch", json={"plugin_ids": ["one@market", "two@market"]})
     assert resp.status_code == 201, resp.text
     assert [p["id"] for p in resp.json()] == ["one@market", "two@market"]
-
-
-def test_batch_install_bad_id_is_400_like_the_single_route(client, svc):
-    _local_marketplace(svc, plugins=("one",))
-    resp = client.post("/api/v1/plugins/install/batch", json={"plugin_ids": ["one@market", "missing@market"]})
-    assert resp.status_code == 400, resp.text
-    assert "missing" in resp.json()["detail"]

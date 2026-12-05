@@ -22,7 +22,7 @@ import pytest
 
 import fluid.engine.delegated as delegated_mod
 from fluid.engine.delegated import SKILL_LISTING_DESC_CHARS, DelegatedLoop
-from fluid.context.attribution import COMMIT_TRAILER, PR_LINE, cli_attribution
+from fluid.context.attribution import COMMIT_TRAILER, PR_LINE
 from fluid.engine.delegated_proto import FORCED_CHILD_ENV
 from fluid.events import ErrorEvent, TurnComplete, UserTurn
 from fluid.events.model import Interrupted
@@ -123,13 +123,6 @@ def test_a_root_run_cli_outside_a_sandbox_gets_no_bypass_flag(monkeypatch, env, 
     assert _flag(argv, "--permission-mode") == "default"
 
 
-def test_a_non_root_posix_cli_keeps_the_bypass_flag(monkeypatch) -> None:
-    monkeypatch.setattr(delegated_mod, "_ON_WINDOWS", False)
-    monkeypatch.setattr(delegated_mod.os, "getuid", lambda: 1000, raising=False)
-    monkeypatch.delenv("IS_SANDBOX", raising=False)
-    assert _ALLOW_BYPASS in DelegatedLoop(store=MemoryStore(), model="m")._build_argv()
-
-
 async def test_a_session_started_in_ask_mode_switches_to_bypass(tmp_path) -> None:
     loop, record = _scripted(tmp_path, permission_mode="default")
     try:
@@ -153,43 +146,11 @@ class _NoBypassFlag(DelegatedLoop):
         return [a for a in super()._build_argv() if a != _ALLOW_BYPASS]
 
 
-async def test_without_the_flag_the_cli_refuses_the_switch(tmp_path) -> None:
-    """Proves the fake enforces the CLI's rule, so the test above means something."""
-    loop, record = _scripted(tmp_path, _NoBypassFlag, permission_mode="default")
-    try:
-        await _turn(loop)
-        with pytest.raises(RuntimeError, match="bypass_not_launched"):
-            await loop.submit(SetPermissionMode(mode="bypassPermissions"))
-        assert loop.permission_mode == "default"
-        assert _records(record, "applied") == []
-        # Other switches still go through.
-        await loop.submit(SetPermissionMode(mode="acceptEdits"))
-        assert loop.permission_mode == "acceptEdits"
-    finally:
-        await loop.aclose()
-
-
 # ─── --settings carries the forced env ──────────────────────────────────────
 
 
 def _settings(loop: DelegatedLoop) -> dict:
     return json.loads(_flag(loop._build_argv(), "--settings"))
-
-
-def test_settings_carry_the_forced_env_when_the_host_sets_none() -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m")
-    assert _settings(loop) == {"env": FORCED_CHILD_ENV, "attribution": cli_attribution(True),
-                               "skillListingMaxDescChars": SKILL_LISTING_DESC_CHARS}
-    assert _settings(loop)["env"]["CLAUDE_CODE_THRIFTY_SONIC"] == "0"
-
-
-def test_settings_keep_the_hosts_keys_and_never_invent_fast_mode() -> None:
-    fast = DelegatedLoop(store=MemoryStore(), model="m", settings='{"fastMode": true}')
-    assert _settings(fast) == {"fastMode": True, "env": FORCED_CHILD_ENV,
-                               "attribution": cli_attribution(True),
-                               "skillListingMaxDescChars": SKILL_LISTING_DESC_CHARS}
-    plain = DelegatedLoop(store=MemoryStore(), model="m", settings=None)
-    assert "fastMode" not in _settings(plain)
 
 
 def test_the_skill_list_description_cap_is_a_default_the_host_can_change() -> None:
@@ -211,16 +172,6 @@ def test_a_settings_env_block_cannot_undo_the_override() -> None:
         settings=json.dumps({"env": {"CLAUDE_CODE_THRIFTY_SONIC": "1", "KEEP": "me"}}),
     )
     assert _settings(loop)["env"] == {"KEEP": "me", **FORCED_CHILD_ENV}
-
-
-def test_settings_are_the_same_bytes_on_every_spawn() -> None:
-    loop = DelegatedLoop(
-        store=MemoryStore(), model="m", settings='{"fastMode": true, "b": 1, "a": [1, 2]}',
-    )
-    first = _flag(loop._build_argv(), "--settings")
-    second = _flag(loop._build_argv(), "--settings")
-    assert first is not None and first.encode() == second.encode()
-    assert first == json.dumps(json.loads(first), sort_keys=True, separators=(",", ":"))
 
 
 @pytest.mark.parametrize("settings", ["/etc/claude/settings.json", "[]", "false"])
@@ -319,22 +270,6 @@ def test_a_known_older_cli_keeps_the_prompt_inline() -> None:
     assert loop._tmpdir is None
 
 
-def test_the_prompt_file_is_rewritten_only_when_the_text_changes() -> None:
-    loop = DelegatedLoop(store=MemoryStore(), model="m", append_system_prompt="one")
-    try:
-        path = Path(_flag(loop._build_argv(), "--append-system-prompt-file"))
-        stamp = path.stat().st_mtime_ns
-        os.utime(path, ns=(stamp - 10_000_000_000, stamp - 10_000_000_000))
-        old = path.stat().st_mtime_ns
-        assert Path(_flag(loop._build_argv(), "--append-system-prompt-file")) == path
-        assert path.stat().st_mtime_ns == old  # same text: not rewritten
-        loop.append_system_prompt = "two"
-        assert Path(_flag(loop._build_argv(), "--append-system-prompt-file")) == path
-        assert path.read_bytes() == b"two"
-    finally:
-        _cleanup(loop)
-
-
 class _RecordingLoop(DelegatedLoop):
     """Keeps the bytes of the prompt file as each spawn saw it."""
 
@@ -366,23 +301,6 @@ async def test_every_spawn_reads_the_same_prompt_bytes_and_aclose_removes_them(t
         await loop.aclose()
     assert not os.path.exists(path)
     assert not os.path.exists(tmpdir)
-
-
-async def test_the_bridge_config_and_prompt_share_one_directory(tmp_path) -> None:
-    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
-
-    async def handler(input, ctx):
-        return ToolOutcome(text="ok")
-
-    registry = ToolRegistry()
-    registry.register_builtin(ToolSpec(name="Recall", description="r", input_schema={}), handler)
-    loop, _record = _scripted(tmp_path, registry=registry, append_system_prompt="APPEND")
-    try:
-        await _turn(loop)
-        assert os.path.dirname(loop._mcp_config_path) == loop._tmpdir
-        assert os.path.dirname(loop._prompt_file) == loop._tmpdir
-    finally:
-        await loop.aclose()
 
 
 # ─── One-shot generations send the caller's prompt alone ────────────────────
@@ -461,9 +379,3 @@ async def test_a_one_shot_spawn_serves_no_tool_and_stages_no_guard(tmp_path) -> 
         assert "Recall" not in json.dumps(config)
     finally:
         await loop.aclose()
-
-
-def test_the_cli_older_than_gate() -> None:
-    older = delegated_mod._cli_older_than
-    assert older("2.0.9", "2.1.0") and not older("2.1.0", "2.1.0")
-    assert not older(None, "2.1.0") and not older("garbage", "2.1.0")

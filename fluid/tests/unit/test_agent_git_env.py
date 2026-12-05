@@ -33,23 +33,6 @@ def _config(env: dict[str, str]) -> list[tuple[str, str]]:
     return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
 
 
-def test_settings_are_appended_after_the_ones_already_there() -> None:
-    env = harden_git_env({
-        "PATH": "/bin",
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "user.name",
-        "GIT_CONFIG_VALUE_0": "Sam",
-    })
-    assert _config(env) == [("user.name", "Sam"), *AGENT_GIT_CONFIG]
-    assert env["PATH"] == "/bin"
-
-
-def test_applying_the_settings_twice_adds_nothing() -> None:
-    once = harden_git_env({})
-    assert _config(once) == list(AGENT_GIT_CONFIG)
-    assert harden_git_env(dict(once)) == once
-
-
 def test_an_inherited_entry_cannot_switch_a_setting_back() -> None:
     """Git uses the last entry for a key, so ours go last."""
     env = harden_git_env({
@@ -64,11 +47,6 @@ def test_an_inherited_entry_cannot_switch_a_setting_back() -> None:
         ("core.fsmonitor", "false"),
         ("safe.bareRepository", "explicit"),
     ]
-
-
-def test_a_malformed_count_is_left_for_git_to_reject() -> None:
-    env = {"GIT_CONFIG_COUNT": "two"}
-    assert harden_git_env(env) == {"GIT_CONFIG_COUNT": "two"}
 
 
 def test_the_delegated_cli_inherits_the_settings() -> None:
@@ -127,15 +105,6 @@ def _rated(command: str) -> str:
 
     child_env.learn_git_version()
     return classify({"command": command})
-
-
-def test_the_probe_asks_git_once_through_the_agent_shell(git_probe) -> None:
-    from fluid.tools.shell import resolve_shell
-
-    calls, _ = git_probe
-    assert _asked() is True
-    assert _asked() is True
-    assert calls == [[*resolve_shell().argv_prefix, "git --version"]]
 
 
 @pytest.mark.parametrize(
@@ -404,17 +373,6 @@ def test_settings_that_choose_the_programs_leave_nothing_read_only(git_probe, na
     assert all(argv[-1] == "git --version" for argv in calls) and len(calls) == 1
 
 
-def test_other_settings_keep_reads_unprompted(git_probe) -> None:
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins.bash import SPEC as BASH_SPEC
-
-    child_env.learn_git_version()
-    engine = PermissionEngine("on_write")
-    overlay = {"NODE_ENV": "test", "DEBUG": "1", "EDITOR": "vim", "PATHFINDER": "x"}
-    for command in ("git status", "ls"):
-        assert engine.decide(BASH_SPEC, {"command": command}, env=overlay).decision == "allow"
-
-
 # ─── against the real git ────────────────────────────────────────────────────
 
 
@@ -479,16 +437,6 @@ def _clone_with_planted_repository(root: Path, env: dict[str, str]) -> tuple[Pat
         f"\tfsmonitor = \"touch '{marker.as_posix()}'; false\"\n"
     )
     return repo, marker
-
-
-@needs_git
-def test_a_planted_repository_runs_its_program_without_the_settings(
-    tmp_path: Path, git_env: dict[str, str]
-) -> None:
-    """The baseline: this is what ``git -C planted status`` did unprompted."""
-    repo, marker = _clone_with_planted_repository(tmp_path, git_env)
-    _git(git_env, repo, "-C", "planted", "status")
-    assert marker.exists()
 
 
 @needs_git

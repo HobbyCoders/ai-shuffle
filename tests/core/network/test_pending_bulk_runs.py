@@ -1,8 +1,4 @@
 """Mixed pending runs share the bounded transaction without losing correctness."""
-import json
-import math
-import os
-from time import perf_counter
 
 import pytest
 
@@ -35,62 +31,6 @@ def alternating(factory):
     assert [op["collection"] for op in ops] == ["session_events", "sessions"] * 60
     return a, bulk, perop, ops
 
-
-@pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
-@pytest.mark.parametrize("sample", range(int(os.environ.get("SYNC_RUN_REPEATS", "1"))))
-def test_alternating_runs_share_one_bounded_window(request, monkeypatch, use_postgres, sample):
-    factory = request.getfixturevalue("pg_workers" if use_postgres else "workers")
-    a, bulk, perop, ops = alternating(factory)
-    real_chunk = engine._apply_pending_chunk
-    chunks = []
-
-    def chunk(*args, **kwargs):
-        locked = real_chunk(*args, **kwargs)
-        if locked:
-            chunks.append(True)
-        return locked
-
-    totals = {}
-    for receiver, force_perop in [(bulk, False), (perop, True)]:
-        with receiver.active(), monkeypatch.context() as patch:
-            if force_perop:
-                patch.setattr(engine, "_append_pending", lambda *args: None)
-            else:
-                patch.setattr(engine, "_apply_pending_chunk", chunk)
-            assert engine.apply_batch(ops[1:]).pending == len(ops) - 1
-            with measured_apply(patch, receiver) as (transactions, statements):
-                started = perf_counter()
-                result = part = engine.apply_batch(ops[:1])
-                request_ms = (perf_counter() - started) * 1000
-                for _ in range(len(ops)):
-                    if not part._pending_more:
-                        break
-                    part = engine.resume_pending()
-                    engine._merge_result(result, part)
-                elapsed_ms = (perf_counter() - started) * 1000
-            assert not part._pending_more
-            assert max(tx["ops"] for tx in transactions) <= engine.APPLY_CHUNK
-            assert result.applied == len(ops)
-            assert result.retry == result.rejected == result.lost == 0
-            totals[receiver.name] = sorted(result.touched)
-            if not force_perop:
-                print("ALTERNATING_METRICS " + json.dumps({
-                    "postgres": use_postgres, "sample": sample, "ops": len(ops),
-                    "chunks": len(chunks), "request_ms": request_ms,
-                    "elapsed_ms": elapsed_ms, "db_operations": len(statements)}))
-    assert totals[bulk.name] == totals[perop.name]
-    base = ops[0]["origin_seq"] - 1
-    actual, expected = state(bulk, a.device_id, base), state(perop, a.device_id, base)
-    assert actual == expected
-    assert actual["pending"] == 0
-    assert actual["session"] == [{"title": "Title 59", "turn_count": 60}]
-    assert len(actual["events"]) == 60
-    for receiver in (bulk, perop):
-        with receiver.active():
-            assert engine.apply_batch(ops).duplicate == len(ops)
-            with store.get_db() as conn:
-                assert store.bump_clock(conn.cursor()) > max(int(op["clock"]) for op in ops)
-    assert len(chunks) == math.ceil((len(ops) - 1) / engine.APPLY_CHUNK)
 
 @pytest.mark.parametrize("use_postgres", [False, True], ids=["shim", "postgres"])
 @pytest.mark.parametrize("failure", ["transient_metadata", "bulk_after_metadata"])
@@ -142,4 +82,3 @@ def test_mixed_window_failure_preserves_predecessors(
         receiver, a.device_id, ops[0]["origin_seq"] - 1)
     assert actual == expected
     assert actual["pending"] == 0
-

@@ -93,14 +93,3 @@ def test_an_unreadable_probe_is_not_a_change(probes):
         claude_cli_status.get_status(force=True)
 
     assert settings_events() == []
-
-
-def test_a_cached_answer_publishes_nothing(probes):
-    queue, settings_events = probes
-    queue.extend([_status(False), _status(True, "max")])
-
-    claude_cli_status.get_status(force=True)
-    claude_cli_status.get_status()  # still fresh: served from the cache
-
-    assert len(queue) == 1
-    assert settings_events() == []

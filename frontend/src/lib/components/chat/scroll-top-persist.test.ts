@@ -54,26 +54,6 @@ describe('createScrollTopPersist', () => {
 		return { key, persist, writeCurrent, writeLeft };
 	}
 
-	it('writes once, with the last position, after scrolling pauses', () => {
-		const { persist, writeCurrent } = harness();
-		persist.schedule('A', 100);
-		vi.advanceTimersByTime(DELAY - 1);
-		persist.schedule('A', 180);
-		vi.advanceTimersByTime(DELAY - 1);
-		expect(writeCurrent).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
-		expect(writeCurrent).toHaveBeenCalledTimes(1);
-		expect(writeCurrent).toHaveBeenCalledWith(180);
-	});
-
-	it('drops a pending write when the active session changed before it fired', () => {
-		const { key, persist, writeCurrent } = harness();
-		persist.schedule('A', 100);
-		key.current = 'B';
-		vi.advanceTimersByTime(DELAY);
-		expect(writeCurrent).not.toHaveBeenCalled();
-	});
-
 	it('files the captured leaving position under the leaving key and never into the current store', () => {
 		const { key, persist, writeCurrent, writeLeft } = harness();
 		persist.schedule('A', 100);

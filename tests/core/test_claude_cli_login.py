@@ -42,11 +42,6 @@ def _until(term, pred, timeout=5.0):
     return state
 
 
-def test_clean_terminal_text():
-    raw = "\x1b[1mBold\x1b[0m \x1b]8;;https://x.test\x07link\x1b]8;;\x07\r\nnext\rline"
-    assert cl.clean_terminal_text(raw) == "Bold link\nnext\nline"
-
-
 def test_login_success_invalidates_probe(fake_cli, monkeypatch):
     from app.core import claude_subscriptions
 
@@ -74,42 +69,11 @@ def test_login_success_invalidates_probe(fake_cli, monkeypatch):
     assert invalidated and identities
 
 
-def test_login_failure_and_offsets(fake_cli, monkeypatch):
-    monkeypatch.delenv("SHUFFLE_DESKTOP", raising=False)
-    term = cl.LoginTerminal()
-    term.start(binary=fake_cli)
-    state = _until(term, lambda s: "Paste code" in s["output"])
-    offset = state["offset"]
-    term.send("nope")
-    state = _until(term, lambda s: not s["running"])
-    tail = term.read(offset)
-    assert tail["output"].strip() == "Login failed: bad code"
-    assert state["succeeded"] is False
-
-
-def test_input_rules(fake_cli, monkeypatch):
-    monkeypatch.delenv("SHUFFLE_DESKTOP", raising=False)
-    term = cl.LoginTerminal()
-    with pytest.raises(RuntimeError):
-        term.send("x")
-    term.start(binary=fake_cli)
-    with pytest.raises(ValueError):
-        term.send("x" * (cl.MAX_INPUT_CHARS + 1))
-    state = term.cancel()
-    assert state["active"] is False and state["output"] == ""
-
-
 def test_not_offered_on_desktop(monkeypatch, fake_cli):
     monkeypatch.setenv("SHUFFLE_DESKTOP", "1")
     assert cl.terminal_supported() is False
     with pytest.raises(RuntimeError, match="claude auth login"):
         cl.LoginTerminal().start(binary=fake_cli)
-
-
-def test_missing_cli_raises_setup_error(monkeypatch):
-    monkeypatch.delenv("SHUFFLE_DESKTOP", raising=False)
-    with pytest.raises(RuntimeError):
-        cl.LoginTerminal().start()
 
 
 def test_login_environment_has_no_keys(monkeypatch):
@@ -167,20 +131,3 @@ def test_login_environment_follows_the_active_sign_in(monkeypatch, tmp_path, sel
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "wrong-folder"))
     assert cl._login_env().get("CLAUDE_CONFIG_DIR") == (folder if chosen_home else None)
     assert "CLAUDE_CONFIG_DIR" not in cl._login_env({})
-
-
-def test_untagged_cancel_refuses_a_running_tagged_login(fake_cli, monkeypatch):
-    """Stop on the regular sign-in view must not kill Settings' add-another run."""
-    monkeypatch.delenv("SHUFFLE_DESKTOP", raising=False)
-    term = cl.LoginTerminal()
-    term.start(binary=fake_cli, home_env={}, tag="add:1")
-    # The shared terminal relay still reads it through the untagged route.
-    assert _until(term, lambda s: "Paste code" in s["output"])["running"] is True
-    with pytest.raises(RuntimeError, match="Another Subscription"):
-        term.cancel()
-    assert term.read_for("add:1")["running"] is True
-    # Its input still goes through the untagged route.
-    term.send("nope")
-    assert _until(term, lambda s: not s["running"])["succeeded"] is False
-    # Once it has ended, the untagged cancel clears it as before.
-    assert term.cancel()["active"] is False

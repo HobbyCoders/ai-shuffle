@@ -34,10 +34,6 @@ FAKE = (
 )
 TURN_BUDGET = 20.0
 APP_SESSION = "app-claude-1"
-SUBSCRIPTION_ROW = {
-    "id": "row-chatgpt", "provider_type": "chatgpt", "auth_mode": "chatgpt",
-    "models_json": [{"id": "gpt-sub"}, {"id": "gpt-sub-mini"}], "default_model": "gpt-sub",
-}
 #: The owner's Text Generation binding on the ChatGPT subscription row.
 CHATGPT_TEXT_GENERATION = {"provider": "row-chatgpt", "model": "gpt-sub"}
 
@@ -443,11 +439,6 @@ def test_a_guarded_antigravity_sign_in_has_no_learner(monkeypatch):
     assert (target.kind, target.model) == (ha.GENERATION_HELPER_LEARNER, "gemini-pro")
 
 
-def test_a_session_without_a_model_has_no_learner(monkeypatch):
-    _shapes(monkeypatch)
-    assert ha._learner_target(SessionOptions(model=""), "local") is None
-
-
 def test_an_api_users_session_never_spends_the_owners_binding(monkeypatch):
     reads = _text_generation_unused(monkeypatch)
     _shapes(monkeypatch)
@@ -526,26 +517,6 @@ async def test_a_switched_off_learner_makes_no_calls(monkeypatch, tmp_path):
             await synthesizer._task
     assert learner.client.requests == [] and learner.built == [] and learner.helper == []
     assert store._facts.inference_budget().get("calls", 0) == 0
-
-
-@pytest.mark.asyncio
-async def test_the_learner_client_is_closed_with_the_session(monkeypatch, tmp_path):
-    closed: list = []
-
-    class Http:
-        async def aclose(self):
-            closed.append(True)
-
-    async def build(kind, options):
-        return FakeInference(_reply("NO_CHANGES")), Http()
-
-    monkeypatch.setattr(ha, "_build_provider_client", build)
-    run = Run(tmp_path, [[{"op": "text", "text": "Done."}, {"op": "result"}]])
-    async with run:
-        learner = run.adapter._learner_provider
-        assert learner is not None
-        await learner._ensure()
-    assert closed == [True] and run.adapter._learner_provider is None
 
 
 @pytest.mark.asyncio

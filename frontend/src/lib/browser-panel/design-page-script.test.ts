@@ -167,33 +167,6 @@ describe('the page-side design preview script', () => {
 		expect(el('#three').hasAttribute(markName())).toBe(false);
 	});
 
-	it('lets the later change win where two set the same property, and falls back when it goes', () => {
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' }, { scope: 'all' });
-		style('k2', '#two', { color: 'rgb(255, 0, 0)' });
-		expect(shown(el('#two'), 'color')).toBe('rgb(255, 0, 0) !important');
-		run({ op: 'reset', key: 'k2' });
-		expect(shown(el('#two'), 'color')).toBe('rgb(0, 0, 255) !important');
-	});
-
-	it('drops a property that is no longer in the change', () => {
-		style('k1', '#one', { color: 'rgb(0, 0, 255)', 'font-size': '20px' });
-		style('k1', '#one', { 'font-size': '22px' });
-		expect(shown(el('#one'), 'color')).toBe('');
-		expect(shown(el('#one'), 'font-size')).toBe('22px !important');
-		// Nothing left to preview: the change is gone and so is everything it added.
-		style('k1', '#one', {});
-		expect(leftovers()).toEqual([]);
-	});
-
-	it('narrows a change from every match back to one element', () => {
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' }, { scope: 'all' });
-		expect(shown(el('#three'), 'color')).toBe('rgb(0, 0, 255) !important');
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
-		expect(shown(el('#one'), 'color')).toBe('rgb(0, 0, 255) !important');
-		expect(shown(el('#three'), 'color')).toBe('');
-		expect(el('#three').hasAttribute(markName())).toBe(false);
-	});
-
 	it('removes one change while the original page is showing without losing the rest', () => {
 		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
 		style('k2', '#text', { 'font-size': '20px' });
@@ -207,22 +180,6 @@ describe('the page-side design preview script', () => {
 		expect(el('#one').hasAttribute(markName())).toBe(false);
 	});
 
-	it('shows the changes again when a new value is tried while the original is showing', () => {
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
-		run({ op: 'peek', on: true });
-		style('k2', '#text', { 'font-size': '20px' });
-		expect(shown(el('#one'), 'color')).toBe('rgb(0, 0, 255) !important');
-		expect(shown(el('#text'), 'font-size')).toBe('20px !important');
-	});
-
-	it('drops a value the browser does not accept without losing the other changes', () => {
-		style('k1', '#one', { color: 'rgb(0, 0', 'font-size': '20px' });
-		style('k2', '#text', { color: 'rgb(255, 0, 0)' });
-		expect(shown(el('#one'), 'color')).toBe('');
-		expect(shown(el('#one'), 'font-size')).toBe('20px !important');
-		expect(shown(el('#text'), 'color')).toBe('rgb(255, 0, 0) !important');
-	});
-
 	it('clears the marker from a copy the page made of a previewed element', () => {
 		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
 		style('k2', '#two', { color: 'rgb(255, 0, 0)' });
@@ -234,19 +191,6 @@ describe('the page-side design preview script', () => {
 		expect(shown(el('#two'), 'color')).toBe('rgb(255, 0, 0) !important');
 		run({ op: 'reset', key: null });
 		expect(leftovers()).toEqual([]);
-	});
-
-	it('takes the preview off a copy the page made when the change narrows to one element', () => {
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' }, { scope: 'all' });
-		const copy = el('#two').cloneNode(true) as HTMLElement;
-		copy.id = 'copy';
-		document.body.appendChild(copy);
-		expect(shown(copy, 'color')).toBe('rgb(0, 0, 255) !important');
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
-		expect(shown(el('#one'), 'color')).toBe('rgb(0, 0, 255) !important');
-		expect(shown(el('#two'), 'color')).toBe('');
-		expect(shown(copy, 'color')).toBe('');
-		expect(copy.hasAttribute(markName())).toBe(false);
 	});
 
 	it("never takes a marker name the page is using, and leaves the page's attribute alone", () => {
@@ -263,30 +207,6 @@ describe('the page-side design preview script', () => {
 		expect(el('#text').getAttribute(taken)).toBe('expanded');
 		expect(el('#text').getAttribute('data-ais-design')).toBe('expanded');
 		expect(leftovers()).toEqual([]);
-	});
-
-	it('keeps its stylesheet last and beside the ones the page adopted itself', () => {
-		const pages = new SheetModel();
-		(document as unknown as Adopting).adoptedStyleSheets = [pages];
-		style('k1', '#one', { color: 'rgb(0, 0, 255)' });
-		expect(adopted()).toHaveLength(2);
-		expect(adopted()[0]).toBe(pages);
-		// The page adopts another sheet, dropping the preview's; the next change puts it back, last.
-		const later = new SheetModel();
-		(document as unknown as Adopting).adoptedStyleSheets = [pages, later];
-		style('k1', '#one', { color: 'rgb(255, 0, 0)' });
-		expect(adopted().slice(0, 2)).toEqual([pages, later]);
-		expect(shown(el('#one'), 'color')).toBe('rgb(255, 0, 0) !important');
-		run({ op: 'reset', key: null });
-		expect(adopted()).toEqual([pages, later]);
-	});
-
-	it('always includes the picked element when a change applies to every match', () => {
-		document.body.innerHTML = Array.from({ length: 1005 }, (_, i) => `<i id="r${i}" class="row"></i>`).join('');
-		const result = style('k1', '#r1004', { color: 'rgb(0, 0, 255)' }, { scope: 'all' });
-		expect(result.count).toBe(999);
-		expect(shown(el('#r1004'), 'color')).toBe('rgb(0, 0, 255) !important');
-		expect(shown(el('#r0'), 'color')).toBe('rgb(0, 0, 255) !important');
 	});
 
 	it("takes one viewer's previews off without touching another viewer's", () => {

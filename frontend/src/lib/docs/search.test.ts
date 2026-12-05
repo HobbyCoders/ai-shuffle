@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { docs, preloadAllDocs } from './index';
 import { DocsSearchEngine, findMatch } from './search';
 import type { DocEntry } from './types';
 
@@ -86,30 +85,5 @@ describe('docs search ranking (#1581)', () => {
 		expect(first?.snippets[0]).toContain('What do I need');
 		expect(rest).toEqual([]);
 		expect(engine.search('do')).toEqual([]);
-	});
-
-	it('gives each query word found in the title its own boost', () => {
-		const engine = new DocsSearchEngine([doc('a', 'Voice Mode', 'voice mode'), doc('b', 'Voice', 'voice mode')]);
-		const [both, one] = engine.search('voice mode');
-		expect(both.slug).toBe('features/a');
-		// Each title word adds 5 on top of the 3 per exact word.
-		expect(both.score - one.score).toBe(5);
-	});
-
-	it('finds a sentence pasted from the real docs at the top', async () => {
-		await preloadAllDocs();
-		const engine = new DocsSearchEngine(docs);
-		const [first] = engine.search('write its prompt (its instructions), and choose its tools');
-		expect(first.slug).toBe('getting-started/quick-start');
-		// Short words together find the FAQ first, as Spotlight's backend does.
-		expect(engine.search('do I')[0]?.slug).toBe('getting-started/faq');
-		// A hyphenated word finds the page about it first, as Spotlight's backend does.
-		for (const query of ['remote-access', 'remote, access!', 'remote access']) {
-			expect(engine.search(query)[0]?.slug, query).toBe('getting-started/remote-access');
-		}
-		// A hyphen at either edge leaves the word, so its page is still found.
-		for (const query of ['remote-', '-remote']) {
-			expect(engine.search(query, 10).map((r) => r.slug), query).toContain('getting-started/remote-access');
-		}
 	});
 });

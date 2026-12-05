@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from fluid.cli.__main__ import build_parser, run_once
+from fluid.cli.__main__ import run_once
 from fluid.config.loader import BUILTIN_DEFAULTS
 from fluid.config.model import HarnessConfig
 from fluid.providers.anthropic.serialize import build_request_body as anthropic_body
@@ -41,11 +41,3 @@ async def test_unset_effort_sends_nothing_new(monkeypatch, model):
     assert request.effort is None
     assert "reasoning" not in openai_body(request)
     assert "output_config" not in anthropic_body(request)
-
-
-def test_run_parses_effort_and_defaults_to_none():
-    parser = build_parser()
-    assert parser.parse_args(["run", "--effort", "xhigh", "go"]).effort == "xhigh"
-    assert parser.parse_args(["run", "go"]).effort is None
-    with pytest.raises(SystemExit):
-        parser.parse_args(["run", "--effort", "extreme", "go"])

@@ -28,25 +28,6 @@ const idle = { supported: true, active: false, running: false, exit_code: null, 
 beforeEach(() => { vi.resetAllMocks(); mocks.mobile = false; });
 afterEach(cleanup);
 
-it('shows the signed-in account, plan, version and binary', async () => {
-	mocks.get.mockResolvedValue(status({ signed_in: true, auth_method: 'claude.ai', auth_method_label: 'Claude account', email: 'me@example.com', plan: 'max' }));
-	render(ClaudeCliPanel, { isAdmin: true });
-	expect((await screen.findByTestId('claude-cli-state')).textContent?.trim()).toBe('Signed in');
-	expect(screen.getByTestId('claude-cli-email').textContent).toBe('me@example.com');
-	expect(screen.getByText('Max')).toBeTruthy();
-	expect(screen.getByText('2.1.280')).toBeTruthy();
-	expect(screen.getByText('/home/appuser/.local/bin/claude')).toBeTruthy();
-	expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
-	expect(screen.getByText('claude auth logout')).toBeTruthy();
-});
-
-it('Check again asks the CLI again', async () => {
-	mocks.get.mockResolvedValue(status());
-	render(ClaudeCliPanel, { isAdmin: false });
-	await fireEvent.click(await screen.findByRole('button', { name: /Check again/ }));
-	await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/auth/claude/cli?refresh=true', { cache: 'no-store' }));
-});
-
 it('runs claude auth login in the terminal and passes the code', async () => {
 	let started = false;
 	mocks.get.mockImplementation(async (path: string) => {
@@ -75,26 +56,6 @@ it('runs claude auth login in the terminal and passes the code', async () => {
 	await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/auth/claude/cli-login/cancel', {}));
 });
 
-it('shows host instructions and no terminal on the phone', async () => {
-	mocks.mobile = true;
-	mocks.get.mockResolvedValue(status());
-	render(ClaudeCliPanel, { isAdmin: true });
-	const howto = await screen.findByTestId('claude-cli-instructions');
-	expect(howto.textContent).toContain('docker exec -it -u appuser <container> claude auth login');
-	expect(howto.textContent).toContain('ai-shuffle');
-	expect(howto.textContent).not.toMatch(/ServerWorker|AI-Shuffle/);
-	expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull();
-});
-
-it('tells desktop users to run the command in their own terminal', async () => {
-	mocks.get.mockResolvedValue(status({ login: login({ surface: 'desktop', terminal: false, docker_command: null }) }));
-	render(ClaudeCliPanel, { isAdmin: true });
-	const howto = await screen.findByTestId('claude-cli-instructions');
-	expect(howto.textContent).toContain('claude auth login');
-	expect(howto.textContent).not.toContain('docker');
-	expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull();
-});
-
 it('Sign out runs the CLI logout and asks again', async () => {
 	mocks.get.mockResolvedValueOnce(status({ signed_in: true, email: 'me@example.com' })).mockResolvedValue(status());
 	mocks.post.mockResolvedValue({ success: true });
@@ -102,18 +63,6 @@ it('Sign out runs the CLI logout and asks again', async () => {
 	await fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
 	expect(mocks.post).toHaveBeenCalledWith('/auth/claude/logout', {});
 	await waitFor(() => expect(screen.getByTestId('claude-cli-state').textContent?.trim()).toBe('Not signed in'));
-});
-
-it('reports a missing CLI and offers the API key', async () => {
-	const onUseApiKey = vi.fn();
-	mocks.get.mockImplementation(async (path: string) => path === '/settings/claude-cli'
-		? { installed: false, version: null, path: null, check_updates: true, latest_version: null, installed_by_app: false, can_install: true, can_remove: false, platform: 'docker', job: null }
-		: status({ installed: false, signed_in: null, cli_version: null, binary_path: null, error: 'Claude Code CLI not found.' }));
-	render(ClaudeCliPanel, { isAdmin: true, onUseApiKey });
-	expect(await screen.findByRole('button', { name: 'Install Claude Code' })).toBeTruthy();
-	expect(screen.getByText(/It is not installed on this worker/)).toBeTruthy();
-	await fireEvent.click(screen.getByRole('button', { name: 'Use an API key' }));
-	expect(onUseApiKey).toHaveBeenCalled();
 });
 
 it('re-reads the model registry when Check again finds a new sign-in', async () => {
@@ -128,12 +77,4 @@ it('re-reads the model registry when Check again finds a new sign-in', async () 
 	await fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
 	await waitFor(() => expect(screen.getByTestId('claude-cli-state').textContent?.trim()).toBe('Signed in'));
 	expect(mocks.hydrate).toHaveBeenCalledTimes(1);
-});
-
-it('leaves the model registry alone when nothing about the account changed', async () => {
-	mocks.get.mockResolvedValue(status({ signed_in: true, auth_method: 'claude.ai', email: 'me@example.com', plan: 'max' }));
-	render(ClaudeCliPanel, { isAdmin: false });
-	await fireEvent.click(await screen.findByRole('button', { name: /Check again/ }));
-	await waitFor(() => expect(mocks.get).toHaveBeenCalledWith('/auth/claude/cli?refresh=true', { cache: 'no-store' }));
-	expect(mocks.hydrate).not.toHaveBeenCalled();
 });

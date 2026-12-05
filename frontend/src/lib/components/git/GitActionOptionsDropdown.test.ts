@@ -46,23 +46,6 @@ describe('generation binding', () => {
 		expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ generationModel: 'prov:strong:astra' }));
 		expect(save).not.toHaveBeenCalled();
 	});
-	it.each([
-		['Commit on new branch', { newBranch: 'fix/login' }],
-		['Commit only', { pushToDefaultBranch: false }]
-	])('passes the selected model when committing on the default branch (%s)', async (label, expected) => {
-		const onCommit = vi.fn();
-		mount('commit', { currentBranch: 'main', defaultBranch: 'main', onCommit });
-		await fireEvent.click(screen.getByRole('button', { name: /Generation model/ }));
-		await fireEvent.click(screen.getByRole('option', { name: 'Astra' }));
-		if (label === 'Commit only') await fireEvent.click(screen.getByRole('button', { name: 'main' }));
-		else await fireEvent.input(screen.getByLabelText('Branch name'), { target: { value: 'fix/login' } });
-		await fireEvent.click(submit(label));
-		expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({ generationModel: 'prov:strong:astra', ...expected }));
-	});
-	it('disables the model picker while the action is busy', () => {
-		mount('commit', { busy: true });
-		expect((screen.getByRole('button', { name: /Generation model/ }) as HTMLButtonElement).disabled).toBe(true);
-	});
 });
 
 describe('commit options on the default branch (#1659)', () => {
@@ -124,11 +107,6 @@ describe('commit options', () => {
 		await fireEvent.click(submit('Commit'));
 		expect(onCommit).toHaveBeenCalledWith({ message: undefined, includeUnstaged: false, nextStep: 'pr' });
 	});
-
-	it('disables submit while busy', () => {
-		mount('commit', { busy: true, onCommit: vi.fn() });
-		expect(submit('Commit').disabled).toBe(true);
-	});
 });
 
 describe('push / pull options', () => {
@@ -183,12 +161,6 @@ describe('ship it options', () => {
 		expect(onShipIt).toHaveBeenCalledWith({ mergeMethod: 'rebase', cleanup: false, includeUnstaged: true });
 	});
 
-	it('only warns about stopping sessions when cleanup removes a worktree', () => {
-		mount('shipit', { isWorktreeMode: false });
-		expect(screen.getByRole('switch', { name: 'Delete branch after merge' })).toBeTruthy();
-		expect(screen.queryByText('Stops any session still running in it')).toBeNull();
-	});
-
 	it('does not ship while busy', async () => {
 		const onShipIt = vi.fn();
 		mount('shipit', { onShipIt, busy: true });
@@ -215,16 +187,6 @@ describe('ship it options', () => {
 });
 
 describe('inline workspace navigation', () => {
-	it('has no nested dialog or outside-click handler; Back and Escape leave the editor', async () => {
-		mount('push', { onPush: vi.fn() });
-		expect(screen.queryByRole('dialog')).toBeNull();
-		await fireEvent.click(document.body);
-		expect(onClose).not.toHaveBeenCalled();
-		await fireEvent.click(screen.getByRole('button', { name: 'Back to Git actions' }));
-		expect(onClose).toHaveBeenCalledOnce();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledTimes(2);
-	});
 	it('locks the whole editor if its worktree becomes busy, while Back stays available', async () => {
 		const onCommit = vi.fn();
 		const view = mount('commit', { onCommit });

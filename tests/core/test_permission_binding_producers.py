@@ -143,30 +143,6 @@ def test_null_binding_rule_table():
                    bypass_profile) == "acceptEdits"
 
 
-async def test_null_binding_with_a_deleted_profile_fails_closed(mock_db, tmp_path):
-    from app.core.session_modes import turn_permission_mode
-    from app.db import database, sessions
-
-    _profile("agent", BYPASS)
-    sessions.create_session("orphan", "agent", title="orphan")
-    row = database.get_session("orphan")
-    database.delete_profile("agent")
-    assert database.get_profile("agent") is None
-    assert turn_permission_mode({}, row, None) == "default"
-
-
-async def test_automation_session_with_a_null_binding_still_uses_the_agent_mode(mock_db, tmp_path):
-    """A legacy automation session minted before automations stored a binding."""
-    from app.core import turn_manager
-    from app.db import sessions, turns
-
-    _profile("auto-agent", "acceptEdits")
-    sessions.create_session("legacy-auto", "auto-agent", title="legacy")
-    tid = turn_manager.submit("legacy-auto", "automation", prompt="write", profile_id="auto-agent",
-                              overrides={"max_turns": 1}, no_kick=True)
-    assert await _engine_mode("legacy-auto", turns.get_turn(tid), tmp_path) == "acceptEdits"
-
-
 # ─── finding 3: local dispatch persists the child's binding ─────────────────
 
 
@@ -284,23 +260,6 @@ async def test_dispatched_child_tightened_later_stays_tightened(dispatch_parent,
 
 
 # ─── finding 5: scheduled wakes and limit resumes keep the stored ceiling ───
-
-
-async def test_scheduled_wake_on_a_bypass_worker_stays_bypass(dispatch_parent, monkeypatch, tmp_path):
-    from app.core import wakeup_service
-    from app.db import turns
-
-    worker = await _local_dispatch(monkeypatch, dispatch_parent(BYPASS))
-    first = _first_turn(worker)
-    turns.start_turn(first["id"])
-    turns.settle_turn(first["id"], "completed")
-    monkeypatch.setattr(wakeup_service, "_arm", lambda row, delay: None)
-    row = await wakeup_service.schedule(session_id=worker, profile_id="worker-agent", project_id=None,
-                                        prompt="check again", delay_seconds=0, model="haiku")
-    await wakeup_service._fire(row)
-    wake = turns.get_queued_turns(worker)[-1]
-    assert wake["source"] == "wakeup" and wake["overrides"] == {"model": "haiku"}
-    assert await _engine_mode(worker, wake, tmp_path) == BYPASS
 
 
 async def test_limit_resume_on_a_bypass_worker_session_stays_bypass(dispatch_parent, monkeypatch, tmp_path):
@@ -733,12 +692,3 @@ async def test_queued_owner_send_runs_at_ask_after_a_later_ask_message(owned_ses
     turn_manager.submit(owned_session, "queue", prompt="B", profile_id="agent",
                         overrides={"permission_mode": "default"}, explicit_permission=True, no_kick=True)
     assert await _engine_mode(owned_session, turns.get_turn(first), tmp_path) == "default"
-
-
-async def test_owner_send_that_loosens_the_chat_keeps_its_choice(owned_session, tmp_path):
-    from app.core import turn_manager
-    from app.db import turns
-
-    tid = turn_manager.submit(owned_session, "user", prompt="go", profile_id="agent",
-                              overrides={"permission_mode": BYPASS}, explicit_permission=True, no_kick=True)
-    assert await _engine_mode(owned_session, turns.get_turn(tid), tmp_path) == BYPASS

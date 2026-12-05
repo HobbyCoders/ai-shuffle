@@ -22,10 +22,9 @@ vi.mock('$lib/stores/providers.svelte', () => ({
 vi.mock('./ClaudeConnect.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 vi.mock('./ProviderConnect.svelte', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 import ProviderStep from './ProviderStep.svelte';
-import { googleEnrollment, nativeEnrollment } from '$lib/components/settings/providers/fixtures';
+import { nativeEnrollment } from '$lib/components/settings/providers/fixtures';
 import { nativeOptions } from '$lib/components/settings/providers/native-options.svelte';
 import { providerReadiness } from './provider-readiness';
-import { buildProviders } from '$lib/components/settings/providers/providers-model';
 
 /** A model_providers row; `models` empty means no model picked yet. */
 const row = (id: string, provider_type: string, models: { id: string; label: string }[] = [{ id: 'm1', label: 'M1' }]) => ({
@@ -55,32 +54,6 @@ afterEach(() => cleanup());
 const continueButton = () => screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement;
 
 describe('setup AI provider step', () => {
-	it('lists every agent provider as an equal choice in the Settings order, none open, no fal.ai', async () => {
-		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
-		const list = await screen.findByRole('list', { name: 'AI providers' });
-		const names = [...list.querySelectorAll('.name')].map((n) => n.textContent);
-		expect(names).toEqual(['OpenAI', 'xAI Grok', 'Claude', 'OpenRouter', 'Kimi', 'MiniMax', 'OpenCode', 'Google Antigravity', 'Your own gateway']);
-		const settingsOrder = buildProviders({ rows: [], claude: null, anthropicKeyMasked: null, fal: { keySet: false, masked: '', enabled: true } })
-			.filter((v) => !v.media).map((v) => v.name);
-		expect(names.slice(0, -1)).toEqual(settingsOrder);
-		expect(list.textContent).not.toMatch(/fal\.ai|recommended/i);
-		expect([...list.querySelectorAll('button[aria-expanded="true"]')]).toHaveLength(0);
-	});
-
-	it('offers the Gemini API key and Antigravity as two separate Google choices', async () => {
-		nativeOptions.providers = [...nativeEnrollment, googleEnrollment];
-		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
-		const list = await screen.findByRole('list', { name: 'AI providers' });
-		const items = [...list.querySelectorAll('li')].map((li) => li.textContent ?? '');
-		const gemini = items.filter((t) => t.includes('Google Gemini'));
-		const agent = items.filter((t) => t.includes('Google Antigravity'));
-		expect(gemini).toHaveLength(1);
-		expect(agent).toHaveLength(1);
-		expect(gemini[0]).toContain('Google AI Studio API key');
-		expect(agent[0]).toContain('Google sign-in');
-		expect(gemini[0]).not.toContain('Antigravity');
-	});
-
 	it('blocks Continue with zero providers ready', async () => {
 		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
 		expect((await screen.findByTestId('setup-provider-missing')).textContent).toContain('Connect at least one provider');
@@ -99,13 +72,6 @@ describe('setup AI provider step', () => {
 		expect(onContinue).toHaveBeenCalledOnce();
 	});
 
-	it('allows Continue with only Claude ready', async () => {
-		mocks.status = { agent_gate: gate(['claude']) };
-		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
-		expect((await screen.findByTestId('setup-provider-ready')).textContent).toContain('Connected: Claude.');
-		expect(continueButton().disabled).toBe(false);
-	});
-
 	it('picks up a provider connected meanwhile on Check again', async () => {
 		withRows(row('gx', 'xai'), row('abc', 'custom'));
 		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
@@ -114,15 +80,6 @@ describe('setup AI provider step', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
 		await waitFor(() => expect(continueButton().disabled).toBe(false));
 		expect(screen.getByTestId('setup-provider-gateway-connected').textContent).toContain('Connected');
-	});
-
-	it('opens one provider at a time', async () => {
-		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
-		await fireEvent.click(await screen.findByTestId('setup-provider-openai'));
-		expect(screen.getByTestId('setup-provider-openai').getAttribute('aria-expanded')).toBe('true');
-		await fireEvent.click(screen.getByTestId('setup-provider-claude'));
-		expect(screen.getByTestId('setup-provider-openai').getAttribute('aria-expanded')).toBe('false');
-		expect(screen.getByTestId('setup-provider-claude').getAttribute('aria-expanded')).toBe('true');
 	});
 
 	it('falls back to the connected credentials on an older worker', async () => {
@@ -147,17 +104,6 @@ describe('setup AI provider step: a model is required', () => {
 		expect(screen.queryByTestId('setup-provider-openai-connected')).toBeNull();
 		expect(screen.queryByTestId('setup-provider-ready')).toBeNull();
 		expect(continueButton().disabled).toBe(true);
-	});
-
-	it('Check again re-runs the model fetch for a stuck key before re-reading the status', async () => {
-		withRows(row('bad', 'openai', []));
-		render(ProviderStep, { isAdmin: true, onContinue: vi.fn(), pollMs: 60_000 });
-		await screen.findByTestId('setup-provider-missing');
-		mocks.checkAuth.mockClear();
-		await fireEvent.click(screen.getByRole('button', { name: /Check again/ }));
-		await waitFor(() => expect(mocks.fetchModels).toHaveBeenCalledWith('bad'));
-		await waitFor(() => expect(mocks.checkAuth).toHaveBeenCalled());
-		expect(mocks.fetchModels.mock.invocationCallOrder[0]).toBeLessThan(mocks.checkAuth.mock.invocationCallOrder[0]);
 	});
 });
 

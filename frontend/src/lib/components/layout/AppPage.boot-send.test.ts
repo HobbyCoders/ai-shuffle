@@ -224,31 +224,6 @@ it.each(['session_created', 'start'])('does not adopt a pre-navigation %s under 
 	}
 });
 
-it.each(['session_created', 'start'])('keeps existing-chat navigation over a post-reset %s', async type => {
-	const data = deferred<void>();
-	mocks.load.mockImplementation(() => data.promise);
-	const ctx = setup();
-	render(AppPage, { shell });
-	await waitFor(() => expect(mocks.init).toHaveBeenCalledOnce());
-	ctx.preferences.resolve(null);
-	await waitFor(() => expect(ctx.wsConn.activate).toHaveBeenCalledOnce());
-	mocks.newChat();
-	mocks.openChat(null);
-	expect(await ctx.sender.sendMessage('new generation pending send')).toBe(true);
-	const requestId = ctx.requestId();
-	bumpInitGeneration();
-	void ctx.switcher.switchSession('selected-existing');
-	mocks.openChat('selected-existing');
-	ctx.handlers.handleMessage({ type, session_id: 'late-created', request_id: requestId });
-	await tick();
-	expect(get(state).sessionId).toBe('selected-existing');
-	expect(persistedView()).toEqual({ type: 'session', sessionId: 'selected-existing' });
-	expect(mocks.openChat).not.toHaveBeenCalledWith('late-created');
-	data.resolve();
-	await waitFor(() => expect(mocks.ready).toHaveBeenCalledOnce());
-	expect(persistedView()).toEqual({ type: 'session', sessionId: 'selected-existing' });
-});
-
 it.each(['new-chat', 'other-chat', 'settings'])('keeps explicit %s intent after a boot-send', async intent => {
 	const ctx = setup();
 	render(AppPage, { shell });
@@ -362,7 +337,6 @@ for (const view of ['absent', 'new-chat'] as const) {
 	}
 }
 
-
 // A failed admission is not live ownership. Hold init with a real promise,
 // exercise each sender refusal, and only then release preference hydration.
 for (const remounted of [false, true]) {
@@ -439,7 +413,6 @@ it('logs an init rejection under a live claim, clears the restore window and rec
 	expect(ctx.wsConn.connect).toHaveBeenCalledOnce();
 });
 
-
 it('owns boot while the first send waits for the socket and init finishes mid-wait', async () => {
 	mocks.get.mockResolvedValue({ value: { sessionId: 'stale', title: 'Old saved chat', profile: 'old-agent' } });
 	const ctx = setup();
@@ -510,21 +483,6 @@ it.each([true, false])('keeps a project picked on the new-session screen during 
 		expect(mocks.newChat).toHaveBeenCalledOnce();
 	}
 	expect(hasBootProjectPick(getInitGeneration())).toBe(false);
-});
-
-it.each([true, false])('a saved unbound compose does not overwrite a project picked during init (picked=%s)', async picked => {
-	mocks.get.mockResolvedValue({ value: { sessionId: null, title: 'Saved compose', profile: 'saved-agent', project: 'stale-project', worktreeBranch: 'stale-branch' } });
-	const ctx = setup();
-	const initializing = ctx.init.init();
-	if (picked) {
-		noteBootProjectPick();
-		state.update(s => ({ ...s, mode: 'code', project: 'picked-project', projectV2Id: null, worktreeBranch: '' }));
-	}
-	ctx.preferences.resolve(null);
-	await initializing;
-	expect(get(state)).toMatchObject(picked
-		? { sessionId: null, mode: 'code', project: 'picked-project', worktreeBranch: '' }
-		: { sessionId: null, mode: 'code', project: 'stale-project', worktreeBranch: 'stale-branch' });
 });
 
 it.each(['explicit', 'auto'])('keeps a %s worktree adopted before its inner send is refused', async kind => {

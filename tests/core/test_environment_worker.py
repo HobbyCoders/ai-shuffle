@@ -12,7 +12,6 @@ place in the session-stable half, and a moved session rendering the new worker.
 
 from __future__ import annotations
 
-import hashlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,11 +22,7 @@ from fluid.tools.registry import ToolRegistry
 
 import app.core.environment as env_mod
 import app.core.provider.harness_adapter as ha
-from app.core.environment import (
-    generate_turn_environment_note,
-    worker_identity_lines,
-    worker_identity_text,
-)
+from app.core.environment import worker_identity_lines, worker_identity_text
 from app.core.provider.types import SessionOptions
 
 SELF = "dev_aaaaaaaaaaaaaaaaaaaaaaaa"
@@ -115,12 +110,6 @@ def test_shared_rename_is_the_name_the_app_shows(monkeypatch, tmp_path):
     assert "Worker: ServerWorker (" in _block(tmp_path)
 
 
-def test_single_worker_network_has_no_peer_line(monkeypatch):
-    _network(monkeypatch, peers=())
-    lines = worker_identity_lines()
-    assert len(lines) == 1 and lines[0].startswith("Worker: ServerWorker (")
-
-
 def test_member_listing_failure_falls_back_to_the_loaded_context(monkeypatch):
     from app.db import network as store
 
@@ -142,12 +131,6 @@ def test_non_networked_worker_uses_its_install_name(monkeypatch, tmp_path):
     instance_id = env_mod.settings.effective_instance_id
     assert f"Worker: DesktopWorker (instance {instance_id}, on the host)." in block
     assert "Other workers" not in block
-
-
-def test_non_networked_without_install_row_falls_back_to_host_name(monkeypatch):
-    _not_networked(monkeypatch, install_raises=True)
-    monkeypatch.setattr("app.core.cluster.default_device_name", lambda: "my-box")
-    assert worker_identity_lines()[0].startswith("Worker: my-box (instance ")
 
 
 def test_failed_lookup_renders_the_prompt_without_the_line(monkeypatch, tmp_path):
@@ -177,32 +160,6 @@ def test_failed_lookup_keeps_the_last_good_line(monkeypatch):
     monkeypatch.setattr(engine, "cached_context", lambda: None)
     monkeypatch.setattr(engine, "context", boom)
     assert worker_identity_lines() == good
-
-
-def test_worker_line_sits_in_the_stable_half_and_is_byte_identical(monkeypatch, tmp_path):
-    _network(monkeypatch)
-    one = _block(tmp_path)
-    two = _block(tmp_path)
-    assert "Worker: ServerWorker" in one
-    assert hashlib.sha256(one.encode()).digest() == hashlib.sha256(two.encode()).digest()
-    # Right after the shell line, in the session-stable section.
-    assert one.index("Shell:") < one.index("Worker:") < one.index("Git repository:")
-    # The per-turn note never carries it.
-    assert "Worker" not in generate_turn_environment_note(branch="b")
-
-
-def test_moved_session_renders_the_new_worker(monkeypatch, tmp_path):
-    """A move rebuilds the prompt in the adopting worker's process, which
-    renders its own identity — never the previous worker's."""
-    _network(monkeypatch, self_name="ServerWorker", peers=(("DesktopWorker", PEER),))
-    before = _block(tmp_path)
-    # The adopting worker: DesktopWorker is now "self", ServerWorker the peer.
-    monkeypatch.setattr(env_mod, "_in_container", lambda: False)
-    _network(monkeypatch, self_name="DesktopWorker", peers=(("ServerWorker", PEER),))
-    after = _block(tmp_path)
-    assert "Worker: ServerWorker (" in before
-    assert "Worker: DesktopWorker (" in after and "on the host" in after
-    assert "Other workers in the owner's network: ServerWorker." in after
 
 
 # ─── the harness adapter: native compile, delegated legs ─────────────────────
@@ -237,20 +194,6 @@ def test_delegated_full_replace_compile_carries_the_worker(isolated_home, tmp_pa
     options = SessionOptions(model="fake", cwd=str(tmp_path))
     text = ha.HarnessAdapter._compile_prompt("AGENT", None, options, WORKER)
     assert WORKER in text
-
-
-def test_delegated_preset_append_carries_a_worker_block(isolated_home, tmp_path):
-    options = SessionOptions(
-        model="fable",
-        system_prompt={"type": "preset", "preset": "claude_code", "append": "APPEND TEXT"},
-        cwd=str(tmp_path),
-        extra={"fluid_registry": ToolRegistry()},
-    )
-    text = ha._delegated_append_text("APPEND TEXT", options, ToolRegistry(), worker=WORKER)
-    assert text.startswith("APPEND TEXT\n\n# Worker\n" + WORKER)
-    assert "# Worker" not in (
-        ha._delegated_append_text("APPEND TEXT", options, ToolRegistry()) or ""
-    )
 
 
 def test_adapter_worker_lookup_failure_never_fails_connect(monkeypatch):

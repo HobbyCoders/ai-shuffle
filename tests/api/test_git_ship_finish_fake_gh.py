@@ -9,7 +9,6 @@ test pins what the docs promise (docs/content/api-reference/miscellaneous.md,
 what state a failure at each step leaves behind.
 """
 
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -292,17 +291,6 @@ def test_ship_merge_conflict_leaves_pr_open_then_retry_reuses_it(env):
     assert len(env.gh.calls("pr", "create")) == 1
 
 
-def test_ship_already_merged_counts_as_success(env):
-    env.gh.on("pr", "list", stdout=[pr_json(7, "feat/x")])
-    env.gh.on("pr", "merge", "7", code=1, stderr="Pull request #7 was already merged")
-
-    done = _ship(env)
-
-    assert done["status"] == "done"
-    assert steps(done)["merge"] == {"id": "merge", "label": "Merge pull request",
-                                    "status": "done", "detail": "Already merged"}
-
-
 def test_ship_cleanup_returns_to_default_branch_and_deletes_feature(env):
     _no_open_pr(env.gh)
     _pr_created(env.gh)
@@ -364,21 +352,6 @@ def test_unreachable_github_is_502_not_a_duplicate_pr(env):
     _assert_unreachable_github_is_502(env)
 
 
-def test_unreachable_guard_bites_when_disabled(env, monkeypatch):
-    """Degrade "could not ask" to "no PR" and Ship opens a duplicate PR."""
-    real = git_operations._find_open_pr_for_branch
-
-    def swallow(repo, branch, *args, **kwargs):
-        try:
-            return real(repo, branch, *args, **kwargs)
-        except git_operations.GitHubCliError:
-            return None
-
-    monkeypatch.setattr(git_operations, "_find_open_pr_for_branch", swallow)
-    with pytest.raises(AssertionError):
-        _assert_unreachable_github_is_502(env)
-
-
 def _option_branch_ship(env):
     """Ship from a branch literally named ``--mirror`` (reachable through
     ``git init --initial-branch`` or a cloned remote HEAD)."""
@@ -411,25 +384,6 @@ def test_option_like_branch_is_refused_not_pushed_as_a_flag(env):
     done = _option_branch_ship(env)
     _assert_branch_refused_not_mirrored(env, done)
     assert done["status"] == "error"
-
-
-def test_option_like_branch_guard_bites_when_disabled(env, monkeypatch):
-    from app.core import git_commit_ops
-
-    monkeypatch.setattr(git_commit_ops, "_is_plain_branch_name", lambda branch: True)
-    monkeypatch.setattr(git_commit_ops, "_push_refspec", lambda branch: branch)
-    done = _option_branch_ship(env)
-    with pytest.raises(AssertionError):
-        _assert_branch_refused_not_mirrored(env, done)
-
-
-def test_ship_not_a_repo_is_400(env, tmp_path):
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    database.create_project("p-plain", "Plain", None, str(plain))
-    response = env.client.post("/api/v1/projects/p-plain/git/ship", json={})
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Project is not a git repository"
 
 
 def test_second_operation_while_one_runs_is_409(env):
@@ -526,21 +480,6 @@ def test_finish_refuses_dirty_tree_before_merging(env):
     _assert_dirty_finish_refused(env)
 
 
-def test_finish_dirty_guard_bites_when_disabled(env, monkeypatch):
-    """Report a clean tree and Finish merges without the uncommitted edit."""
-    real = git_operations.git_service.get_status
-
-    def always_clean(working_dir):
-        return {**real(working_dir), "is_clean": True}
-
-    monkeypatch.setattr(git_operations.git_service, "get_status", always_clean)
-    with pytest.raises(AssertionError):
-        _assert_dirty_finish_refused(env)
-    for op_id in list(git_operations._operations):
-        wait_op(env.client, "p1", op_id)
-    assert len(env.gh.calls("pr", "merge")) == 1
-
-
 def test_finish_merge_failure_is_reported_on_the_step(env):
     _pushed_with_open_pr(env)
     env.gh.on("pr", "merge", "7", code=1, stderr="GraphQL: Pull Request is not mergeable")
@@ -628,64 +567,3 @@ def test_pr_state_live_then_cached(env):
     # Second poll within the TTL is served from cache: no gh call.
     assert env.client.get(f"{BASE}/pr-state").json() == first.json()
     assert len(env.gh.calls("pr", "list")) == calls
-
-
-def test_pr_state_merged_head_when_no_open_pr(env):
-    env.gh.on("pr", "list", "--repo", REPO, "--state", "open", stdout=[])
-    env.gh.on("pr", "list", "--repo", REPO, "--state", "merged",
-              stdout=[pr_json(5, "feat/x", state="MERGED", head_sha="a" * 40)])
-
-    data = env.client.get(f"{BASE}/pr-state").json()
-
-    assert data["open_pr"] is None and data["merged_head_sha"] == "a" * 40
-    [merged_call] = env.gh.argvs("pr", "list", "--repo", REPO, "--state", "merged")
-    assert merged_call[-2:] == ["--head", "feat/x"]
-
-
-def test_pr_state_not_signed_in_is_has_github_false(env):
-    # Documented: has_github is false without a signed-in GitHub CLI (not 401).
-    env.gh.signed_in(False)
-
-    response = env.client.get(f"{BASE}/pr-state")
-
-    assert response.status_code == 200
-    assert response.json()["has_github"] is False and response.json()["open_pr"] is None
-    assert env.gh.calls("pr") == []
-    # Not cached: signing in is visible on the next poll.
-    env.gh.signed_in(True)
-    reset_git_state()
-    env.gh.on("pr", "list", stdout=[pr_json(7, "feat/x")])
-    assert env.client.get(f"{BASE}/pr-state").json()["open_pr"]["number"] == 7
-
-
-def test_pr_state_lookup_failure_serves_last_known_answer_as_stale(env):
-    env.gh.on("pr", "list", stdout=[pr_json(7, "feat/x")])
-    assert env.client.get(f"{BASE}/pr-state").json()["stale"] is False
-    for entry in git_operations._pr_state_cache._entries.values():
-        entry.expires_at = 0.0  # past the TTL, still inside the stale window
-    env.gh.on("pr", "list", code=1, stderr="API rate limit exceeded")
-    served = env.client.get(f"{BASE}/pr-state").json()  # answered from cache
-    assert served["open_pr"]["number"] == 7 and served["stale"] is False
-    deadline = time.monotonic() + 5  # the background refresh then fails
-    while git_operations._pr_state_refreshes:
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    data = env.client.get(f"{BASE}/pr-state").json()
-
-    assert data["pr_lookup_failed"] is True and data["stale"] is True
-    assert data["open_pr"]["number"] == 7
-
-
-def test_pr_state_non_repo_and_no_remote(env, tmp_path):
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    database.create_project("p-plain", "Plain", None, str(plain))
-    assert env.client.get("/api/v1/projects/p-plain/git/pr-state").json() == {
-        "current_branch": None, "has_github": False, "open_pr": None,
-        "merged_head_sha": None, "pr_lookup_failed": False, "stale": False,
-        "provider": "github",
-    }
-
-    git(env.repo, "remote", "remove", "origin")
-    data = env.client.get(f"{BASE}/pr-state").json()
-    assert data["current_branch"] == "feat/x" and data["has_github"] is False

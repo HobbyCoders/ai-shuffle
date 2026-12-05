@@ -134,7 +134,7 @@ module-count ratchets. Neither rig touches the live app or calls a model.
 ## SQL and response-byte ratchets in tests
 
 Reuse `tests.performance.metrics`: the existing shim `count_statements` helper
-was extracted from `test_hot_path_query_counts.py`, not duplicated. The optional
+is shared, not duplicated per test. The optional
 request-scoped cursor hook works on that shim and the real PostgreSQL wrapper,
 including `run_sync`/AnyIO offloads. Do not install it in production.
 

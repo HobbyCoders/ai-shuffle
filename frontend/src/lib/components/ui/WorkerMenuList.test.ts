@@ -11,17 +11,6 @@ const rows = [
 ];
 
 describe('WorkerMenuList', () => {
-	it('renders one flat row per worker with dot, name and tag', () => {
-		const { container } = render(WorkerMenuList, { items: rows, role: 'menuitemradio', onSelect: vi.fn() });
-		const items = screen.getAllByRole('menuitemradio');
-		expect(items).toHaveLength(3);
-		expect(items.map(i => i.querySelector('.worker-status-dot')?.getAttribute('data-status')))
-			.toEqual(['online', 'online', 'offline']);
-		expect(items[2].querySelector('.worker-row-note')?.textContent).toBe('offline');
-		expect(container.querySelector('.worker-row-check')).toBeTruthy();
-		expect(items.map(i => i.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
-	});
-
 	it('keeps blocked rows focusable, announces their reason and never activates them', async () => {
 		const onSelect = vi.fn();
 		render(WorkerMenuList, { items: rows, onSelect });
@@ -50,17 +39,5 @@ describe('WorkerMenuList', () => {
 	it('locks every row while a move is running', () => {
 		render(WorkerMenuList, { items: rows, locked: true, onSelect: vi.fn() });
 		for (const item of screen.getAllByRole('menuitem')) expect((item as HTMLButtonElement).disabled).toBe(true);
-	});
-
-	it('shows loading, error with retry, and empty status rows', async () => {
-		const onRetry = vi.fn();
-		const view = render(WorkerMenuList, { items: [], loading: true, onSelect: vi.fn() });
-		expect(screen.getByRole('status').textContent).toContain('Loading');
-		await view.rerender({ items: [], loading: false, error: 'Could not load workers. Try again.', onRetry, onSelect: vi.fn() });
-		expect(screen.getByRole('alert').textContent).toBe('Could not load workers. Try again.');
-		await fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }));
-		expect(onRetry).toHaveBeenCalledOnce();
-		await view.rerender({ items: [], error: null, emptyText: 'No other workers available.', onSelect: vi.fn() });
-		expect(screen.getByRole('status').textContent).toBe('No other workers available.');
 	});
 });

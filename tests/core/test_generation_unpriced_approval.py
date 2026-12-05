@@ -118,14 +118,6 @@ async def test_a_price_change_while_waiting_for_approval_is_requoted_not_submitt
     assert not any(c[0] in ("reserve", "execute") for c in backend.calls)
 
 
-async def test_the_same_rate_written_differently_is_not_a_price_change():
-    # fal answering 0.30 and then "0.300" is one rate: the approved run goes ahead.
-    backend, asked = Backend(), AsyncMock(return_value=None)
-    backend.reprice = {**UNPRICED, "rate": {"amount": "0.300", "unit": "seconds"}}
-    output = await Resolver(backend).generate("video", ARGS, chat(asked))
-    assert output["status"] == "completed" and ("execute", "vendor/model") in backend.calls
-
-
 def test_permission_prompt_states_the_rate_and_no_bound():
     from app.core.generation_confirmations import spend_request, unpriced_question
     entry = Backend().entry

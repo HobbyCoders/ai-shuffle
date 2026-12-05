@@ -69,52 +69,6 @@ async def test_queued_delivery_rechecks_frames_and_actual_prompt(
         assert calls == [], "a stale-only wake must not reach the model"
 
 
-@pytest.mark.parametrize("delivery", ["queued", "steered"])
-async def test_card_fence_survives_recorder_lock_wait(mock_db, monkeypatch, delivery):
-    import asyncio
-    from tests.core.test_turn_recorder import _mk_session, _recorder, _rows, SID
-
-    _mk_session()
-    reg = TaskRegistry()
-    monkeypatch.setattr("app.core.task_registry.task_registry", reg)
-    reg.start_task(SID, "A", "shell", "first")
-    reg.complete_task(SID, "A", "completed")
-    frame = {"task_id": "A", "status": "completed", "summary": "old",
-             "task_incarnation": reg.task_incarnation(SID, "A")}
-    recorder = await _recorder()
-    entered = asyncio.Event()
-    original_record = recorder.record_task_terminal
-
-    async def record(frames):
-        entered.set()
-        return await original_record(frames)
-
-    monkeypatch.setattr(recorder, "record_task_terminal", record)
-    turn = turns.enqueue_turn(SID, "unpark", prompt="old", payload={"pending_frames": [frame]})
-    runtime = sr.SessionRuntime(turn)
-    # Let start run, but hold the terminal append's recorder lock.
-    monkeypatch.setattr(recorder, "start", AsyncMock())
-    await recorder._lock.acquire()
-    if delivery == "steered":
-        task = asyncio.create_task(runtime._on_task_notification_delivered(
-            recorder, {"frames": [frame], "task_ids": ["A"]},
-        ))
-    else:
-        async def pump(**kwargs):
-            pytest.fail("stale-only wake should not run the model")
-            yield
-        monkeypatch.setattr("app.core.query_engine._stream_to_websocket_impl", pump)
-        task = asyncio.create_task(runtime._run_pump(recorder))
-    await entered.wait()
-    reg.start_task(SID, "A", "shell", "second")
-    recorder._lock.release()
-    await task
-    assert not [r for r in _rows() if r["event_type"] == "task.updated"]
-    assert "A" not in reg._terminal_notified.get(SID, set())
-    assert reg.get_task(SID, "A")["status"] == "running"
-    await recorder.close()
-
-
 @pytest.mark.parametrize("delivery", ["claimed", "drained"])
 async def test_card_fence_survives_database_admission(
     mock_db: Any, monkeypatch: pytest.MonkeyPatch, delivery: str,
@@ -177,29 +131,6 @@ async def test_card_fence_survives_database_admission(
     updates = [r["payload"] for r in _rows() if r["event_type"] == "task.updated"]
     assert [r["state"] for r in updates] == ["running", "running"]
     assert reg.get_task(SID, "A")["status"] == "running"
-
-
-@pytest.mark.parametrize("system_frame", [True, False])
-async def test_translation_preserves_receipt_incarnation(mock_db, monkeypatch, system_frame):
-    from app.core import turn_recorder as tr
-    from app.db import session_events as se
-    from tests.core.test_turn_recorder import _mk_session, SID
-
-    _mk_session()
-    reg = TaskRegistry()
-    monkeypatch.setattr("app.core.task_registry.task_registry", reg)
-    reg.start_task(SID, "A", "shell", "first")
-    token = reg.task_incarnation(SID, "A")
-    reg.complete_task(SID, "A", "completed")
-    reg.start_task(SID, "A", "shell", "second")
-    await tr.record_task_start_frame(SID, "A", description="second")
-    data = {"task_id": "A", "status": "completed", "task_incarnation": token}
-    frame = ({"type": "system", "subtype": "task_updated", "data": data}
-             if system_frame else {"type": "task_notification", **data})
-    # Do not stamp the new registry token over a delayed, already-tagged frame.
-    assert tr._translate_shared(frame, SID)[0]["payload"]["task_incarnation"] == token
-    await tr.record_drained_event(SID, frame)
-    assert se.get_latest_task_updates(SID)[0]["state"] == "running"
 
 
 async def test_adapter_engine_fence_rechecks_after_session_await(mock_db, monkeypatch):

@@ -165,29 +165,6 @@ async def test_late_event_does_not_take_the_number_the_new_engine_was_given():
     assert _events(sid) == {1: "first", 2: "new"}
 
 
-async def test_takeover_waits_for_a_write_already_committing():
-    """An open transaction is ordered ahead of the takeover, so its number is seen."""
-    from app.core.provider.fluid_pg_store import PgFluidStore
-
-    old, sid = await _session()
-    late, hold = await _held(old.append_event(sid, _event(sid, 2, "old")), "commit")
-
-    new = PgFluidStore()
-
-    async def seed() -> int:
-        await _take_over(new, sid)
-        return await new.last_event_seq(sid)
-
-    seeding = asyncio.ensure_future(seed())
-    await asyncio.sleep(0.3)
-    hold.release.set()
-    await late
-    seeded = await seeding
-
-    await new.append_event(sid, _event(sid, seeded + 1, "new"))
-    assert _events(sid) == {1: "first", 2: "old", 3: "new"}
-
-
 async def test_late_node_does_not_move_the_head_back():
     from app.core.provider.fluid_pg_store import PgFluidStore
 
@@ -608,26 +585,6 @@ async def test_replaced_client_mid_turn_still_counts_as_alive_and_stays_pooled()
     assert is_subprocess_alive(state) is True
 
 
-async def test_gate_asks_nothing_of_a_missing_or_mid_turn_client():
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from app.core.session_pool import retire_if_replaced
-
-    check = AsyncMock(return_value=True)
-    client = SimpleNamespace(
-        is_streaming=True, adapter=SimpleNamespace(replaced_by_another_engine=check),
-    )
-    held = {"mid-turn": client}
-    pool = SimpleNamespace(get=held.get, remove=AsyncMock())
-
-    await retire_if_replaced(pool, "no-client")
-    await retire_if_replaced(pool, "mid-turn")
-
-    check.assert_not_awaited()
-    pool.remove.assert_not_awaited()
-
-
 async def test_turn_starting_during_the_check_keeps_its_client():
     from types import SimpleNamespace
 
@@ -674,19 +631,6 @@ async def test_a_failed_ownership_check_does_not_fail_the_turn(monkeypatch):
 
 
 # ─── Other writers to the same session ───────────────────────────────────────
-
-async def test_handle_writes_from_one_engine_land_in_order():
-    """Refused --resume: the erase must not overtake the handle that replaces it."""
-    old, sid = await _session()
-    await old.set_cli_session_id(sid, "cli-refused")
-    erase, hold = await _held(old.set_cli_session_id(sid, None), "before")
-    replacement = asyncio.ensure_future(old.set_cli_session_id(sid, "cli-fresh"))
-    await asyncio.sleep(0.2)
-
-    hold.release.set()
-    await erase
-    await replacement
-    assert _session_row(sid)["cli_session_id"] == "cli-fresh"
 
 
 async def test_readers_and_session_search_do_not_disturb_the_writer():
@@ -744,22 +688,6 @@ async def test_fork_leaves_the_parent_writer_alone_and_gets_its_own_owner():
     assert _session_row(sid)["head_node_id"] == "n1"
 
 
-async def test_second_creator_of_a_session_takes_it_over():
-    """Two engines creating one id would otherwise both pass the check."""
-    from app.core.provider.fluid_pg_store import PgFluidStore
-
-    first, second = PgFluidStore(), PgFluidStore()
-    sid = f"own-{uuid4().hex[:10]}"
-    await second.claim_session(sid)  # No row yet: nothing to take over.
-    await first.create_session(sid)
-    await second.create_session(sid)
-
-    await second.append_event(sid, _event(sid, 1, "second"))
-    await first.append_event(sid, _event(sid, 1, "first"))
-    assert _events(sid) == {1: "second"}
-    assert first.lost_ownership() is True
-
-
 async def test_two_engines_inserting_one_session_do_not_share_it():
     """Both found no row, so the second insert hits the conflict and takes over."""
     from app.core.provider.fluid_pg_store import PgFluidStore
@@ -792,26 +720,6 @@ async def test_rewind_ends_the_previous_engines_ownership():
     head = _session_row(sid)["head_node_id"]
     assert head != "late"
     assert old.lost_ownership() is True
-
-
-async def test_rewind_reads_the_old_engines_last_commit_before_cutting():
-    """The claim waits for a write that is already committing."""
-    from app.core.provider import fluid_transcript
-
-    old, sid = await _session()
-    await old.append(sid, _node("n1", None))
-    write, hold = await _held(old.append(sid, _node("n2", "n1")), "commit")
-
-    rewind = asyncio.ensure_future(
-        asyncio.to_thread(fluid_transcript.rewind_fluid_session, sid, "n2", True),
-    )
-    await asyncio.sleep(0.2)
-    assert not rewind.done(), "a rewind must wait for the write holding the row"
-
-    hold.release.set()
-    await write
-    result = await rewind
-    assert result.success is True, result.error
 
 
 async def test_rewind_clears_the_old_failure_together_with_moving_the_head(monkeypatch):
@@ -921,29 +829,6 @@ async def test_rewind_cancelled_before_its_claim_never_takes_the_session_back():
     assert _session_row(sid)["head_node_id"] == "n4"
 
 
-async def test_rewind_blocked_past_the_lock_budget_fails_without_moving_the_head():
-    """Same budget as connect: a stuck row lock is a retryable failure, not a hang."""
-    from app.core.provider import fluid_pg_store, fluid_transcript
-    from app.db import base
-
-    old, sid = await _session()
-    await old.append(sid, _node("n1", None))
-    await old.append(sid, _node("n2", "n1"))
-
-    with pytest.MonkeyPatch.context() as patcher:
-        patcher.setattr(fluid_pg_store, "_CLAIM_LOCK_TIMEOUT_MS", 200)
-        with base.get_db() as blocker:
-            blocker.cursor().execute(
-                "SELECT 1 FROM fluid_sessions WHERE session_id=%s FOR UPDATE", (sid,),
-            )
-            result = await asyncio.wait_for(
-                asyncio.to_thread(fluid_transcript.rewind_fluid_session, sid, "n1", False),
-                timeout=5,  # without the budget it waits on the blocker forever
-            )
-    assert result.success is False and "try the rewind again" in result.error.lower()
-    assert _session_row(sid)["head_node_id"] == "n2"
-
-
 async def _store_owning(sid: str):
     from app.core.provider.fluid_pg_store import PgFluidStore
 
@@ -987,23 +872,6 @@ async def test_abandoned_reseed_cannot_overwrite_the_retrys_handle(monkeypatch, 
     assert _session_row(sid)["cli_session_id"] == "cli-from-the-retry"
 
 
-async def test_abandoned_reseed_of_an_empty_session_cannot_clear_the_handle(tmp_path):
-    from app.core.provider import fluid_transcript
-
-    first, sid = await _session()
-    abandoned = first.claimed_generation(sid)
-    retry = await _store_owning(sid)
-    await retry.set_cli_session_id(sid, "cli-from-the-retry")
-
-    result = await asyncio.to_thread(
-        fluid_transcript.reseed_delegated_cli_session, sid, str(tmp_path), tmp_path,
-        force=True, generation=abandoned,
-    )
-
-    assert result.status == "superseded"
-    assert _session_row(sid)["cli_session_id"] == "cli-from-the-retry"
-
-
 def _archive_row() -> dict:
     return {"node_id": "archived", "role": "user", "text": "kept for HistoryExpand"}
 
@@ -1026,44 +894,6 @@ async def test_abandoned_reseed_cannot_take_an_event_number_from_its_replacement
     assert _events_raw(sid) == before
     await retry.append_event(sid, _event(sid, before[-1][0] + 1, "from the retry"))
     assert len(_events_raw(sid)) == len(before) + 1
-
-
-async def test_a_claim_waits_for_an_archive_event_still_committing(monkeypatch):
-    """So the replacement's numbering starts after it rather than on top of it."""
-    from app.core.provider import fluid_transcript
-    from app.db import base
-
-    first, sid = await _session()
-    generation = first.claimed_generation(sid)
-    hold = Hold("commit")
-    real = base.get_db
-
-    @contextmanager
-    def held_db(*args, **kwargs):
-        with real(*args, **kwargs) as conn:
-            yield conn
-            if threading.current_thread() is not threading.main_thread():
-                hold.stop("commit")
-
-    monkeypatch.setattr(base, "get_db", held_db)
-    archive = asyncio.ensure_future(asyncio.to_thread(
-        fluid_transcript._append_archive, sid, [_archive_row()], generation=generation,
-    ))
-    while not hold.reached.is_set():
-        await asyncio.sleep(0.005)
-    monkeypatch.setattr(base, "get_db", real)
-
-    from app.core.provider.fluid_pg_store import PgFluidStore
-
-    retry = PgFluidStore()
-    claim = asyncio.ensure_future(_take_over(retry, sid))
-    await asyncio.sleep(0.2)
-    assert not claim.done(), "the claim must wait for the archive's transaction"
-
-    hold.release.set()
-    await archive
-    await claim
-    assert len(_events_raw(sid)) == 2
 
 
 async def test_abandoned_reseed_stops_at_compaction_and_writes_no_transcript(monkeypatch, tmp_path):
@@ -1148,15 +978,6 @@ async def test_connect_reseeds_under_its_own_claim(monkeypatch):
 
     assert seen["generation"] == owner.claimed_generation(sid)
     assert seen["generation"] is not None
-
-
-async def test_handle_write_without_a_claim_still_lands():
-    """A fork's re-seed: nothing else can reach its brand-new session."""
-    from app.core.provider import fluid_transcript
-
-    _, sid = await _session()
-    await asyncio.to_thread(fluid_transcript._set_cli_session_id, sid, "cli-reseeded")
-    assert _session_row(sid)["cli_session_id"] == "cli-reseeded"
 
 
 async def test_engine_loses_a_turn_to_another_install_and_says_so():

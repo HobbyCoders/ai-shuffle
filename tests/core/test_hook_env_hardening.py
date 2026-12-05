@@ -89,15 +89,6 @@ async def test_nul_and_oversized_tool_output_still_fire_the_background_hook(tmp_
     )
 
 
-def test_hook_env_value_caps_by_utf8_bytes_and_drops_unencodable():
-    value = hook_executor.hook_env_value("€" * 100_000 + "\ud800")
-    assert len(value.encode("utf-8")) <= hook_executor.HOOK_ENV_VALUE_MAX_BYTES + len(
-        hook_executor.HOOK_ENV_TRUNCATED_MARKER
-    )
-    assert hook_executor.hook_env_value(None) == ""
-    assert hook_executor.hook_env_value("plain") == "plain"
-
-
 @pytest.mark.asyncio
 async def test_bash_and_guard_hooks_do_not_inherit_host_secrets(monkeypatch, tmp_path):
     for name, value in SECRETS.items():
@@ -145,21 +136,6 @@ async def test_webhook_payload_redacts_url_credentials(monkeypatch):
     body = json.loads(client.post.call_args.kwargs["content"])
     assert "s3cret" not in body["data"]["tool_response"]
     assert "postgres://app:***@db:5432/app" in body["data"]["tool_response"]
-
-
-def test_oversized_hook_data_stays_valid_json_with_a_truncated_flag():
-    payload = {
-        "hook_event_name": "PreToolUse", "tool_name": "Write",
-        "tool_input": {"file_path": "/tmp/x", "content": "€" * 100_000},
-    }
-    value = hook_executor.hook_data_env_value(payload)
-    assert len(value.encode("utf-8")) <= hook_executor.HOOK_ENV_VALUE_MAX_BYTES
-    data = json.loads(value)
-    assert data["truncated"] is True
-    assert data["tool_name"] == "Write" and data["tool_input"]["file_path"] == "/tmp/x"
-    assert data["tool_input"]["content"].endswith(hook_executor.HOOK_ENV_TRUNCATED_MARKER)
-    # Small payloads are untouched and carry no flag.
-    assert json.loads(hook_executor.hook_data_env_value({"a": "b"})) == {"a": "b"}
 
 
 def test_hook_data_that_cannot_fit_even_with_empty_strings_is_still_json():

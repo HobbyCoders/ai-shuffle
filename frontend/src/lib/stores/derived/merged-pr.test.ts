@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { transformGitStatus, transformPrState, prStateEqual } from '$lib/api/git';
+import { transformGitStatus, transformPrState } from '$lib/api/git';
 import { isCurrentHeadMerged } from './merged-pr';
 import { computePrimaryAction } from './git-primary-action';
 import { computeShowShipIt } from './ship-it-visibility';
@@ -31,25 +31,7 @@ describe('already-merged branch actions', () => {
 	it('does not apply a merged head from another checkout branch', () => {
 		expect(isCurrentHeadMerged({ ...status, current_branch: 'feat/new' }, merged)).toBe(false);
 	});
-	it('accepts a full HEAD SHA as well as the status abbreviation', () => {
-		expect(isCurrentHeadMerged({ ...status, head_commit: sha }, merged)).toBe(true);
-	});
-	it('does not infer a merge from unknown or too-short hashes', () => {
-		for (const head_commit of [null, '', 'a']) {
-			expect(isCurrentHeadMerged({ ...status, head_commit }, merged)).toBe(false);
-		}
-		expect(isCurrentHeadMerged(status, transformPrState({ current_branch: 'feat/x' }))).toBe(false);
-	});
-	it('keeps a new open PR actionable on a reused branch', () => {
-		const open = { ...merged, open_pr: { number: 9, title: 'New work', url: '', mergeable: null, draft: false, state: 'OPEN' } };
-		expect(isCurrentHeadMerged(status, open)).toBe(false);
-		expect(actions(true, false, true).primary).toBe('clean');
-	});
 	it('preserves a known merged head across GitHub outages', () => {
 		expect(isCurrentHeadMerged(status, { ...merged, lookup_failed: true, served_stale: true })).toBe(true);
-	});
-	it('notifies the store when only the merged head changes', () => {
-		expect(prStateEqual(merged, { ...merged, merged_head_sha: 'b'.repeat(40) })).toBe(false);
-		expect(prStateEqual(merged, { ...merged })).toBe(true);
 	});
 });

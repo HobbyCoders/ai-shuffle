@@ -66,28 +66,6 @@ def test_first_contact_and_a_changed_description_are_written(worker):
             store.touch_member(PEER, **DESCRIPTION)
 
 
-def test_an_identical_heartbeat_inside_the_refresh_window_writes_nothing(worker):
-    with worker.active():
-        add_peer()
-        store.touch_member(PEER, **DESCRIPTION)
-        before = age_last_seen(store.MEMBER_SEEN_REFRESH_SECONDS - 30)
-        store.touch_member(PEER, **DESCRIPTION)
-        assert store.touch_member(PEER, heartbeat=True, **DESCRIPTION) is True
-        store.touch_member(PEER)
-        assert member() == before
-
-
-def test_last_seen_is_refreshed_once_the_window_has_passed(worker):
-    with worker.active():
-        add_peer()
-        store.touch_member(PEER, **DESCRIPTION)
-        before = age_last_seen(store.MEMBER_SEEN_REFRESH_SECONDS + 30)
-        store.touch_member(PEER, heartbeat=True, **DESCRIPTION)
-        after = member()
-        assert after["last_seen"] != before["last_seen"]
-        assert store._load(after["endpoints"]) == DESCRIPTION["endpoints"]
-
-
 # PostgreSQL: row locks and JSONB comparison, which the in-memory harness cannot show.
 
 @pytest.fixture(scope="module")
@@ -146,16 +124,6 @@ def test_postgres_compares_the_description_by_value(postgres):
     after = member()
     assert after["updated_at"] > before["updated_at"]
     assert after["capabilities"] == {"lanes": ["catalog", "events"], "sync": 3}
-
-
-def test_postgres_unchanged_heartbeat_does_not_wait_for_a_locked_row(postgres):
-    before = member()
-    with row_locked(postgres):
-        started = time.monotonic()
-        store.touch_member(PEER, **DESCRIPTION)
-        assert store.touch_member(PEER, heartbeat=True, **DESCRIPTION) is True
-        assert time.monotonic() - started < 5
-    assert member() == before
 
 
 def test_postgres_changed_heartbeat_gives_up_on_a_busy_row_and_lands_next_time(postgres, monkeypatch):

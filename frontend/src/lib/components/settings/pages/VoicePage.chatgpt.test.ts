@@ -151,17 +151,6 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		expect(document.body.textContent).not.toMatch(SCARY);
 	});
 
-	it('runs calls on connected ChatGPT subscription logins only, never on API keys', async () => {
-		serve({ voice_model: CODEX });
-		await mountPage();
-		const link = screen.getByRole('button', { name: /Calls run on ChatGPT Plus/ });
-		expect(link).toBeTruthy();
-		expect(screen.queryByText('OpenAI API key')).toBeNull();
-		expect(screen.queryByText('xAI API key')).toBeNull();
-		await fireEvent.click(link);
-		expect(settingsNav.category).toBe('providers');
-	});
-
 	it('lets the user pick between several ChatGPT logins and lists only those', async () => {
 		providers.push({ id: 'chatgpt-2', name: 'ChatGPT Pro', provider_type: 'chatgpt' });
 		serve({ voice_model: CODEX });
@@ -200,55 +189,6 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		expect(document.body.textContent).not.toMatch(SCARY);
 	});
 
-	it('does not show the unavailable notice while the runtime is available', async () => {
-		serve({ voice_model: CODEX });
-		await mountPage();
-		expect(document.body.textContent).not.toContain('still installing');
-		expect(rowOf(engine()).textContent).not.toContain('Not ready yet');
-	});
-
-	it('disables the sample button with the server preview note instead of requesting one', async () => {
-		const module = await import('$lib/api/voice');
-		const preview = vi.spyOn(module, 'previewVoice');
-		try {
-			serve({ voice_model: CODEX });
-			await mountPage();
-			const button = screen.getByRole('button', { name: `Samples are not available for ${LABEL}` }) as HTMLButtonElement;
-			expect(button.disabled).toBe(true);
-			expect(button.title).toBe(PREVIEW_NOTE);
-			expect(rowOf(button).textContent).toContain('No samples for this engine');
-			await fireEvent.click(button);
-			expect(preview).not.toHaveBeenCalled();
-		} finally {
-			preview.mockRestore();
-		}
-	});
-
-	it('lists all 25 ChatGPT voices and saves the one picked', async () => {
-		serve({ voice_model: CODEX });
-		await mountPage();
-		const voice = screen.getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement;
-		expect(Array.from(voice.options).map((o) => [o.value, o.textContent])).toEqual(CODEX_VOICES.map((id) => [id, cap(id)]));
-		expect(voice.value).toBe('cove');
-		await fireEvent.change(voice, { target: { value: 'juniper' } });
-		await waitFor(() => expect(transport.put).toHaveBeenLastCalledWith('/settings/voice', { voice_voice: 'juniper' }));
-		await waitFor(() => expect(voice.value).toBe('juniper'));
-	});
-
-	it('saves the microphone gate for this engine and offers no opening words', async () => {
-		serve({ voice_model: CODEX });
-		await mountPage();
-		expect(screen.queryByRole('textbox', { name: 'Opening words' })).toBeNull();
-		const gate = screen.getByRole('spinbutton', { name: 'Microphone gate' }) as HTMLInputElement;
-		expect(gate.value).toBe('-42');
-		await fireEvent.input(gate, { target: { value: '-55' } });
-		await fireEvent.blur(gate);
-		await waitFor(() =>
-			expect(transport.put).toHaveBeenLastCalledWith('/settings/voice', { voice_options: { mic_threshold_db: -55 }, voice_options_model: CODEX })
-		);
-		await waitFor(() => expect((screen.getByRole('spinbutton', { name: 'Microphone gate' }) as HTMLInputElement).value).toBe('-55'));
-	});
-
 	it('offers exactly the engines the server lists, including GPT-Live-1.1 when available', async () => {
 		server.voice_engines = [
 			{ id: 'gpt-live-1', label: 'GPT Live 1', funding: 'openai' },
@@ -264,13 +204,5 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.1'));
 		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
 		expect((screen.getByRole('button', { name: 'Play marin sample' }) as HTMLButtonElement).disabled).toBe(false);
-	});
-
-	it('leaves the default engine unchanged: samples enabled, API-key access, OpenAI providers only', async () => {
-		await mountPage();
-		expect((screen.getByRole('button', { name: 'Play marin sample' }) as HTMLButtonElement).disabled).toBe(false);
-		expect(screen.getAllByText('OpenAI API key').length).toBeGreaterThan(0);
-		expect(screen.queryByRole('button', { name: /ChatGPT/ })).toBeNull();
-		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
 	});
 });

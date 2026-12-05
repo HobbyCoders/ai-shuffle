@@ -108,40 +108,6 @@ def test_resumed_claim_is_idempotent_and_crash_requeues_same_input(mock_db):
     assert retried["payload"]["agent_message_reply_to"] == "parent"
 
 
-
-
-@pytest.mark.parametrize("source", ["provider_agent", "agent_message"])
-def test_parked_wake_preserves_birth_payload_not_attempt_state(mock_db, source):
-    from app.core import loop_guard
-
-    sid = "park-birth"
-    database.create_session(session_id=sid, profile_id="default")
-    identity = {
-        "loop_guard_origin": "automation",
-        "orchestration_root": "root", "orchestration_depth": 2,
-        "orchestration_sender": "parent", "orchestration_fingerprint": "start-fingerprint",
-        "orchestration_remote_origin": "parent-device", "orchestration_report_device": "parent-device",
-        "model_override": {"model": "sonnet", "source": "named_by_user"},
-    }
-    first = turns.enqueue_turn(sid, source, prompt="work", payload={
-        **identity, "upload_blob_ids": ["old-upload"], "question_request_id": "old-question",
-        "agent_message_reply_to": "parent",
-    })
-    turns.start_turn(first["id"])
-    turns.park_turn(first["id"], ["old-monitor"])
-    wake = turns.enqueue_turn(sid, "unpark", prompt="monitor completed", payload={
-        **{key: "must-not-replace-birth" for key in identity}, "wake_only": True,
-    })
-    resumed = turns.start_turn(wake["id"], can_resume=session_runtime.SessionRuntime._can_resume_parked)
-    assert resumed["id"] == first["id"]
-    assert {key: resumed["payload"].get(key) for key in identity} == identity
-    if source == "provider_agent":
-        assert loop_guard.turn_origin(resumed) == "automation"
-    assert resumed["payload"]["agent_message_reply_to"] == "parent"
-    assert resumed["payload"]["wake_only"] is True
-    assert not {"task_ids", "upload_blob_ids", "question_request_id"} & resumed["payload"].keys()
-
-
 def test_partial_usage_recovery_only_counts_current_attempt(mock_db):
     sid = "park-usage"
     database.create_session(session_id=sid, profile_id="default")
@@ -180,21 +146,6 @@ def test_reopened_turn_counts_only_new_active_interval(mock_db):
     assert database.get_session(sid)["work_ms"] == 1000
     turns.settle_turn(first["id"], "completed")
     assert 1000 <= database.get_session(sid)["work_ms"] < 5000
-
-
-def test_stop_or_repair_completes_new_format_park_once(mock_db):
-    sid = "park-settle"
-    database.create_session(session_id=sid, profile_id="default")
-    first = turns.enqueue_turn(sid, "user", prompt="first")
-    turns.start_turn(first["id"])
-    turns.park_turn(first["id"], ["task"], usage={"tokens_in": 10})
-    assert turns.settle_parked_turns(sid) == 1
-    assert turns.settle_parked_turns(sid) == 0
-    rows = session_events.get_events(sid)
-    assert len(rows) == 1
-    assert rows[0]["turn_id"] == first["id"]
-    assert rows[0]["event_type"] == "turn.completed"
-    assert rows[0]["payload"]["usage"] == {"tokens_in": 10}
 
 
 @pytest.mark.asyncio

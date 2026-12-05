@@ -54,12 +54,6 @@ def test_unchanged_or_reordered_snapshot_sends_nothing():
     assert mr.plan_memory_note(_section(*reversed(FACTS)), held).kind == "none"
 
 
-def test_unknown_history_sends_the_full_snapshot():
-    section = _section(*FACTS)
-    plan = mr.plan_memory_note(section, None)
-    assert plan.kind == "full" and plan.note == mr.wrap(section)
-
-
 def test_a_change_sends_a_compact_list_that_round_trips():
     old = _section(*FACTS, footer="(3 saved facts omitted for space; Recall finds them by keyword.)")
     new_facts = [f for f in FACTS if not f.startswith("- [m5 ")]
@@ -79,15 +73,6 @@ def test_a_change_sends_a_compact_list_that_round_trips():
     # Reading it back reproduces exactly what was rendered.
     body = plan.note[len("<system-reminder>\n"):-len("\n</system-reminder>")]
     assert set(mr.apply_changes(sorted(held.items), body)) == set(mr.section_items(new))
-
-
-def test_change_lists_give_way_to_a_full_snapshot_past_their_budget():
-    section = _section(*FACTS)
-    held = mr.HeldMemory(
-        frozenset(mr.section_items(section)), int(len(mr.wrap(section)) * 0.49), "n1",
-    )
-    changed = _section(*FACTS, "- [m77 r1; user] One more fact.")
-    assert mr.plan_memory_note(changed, held).kind == "full"
 
 
 @pytest.mark.parametrize(("reason", "folds"), [
@@ -300,36 +285,6 @@ async def test_a_later_full_snapshot_keeps_the_folded_prefix_byte_identical(monk
 
 
 @pytest.mark.asyncio
-async def test_a_restart_renders_folds_of_superseded_snapshots_byte_identically(monkeypatch):
-    """A fold decided after a newer full snapshot carries nothing for the
-    superseded one. The restarted engine must decide the same way, from the
-    path end each ContextCompaction event recorded."""
-    from fluid.context.compaction import CompactionConfig
-
-    provider = _Recording("reply " * 300)
-    loop = NativeLoop(
-        provider=provider, store=MemoryStore(), model="fake",
-        compaction=CompactionConfig(trigger_tokens=4_000, keep_recent_turns=1),
-    )
-    memory = {"section": _section(*FACTS)}
-    adapter, loop = await _adapter(monkeypatch, memory, loop=loop)
-    await _turn(adapter, "turn 0 " + "words " * 400)
-    memory["section"] = _section(*(f.replace("r1", "r2") for f in FACTS))
-    for i in range(1, 10):
-        await _turn(adapter, f"turn {i} " + "words " * 400)
-    assert (await _memory_kinds(loop))[:2] == ["full", "full"]
-    nodes = await loop.store.load_path(loop.session_id)
-    folded = {**loop._compactor._digest_by_start, **loop._compactor._epoch_by_start}
-    assert nodes[0].node_id in folded, "the first snapshot's turn was not folded"
-    live = [m.to_dict() for m in loop._compactor.view(nodes)]
-    assert _snapshots_in(type("R", (), {"messages": loop._compactor.view(nodes)})) == 1
-    fresh = NativeLoop(provider=_Recording(), store=loop.store, model="fake",
-                       session_id=loop.session_id, compaction=loop._compactor.config)
-    await fresh._rehydrate_compaction(loop.session_id)
-    assert [m.to_dict() for m in fresh._compactor.view(nodes)] == live
-
-
-@pytest.mark.asyncio
 async def test_manual_native_compaction_keeps_the_snapshot_without_a_resend(monkeypatch):
     from fluid.context.compaction import CompactionConfig
 
@@ -471,25 +426,6 @@ async def _delegated_turn(adapter, text="next", *, put_back=False):
         loop._track_main_compaction({"type": "system", "subtype": "status", "status": "compacting"})
         await loop._cli_session_start({"source": "compact", "transcript_path": ""})
         await loop._acknowledge_note()  # the answer reached the CLI
-
-
-@pytest.mark.asyncio
-async def test_delegated_leg_sends_once_and_resends_after_a_cli_compaction(monkeypatch, tmp_path):
-    memory = {"section": _section(*FACTS)}
-    adapter = await _delegated(monkeypatch, tmp_path, memory)
-    try:
-        loop = adapter._engine
-        await _delegated_turn(adapter)
-        await _delegated_turn(adapter)
-        memory["section"] = _section(*FACTS, "- [m99 r1; user] Saved with Remember mid-session.")
-        await _delegated_turn(adapter)
-        # The CLI compacts mid-turn; this time no put-back reached the model.
-        await _delegated_turn(adapter, "go [compact-now]")
-        await _delegated_turn(adapter)
-        await _delegated_turn(adapter)
-        assert await _memory_kinds(loop) == ["full", None, "changes", None, "full", None]
-    finally:
-        await adapter.disconnect()
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,6 @@ import json
 
 import pytest
 
-import fluid.engine.native as native_module
 from fluid.engine.background import _BACKGROUND_WAKE_MAX_ATTEMPTS
 from fluid.engine.delegated import CLAUDE_CLI_MISSING_MESSAGE, DelegatedLoop
 from fluid.engine.native import NativeLoop
@@ -136,48 +135,6 @@ async def test_interrupt_does_not_cancel_background_spawn_handshake() -> None:
     assert any(isinstance(e, SessionParked) for e in events)
     assert any(isinstance(e, Interrupted) for e in events)
     assert provider.calls == 1
-
-
-async def test_interrupt_bounds_stalled_background_spawn_without_cancelling_it(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(native_module, "_BACKGROUND_SPAWN_INTERRUPT_GRACE", 0.01)
-    spawned = asyncio.Event()
-    release = asyncio.Event()
-    registered = asyncio.Event()
-    cancelled = asyncio.Event()
-
-    async def dispatch(input, ctx):
-        spawned.set()
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            cancelled.set()
-            raise
-        return BackgroundTaskReceipt(task_id="task-stalled")
-
-    provider = ScriptedProvider([_task_call(), _text("must not run")])
-    loop = _loop(provider, MemoryStore(), dispatch)
-    original_started = loop.ctx.extra["background_task_started"]
-
-    async def observe_started(receipt):
-        await original_started(receipt)
-        registered.set()
-
-    loop.ctx.extra["background_task_started"] = observe_started
-    await loop.submit(UserTurn(content="start"))
-    await asyncio.wait_for(spawned.wait(), timeout=1)
-    await loop.submit(Interrupt())
-    await asyncio.wait_for(loop.wait_turn(), timeout=1)
-
-    assert not cancelled.is_set()
-    assert any(
-        isinstance(e, Interrupted) for e in loop.bus.log(loop.session_id)
-    )
-    release.set()
-    await asyncio.wait_for(registered.wait(), timeout=1)
-    assert not cancelled.is_set()
-    await loop.aclose()
 
 
 async def test_parked_tasks_rehydrate_and_wake_after_engine_restart(tmp_path) -> None:

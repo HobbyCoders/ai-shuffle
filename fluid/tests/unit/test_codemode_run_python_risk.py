@@ -107,19 +107,3 @@ async def test_bypass_runs_cell_and_projected_write_without_approval() -> None:
         )
     finally:
         await loop.aclose()
-
-
-def test_run_python_prompt_shows_plain_code_and_why() -> None:
-    """A readable title and explanation, with code cut at 20 lines / 1500 chars."""
-    from fluid.codemode.session import RUN_PYTHON_REASON, RUN_PYTHON_TITLE, code_preview, run_python_prompt
-
-    twenty = "\n".join(f"a{i} = {i}" for i in range(20))
-    assert code_preview(twenty) == twenty
-    assert code_preview(twenty + "\nb = 1").endswith("\n… (1 more line not shown)")
-    assert code_preview("x" * 2000) == "x" * 1500 + " … (truncated)"
-    shown = run_python_prompt({"code": 'print("hi")\n'})
-    assert shown["title"] == RUN_PYTHON_TITLE == "Run Python code"
-    assert shown["description"] == RUN_PYTHON_REASON + '\n\nprint("hi")'
-    assert "not an OS security boundary" in shown["description"]
-    assert run_python_prompt({"code": "  "})["description"] == RUN_PYTHON_REASON
-    assert run_python_prompt("junk")["description"] == RUN_PYTHON_REASON

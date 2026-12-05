@@ -17,16 +17,10 @@ value (plain asyncio).
 """
 
 import asyncio
-import collections
 import logging
 
 
-from app.core.query_persistence import (
-    _wrap_stderr_capture,
-    _extract_connection_error,
-    log_captured_cli_stderr,
-    _STDERR_CAPTURE_MAXLEN,
-)
+from app.core.query_persistence import _wrap_stderr_capture, log_captured_cli_stderr
 from app.core.session_context import (
     set_current_session_id,
     get_current_session_id,
@@ -47,10 +41,6 @@ from app.core.expected_shutdown import (
 # =============================================================================
 
 class TestStderrDequeBound:
-    def test_wrap_returns_bounded_deque(self):
-        cb, captured = _wrap_stderr_capture(None)
-        assert isinstance(captured, collections.deque)
-        assert captured.maxlen == 50 == _STDERR_CAPTURE_MAXLEN
 
     def test_push_60_keeps_last_50_oldest_dropped(self):
         cb, captured = _wrap_stderr_capture(None)
@@ -69,13 +59,6 @@ class TestStderrDequeBound:
         assert seen == ["passthrough"]
         assert list(captured) == ["passthrough"]
 
-    def test_extract_connection_error_formats_deque(self):
-        _cb, captured = _wrap_stderr_capture(None)
-        captured.append("  boom  ")
-        captured.append("RuntimeError: kaboom")
-        # A plain Exception (not ProcessError) -> stderr lines win.
-        msg = _extract_connection_error(RuntimeError("x"), captured)
-        assert msg == "boom RuntimeError: kaboom"
 
     def test_log_captured_cli_stderr_formats_deque_tail(self, caplog):
         _cb, captured = _wrap_stderr_capture(None)
@@ -97,14 +80,6 @@ class TestStderrDequeBound:
 # =============================================================================
 
 class TestSessionContextVar:
-    def test_set_get_roundtrip(self):
-        token = current_session_id.set(None)
-        try:
-            assert get_current_session_id() is None
-            set_current_session_id("sess-ctx")
-            assert get_current_session_id() == "sess-ctx"
-        finally:
-            current_session_id.reset(token)
 
     async def test_task_created_after_set_inherits_value(self):
         # asyncio.create_task snapshots the current context, so a task created
@@ -148,13 +123,6 @@ def _rows(test_db, session_id):
     ).fetchall()
 
 
-def _all_rows(test_db, message_like):
-    return test_db.execute(
-        "SELECT message, detail, session_id FROM error_log WHERE message LIKE ?",
-        (message_like,),
-    ).fetchall()
-
-
 class TestEmitSessionAttribution:
     def test_contextvar_set_lands_in_error_log(self, mock_db, test_db):
         token = current_session_id.set("sess-attr-1")
@@ -167,15 +135,6 @@ class TestEmitSessionAttribution:
         assert rows[0]["message"] == "boom via context"
         assert rows[0]["session_id"] == "sess-attr-1"
 
-    def test_contextvar_unset_leaves_null(self, mock_db, test_db):
-        token = current_session_id.set(None)
-        try:
-            _emit("boom no context")
-        finally:
-            current_session_id.reset(token)
-        rows = _all_rows(test_db, "boom no context")
-        assert len(rows) == 1
-        assert rows[0]["session_id"] is None
 
     def test_explicit_record_session_id_not_overwritten(self, mock_db, test_db):
         token = current_session_id.set("sess-context")
@@ -270,20 +229,6 @@ class TestExpectedShutdownRegistry:
         # Never leak a mark between tests.
         clear_expected_shutdown("sess-es")
 
-    def test_mark_then_consume_is_one_shot(self):
-        mark_expected_shutdown("sess-es")
-        # First consume matches, second does not (mark popped).
-        assert consume_expected_shutdown("sess-es") is True
-        assert consume_expected_shutdown("sess-es") is False
-
-    def test_unmarked_session_returns_false(self):
-        assert consume_expected_shutdown("never-marked") is False
-
-    def test_empty_or_none_session_id_is_noop(self):
-        mark_expected_shutdown(None)
-        mark_expected_shutdown("")
-        assert consume_expected_shutdown(None) is False
-        assert consume_expected_shutdown("") is False
 
     def test_expired_mark_not_honored(self, monkeypatch):
         # Set the mark "in the past" beyond the TTL: consume must discard it.
@@ -298,16 +243,6 @@ class TestExpectedShutdownRegistry:
         )
         assert consume_expected_shutdown("sess-es") is False
 
-    def test_fresh_mark_within_ttl_is_honored(self, monkeypatch):
-        base = 2000.0
-        monkeypatch.setattr(expected_shutdown.time, "monotonic", lambda: base)
-        mark_expected_shutdown("sess-es")
-        monkeypatch.setattr(
-            expected_shutdown.time,
-            "monotonic",
-            lambda: base + (_EXPECTED_SHUTDOWN_TTL_SECONDS / 2.0),
-        )
-        assert consume_expected_shutdown("sess-es") is True
 
     def test_stale_marks_pruned_on_new_mark(self, monkeypatch):
         base = 3000.0

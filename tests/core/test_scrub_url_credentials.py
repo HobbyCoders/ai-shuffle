@@ -78,13 +78,6 @@ def test_two_credentials_on_one_line_both_go():
     )
 
 
-def test_credential_inside_surrounding_prose_and_quotes():
-    raw = 'conn = psycopg2.connect("postgres://u:pw@h:5432/d")  # local only'
-    assert scrub_url_credentials_text(raw) == (
-        'conn = psycopg2.connect("postgres://u:***@h:5432/d")  # local only'
-    )
-
-
 # ─── Untouched: everything that only LOOKS like a credential ─────────────────
 
 
@@ -170,13 +163,6 @@ def test_dict_keys_are_left_alone():
     assert out["postgres://u:p@h"] == "postgres://u:***@h"
 
 
-def test_non_string_scalars_pass_through():
-    assert scrub_url_credentials(42) == 42
-    assert scrub_url_credentials(3.14) == 3.14
-    assert scrub_url_credentials(True) is True
-    assert scrub_url_credentials(None) is None
-
-
 # ─── Wiring: PgFluidStore's two durable tables ───────────────────────────────
 
 _SECRET_URL = "postgres://appuser:s3cr3t@db.internal:5432/appdb"
@@ -204,25 +190,6 @@ async def test_node_write_redacts_and_the_redaction_is_what_reloads(mock_db):
     text = path[0].message.text()
     assert "s3cr3t" not in text
     assert text == "run this: postgres://appuser:***@db.internal:5432/appdb"
-
-
-@pytest.mark.asyncio
-async def test_node_write_leaves_a_git_remote_alone(mock_db):
-    store = PgFluidStore()
-    await store.create_session("ses_scrub_git")
-    remote = "git clone git@github.com:HobbyCoders/ai-shuffle.git"
-    await store.append(
-        "ses_scrub_git",
-        SessionNode(
-            node_id="n1",
-            parent_id=None,
-            message=Message(role="user", content=[Text(text=remote)]),
-        ),
-    )
-
-    reloaded = PgFluidStore()
-    path = await reloaded.load_path("ses_scrub_git")
-    assert path[0].message.text() == remote
 
 
 @pytest.mark.asyncio

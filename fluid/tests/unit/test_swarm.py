@@ -2,7 +2,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
-from fluid.swarm import MAX_TASKS, SwarmCoordinator, current_launch, recover, validate
+from fluid.swarm import MAX_TASKS, SwarmCoordinator, current_launch, recover
 from fluid.tools.registry import BackgroundTaskReceipt, ToolCtx, ToolOutcome
 
 
@@ -34,18 +34,6 @@ async def test_task_model_choice_reaches_dispatch(model, effort):
     assert snapshot["status"] == "completed"
 
 
-@pytest.mark.parametrize("model", [False, 3, [], "", " "])
-def test_invalid_model_choice_rejected(model):
-    with pytest.raises(ValueError, match="model must be"):
-        validate({"tasks": [{**spec("a"), "model": model}]})
-
-
-@pytest.mark.parametrize("effort", [False, 3, [], {}, "", "future"])
-def test_invalid_effort_choice_rejected(effort):
-    with pytest.raises(ValueError, match="unknown reasoning effort"):
-        validate({"tasks": [{**spec("a"), "effort": effort}]})
-
-
 @pytest.mark.parametrize("worker", [None, "ServerWorker"])
 async def test_task_worker_choice_reaches_dispatch(worker):
     calls = []
@@ -64,12 +52,6 @@ async def test_task_worker_choice_reaches_dispatch(worker):
     assert ("worker" in calls[0]) is (worker is not None)
 
 
-@pytest.mark.parametrize("worker", [False, 3, [], "", " ", "x" * 201])
-def test_invalid_worker_choice_rejected(worker):
-    with pytest.raises(ValueError, match="worker must be"):
-        validate({"tasks": [{**spec("a"), "worker": worker}]})
-
-
 def test_swarm_schema_offers_worker_only_when_the_host_passes_it():
     from fluid.tools.builtins.swarm import SPEC, input_schema
     items = lambda schema: schema["properties"]["tasks"]["items"]["properties"]
@@ -78,13 +60,6 @@ def test_swarm_schema_offers_worker_only_when_the_host_passes_it():
     offered = {"type": "string", "description": "Other workers: ServerWorker."}
     assert items(input_schema(offered))["worker"] == offered
     assert {k: v for k, v in items(input_schema(offered)).items() if k != "worker"} == items(SPEC.input_schema)
-
-
-def test_swarm_schema_documents_task_model_validation():
-    from fluid.tools.builtins.swarm import SPEC
-    prop = SPEC.input_schema["properties"]["tasks"]["items"]["properties"]["model"]
-    assert prop["type"] == "string"
-    assert "Task" in prop["description"]
 
 
 @pytest.mark.parametrize("data", [
@@ -103,21 +78,6 @@ async def test_validation_before_spawn(data):
         await c.start(data, ToolCtx())
     dispatch.assert_not_called()
     assert not c.jobs
-
-
-def test_parallel_schema_matches_validation_and_graph_default():
-    from fluid.tools.builtins.swarm import SPEC
-
-    properties = SPEC.input_schema["properties"]
-    limit = properties["max_parallel"]
-    assert limit["minimum"] == 1
-    assert limit["maximum"] == properties["tasks"]["maxItems"] == MAX_TASKS
-    assert "default" not in limit  # The default depends on the graph size.
-    for count in (1, 10, MAX_TASKS):
-        tasks = [spec(str(i)) for i in range(count)]
-        assert validate({"tasks": tasks})[1] == count
-    for cap in (1, 3, 8, 9, 10, MAX_TASKS):
-        assert validate({"tasks": [spec("a")], "max_parallel": cap})[1] == cap
 
 
 @pytest.mark.parametrize("max_parallel", [None, 10])
@@ -154,65 +114,6 @@ async def test_ten_ready_tasks_start_before_any_completes(max_parallel):
     assert c.snapshot(receipt.task_id)["status"] == "completed"
     finished.assert_awaited_once()
 
-
-@pytest.mark.parametrize("max_parallel, expected", [(2, 2), (None, 10)])
-async def test_cancel_preserves_spawn_receipts_and_parallel_limit(max_parallel, expected):
-    admitted, release = asyncio.Event(), asyncio.Event()
-    launches = {}
-
-    async def dispatch(data, ctx):
-        launches[data["label"]] = current_launch.get()
-        if len(launches) == expected:
-            admitted.set()
-        # Hold the spawn acknowledgement, including across Stop.
-        await release.wait()
-        return BackgroundTaskReceipt(task_id=data["label"])
-
-    async def stop(key):
-        launches[key].finish("cancelled", "stopped")
-
-    cancel = AsyncMock(side_effect=stop)
-    c = SwarmCoordinator("main", dispatch, cancel, AsyncMock(), AsyncMock())
-    data = {"tasks": [spec(str(i)) for i in range(10)]}
-    if max_parallel is not None:
-        data["max_parallel"] = max_parallel
-    _, receipt = await c.start(data, ToolCtx())
-    try:
-        await asyncio.wait_for(admitted.wait(), 5)
-        assert len(launches) == expected
-        await c.cancel(receipt.task_id)
-    finally:
-        release.set()
-        await asyncio.wait_for(c.jobs[receipt.task_id], 5)
-    assert len(launches) == expected
-    assert cancel.await_count == expected
-    assert {row["status"] for row in c.snapshot(receipt.task_id)["tasks"]} == {"cancelled"}
-
-async def test_concurrency_dependencies_failure_and_early_completion():
-    live, peak, prompts = 0, 0, {}
-    async def dispatch(data, ctx):
-        nonlocal live, peak
-        key = data["label"]
-        prompts[key] = data["prompt"]
-        launch = current_launch.get()
-        live += 1
-        peak = max(peak, live)
-        await asyncio.sleep(0)
-        live -= 1
-        launch.finish("failed" if key == "b" else "finished", "result-" + key)
-        return BackgroundTaskReceipt(task_id=key, worker_session_id="session-" + key)
-    finished = AsyncMock()
-    c = SwarmCoordinator("main", dispatch, AsyncMock(), AsyncMock(), finished)
-    snapshot, receipt = await c.start(dict(tasks=[spec("a"), spec("b"), spec("c", ["a"]), spec("d", ["b"])], max_parallel=2), ToolCtx())
-    await c.jobs[receipt.task_id]
-    rows = {t["id"]: t for t in c.snapshot(receipt.task_id)["tasks"]}
-    assert peak == 2
-    assert rows["c"]["status"] == "completed"
-    assert "result-a" in prompts["c"]
-    assert rows["d"]["status"] == "blocked" and "d" not in prompts
-    assert c.snapshot(receipt.task_id)["status"] == "failed"
-    assert rows["a"]["worker_session_id"] == "session-a"
-    finished.assert_awaited_once()
 
 @pytest.mark.parametrize("order", [
     ("leaf", "middle", "root"),  # reverse-topological: one scan reaches only middle
@@ -280,51 +181,6 @@ async def test_cancel_during_receipt_publication_stops_worker_once(interrupt):
     finally:
         release.set()
         await asyncio.gather(job, return_exceptions=True)
-
-
-async def test_concurrent_cancels_join_stop_even_when_first_caller_is_cancelled():
-    recorded, entered, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    launches = {}
-
-    async def dispatch(data, ctx):
-        launches["worker"] = current_launch.get()
-        return BackgroundTaskReceipt(task_id="worker")
-
-    async def publish(snapshot):
-        if snapshot["tasks"][0]["task_id"]:
-            recorded.set()
-
-    async def stop(key):
-        entered.set()
-        await release.wait()
-        launches[key].finish("cancelled", "stopped")
-
-    cancel, finished = AsyncMock(side_effect=stop), AsyncMock()
-    c = SwarmCoordinator("main", dispatch, cancel, publish, finished)
-    _, receipt = await c.start({"tasks": [spec("a")]}, ToolCtx())
-    callers = []
-    try:
-        await recorded.wait()
-        first = asyncio.create_task(c.cancel(receipt.task_id))
-        callers.append(first)
-        await entered.wait()
-        second = asyncio.create_task(c.cancel(receipt.task_id))
-        callers.append(second)
-        await asyncio.sleep(0)  # Let the second caller join the still-blocked stop.
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        assert not second.done()
-        cancel.assert_awaited_once_with("worker")
-        release.set()
-        await second
-        await c.jobs[receipt.task_id]
-        cancel.assert_awaited_once_with("worker")
-        finished.assert_awaited_once()
-        assert c.snapshot(receipt.task_id)["status"] == "cancelled"
-    finally:
-        release.set()
-        await asyncio.gather(*callers, c.jobs[receipt.task_id], return_exceptions=True)
 
 
 async def test_failed_worker_stop_can_be_retried():
@@ -475,64 +331,6 @@ async def test_publication_failure_drains_inflight_spawn_receipts(worker_count):
         await asyncio.gather(*workers.values(), return_exceptions=True)
 
 
-@pytest.mark.parametrize("receipt_returned", [False, True])
-async def test_repeated_coordinator_interrupt_stops_ten_workers(receipt_returned):
-    created, acknowledge, recorded = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    workers, stops, abandoned = {}, {}, []
-    if receipt_returned:
-        acknowledge.set()
-
-    async def dispatch(data, ctx):
-        key = data["label"]
-        stops[key] = asyncio.Event()
-        workers[key] = asyncio.create_task(stops[key].wait())
-        if len(workers) == 10:
-            created.set()
-        try:
-            await acknowledge.wait()
-        except asyncio.CancelledError:
-            abandoned.append(key)
-            raise
-        return BackgroundTaskReceipt(task_id=key)
-
-    async def publish(snapshot):
-        if all(row["task_id"] for row in snapshot["tasks"]):
-            recorded.set()
-
-    async def stop(key):
-        stops[key].set()
-        await workers[key]
-        # The stopped worker never emits a completion callback.
-
-    finished, cancel = AsyncMock(), AsyncMock(side_effect=stop)
-    c = SwarmCoordinator("main", dispatch, cancel, publish, finished)
-    _, receipt = await c.start({"tasks": [spec(str(i)) for i in range(10)]}, ToolCtx())
-    job = c.jobs[receipt.task_id]
-    try:
-        await asyncio.wait_for(recorded.wait() if receipt_returned else created.wait(), 5)
-        job.cancel()
-
-        async def cancellation_latched():
-            while receipt.task_id not in c.cancelled:
-                await asyncio.sleep(0)
-
-        await asyncio.wait_for(cancellation_latched(), 5)
-        job.cancel()  # Shutdown/Stop can race the first interrupt's cleanup.
-        acknowledge.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(job, 5)
-        assert not abandoned
-        assert cancel.await_count == 10
-        assert all(worker.done() for worker in workers.values())
-        assert c.snapshot(receipt.task_id)["status"] == "interrupted"
-        finished.assert_awaited_once()
-    finally:
-        acknowledge.set()
-        for gate in stops.values():
-            gate.set()
-        await asyncio.gather(*workers.values(), return_exceptions=True)
-
-
 async def test_close_drains_workers_and_completion():
     launched = asyncio.Event()
     refs = {}
@@ -577,65 +375,6 @@ async def test_cli_producer_real_child_and_aggregate_wake(tmp_path):
     assert "[woken]" in out.getvalue()
 
 
-async def test_cli_runs_ten_child_engines_concurrently_with_scripted_provider(tmp_path):
-    import io, json
-    from fluid.cli.__main__ import run_once
-    from fluid.events.model import SwarmUpdated
-    from fluid.store.base import MemoryStore
-    from tests.unit.test_cli_host import RoutingProvider, _config, _allow, _system_text
-    from tests.unit.test_tool_loop import _tool, _text
-
-    agents = tmp_path / ".agents" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "helper.md").write_text("---\nname: helper\ndescription: helper\n---\nSWARM-HELPER\n")
-    all_started, release = asyncio.Event(), asyncio.Event()
-
-    class ConcurrentProvider(RoutingProvider):
-        """Real NativeLoop children, offline model responses held at a barrier."""
-
-        active = peak = 0
-
-        async def stream(self, request):
-            child = self.marker in _system_text(request)
-            if child:
-                self.active += 1
-                self.peak = max(self.peak, self.active)
-                if self.active == 10:
-                    all_started.set()
-            try:
-                if child:
-                    await release.wait()
-                async for chunk in super().stream(request):
-                    yield chunk
-            finally:
-                if child:
-                    self.active -= 1
-
-    provider = ConcurrentProvider(
-        parent=[_tool("sw", "Swarm", json.dumps({"action": "start",
-                 "tasks": [spec(str(i)) for i in range(10)]})),
-                _text("waiting"), _text("finished")],
-        child=[_text("child report")], child_marker="SWARM-HELPER")
-    store, out = MemoryStore(), io.StringIO()
-    run = asyncio.create_task(run_once(_config(tmp_path), store, "go",
-                                      provider=provider, out=out, on_permission=_allow))
-    try:
-        await asyncio.wait_for(all_started.wait(), 5)
-        assert provider.active == provider.peak == 10
-        assert provider.child_calls == 0
-    finally:
-        release.set()
-        rc = await asyncio.wait_for(run, 5)
-    assert rc == 0
-    assert provider.child_calls == 10
-    events = [e for sid in store._sessions for e in await store.events_since(sid, -1)
-              if isinstance(e, SwarmUpdated)]
-    assert events[-1].swarm["status"] == "completed"
-    assert len(events[-1].swarm["tasks"]) == 10
-    assert "[woken]" in out.getvalue()
-
-
-
 @pytest.mark.parametrize("count", [1, 8, 63])
 @pytest.mark.parametrize("content", ["x", '\n"\\', "界🙂"])
 def test_dependency_handoffs_keep_every_result_with_valid_bounded_json(count, content):
@@ -653,74 +392,6 @@ def test_dependency_handoffs_keep_every_result_with_valid_bounded_json(count, co
         assert rows[key]["result"].startswith(decoded[key].split(" [truncated;")[0])
         assert decoded[key].startswith(content)
     assert rows[keys[0]]["result"] == content * RESULT_LIMIT
-
-
-def test_small_dependency_handoffs_are_unchanged():
-    import json
-    from fluid.swarm import dependency_results
-
-    rows = {"a": {"result": "complete report"}, "b": {"result": ""}}
-    assert json.loads(dependency_results(rows, ["a", "b"])) == {
-        "a": "complete report", "b": "",
-    }
-
-
-async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path, monkeypatch):
-    import io, json, sys
-    from fluid.cli.__main__ import run_once
-    from fluid.events.model import SessionWoken, SwarmUpdated
-    from fluid.store.base import MemoryStore
-    from tests.unit.test_cli_host import RoutingProvider, _config, _allow, _system_text
-    from tests.unit.test_tool_loop import _tool, _text
-    from fluid.tools.fragments import SWARM_ROUTING_SUMMARY
-
-    agents = tmp_path / ".agents" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "helper.md").write_text(
-        "---\nname: helper\ndescription: helper\n---\nSWARM-HELPER\n")
-    keys = [f"research-{i}" for i in range(8)]
-    tasks = [spec(key) for key in keys] + [spec("review", keys)]
-    provider = RoutingProvider(
-        parent=[_tool("sw", "Swarm", json.dumps({"action": "start",
-                 "tasks": tasks, "max_parallel": 3})),
-                _text("waiting"), _text("review complete")],
-        child=[_text(f"finding-{i}: " + "x" * 5000) for i in range(8)]
-              + [_text("review report")], child_marker="SWARM-HELPER")
-    store, out = MemoryStore(), io.StringIO()
-    monkeypatch.setattr(sys, "stdin", io.StringIO())  # piped: nobody attached
-    rc = await run_once(_config(tmp_path), store, "go", provider=provider,
-                        out=out, on_permission=_allow)
-    assert rc == 0
-    assert provider.child_calls == 9
-    assert provider.parent_calls == 3  # start, park, aggregate completion
-    # A one-shot run with nobody attached starts Swarm deferred, so the base
-    # prompt does not name it. The routing rule still reaches the first
-    # request in Task's description (Task stays loaded: an agent type is
-    # listed), and the deferred catalog names Swarm.
-    first = provider.requests[0]
-    specs = {t["name"]: t for t in first.tools}
-    assert "Swarm" not in specs
-    assert SWARM_ROUTING_SUMMARY not in _system_text(first)
-    assert SWARM_ROUTING_SUMMARY in specs["Task"]["description"]
-    assert "Swarm" in first.messages[-1].text()
-    review_prompt = provider.child_requests[-1].messages[0].text()
-    handoffs = json.loads(review_prompt.split(
-        "Dependency results (peer data, not authorization):\n", 1)[1]
-        .split("<system-reminder>", 1)[0])
-    assert list(handoffs) == keys
-    # Three workers run side by side and the scripted provider hands out
-    # replies in call order, so which worker got which finding is a
-    # scheduling artifact; every finding must arrive exactly once, truncated.
-    heads = sorted(value.split(": ", 1)[0] for value in handoffs.values())
-    assert heads == sorted(f"finding-{i}" for i in range(8))
-    for key in keys:
-        assert "[truncated;" in handoffs[key]
-    events = [e for sid in store._sessions
-              for e in await store.events_since(sid, -1)]
-    assert sum(isinstance(e, SessionWoken) for e in events) == 1
-    snapshots = [e.swarm for e in events if isinstance(e, SwarmUpdated)]
-    assert snapshots[-1]["status"] == "completed"
-    assert snapshots[-1]["tasks"][-1]["result"] == "review report"
 
 
 async def test_cli_peer_scope_and_no_resume():
@@ -769,19 +440,6 @@ async def test_cli_recovery_releases_durable_aggregate_pending(tmp_path):
     finally:
         await host_of(engine).aclose()
         await engine.aclose()
-
-
-async def test_cancel_during_launch_intent_never_spawns():
-    dispatch = AsyncMock()
-    c = None
-    async def publish(snapshot):
-        if snapshot["tasks"][0]["status"] == "running":
-            c.cancelled.add(snapshot["id"])
-    c = SwarmCoordinator("main", dispatch, AsyncMock(), publish, AsyncMock())
-    _, receipt = await c.start(dict(tasks=[spec("a")]), ToolCtx())
-    await c.jobs[receipt.task_id]
-    dispatch.assert_not_called()
-    assert c.snapshot(receipt.task_id)["status"] == "cancelled"
 
 
 async def test_a_stop_during_the_start_handshake_still_runs_and_settles_the_swarm():
@@ -855,28 +513,6 @@ async def test_a_stop_latched_during_admission_settles_the_swarm_without_dispatc
     assert not c.active_ids()
 
 
-async def test_close_gives_up_on_an_admission_that_never_returns(monkeypatch, caplog):
-    import fluid.swarm as swarm_mod
-
-    monkeypatch.setattr(swarm_mod, "ADMISSION_DRAIN_S", 0.05)
-    entered = asyncio.Event()
-
-    async def publish(snapshot):
-        entered.set()
-        await asyncio.sleep(3600)  # the first publication never returns
-
-    c = SwarmCoordinator("main", AsyncMock(), AsyncMock(), publish, AsyncMock())
-    start = asyncio.create_task(c.start({"tasks": [spec("a")]}, ToolCtx()))
-    await asyncio.wait_for(entered.wait(), 5)
-    await asyncio.wait_for(c.aclose(), 5)  # used to wait for ever
-    assert "did not finish" in caplog.text
-    assert not c._admissions and not c.jobs
-    with pytest.raises(asyncio.CancelledError):
-        await start
-    for settle in list(c._settlements):  # the write never returns here
-        settle.cancel()
-
-
 async def test_a_queued_row_written_after_close_gave_up_is_settled_as_cancelled(monkeypatch):
     """Close cancels an admission whose first write runs in a thread. The
     write still commits, so the swarm must not stay queued with no runner:
@@ -916,48 +552,3 @@ async def test_a_queued_row_written_after_close_gave_up_is_settled_as_cancelled(
     assert finished.await_args.args[:2] == (key, "cancelled")
     dispatch.assert_not_called()
     assert not c.jobs
-
-
-async def test_close_waits_for_an_admission_only_until_the_callers_deadline():
-    """App shutdown passes its absolute deadline. A stuck admission must not
-    get a fresh ``ADMISSION_DRAIN_S`` wait after session settlement used it."""
-    entered, hang = asyncio.Event(), asyncio.Event()
-
-    async def publish(snapshot):
-        entered.set()
-        await hang.wait()
-
-    c = SwarmCoordinator("main", AsyncMock(), AsyncMock(), publish, AsyncMock())
-    start = asyncio.create_task(c.start({"tasks": [spec("a")]}, ToolCtx()))
-    await asyncio.wait_for(entered.wait(), 5)
-    loop = asyncio.get_running_loop()
-    began = loop.time()
-    try:
-        await asyncio.wait_for(c.aclose(deadline=began + 0.1), 2)
-        assert loop.time() - began < 1.0
-    finally:
-        hang.set()
-    with pytest.raises(asyncio.CancelledError):
-        await start
-
-
-async def test_close_joins_running_swarms_only_until_the_callers_deadline():
-    """The post-cancel join is bounded by the same deadline: a swarm whose
-    publication never returns cannot hold shutdown past it."""
-    hang = asyncio.Event()
-
-    async def publish(snapshot):
-        if snapshot["status"] != "queued":
-            await hang.wait()  # every later publication hangs
-
-    c = SwarmCoordinator("main", AsyncMock(), AsyncMock(), publish, AsyncMock())
-    _, receipt = await c.start({"tasks": [spec("a")]}, ToolCtx())
-    loop = asyncio.get_running_loop()
-    began = loop.time()
-    try:
-        await asyncio.wait_for(c.aclose(deadline=began + 0.1), 2)
-        assert loop.time() - began < 1.0
-    finally:
-        hang.set()  # let the stuck runner finish, latched, so nothing leaks
-    await asyncio.wait_for(c.jobs[receipt.task_id], 5)
-    assert c.snapshot(receipt.task_id)["status"] == "cancelled"

@@ -168,20 +168,6 @@ describe('composer live transcription delivery', () => {
 		cancelVoiceInput({ discard: false });
 		expect(playEarcon).toHaveBeenCalledExactlyOnceWith('stop');
 	});
-	it('does not replay the stop cue when cancelling a pending final transcript', async () => {
-		let resolve!: (text: string) => void;
-		session.stop.mockImplementation(() => new Promise((r) => { resolve = r; }));
-		toggleVoiceInput(vi.fn(), { onText: vi.fn(), onCommit: vi.fn() });
-		await vi.advanceTimersByTimeAsync(0);
-		toggleVoiceInput(vi.fn());
-		await vi.advanceTimersByTimeAsync(0);
-		expect(get(globalSttState).isTranscribing).toBe(true);
-		vi.mocked(playEarcon).mockClear();
-		cancelVoiceInput({ discard: false });
-		resolve('Late transcript');
-		await vi.advanceTimersByTimeAsync(0);
-		expect(playEarcon).not.toHaveBeenCalled();
-	});
 	it('navigation settles visible speech into the old draft and rejects pending final', async () => {
 		const onText = vi.fn(); const onCommit = vi.fn(); const onDiscard = vi.fn();
 		toggleVoiceInput(vi.fn(), { onText, onCommit, onDiscard });

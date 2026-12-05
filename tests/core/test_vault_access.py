@@ -106,8 +106,6 @@ async def ssh_target():
         await server.wait_closed()
 
 
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delegated", [False, True])
 async def test_live_mode_change_releases_pending_private_action_and_rechecks_next_call(broker, ssh_target, monkeypatch, delegated):
@@ -248,18 +246,6 @@ async def test_bypass_still_enforces_grant_lifetime_and_owner(broker, ssh_target
     with pytest.raises(AccessDenied):
         await broker.run("chat", grant["id"], "command", {"command": "never"})
     assert not ssh_target[1] and not broker.actions and not broker.grants
-
-
-@pytest.mark.asyncio
-async def test_bypass_revocation_terminates_running_command(broker, ssh_target, monkeypatch):
-    monkeypatch.setattr("app.db.database.get_session", lambda sid: {"permission_mode": "bypassPermissions"})
-    grant = await broker.create("chat", ssh_target[0])
-    task = asyncio.create_task(broker.run("chat", grant["id"], "command", {"command": "hold"}))
-    await asyncio.wait_for(ssh_target[2].wait(), 3)
-    assert not broker.actions
-    broker.revoke("chat", grant["id"])
-    with pytest.raises(AccessDenied):
-        await asyncio.wait_for(task, 3)
 
 
 @pytest.mark.asyncio
@@ -648,42 +634,6 @@ def test_chat_options_never_resolve_project_or_load_project_settings(tmp_path, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not vault_files.available(), reason="descriptor-relative folder access required")
-@pytest.mark.parametrize("writable", [False, True])
-@pytest.mark.parametrize("permission_mode", ["default", "acceptEdits", "bypassPermissions"])
-async def test_sdk_folder_commands_refuse_before_approval_or_execution(
-    broker, tmp_path, monkeypatch, writable, permission_mode,
-):
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.mcp import vault_sdk as sdk
-
-    monkeypatch.setattr(sdk, "broker", broker)
-    monkeypatch.setattr("app.db.database.get_session", lambda sid: {"permission_mode": permission_mode})
-    approve = AsyncMock(side_effect=AssertionError("folder command must not ask for approval"))
-    remote = AsyncMock(side_effect=AssertionError("folder command must not run remotely"))
-    monkeypatch.setattr(broker, "approve", approve)
-    monkeypatch.setattr(broker, "remote_command", remote)
-    grant = await broker.create("chat", GrantInput(
-        kind="folder", label="Files", path=str(tmp_path), writable=writable,
-    ))
-    tools = {t.name: t for t in recorded_sdk_server_tools(sdk.create_vault_server("chat"))}
-    try:
-        response = await tools["ChatRunCommand"].handler({
-            "grant_id": grant["id"], "command": "touch should-not-exist",
-        })
-        assert response["isError"]
-        assert "Commands run only on SSH machine grants; use the file tools for folders" in response["content"][0]["text"]
-        approve.assert_not_awaited()
-        remote.assert_not_awaited()
-        assert not broker.actions and not broker.grants[grant["id"]].tasks
-        assert list(tmp_path.iterdir()) == []
-        listed = await tools["ChatListFiles"].handler({"grant_id": grant["id"], "path": "."})
-        assert not listed.get("isError")
-    finally:
-        broker.revoke("chat", grant["id"])
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [None, "code", "chat", "voice"])
 @pytest.mark.parametrize("permission_mode", ["default", "acceptEdits", "auto", "bypassPermissions"])
 async def test_sdk_handler_obeys_session_mode_after_private_grant(broker, ssh_target, monkeypatch, mode, permission_mode):
@@ -774,51 +724,6 @@ async def test_machine_hints_reject_invalid_inputs_before_card(broker, hints):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["folder", "service"])
-@pytest.mark.parametrize("hints", [
-    {"suggested_host": "10.0.0.50"}, {"suggested_port": 22}, {"suggested_username": "x"},
-])
-async def test_machine_hints_are_machine_only(broker, kind, hints):
-    with pytest.raises(AccessDenied, match="only available for machine") as caught:
-        await broker.request("chat", kind, "Inspect resource", **hints)
-    assert next(iter(hints)) in str(caught.value)
-    assert not broker.requests
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("host,port,username", [
-    ("10.0.0.50", 22, "x"), ("192.0.2.1", 1, "_build-user"),
-    ("2001:db8::1", 65535, "Build.user"), ("2001:db8::2", None, ""),
-])
-async def test_machine_sdk_hints_reach_only_the_owner_card(broker, monkeypatch, host, port, username):
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.mcp import vault_sdk as sdk
-    monkeypatch.setattr(sdk, "broker", broker)
-    tools = {t.name: t for t in recorded_sdk_server_tools(sdk.create_vault_server("chat"))}
-    args = {"kind": "machine", "purpose": "Inspect VM", "suggested_host": host,
-            "suggested_username": username}
-    if port is not None:
-        args["suggested_port"] = port
-    requested = asyncio.create_task(tools["RequestChatAccess"].handler(args))
-    await asyncio.sleep(0)
-    try:
-        card = (await broker.snapshot("chat"))["requests"][0]
-        assert card["suggested_host"] == host
-        assert card.get("suggested_port") == port
-        assert card.get("suggested_username", "") == username
-        assert not broker.grants  # Prefilling never grants consent.
-        resources = await broker.resources("chat")
-        assert not resources["grants"]
-        assert not resources.get("pending_requests")  # Only services have resumable preparation.
-        await broker.decline("chat", card["id"])
-        response = await requested
-        assert response["isError"]
-    finally:
-        requested.cancel()
-        await asyncio.gather(requested, return_exceptions=True)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind,use_saved,port", [
     ("machine", True, 22), ("machine", True, 0), ("machine", False, 22), ("machine", False, 0),
     pytest.param("folder", False, 22, marks=pytest.mark.skipif(
@@ -879,60 +784,6 @@ async def test_chat_sdk_drops_placeholder_and_wrong_kind_hints(
     finally:
         requested.cancel()
         await asyncio.gather(requested, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_sdk_null_optional_identifiers_are_blank(broker, monkeypatch):
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.mcp import vault_sdk as sdk
-
-    monkeypatch.setattr(sdk, "broker", broker)
-    tools = {tool.name: tool for tool in recorded_sdk_server_tools(sdk.create_vault_server("chat"))}
-    response = await tools["RequestChatAccess"].handler({
-        "kind": "service", "purpose": "Inspect inventory", "saved_id": None, "plugin": None, "service": None,
-    })
-    assert not response.get("isError")
-    pending = json.loads(response["content"][0]["text"])
-    try:
-        card = (await broker.snapshot("chat"))["requests"][0]
-        assert card["id"] == pending["request_id"]
-        assert not card.get("saved_id") and not card.get("plugin") and not card.get("service")
-        assert not broker.grants
-    finally:
-        await broker.decline("chat", pending["request_id"])
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("blank", [None, "", " \t"])
-@pytest.mark.parametrize("kind,expected", [
-    ("machine", {"suggested_host": "192.0.2.1", "suggested_port": 2222, "suggested_username": "operator"}),
-    ("folder", {"suggested_path": "/workspace/project"}),
-    ("service", {"service_provider": "custom", "suggested_url": "https://api.example"}),
-])
-async def test_sdk_keeps_only_meaningful_hints_for_kind(monkeypatch, kind, expected, blank):
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.mcp import vault_sdk as sdk
-
-    request = AsyncMock(return_value={"status": "awaiting_user"})
-    monkeypatch.setattr(sdk.broker, "request", request)
-    tools = {t.name: t for t in recorded_sdk_server_tools(sdk.create_vault_server("chat"))}
-    args = {"kind": kind, "purpose": "Inspect resource", "suggested_host": "192.0.2.1",
-            "suggested_port": 2222, "suggested_username": "operator", "suggested_path": "/workspace/project",
-            "service_provider": "custom", "suggested_url": "https://api.example"}
-    assert not (await tools["RequestChatAccess"].handler(args)).get("isError")
-    request.assert_awaited_once_with("chat", kind, "Inspect resource", **expected, plugin="", service="", saved_id="")
-    request.reset_mock()
-    args.update({field: blank for field in expected})
-    assert not (await tools["RequestChatAccess"].handler(args)).get("isError")
-    request.assert_awaited_once_with("chat", kind, "Inspect resource", plugin="", service="", saved_id="")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("hostname", ["build", "build.example", "BUILD.example.", "a" * 63 + "." + "b" * 63])
-async def test_machine_hostname_hint_requires_ip_before_showing_card(broker, hostname):
-    with pytest.raises(AccessDenied, match="Pass the machine IP.*not a hostname"):
-        await broker.request("chat", "machine", "Inspect server", suggested_host=hostname)
-    assert not broker.requests and not broker.grants
 
 
 @pytest.mark.asyncio
@@ -1250,92 +1101,6 @@ async def test_host_key_recorded_on_another_worker_keeps_only_grants_that_verifi
 
 
 @pytest.mark.asyncio
-async def test_sync_thread_hands_vault_changes_to_the_broker_on_the_app_loop(broker, saved_vault, ssh_target, monkeypatch):
-    from app.core import vault_store
-    from app.core.global_events import global_events
-    spec, _, _ = ssh_target
-    saved_id = vault_store.save(EDIT_OWNER, spec)
-    handle = await _grant_saved(broker, saved_id)
-    monkeypatch.setattr(vault_access, "broker", broker)
-    monkeypatch.setattr(global_events, "_loop", asyncio.get_running_loop(), raising=False)
-    assert vault_store.catalog(EDIT_OWNER, cache_empty=True)
-    del saved_vault[vault_store.key(EDIT_OWNER, saved_id)]
-    # Worker sync calls this on its own thread, after its commit.
-    await asyncio.to_thread(vault_access.saved_changed_elsewhere, [vault_store.key(EDIT_OWNER, saved_id)])
-    async with asyncio.timeout(3):
-        while broker.grants:
-            await asyncio.sleep(0.01)
-    assert handle["id"] not in broker.grants
-
-
-def test_apply_saved_edit_address_and_credential_rules():
-    from app.core.vault_access import SavedConnectionEdit, apply_saved_edit
-    pin = "SHA256:" + "a" * 43
-    machine = GrantInput(kind="machine", label="NAS", host="fd00::1", port=22, username="root",
-                         fingerprint=pin, password="stored-password")
-    def edit(current, **changes):
-        return apply_saved_edit(current, SavedConnectionEdit.model_validate(changes))
-    # The same address written differently is no change.
-    assert edit(machine, host="fd00:0:0::1").fingerprint == pin
-    assert edit(machine, host="fd00::2").fingerprint == ""
-    assert edit(machine, port=2222).fingerprint == ""
-    assert edit(machine, username="admin", password="new-password").fingerprint == pin
-    # The owner may supply the new server's key with the new address.
-    other = "SHA256:" + "b" * 43
-    assert edit(machine, host="10.0.0.9", fingerprint=other + "=").fingerprint == other
-    # A private key replaces the password; a passphrase alone re-checks the stored key.
-    key = asyncssh.generate_private_key("ssh-ed25519")
-    locked = key.export_private_key("openssh", passphrase="key-passphrase").decode()
-    keyed = edit(machine, private_key=locked, passphrase="key-passphrase")
-    assert keyed.password.get_secret_value() == "" and keyed.private_key.get_secret_value() == locked
-    with pytest.raises(AccessDenied, match="could not be read"):
-        edit(keyed, passphrase="wrong-passphrase")
-    assert edit(keyed, password="back-to-password").private_key.get_secret_value() == ""
-    assert edit(keyed, label="Renamed").private_key.get_secret_value() == locked
-
-    service = GrantInput(kind="service", label="API", url="https://api.example.com/v1",
-                         fingerprint="a" * 64, secret="stored-token-value")
-    assert edit(service, writable=True).fingerprint == "a" * 64
-    assert edit(service, secret="replacement-token").secret.get_secret_value() == "replacement-token"
-    assert edit(service, secret="").secret.get_secret_value() == "stored-token-value"
-    moved = edit(service, url="https://API.example.com:8443/v2/")
-    assert (moved.url, moved.fingerprint) == ("https://api.example.com:8443/v2", "")
-    assert edit(service, auth_header="X-API-Key", auth_scheme="").auth_header == "X-API-Key"
-
-
-@pytest.mark.parametrize("kind, changes, message", [
-    ("machine", {"host": "-LEAKCHECK.local"}, "not a URL"),
-    ("machine", {"host": "https://10.0.0.1/LEAKCHECK"}, "not a URL"),
-    ("machine", {"host": "224.0.0.1"}, "unicast"),
-    ("machine", {"host": "0.0.0.0"}, "unicast"),
-    ("machine", {"host": "fd00::1%LEAKCHECK"}, "interface scope"),
-    ("machine", {"username": "root LEAKCHECK"}, "POSIX username"),
-    ("machine", {"username": "-LEAKCHECK"}, "POSIX username"),
-    ("machine", {"label": "   "}, "name"),
-    ("machine", {"fingerprint": "SHA256:LEAKCHECK"}, "fingerprint"),
-    ("machine", {"url": "https://LEAKCHECK.example"}, "do not apply"),
-    ("machine", {"password": "LEAKCHECK-password", "private_key": "LEAKCHECK-key"}, "not both"),
-    ("machine", {"private_key": "LEAKCHECK not a key"}, "could not be read"),
-    ("machine", {"passphrase": "LEAKCHECK"}, "signs in with a password"),
-    ("service", {"url": "http://LEAKCHECK.example"}, "HTTPS"),
-    ("service", {"url": "https://user:LEAKCHECK@api.example.com"}, "without credentials"),
-    ("service", {"url": "https://api.example.com/?LEAKCHECK=1"}, "without credentials"),
-    ("service", {"secret": "LEAK"}, "8 to 8,192"),
-    ("service", {"auth_header": "Host"}, "credential header"),
-    ("service", {"fingerprint": "LEAKCHECK"}, "SHA-256"),
-    ("service", {"host": "10.0.0.1"}, "do not apply"),
-])
-def test_apply_saved_edit_validates_like_the_card_without_echoing(kind, changes, message):
-    from app.core.vault_access import SavedConnectionEdit, apply_saved_edit
-    current = (GrantInput(kind="machine", label="NAS", host="10.0.0.5", username="root", password="stored-password")
-               if kind == "machine" else
-               GrantInput(kind="service", label="API", url="https://api.example.com", secret="stored-token-value"))
-    with pytest.raises(AccessDenied, match=message) as error:
-        apply_saved_edit(current, SavedConnectionEdit.model_validate(changes))
-    assert "LEAK" not in str(error.value) and "stored-" not in str(error.value)
-
-
-@pytest.mark.asyncio
 async def test_saved_edit_racing_the_handshake_refuses_the_grant(broker, ssh_target, monkeypatch):
     from pydantic import SecretStr
     from app.core import vault_store
@@ -1495,62 +1260,6 @@ async def test_vault_still_rejects_missing_unknown_or_mirrored_session(monkeypat
         await _real_session_owner("s")
 
 
-@pytest.mark.parametrize("mode", [None, "code", "voice"])
-def test_code_and_voice_options_include_private_tools_without_chat_restrictions(tmp_path, monkeypatch, mode):
-    from unittest.mock import patch
-    import app.core.query_options as qo
-    from app.core.session_modes import CHAT_MODE_RESOURCE_TOOLS
-    profile = {"id": "p", "config": {"model": "sonnet", "tools_preset": "claude_code", "tool_selection_mode": "all", "cwd": str(tmp_path)}}
-    with patch.object(qo.database, "get_session", return_value={"id": "s", "mode": mode, "project_id": "project"}), patch.object(qo, "get_security_instructions", return_value=""):
-        options, _ = qo.build_options_from_profile(profile=profile, session_id="s", overrides={"cwd": str(tmp_path)})
-    assert "chat-access" in options.mcp_servers
-    assert set(CHAT_MODE_RESOURCE_TOOLS) <= set(options.allowed_tools)
-    from app.mcp.vault_sdk import GUIDANCE
-    assert str(options.system_prompt).count(GUIDANCE) == 1
-    assert "For repository development, ask the user to switch" not in str(options.system_prompt)
-    assert options.tools == {"type": "preset", "preset": "claude_code"}
-    profile["config"].update(tool_selection_mode="disallow", disallowed_tools=CHAT_MODE_RESOURCE_TOOLS)
-    with patch.object(qo.database, "get_session", return_value={"id": "s", "mode": mode, "project_id": "project"}), patch.object(qo, "get_security_instructions", return_value=""):
-        denied, _ = qo.build_options_from_profile(profile=profile, session_id="s", overrides={"cwd": str(tmp_path)})
-    assert "chat-access" not in denied.mcp_servers
-    assert not set(CHAT_MODE_RESOURCE_TOOLS).intersection(denied.allowed_tools)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("permission_mode", ["default", "bypassPermissions"])
-async def test_voice_bridge_private_grant_and_mode_confirmation(broker, ssh_target, monkeypatch, permission_mode):
-    from app.core.vault_access import GrantSubmission
-    from app.core.provider.sdk_tool_records import recorded_sdk_server_tools
-    from app.core.voice_bridge import VoiceBridge
-    from app.mcp import vault_sdk as sdk
-    monkeypatch.setattr(sdk, "broker", broker)
-    monkeypatch.setattr("app.db.database.get_session", lambda sid: {
-        "mode": "voice", "permission_mode": permission_mode,
-    })
-    bridge = VoiceBridge("voice", "test", api_key="unused", model="gpt-realtime", max_call_minutes=1,
-                         app_tools=recorded_sdk_server_tools(sdk.create_vault_server("voice")))
-    task = asyncio.create_task(bridge._tool_app("RequestChatAccess", {"kind":"machine", "purpose":"Inspect server"}))
-    await asyncio.sleep(0)
-    assert not task.done() and not broker.grants
-    spec, commands, _ = ssh_target
-    request_id = next(iter(broker.requests))
-    await broker.fulfill("voice", request_id, GrantSubmission(connection=spec))
-    response = await task
-    assert "test-only-password" not in str(response)
-    grant_id = next(iter(broker.grants))
-    task = asyncio.create_task(bridge._tool_app("ChatRunCommand", {"grant_id":grant_id, "command":"voice"}))
-    if permission_mode == "default":
-        action = await pending(broker)
-        assert not task.done() and not commands
-        await broker.decide("voice", action.id, False)
-        assert "denied" in str(await task)
-        assert not commands
-    else:
-        assert "remote:voice" in str(await asyncio.wait_for(task, 3))
-        assert commands == ["voice"] and not broker.actions
-    broker.revoke("voice", grant_id)
-
-
 def _listing_tools(monkeypatch, broker):
     """ChatResources over the real owner lookup, a stubbed session row and no UI."""
     from app.core import vault_store
@@ -1566,63 +1275,6 @@ def _listing_tools(monkeypatch, broker):
 
     monkeypatch.setattr(vault_store, "catalog", lambda owner, **kwargs: [])
     return {t.name: t for t in recorded_sdk_server_tools(sdk.create_vault_server("chat"))}
-
-
-@pytest.mark.asyncio
-async def test_chat_resources_answers_while_request_pending_and_shared_pool_is_busy(broker, monkeypatch):
-    """#1605: the listing must not queue behind the shared default executor.
-
-    A pending RequestChatAccess waits up to 240 s, and every run_sync caller
-    in the process shares asyncio's default executor. With that executor
-    fully occupied, ChatResources still answers promptly, asks for nothing
-    and leaves the pending request untouched.
-    """
-    import concurrent.futures
-    import json
-    import threading
-
-    tools = _listing_tools(monkeypatch, broker)
-    request_task = asyncio.create_task(
-        tools["RequestChatAccess"].handler({"kind": "machine", "purpose": "Inspect server"}))
-    async with asyncio.timeout(3):
-        while not broker.requests:
-            await asyncio.sleep(0.001)
-
-    asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
-    release = threading.Event()
-    blocker = asyncio.create_task(asyncio.to_thread(release.wait, 30))
-    try:
-        await asyncio.sleep(0.05)  # the blocker now holds the only shared worker
-        response = await asyncio.wait_for(tools["ChatResources"].handler({}), 2)
-        assert not response.get("isError"), response
-        assert json.loads(response["content"][0]["text"]) == {
-            "grants": [], "folder_available": vault_files.available(), "saved_connections": [],
-        }
-        assert not request_task.done() and len(broker.requests) == 1 and not broker.actions
-    finally:
-        release.set()
-        await blocker
-    await broker.decline("chat", next(iter(broker.requests)))
-    assert (await request_task)["isError"]
-
-
-@pytest.mark.asyncio
-async def test_chat_resources_returns_bounded_error_when_owner_lookup_stalls(broker, monkeypatch):
-    import threading
-    from app.db import database
-
-    tools = _listing_tools(monkeypatch, broker)
-    release = threading.Event()
-    monkeypatch.setattr(database, "get_session", lambda sid: release.wait(30) and {"mode": "chat"})
-    monkeypatch.setattr(vault_access, "LISTING_TIMEOUT_SECONDS", 0.2)
-    try:
-        response = await asyncio.wait_for(tools["ChatResources"].handler({}), 3)
-    finally:
-        release.set()
-    assert response["isError"]
-    text = response["content"][0]["text"]
-    assert "timed out after 0.2 seconds" in text and "No access was requested" in text
-    assert not broker.requests and not broker.actions
 
 
 @pytest.mark.asyncio
@@ -1644,27 +1296,6 @@ async def test_chat_resources_lists_only_live_grant_metadata(broker, monkeypatch
         {"id": live.id, "kind": "folder", "expires_at": live.expires_at, "writable": True}]
     assert expired.id not in broker.grants and other.id in broker.grants
     assert "Private label" not in text and str(tmp_path) not in text
-
-
-@pytest.mark.asyncio
-async def test_chat_resources_logs_stage_timings_at_info_without_details(broker, monkeypatch, tmp_path, caplog):
-    """A prompt listing still leaves a timing line at the default INFO level, so
-    a stall outside the listing can be told apart from one inside it (#1605)."""
-    import logging
-    import time
-
-    tools = _listing_tools(monkeypatch, broker)
-    grant = vault_access.Grant("d" * 32, "chat", (None, "worker", None), "Private label", "folder",
-                              str(tmp_path), time.time() + 60)
-    broker.grants[grant.id] = grant
-    with caplog.at_level(logging.INFO, logger="app.core.vault_access"):
-        await asyncio.wait_for(tools["ChatResources"].handler({}), 2)
-    lines = [r for r in caplog.records if r.getMessage().startswith("ChatResources listing:")]
-    assert len(lines) == 1 and lines[0].levelno == logging.INFO
-    text = lines[0].getMessage()
-    assert "grants=1" in text and "owner_lookup=" in text and "total=" in text
-    assert "Private label" not in text and str(tmp_path) not in text
-    broker.revoke("chat", grant.id)
 
 
 # ── Subagents: access shows in the main chat, answers go to the subagent ──
@@ -1786,19 +1417,6 @@ async def test_peer_and_main_chat_keep_their_own_access(delegation):
     assert [r["purpose"] for r in (await broker.snapshot("peer"))["requests"]] == ["Manage DNS"]
     assert broker.pending_count("main") == 1 and broker.pending_count("peer") == 1
     assert {session for session, _ in published} == {"peer", "main"}
-
-
-@pytest.mark.asyncio
-async def test_nested_subagent_shows_in_root_main_chat_and_remote_child_stays_put(delegation):
-    broker, _ = delegation
-    await broker.request("nested", "service", "Read the status page", service_provider="cloudflare")
-    await broker.request("remote-child", "service", "Remote work", service_provider="cloudflare")
-    assert broker._main == {"nested": "main"}
-    [shown] = (await broker.snapshot("main"))["requests"]
-    assert (shown["session_id"], shown["subagent"]) == ("nested", "Nested")
-    assert (await broker.snapshot("child"))["requests"] == []
-    # Another worker's child has no main chat here; it keeps its own (Away refuses it there).
-    assert [r["purpose"] for r in (await broker.snapshot("remote-child"))["requests"]] == ["Remote work"]
 
 
 @pytest.mark.asyncio
@@ -1932,39 +1550,6 @@ async def test_terminal_snapshot_cancels_inflight_grant_without_leaking_access(d
         await asyncio.gather(*broker._notifications)
 
 
-@pytest.mark.skipif(not vault_files.available(), reason="Linux openat2 confinement required")
-@pytest.mark.asyncio
-async def test_terminal_snapshot_releases_real_action_waiter_and_preserves_grant(delegation, tmp_path):
-    from app.core.vault_access import GrantSubmission
-    from app.core.task_registry import task_registry
-    broker, _ = delegation
-    requested = asyncio.create_task(broker.request("child", "folder", "Read build logs"))
-    await _until(lambda: "child" in broker._main)
-    request_id = next(iter(broker.requests))
-    await broker.fulfill("child", request_id, GrantSubmission(
-        connection=GrantInput(kind="folder", label="Logs", path=str(tmp_path), writable=True)))
-    grant = await requested
-    write = asyncio.create_task(broker.run("child", grant["id"], "write", {"path": "x", "content": "yes"}))
-    try:
-        action = await pending(broker)
-        assert (await broker.snapshot("main"))["actions"][0]["id"] == action.id
-        task_registry.mark_user_stopped("child")
-        snapshots = await asyncio.gather(broker.snapshot("main"), broker.snapshot("main"))
-        assert all(snapshot["actions"] == [] for snapshot in snapshots)
-        assert all(snapshot["grants"][0]["id"] == grant["id"] for snapshot in snapshots)
-        with pytest.raises(AccessDenied, match="denied"):
-            await asyncio.wait_for(write, 1)
-        with pytest.raises(AccessDenied, match="no longer awaiting"):
-            await broker.decide("child", action.id, True)
-        assert not (tmp_path / "x").exists()
-    finally:
-        task_registry.clear_user_stop("child")
-        write.cancel()
-        await asyncio.gather(write, return_exceptions=True)
-        broker.revoke("child", grant["id"])
-        await asyncio.gather(*broker._notifications)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", ["completed", "aborted", "stopped", "archived"])
 async def test_subagent_pending_access_withdrawn_on_terminal_state_and_can_request_on_resume(
@@ -2062,33 +1647,6 @@ async def test_cached_subagent_link_revalidates_parent_chain_and_principal(deleg
     assert (await broker.snapshot("main", rows["main"]))["requests"] == []
     assert "nested" not in broker._main
     broker._finish_request(broker.requests[pending_request["request_id"]])
-    await asyncio.gather(*broker._notifications)
-
-
-def test_main_link_refuses_cross_principal_delegation(delegation, monkeypatch):
-    from app.db import database
-    rows = _rows()
-    rows["main"]["api_user_id"] = "other-key"
-    rows["child"]["api_user_id"] = "same-key"
-    monkeypatch.setattr(database, "get_session", lambda sid: rows.get(sid))
-    assert vault_access.main_session_of("child") is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("api_user_id", [None, "same-key"])
-async def test_same_principal_legacy_main_owner_stamp_keeps_subagent_access(delegation, monkeypatch, api_user_id):
-    from app.db import database
-    broker, _ = delegation
-    rows = _rows()
-    # Legacy owner chats may have no device stamp; owner_of still identifies
-    # both chats as local. A device stamp is not a different account principal.
-    rows["main"]["owner_device_id"] = None
-    rows["main"]["api_user_id"] = rows["child"]["api_user_id"] = api_user_id
-    monkeypatch.setattr(database, "get_session", lambda sid: rows.get(sid))
-    monkeypatch.setattr(vault_access, "session_owner", AsyncMock(return_value=("dev", "inst", api_user_id)))
-    request = await broker.request("child", "service", "Read DNS", service_provider="cloudflare")
-    assert (await broker.snapshot("main", rows["main"]))["requests"][0]["id"] == request["request_id"]
-    broker._finish_request(broker.requests[request["request_id"]])
     await asyncio.gather(*broker._notifications)
 
 

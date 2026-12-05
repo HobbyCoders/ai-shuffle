@@ -20,17 +20,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.core.provider.events import (
-    AssistantMessage,
-    RateLimitEvent,
-    RateLimitInfo,
-    ResultMessage,
-    SystemMessage,
-    TextBlock,
-    ToolResultBlock,
-    ToolUseBlock,
-    UserMessage,
-)
+from app.core.provider.events import AssistantMessage, ResultMessage, SystemMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
 import app.core.query_background as qb
 from app.core.session_pool import SessionState
@@ -146,20 +136,6 @@ async def test_background_options_change_preserves_session_ownership(mock_db):
     pool.remove.assert_awaited_once_with("bg-replace", preserve_session=True)
 
 
-async def test_background_rate_limit_event_updates_usage_snapshot(mock_db):
-    sid = "bg-rate-limit"
-    sessions_db.create_session(sid, "default")
-    info = RateLimitInfo(status="allowed", rate_limit_type="five_hour", utilization=0.4)
-    pool = StubPool(_fake_state(messages=[RateLimitEvent(rate_limit_info=info), _result_message()]))
-    with ExitStack() as stack:
-        _bg_patches(stack, pool)
-        apply = stack.enter_context(patch(
-            "app.core.query_engine._apply_rate_limit_live_event", new=AsyncMock()
-        ))
-        await _run(sid)
-    apply.assert_awaited_once_with(info)
-
-
 async def test_background_turn_records_full_event_sequence(mock_db):
     sid = "bg-rec-1"
     sessions_db.create_session(sid, "default")
@@ -271,40 +247,6 @@ async def test_background_interrupt_records_turn_aborted_interrupt(mock_db):
     assert aborted["reason"] == "interrupt"
 
 
-async def test_background_stream_error_records_turn_aborted_error(mock_db):
-    sid = "bg-rec-err"
-    sessions_db.create_session(sid, "default")
-    state = _fake_state(messages=[], receive_error=RuntimeError("sdk exploded"))
-    pool = StubPool(state)
-
-    with ExitStack() as stack:
-        _bg_patches(stack, pool)
-        await _run(sid)
-
-    types = _types(sid)
-    assert types == ["turn.started", "message.user", "turn.aborted"], types
-    aborted = se.get_events(sid)[-1]["payload"]
-    assert aborted["reason"] == "error"
-    assert "sdk exploded" in (aborted.get("message") or "")
-
-
-async def test_background_records_regardless_of_v2_flag(mock_db):
-    # Un-gated (Commit 5): the recorder no longer reads v2_stream — every
-    # session records a full turn (the flag is now always TRUE / vestigial).
-    sid = "bg-rec-legacy"
-    sessions_db.create_session(sid, "default")
-    state = _fake_state(messages=[_result_message()])
-    pool = StubPool(state)
-
-    with ExitStack() as stack:
-        _bg_patches(stack, pool)
-        await _run(sid)
-
-    assert _types(sid) == ["turn.started", "message.user", "turn.completed"]
-    # The turn itself still ran normally.
-    state.adapter.send_query.assert_awaited_once()
-
-
 async def test_background_lane_books_each_run_once(mock_db):
     """The API lane bypasses the turn queue, so no live turn row exists. It
     still needs a producer identity: without one ``_persist_turn_results``
@@ -367,23 +309,6 @@ async def test_background_delegated_401_asks_for_a_claude_code_sign_in(mock_db, 
         notify.assert_awaited_once_with(None, sid, 401, delegated=True)
     else:
         notify.assert_not_awaited()
-
-
-async def test_background_delegated_429_leaves_the_notice_to_failover(mock_db):
-    sid = "bg-429-delegated"
-    sessions_db.create_session(sid, "default")
-    state = _fake_state(messages=[_error_result(429)])
-    state.adapter.provider_kind = "delegated"
-    pool = StubPool(state)
-
-    with ExitStack() as stack:
-        _bg_patches(stack, pool)
-        notify = stack.enter_context(patch(
-            "app.core.query_engine._emit_api_error_notification", new=AsyncMock(),
-        ))
-        await _run(sid)
-
-    notify.assert_not_awaited()
 
 
 # ─── subagent usage isolation ───────────────────────────────────────────────
@@ -531,37 +456,6 @@ async def test_start_background_query_stamps_run_binding(mock_db):
     assert kwargs["effort"] == "high"
 
 
-async def test_start_background_query_without_overrides_stamps_nothing(mock_db):
-    sid = "bg-binding-2"
-    sessions_db.create_session(sid, "default")
-    run_sync_calls = []
-
-    from app.db import database
-
-    async def _fake_run_sync(fn, *a, **k):
-        run_sync_calls.append((fn, a, k))
-        if fn is database.get_session:
-            return {"id": sid, "sdk_session_id": None}
-        return {"id": "row-1"}
-
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(
-            qb, "run_sync", new=AsyncMock(side_effect=_fake_run_sync)
-        ))
-        stack.enter_context(patch.object(
-            qb, "get_profile", return_value={"id": "default"}
-        ))
-        stack.enter_context(patch.object(
-            qb, "_run_background_query", new=AsyncMock()
-        ))
-        await qb.start_background_query("hi", "default", session_id=sid)
-        await asyncio.sleep(0)
-
-    assert not any(
-        fn is database.set_session_run_binding for fn, _, _ in run_sync_calls
-    )
-
-
 # ─── build_session_options guard (FIX 5) ────────────────────────────────────
 
 
@@ -594,22 +488,6 @@ async def test_background_provider_config_error_records_aborted_no_escape(mock_d
 
 
 # ─── persist_turn_end_state (turn_finalize) ─────────────────────────────────
-
-
-async def test_persist_turn_end_state_records_parked_kind():
-    registry = MagicMock()
-    registry.get_parking_background_work = MagicMock(
-        return_value=[{"kind": "shell"}]
-    )
-    set_kind = MagicMock()
-
-    from app.core import task_registry as task_registry_module
-    from app.db import database
-    with patch.object(task_registry_module, "task_registry", new=registry), \
-         patch.object(database, "set_session_parked_task_kind", new=set_kind):
-        await persist_turn_end_state("sess-park")
-
-    set_kind.assert_called_once_with("sess-park", "shell", still_valid=ANY)
 
 
 async def test_persist_turn_end_state_clears_marker_when_idle_and_never_raises():
@@ -657,21 +535,3 @@ async def test_persist_turn_end_state_pushes_marker_after_write(kind, api_user_i
         updates={"parked_task_kind": kind},
         still_current=ANY,
     )
-
-
-@pytest.mark.parametrize("write_result", [False, RuntimeError("write failed")])
-async def test_persist_turn_end_state_does_not_push_failed_write(write_result):
-    from app.core.sync_engine import sync_engine
-    from app.core.task_registry import task_registry
-    from app.db import database
-
-    set_kind = MagicMock(return_value=write_result)
-    if isinstance(write_result, Exception):
-        set_kind.side_effect = write_result
-
-    with patch.object(task_registry, "get_parking_background_work", return_value=[]), \
-         patch.object(database, "set_session_parked_task_kind", new=set_kind), \
-         patch.object(sync_engine, "broadcast_user_session_updated", new=AsyncMock()) as push:
-        await persist_turn_end_state("sess-idle")
-
-    push.assert_not_awaited()

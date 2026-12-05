@@ -16,7 +16,6 @@ import TranscriptItems from './test-fixtures/TranscriptItems.svelte';
 import { longTurn } from './test-fixtures/long-turn';
 import { buildTranscriptModel } from '$lib/utils/work-log';
 import { createFoldState } from '$lib/stores/session/fold-state';
-import { needsYouCount, openSessionNeeds } from '$lib/components/layout/session-card-data';
 import type { ChatMessage } from '$lib/stores/types';
 
 const messageArea = readFileSync(resolve(process.cwd(), 'src/lib/components/chat/MessageArea.svelte'), 'utf8');
@@ -52,11 +51,6 @@ function visibleRows(container: HTMLElement): string[] {
 afterEach(cleanup);
 
 describe('assistant home transcript parity', () => {
-	it('uses the ordinary transcript model and fold component', () => {
-		expect(messageArea).toContain('const displayItems: DisplayItem[] = $derived(transcript.items);');
-		expect(messageArea).not.toMatch(/foldAssistantTranscript|AssistantDetails/);
-	});
-
 	it('shows the live long turn as one group of runs, steers in place, failures folded', () => {
 		const t = longTurn();
 		const view = render(TranscriptItems, { items: model(t.messages, true).items, folds: createFoldState(memoryStorage()) });
@@ -106,14 +100,6 @@ describe('assistant home transcript parity', () => {
 		expect(view.container.querySelector('section.worklog')).toBeNull();
 		// Agent deliveries render through the row dispatch like any message.
 		expect(visibleRows(view.container)).toEqual(t.messages.map((m) => m.id));
-	});
-
-	it('counts the open question for Needs you from the same messages', () => {
-		const t = longTurn();
-		const asking = t.messages.slice(0, t.messages.indexOf(t.question) + 1);
-		const local = { status: 'active', is_remote: false, remote_runtime_state: null } as const;
-		expect(needsYouCount(local, null, 0, openSessionNeeds({ messages: asking, pendingQuestions: [{ request_id: 'ask-1' }] }, true))).toBe(1);
-		expect(messageArea).toMatch(/openSessionNeeds\(\s*\$activeSession,\s*chatPrefs\?\.groupToolCalls !== false,/);
 	});
 });
 

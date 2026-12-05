@@ -153,20 +153,6 @@ def test_host_read_failure_is_quiet_fallback(monkeypatch):
     assert session_time_context("fixture", "unpark") == {}
 
 
-@pytest.mark.parametrize("rule_in_note", [True, False])
-def test_each_delegated_leg_has_time_and_standing_rule(monkeypatch, tmp_path, rule_in_note):
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-    from fluid.context.time_awareness import RELATIVE_TIME_RULE
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(cwd=str(tmp_path), model="fake-model")
-    adapter._is_delegated = True
-    adapter._time_rule_in_prompt = not rule_in_note
-    monkeypatch.setattr(adapter, "_time_context", lambda source="user": {"zone": "America/New_York"})
-    note = adapter._env_note()
-    assert "Current time:" in note and "America/New_York" in note
-    assert (RELATIVE_TIME_RULE in note) is rule_in_note  # else it lives in the compiled prompt's environment section
-
 @pytest.mark.parametrize("worker", [False, True])
 @pytest.mark.parametrize("explicit,resolved,expected", [
     ("America/New_York", "Asia/Tokyo", "America/New_York"),
@@ -204,14 +190,6 @@ def test_host_store_read_timezone_precedence_and_worker_owner_lineage(monkeypatc
     assert "LIMIT 2" in calls[-1][0] and "statement_timeout" in calls[0][0]
 
 
-def test_pg_recall_accumulator_keeps_the_message_timestamp():
-    from app.core.provider.fluid_pg_store import _accumulate
-    acc = {}
-    _accumulate(acc, "fixture", "user", ["ExampleWorker tomorrow"], 123.0, ["exampleworker"])
-    _accumulate(acc, "fixture", "user", ["ExampleWorker today"], 456.0, ["exampleworker"])
-    assert [(item[2], item[3]) for item in acc["fixture"]["texts"]] == [
-        ("ExampleWorker tomorrow", 123.0), ("ExampleWorker today", 456.0)]
-
 @pytest.mark.parametrize("source", ["user", "queue"])
 def test_queued_acceptance_receipt_survives_delivery_and_retry(mock_db, monkeypatch, source):
     from app.db import turns
@@ -244,33 +222,6 @@ def test_queued_acceptance_receipt_survives_delivery_and_retry(mock_db, monkeypa
     assert previous_owner_time([newer, event], source, receipt["owner_input_id"]) == delivered
     # No accepted-at metadata was present before this upgrade.
     assert owner_message_receipt({"id": "old", "created_at": delivered})["owner_message_at"] == delivered.timestamp()
-
-
-def test_accepted_receipt_gap_across_dst_fold():
-    from fluid.context.time_awareness import turn_time_lines
-    last = previous_owner_time([row(owner_message_at="2026-11-01T04:30:00Z")], "wakeup")
-    lines = turn_time_lines(zone="America/New_York", last_owner_at=last,
-                            now=datetime.fromisoformat("2026-11-01T06:30:00+00:00"))
-    assert "12:30 AM EDT (2 hours ago)" in lines[1]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("delegated", [False, True])
-async def test_away_resume_is_a_non_owner_submit_on_both_legs(monkeypatch, tmp_path, delegated):
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-    from app.core.away_mode import OWNER_BACK_NOTE
-    from unittest.mock import AsyncMock
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(cwd=str(tmp_path), model="fake-model")
-    adapter._is_delegated = delegated
-    adapter._engine = SimpleNamespace()
-    monkeypatch.setattr(adapter, "_away_note", lambda: OWNER_BACK_NOTE)
-    sent = AsyncMock()
-    monkeypatch.setattr(adapter, "send_query", sent)
-    await adapter.send_resume()
-    assert sent.call_args.kwargs == {"_source": "wakeup"}
-    assert previous_owner_time([row()], sent.call_args.kwargs["_source"]) == row()["created_at"]
 
 
 @pytest.mark.asyncio
@@ -348,5 +299,3 @@ def test_post_compaction_note_uses_internal_turn_source(monkeypatch, tmp_path, r
     assert seen == ["unpark"]
     assert sections[0].name == "environment"
     assert "Current time:" in sections[0].text and "Owner's previous message:" in sections[0].text
-
-

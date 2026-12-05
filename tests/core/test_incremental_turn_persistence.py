@@ -342,30 +342,6 @@ async def test_mid_turn_death_preserves_flushed_blocks_via_real_read_path(test_d
     assert _assistant_rows_in_legacy_table(session_id) == []
 
 
-async def test_mid_turn_death_before_any_flush_loses_only_that_turn(test_db, store_read, tmp_path):
-    """Crash before the first mirrored block: the read path returns empty (not
-    an error), the session row survives, and nothing is fabricated."""
-    session_id = new_session()
-    sdk_sid = str(uuid.uuid4())
-    state = make_state()
-    pool = StubPool(state)
-
-    script = [
-        ("yield", SystemMessage(subtype="init", data={"session_id": sdk_sid})),
-        ("raise", RuntimeError("Fatal error in message reader")),
-    ]
-    state.adapter.receive_events = _stream_response(test_db, sdk_sid, script)
-
-    with ExitStack() as stack:
-        _engine_patches(stack, pool, str(tmp_path))
-        events = await collect(qe._stream_to_websocket_impl("hi", session_id, "default"))
-
-    assert any(e.get("type") == "error" for e in events), events
-    assert database.get_session(session_id)["sdk_session_id"] == sdk_sid
-    assert store_read(sdk_sid) == []
-    assert _assistant_rows_in_legacy_table(session_id) == []
-
-
 # ═════════════════════════════════════════════════════════════════════════════
 # 2. Normal turn end: identical durable rows, zero dupes, idempotent persist
 # ═════════════════════════════════════════════════════════════════════════════

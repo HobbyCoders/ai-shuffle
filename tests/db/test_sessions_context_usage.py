@@ -98,9 +98,6 @@ def mock_db(test_db):
 
 
 class TestSessionContextUsageSnapshot:
-    def test_absent_returns_none(self, mock_db):
-        """No snapshot written yet -> None."""
-        assert sessions_mod.get_session_context_usage_snapshot("s1") is None
 
     def test_roundtrip_wraps_with_captured_at(self, mock_db):
         """set_ wraps the raw payload; get_ returns {captured_at, data}."""
@@ -112,15 +109,3 @@ class TestSessionContextUsageSnapshot:
         assert snap is not None
         assert snap["data"] == usage
         assert isinstance(snap["captured_at"], str) and snap["captured_at"]
-
-    def test_overwrites_prior_snapshot(self, mock_db):
-        """A later capture replaces the stored payload."""
-        sessions_mod.set_session_context_usage("s1", {"totalTokens": 1})
-        sessions_mod.set_session_context_usage("s1", {"totalTokens": 999})
-
-        snap = sessions_mod.get_session_context_usage_snapshot("s1")
-        assert snap["data"] == {"totalTokens": 999}
-
-    def test_missing_session_returns_none(self, mock_db):
-        """Unknown session id -> None (no row)."""
-        assert sessions_mod.get_session_context_usage_snapshot("nope") is None

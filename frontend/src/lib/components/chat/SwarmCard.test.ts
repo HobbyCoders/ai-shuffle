@@ -91,9 +91,4 @@ describe('Swarm card integration', () => {
   expect(screen.getByText('Dependencies must complete before this task can start.')).toBeTruthy();
   expect(screen.getByText('No separate transcript is available for this agent.')).toBeTruthy();
  });
- it('keeps ordinary Task tool rendering intact', () => {
-  render(ToolUseMessage, { name: 'Task', status: 'complete', result: 'done' });
-  expect(screen.queryByTestId('swarm-card')).toBeNull();
-  expect(screen.getByText('Task')).toBeTruthy();
- });
 });

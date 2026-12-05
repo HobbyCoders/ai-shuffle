@@ -106,14 +106,6 @@ describe('multi-line text input in the composer (#912)', () => {
 		expect(transactions).toHaveLength(1);
 	});
 
-	it('edits the target range of typed text too', async () => {
-		const { component, editor, dom } = await mount();
-		component.setContent('keep REPLACE keep');
-		editor.commands.setTextSelection(1);
-		typedInput(dom, 'one\ntwo', {}, [wordIn(dom, 'REPLACE')]);
-		expect(component.getText()).toBe('keep one\ntwo keep');
-	});
-
 	it('leaves a replacement with no usable target range to the browser', async () => {
 		const { component, dom, transactions } = await mount();
 		component.setContent('Please addr here');

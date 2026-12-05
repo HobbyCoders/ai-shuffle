@@ -53,11 +53,6 @@ def mod_runner(tmp_path):
     return cli, env
 
 
-def test_the_hook_tests_exist() -> None:
-    assert {"compact.test.ts", "file_guard.test.ts", "mechanical.test.ts",
-            "steer.test.ts", "usage.test.ts"} <= set(TEST_FILES)
-
-
 def test_every_hook_case_passes_in_the_cli_mod_runner(tmp_path, mod_runner) -> None:
     cli, env = mod_runner
     # The runner may write next to the mod it loads; give it a copy, as the

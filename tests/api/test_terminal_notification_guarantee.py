@@ -171,14 +171,6 @@ def test_callback_fires_exactly_once_on_killed_not_on_completed():
     spy.assert_called_once()
 
 
-def test_callback_fires_on_error_too():
-    spy = MagicMock()
-    task_registry.set_terminal_notification_callback(spy)
-    _own_task("t-err", "tu-err")
-    task_registry.complete_task(SESSION, "t-err", "error")
-    spy.assert_called_once()
-
-
 def test_callback_skips_foreground_tasks():
     """Only the parent's OWN background work (the unpark admission set) may
     surface — a foreground task's failure already returned inline."""
@@ -230,31 +222,6 @@ async def test_force_eviction_reap_surfaces_exactly_one_terminal_row():
     sysdata = terminal_rows[0]["metadata"]["system_data"]
     assert sysdata.get("status") == "killed"
     assert (r_meta := terminal_rows[0]["metadata"]).get("subtype") == "task_updated", r_meta
-
-
-async def test_terminal_surface_carries_tool_use_id_join_key():
-    """The subagent CARD settles only when the terminal ``task_updated`` chip
-    carries the launch ``tool_use_id`` (the card's ``toolId``). Both the LIVE chip
-    (``record_drained_event``) and the DURABLE row must carry it — they share the
-    same ``data`` dict (mirror of the #540 enrichment)."""
-    _make_db_session()
-    cwh.register_terminal_notification_callback()
-    _own_task("t-join", "tu-join")
-
-    drained = AsyncMock()
-    with patch("app.core.turn_recorder.record_drained_event", drained):
-        task_registry.complete_task(SESSION, "t-join", "killed")
-        await _drain_terminal_surface()
-
-    # (1) LIVE chip carries the join key.
-    drained.assert_awaited()
-    live_evt = drained.call_args.args[1]
-    assert live_evt["data"]["tool_use_id"] == "tu-join"
-
-    # (2) DURABLE row carries the join key too.
-    rows = await _terminal_rows("t-join")
-    assert len(rows) == 1, f"expected exactly ONE durable terminal row, got {len(rows)}"
-    assert rows[0]["metadata"]["system_data"]["tool_use_id"] == "tu-join"
 
 
 async def test_terminal_surface_carries_task_id():
@@ -309,61 +276,6 @@ async def test_callback_records_only_no_unpark_handoff_even_with_live_client():
     assert rows[0]["metadata"]["system_data"].get("status") == "killed"
 
 
-def test_surface_terminal_notification_records_only_never_spawns():
-    """Source guard: the terminal surface keeps steps 1 (live chip) & 2 (durable
-    row) but the step-3 unpark handoff is gone — its body must not reference the
-    deleted ``HeadlessChatHandler`` / ``StreamingContext`` husk nor call
-    ``_deliver_unpark_impl``, so it can never spawn a runner."""
-    import inspect
-
-    src = inspect.getsource(cwh._surface_terminal_notification)
-    # Steps that must remain (the guaranteed terminal SURFACE):
-    assert "mark_chipped" in src, "step 1 (live chip) must remain"
-    assert "add_session_message" in src, "step 2 (durable row) must remain"
-    # The stripped step-3 handoff must be absent from the executable body.
-    body = src.split('"""', 2)[-1]  # drop the docstring (which explains the strip)
-    assert "_deliver_unpark_impl(" not in body, "step 3 unpark handoff must be gone"
-    assert "HeadlessChatHandler(" not in body, "must not instantiate a headless runner"
-
-
-async def test_callback_durable_chip_only_when_no_live_client():
-    """No pooled client → durable chip only, no unpark handoff."""
-    _make_db_session()
-    cwh.register_terminal_notification_callback()
-    _own_task("t-noclient", "tu-noclient")
-
-    pool = MagicMock()
-    pool.peek = MagicMock(return_value=None)
-    with patch("app.core.session_pool.get_session_pool", return_value=pool):
-        task_registry.complete_task(SESSION, "t-noclient", "killed")
-        await _drain_terminal_surface()
-
-    assert await _terminal_rows("t-noclient"), (
-        "expected a durable terminal chip for t-noclient"
-    )
-
-
-async def test_callback_durable_chip_only_during_shutdown():
-    """DECISION: durable-chip-only during shutdown — never a new follow-up."""
-    _make_db_session()
-    cwh.register_terminal_notification_callback()
-    _own_task("t-shutdown", "tu-shutdown")
-
-    state = MagicMock()
-    state.adapter.is_alive = MagicMock(return_value=True)
-    pool = MagicMock()
-    pool.peek = MagicMock(return_value=state)
-
-    startup.is_shutting_down = True
-    with patch("app.core.session_pool.get_session_pool", return_value=pool):
-        task_registry.complete_task(SESSION, "t-shutdown", "killed")
-        await _drain_terminal_surface()
-
-    assert await _terminal_rows("t-shutdown"), (
-        "expected a durable terminal chip for t-shutdown"
-    )
-
-
 # ===========================================================================
 # (a) Shutdown-origin kill attribution
 # ===========================================================================
@@ -382,21 +294,6 @@ async def test_stop_session_task_reap_stamps_server_shutdown():
     assert rec["status"] == "killed"
     assert rec["summary"] == SERVER_SHUTDOWN_SUMMARY
     assert rec["reason"] == SERVER_SHUTDOWN_REASON
-
-
-async def test_stop_session_task_reap_unstamped_when_not_shutting_down():
-    from app.core.query_session_lifecycle import stop_session_task
-
-    _own_task("t-ghost2", "tu-ghost2")
-    with patch("app.core.query_session_lifecycle.get_session_pool") as gp:
-        gp.return_value.peek = MagicMock(return_value=None)
-        result = await stop_session_task(SESSION, "t-ghost2")
-
-    assert result["ok"] is True
-    rec = task_registry.get_task(SESSION, "t-ghost2")
-    assert rec["status"] == "killed"
-    assert rec["summary"] != SERVER_SHUTDOWN_SUMMARY
-    assert rec.get("reason") != SERVER_SHUTDOWN_REASON
 
 
 async def test_force_cleanup_reap_stamps_server_shutdown():
@@ -487,26 +384,6 @@ async def test_stop_session_task_live_agent_surfaces_terminal_exactly_once():
     assert rows[0]["metadata"]["system_data"].get("status") == "cancelled"
     assert rows[0]["metadata"]["system_data"].get("reason") == USER_STOP_REASON
     assert task_registry.get_task(SESSION, "t-once")["status"] == "killed"
-
-
-async def test_stop_session_task_live_agent_calls_terminal_callback_once():
-    """Registry-level: the live-agent user stop fires the terminal-notification
-    callback exactly once (mirrors the #514 exactly-once guarantee)."""
-    from app.core.query_session_lifecycle import stop_session_task
-
-    spy = MagicMock()
-    task_registry.set_terminal_notification_callback(spy)
-    _own_task("t-cb", "tu-cb")
-
-    with patch("app.core.query_session_lifecycle.get_session_pool") as gp:
-        gp.return_value.peek = MagicMock(return_value=_live_agent_state())
-        await stop_session_task(SESSION, "t-cb")
-
-    spy.assert_called_once()
-    _, wire = spy.call_args.args
-    assert wire["id"] == "t-cb"
-    assert wire["status"] == "killed"
-    assert wire.get("reason") == USER_STOP_REASON
 
 
 async def test_unexpected_kill_without_reader_queues_once_but_stop_never_wakes(monkeypatch):

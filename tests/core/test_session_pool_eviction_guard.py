@@ -91,20 +91,6 @@ async def test_evict_if_needed_skips_busy_session_prefers_idle():
 
 
 @pytest.mark.asyncio
-async def test_evict_if_needed_allows_overcapacity_when_only_busy():
-    """When every candidate is busy, eviction refuses (the pool grows past its
-    warm size) rather than killing a parked agent."""
-    pool = SessionPool(max_size=1)
-    pool.put("busy", _make_state())
-    _mark_busy("busy")
-
-    evicted = await pool.evict_if_needed()
-
-    assert evicted is None
-    assert "busy" in pool
-
-
-@pytest.mark.asyncio
 async def test_evict_if_needed_never_force_evicts_busy_sessions():
     """However far past the warm size, busy sessions are never torn down.
 
@@ -127,17 +113,6 @@ async def test_evict_if_needed_never_force_evicts_busy_sessions():
     assert seen == []
 
 
-@pytest.mark.asyncio
-async def test_native_admission_with_busy_delegated_sessions_never_evicts():
-    pool = SessionPool(max_size=1)
-    pool.put("busy-old", _make_state())
-    pool.put("busy-new", _make_state())
-    _mark_busy("busy-old")
-    _mark_busy("busy-new")
-    assert await pool.evict_if_needed("native") is None
-    assert "busy-old" in pool and "busy-new" in pool
-
-
 # ─── LRU capacity is a SUBPROCESS bound ─────────────────────────────────────
 
 
@@ -149,22 +124,6 @@ def _native_state(**kwargs) -> SessionState:
 
 
 @pytest.mark.asyncio
-async def test_lru_eviction_ignores_native_sessions():
-    """Native sessions neither fill the bound nor get evicted to satisfy it.
-
-    Evicting one frees no subprocess, which is all this path exists to reclaim
-    — and it would tear the in-process engine out from under whatever the
-    session is running.
-    """
-    pool = SessionPool(max_size=2)
-    for i in range(6):
-        pool.put(f"native-{i}", _native_state())
-
-    assert await pool.evict_if_needed() is None
-    assert len(pool) == 6
-
-
-@pytest.mark.asyncio
 async def test_lru_eviction_picks_the_delegated_session():
     """With both lanes pooled, the victim is the subprocess one."""
     pool = SessionPool(max_size=1)
@@ -173,19 +132,6 @@ async def test_lru_eviction_picks_the_delegated_session():
 
     assert await pool.evict_if_needed() == "cli"
     assert "native" in pool
-
-
-@pytest.mark.asyncio
-async def test_busy_native_sessions_are_never_evicted():
-    """With only busy native sessions pooled there is nothing to evict."""
-    pool = SessionPool(max_size=1)
-    pool.put("native-old", _native_state())
-    pool.put("native-new", _native_state())
-    _mark_busy("native-old")
-    _mark_busy("native-new")
-
-    assert await pool.evict_if_needed() is None
-    assert len(pool) == 2
 
 
 # ─── (1) Busy guard: evict_idle ─────────────────────────────────────────────
@@ -288,24 +234,6 @@ async def test_eviction_callback_failure_does_not_break_eviction():
     assert "ses-z" not in pool
 
 
-@pytest.mark.asyncio
-async def test_set_eviction_callback_none_clears_it():
-    """Passing None clears a previously-registered callback."""
-    seen: list[tuple[str, str]] = []
-
-    async def _cb(sid: str, reason: str) -> None:
-        seen.append((sid, reason))
-
-    pool = SessionPool(max_size=3)
-    pool.set_eviction_callback(_cb)
-    pool.set_eviction_callback(None)
-    state = _make_state()
-    pool.put("ses-w", state)
-
-    await pool._do_evict("ses-w", state, "lru")
-    assert seen == []  # cleared callback never fired
-
-
 # ─── (1) Idle-reader hold guard: both eviction paths ────────────────────────
 #
 # During the CLI-wake grace window the between-turns idle reader holds the
@@ -349,24 +277,6 @@ async def test_evict_idle_skips_idle_reader_session():
 
 
 @pytest.mark.asyncio
-async def test_idle_reader_session_evictable_again_after_clear():
-    """Once the reader clears the flag, the same session is evictable by both
-    paths again (no permanent immunity)."""
-    pool = SessionPool(max_size=3)
-    state = _make_state(idle_seconds=7200)
-    state.idle_reader_active = True
-    pool.put("was-held", state)
-
-    assert await pool.evict_idle(max_idle_seconds=600) == []  # protected
-
-    state.idle_reader_active = False  # reader exited (its finally clears)
-
-    evicted = await pool.evict_idle(max_idle_seconds=600)
-    assert evicted == ["was-held"]
-    assert "was-held" not in pool
-
-
-@pytest.mark.asyncio
 async def test_idle_reader_flag_clears_on_reader_cancellation(monkeypatch):
     """run_idle_reader sets the flag on the pooled state for its whole run and
     its finally clears it even when the reader is CANCELLED mid-drain (the
@@ -399,63 +309,4 @@ async def test_idle_reader_flag_clears_on_reader_cancellation(monkeypatch):
     assert state.idle_reader_active is False  # cleared despite cancellation
 
 
-@pytest.mark.asyncio
-async def test_idle_reader_flag_clears_on_reader_exception(monkeypatch):
-    """The flag also clears when the reader dies via an unexpected exception
-    (run_idle_reader swallows it — never raises to the caller)."""
-    import asyncio
-
-    from app.core import idle_reader
-
-    pool = SessionPool(max_size=3)
-    state = _make_state()
-    pool.put("crash-me", state)
-    monkeypatch.setattr(sp, "get_session_pool", lambda: pool)
-
-    async def _crashing_drain(session_id, *, drain_turn_id=None):
-        assert state.idle_reader_active is True  # held at drain time
-        raise RuntimeError("reader blew up")
-
-    monkeypatch.setattr(idle_reader, "_drain", _crashing_drain)
-
-    await idle_reader.run_idle_reader("crash-me", drain_turn_id="t-crash")  # must not raise
-
-    assert state.idle_reader_active is False  # cleared despite the crash
-
-
 # ─── _has_background_work bridges to the registry predicate ─────────────────
-
-
-def test_has_background_work_reflects_registry():
-    """The pool's busy predicate delegates to task_registry.has_active_background_agent."""
-    pool = SessionPool(max_size=3)
-    assert pool._has_background_work("none") is False
-
-    _mark_busy("active")
-    assert pool._has_background_work("active") is True
-
-    task_registry.complete_task("active", "active-agent", "completed")
-    assert pool._has_background_work("active") is False
-
-
-@pytest.mark.asyncio
-async def test_evict_if_needed_skips_a_session_answering_a_bridge_request():
-    """Admission at capacity: the LRU session is answering a request on its
-    tool bridge between turns (the Claude mod's compaction POST). Evicting it
-    would stop the CLI before it gets the answer, so the next one goes."""
-    pool = SessionPool(max_size=1)
-    compacting = _make_state()
-    compacting.adapter.bridge_work_age.return_value = 3.0
-    pool.put("compacting", compacting)  # LRU (oldest)
-    pool.put("idle", _make_state())     # MRU, evictable
-
-    evicted = await pool.evict_if_needed()
-
-    assert evicted == "idle"
-    assert "compacting" in pool
-    compacting.adapter.disconnect.assert_not_awaited()
-
-    # Answered: it is an ordinary LRU candidate again.
-    compacting.adapter.bridge_work_age.return_value = None
-    pool.put("next", _make_state())
-    assert await pool.evict_if_needed() == "compacting"

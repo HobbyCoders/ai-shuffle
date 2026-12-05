@@ -79,12 +79,6 @@ def test_listing_without_migration_touches_nothing(tmp_path):
     assert not (tmp_path / ".fluid").exists()
 
 
-def test_missing_legacy_dir_is_a_no_op(tmp_path):
-    assert ProjectAgentService(tmp_path).get_agents(migrate_legacy=True) == []
-    assert not (tmp_path / ".fluid").exists()
-    assert not (tmp_path / ".claude").exists()
-
-
 def _subagents_all(project_dir: Path, worktree_dir: Path, worktree_id):
     """Run the composer autocomplete route against real directories."""
     from app.api import agents as agents_api

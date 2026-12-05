@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { PluginInfo, AvailablePlugin, PluginDetails, FileBasedAgent, PluginUpdateInfo } from '$lib/api/plugins';
+import type { PluginInfo, AvailablePlugin, FileBasedAgent, PluginUpdateInfo } from '$lib/api/plugins';
 // Real backend payloads (see tests/api/test_plugins_frontend_contract.py).
 import responses from '$lib/api/__fixtures__/plugin-responses.json';
 
@@ -197,33 +197,5 @@ describe('plugins store — real backend payloads', () => {
 		expect(plugins.current.available).toEqual(refreshed);
 		expect(plugins.current.syncing.mp).toBe(false);
 		expect(plugins.current.error).toBeNull();
-	});
-
-	it('install / uninstall update the available entry with backend fields only', async () => {
-		await seedReal();
-		const toolkit = installedList[0];
-		api.installPlugin.mockResolvedValue({ ...clone(toolkit), id: 'extra@mp', name: 'extra', enabled: true });
-
-		await plugins.installPlugin('extra@mp');
-		const extra = plugins.current.available.find((p) => p.id === 'extra@mp');
-		expect(extra).toEqual({ ...catalog[1], installed: true, enabled: true });
-		expect(Object.keys(extra!).sort()).toEqual(Object.keys(catalog[1]).sort());
-
-		api.uninstallPlugin.mockResolvedValue(undefined);
-		await plugins.uninstallPlugin('extra@mp');
-		expect(plugins.current.available.find((p) => p.id === 'extra@mp')).toEqual(catalog[1]);
-
-		// The batch path mirrors the enabled state the backend reports for each install.
-		api.installPluginsBatch.mockResolvedValue([{ ...clone(toolkit), id: 'extra@mp', name: 'extra', enabled: false }]);
-		await plugins.installPluginsBatch(['extra@mp']);
-		expect(plugins.current.available.find((p) => p.id === 'extra@mp')).toEqual({ ...catalog[1], installed: true, enabled: false });
-	});
-
-	it('selectPlugin stores the details payload unchanged', async () => {
-		const details: PluginDetails = clone(responses.details_installed);
-		api.getPluginDetails.mockResolvedValue(details);
-		await plugins.selectPlugin('toolkit@mp');
-		expect(api.getPluginDetails).toHaveBeenCalledWith('toolkit@mp');
-		expect(plugins.current.selectedPlugin).toEqual(responses.details_installed);
 	});
 });

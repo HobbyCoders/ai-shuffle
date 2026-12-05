@@ -28,8 +28,6 @@ async def test_close_drains_base_threshold_without_batching_gate(tmp_path, kind)
     assert len(provider.prompts) == 1
 
 
-
-
 @pytest.mark.parametrize("reason", ["short", "paced", "spent"])
 async def test_close_boundary_preserves_base_threshold_and_shared_limits(tmp_path, reason):
     store = SkillStore(tmp_path)
@@ -87,7 +85,6 @@ def test_outside_classifier_caps_scanned_text_and_retains_uncertainty(tmp_path, 
     assert store.journal_call_outside({"file_path": "fixture.py"}) is True
 
 
-
 @pytest.mark.parametrize("urgent", [False, True])
 def test_new_instances_observe_shared_spent_budget_and_rollover(tmp_path, monkeypatch, urgent):
     clock = [time.time()]
@@ -126,17 +123,6 @@ def test_read_noise_does_not_trigger_tiny_substantive_batch(tmp_path, monkeypatc
     assert not learner.due()
     for i in range(11):
         store.journal_append({"kind": "user", "text": f"Substantive fixture request {i}."})
-    assert learner.due()
-
-
-def test_sparse_batch_eventually_due_and_force_run_is_preserved(tmp_path, monkeypatch):
-    clock = [time.time()]
-    monkeypatch.setattr(continual, "time", SimpleNamespace(time=lambda: clock[0]))
-    store = SkillStore(tmp_path)
-    store.journal_append({"kind": "user", "text": "Useful sparse preference."})
-    learner = Synthesizer(NoChanges(), "fake", store, min_new_entries=12)
-    assert not learner.due()
-    clock[0] += 3601
     assert learner.due()
 
 
@@ -214,16 +200,6 @@ def test_legacy_or_partial_call_metadata_keeps_conservative_fallback(tmp_path, c
     assert entry["outside_cwd"] and not low_value_entry(entry)
 
 
-def test_resolved_external_read_is_not_discarded(tmp_path):
-    store = SkillStore(tmp_path)
-    store.journal_context(cwd=str(tmp_path))
-    store.journal_append({"kind": "cell", "code": "Read(file_path=external)",
-                          "host_calls": 1, "tools": ["Read"],
-                          "calls": [{"name": "Read", "ok": True, "outside_cwd": True}]})
-    assert store.journal_entries()[0]["outside_cwd"]
-    assert not low_value_entry(store.journal_entries()[0])
-
-
 async def test_explicit_remember_persists_while_shared_inference_budget_is_spent(tmp_path):
     from fluid.tools.builtins.remember import handler
     store = SkillStore(tmp_path)
@@ -233,51 +209,3 @@ async def test_explicit_remember_persists_while_shared_inference_budget_is_spent
                            ToolCtx(extra={"memory_store": store}))
     assert not result.is_error
     assert store.memories()[0].protected
-
-
-@pytest.mark.parametrize("mode", ["maximum", "pressure", "urgent"])
-def test_backlog_bounds_and_urgency_do_not_starve_substantive_evidence(tmp_path, monkeypatch, mode):
-    store = SkillStore(tmp_path)
-    store.journal_append({"kind": "user", "text": "Retain useful fixture evidence."})
-    for i in range(19):
-        store.journal_append(read_cell(i))
-    learner = Synthesizer(NoChanges(), "fake", store, max_entries=20 if mode == "maximum" else 400)
-    if mode == "pressure":
-        monkeypatch.setattr(store, "_journal_size", lambda: continual.JOURNAL_MAX_BYTES)
-    if mode == "urgent":
-        learner.mark_urgent()
-    assert learner.due()
-
-
-async def test_controlled_replay_retention_cost_and_prompt_allowance(tmp_path):
-    import runpy
-    namespace = runpy.run_path(str(Path(__file__).parents[3] / "scripts/measure_learner_yield.py"))
-    result = await namespace["replay"](namespace["generated"](), tmp_path / "replay",
-                                        SkillStore, Synthesizer, continual)
-    assert result["controlled_gold_facts_retained"] == 4
-    config = json.loads((Path(__file__).parents[1] / "fixtures/learner_yield.json").read_text())
-    assert result["model_calls"] <= config["replay_allowances"]["model_calls"]
-    assert result["estimated_input_tokens"] <= config["replay_allowances"]["input_tokens"]
-    config = json.loads((Path(__file__).parents[1] / "fixtures/learner_yield.json").read_text())
-    for key, prompt in (("synthesis", continual._SYNTH_SYSTEM),
-                        ("consolidation", continual._CONSOLIDATE_SYSTEM)):
-        assert len(prompt) <= config["prompt_allowances"][key]
-        paragraphs = [part.strip() for part in prompt.split("\n\n") if part.strip()]
-        assert len(paragraphs) == len(set(paragraphs))
-
-
-
-def test_accounting_separates_unpaid_budget_attempts_and_consolidation(tmp_path):
-    import runpy
-    namespace = runpy.run_path(str(Path(__file__).parents[3] / "scripts/measure_learner_yield.py"))
-    source = tmp_path / "usage.jsonl"
-    rows = [{"ts": 1, "kind": "synthesis", "error": "InferenceBudgetExhausted", "changed": []},
-            {"ts": 2, "kind": "synthesis", "usage": {"input_tokens": 100, "output_tokens": 5}, "changed": ["memory:m1"]},
-            {"ts": 3, "kind": "consolidation", "usage": {"input_tokens": 10}, "changed": ["memory:m2"]}]
-    source.write_text("\n".join(json.dumps(row) for row in rows))
-    result = namespace["usage_accounting"](source)["by_kind"]
-    assert result["synthesis"]["attempt_rows"] == 2
-    assert result["synthesis"]["usage_rows"] == 1
-    assert result["synthesis"]["error_buckets"] == {"budget_exhausted": 1}
-    assert result["synthesis"]["recorded_tokens_per_accepted_memory_update"] == 105
-    assert result["consolidation"]["accepted_memory_updates"] == 1

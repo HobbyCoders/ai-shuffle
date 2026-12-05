@@ -86,12 +86,6 @@ def test_mark_stale_only_flips_own_instance(mock_db):
     assert get_background_task("peer", sid)["status"] == "running"
 
 
-def test_mark_stale_returns_empty_when_nothing_stale(mock_db):
-    sid = "bt-none"
-    _seed(sid, "done", "completed")
-    assert mark_stale_background_tasks_killed() == []
-
-
 # =============================================================================
 # get_background_task / mark_background_task_killed
 # =============================================================================

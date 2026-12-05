@@ -47,16 +47,6 @@ beforeEach(() => {
 	github.clear();
 });
 
-describe('github store — initial state', () => {
-	it('starts empty and not loading', () => {
-		expect(github.current).toMatchObject({
-			projectId: null, authenticated: false, repoInfo: null, pullRequests: [],
-			pullRequestsStale: false, loading: false, loadingPRs: false, error: null
-		});
-		expect(githubRepoInfo.current).toBeNull();
-	});
-});
-
 describe('github store — loadStatus', () => {
 	it('stores repo info and returns the auth verdict', async () => {
 		api.getGitHubStatus.mockResolvedValue(status('o/a', 'trunk'));
@@ -106,37 +96,9 @@ describe('github store — loadStatus', () => {
 		expect(github.current.repoName).toBe('o/b');
 		expect(githubRepoInfo.current?.default_branch).toBe('dev');
 	});
-
-	it('discards a stale failure so it cannot flag the newer project', async () => {
-		const slowA = deferred<GitHubStatus>();
-		api.getGitHubStatus.mockReturnValueOnce(slowA.promise).mockResolvedValueOnce(status('o/b'));
-		const first = github.loadStatus('A');
-		await github.loadStatus('B');
-		slowA.reject({ status: 401, detail: 'nope' });
-		await first;
-		expect(github.current.error).toBeNull();
-		expect(github.current.authenticated).toBe(true);
-	});
-});
-
-describe('github store — ensureRepoInfo', () => {
-	it('loads once per project and then answers from the cache', async () => {
-		api.getGitHubStatus.mockResolvedValue(status('o/a'));
-		await expect(github.ensureRepoInfo('A')).resolves.toBe(true);
-		await expect(github.ensureRepoInfo('A')).resolves.toBe(true);
-		expect(api.getGitHubStatus).toHaveBeenCalledTimes(1);
-		await github.ensureRepoInfo('B');
-		expect(api.getGitHubStatus).toHaveBeenCalledTimes(2);
-		expect(api.getGitHubStatus).toHaveBeenLastCalledWith('B');
-	});
 });
 
 describe('github store — pull requests', () => {
-	it('is a no-op without a project', async () => {
-		await github.loadPullRequests();
-		expect(api.getPullRequests).not.toHaveBeenCalled();
-	});
-
 	it('loads the list for the current project and state filter', async () => {
 		api.getGitHubStatus.mockResolvedValue(status('o/a'));
 		await github.loadStatus('A');

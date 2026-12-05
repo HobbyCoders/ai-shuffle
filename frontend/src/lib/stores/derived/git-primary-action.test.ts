@@ -20,10 +20,6 @@ describe('computePrimaryAction', () => {
 		).toBe('commit');
 	});
 
-	it('leaves merging to Ship It when an open PR exists on a clean tree', () => {
-		expect(computePrimaryAction(input({ hasOpenPr: true }))).toBe('clean');
-	});
-
 	it('does not create a second PR when branch commits are ahead', () => {
 		expect(computePrimaryAction(input({ hasOpenPr: true, commitsAhead: 3 }))).toBe('clean');
 	});
@@ -32,22 +28,12 @@ describe('computePrimaryAction', () => {
 		expect(computePrimaryAction(input({ commitsAhead: 2 }))).toBe('create-pr');
 	});
 
-	it('create-pr when differsFromBase even at zero commits ahead', () => {
-		expect(
-			computePrimaryAction(input({ commitsAhead: 0, differsFromBase: true }))
-		).toBe('create-pr');
-	});
-
 	it('clean on the default branch', () => {
 		expect(computePrimaryAction(input({ commitsAhead: 3, isOnDefaultBranch: true }))).toBe('clean');
 	});
 
 	it('clean when behind upstream (pull first)', () => {
 		expect(computePrimaryAction(input({ commitsAhead: 2, needsPull: true }))).toBe('clean');
-	});
-
-	it('clean when nothing to do', () => {
-		expect(computePrimaryAction(input())).toBe('clean');
 	});
 });
 

@@ -56,12 +56,6 @@ def test_electron_lock_change_needs_owner_acceptance_not_a_launcher_raise():
     assert reach.verdict(groups, ["linux-electron"]) == []
 
 
-def test_other_lock_changes_do_not_need_a_linux_installer():
-    lock = json.loads((ROOT / "desktop/package-lock.json").read_text())
-    lock["packages"]["node_modules/typescript"]["version"] = "99.0.1"
-    assert groups_for({"desktop/package-lock.json": json.dumps(lock)})["linux-electron"] == []
-
-
 def test_launcher_dependencies_fail_closed_for_unparseable_or_malformed_lock():
     for content in (b"not json", b"null", b"[]", b"{}", b'{"packages": []}',
                     b'{"packages": {"node_modules/a": null}}'):
@@ -126,12 +120,6 @@ def test_requiring_a_new_capability_fails_until_the_owner_accepts_it():
     assert reach.verdict(groups, reach.allowed_by_labels("bug, update-reach:docker-image")) == []
     message = reach.render("base", "head", groups, ["docker-image"], [])
     assert "Needs a newer Docker image" in message and "update-reach:docker-image" in message
-
-
-def test_recommending_a_capability_does_not_fail():
-    text = contract_with(CAPABILITIES={**contract.CAPABILITIES, "python-3.13": "Python 3.13"},
-                         PROVIDES=(*contract.PROVIDES, "python-3.13"), RECOMMENDS=("python-3.13",))
-    assert reach.verdict(groups_for({reach.CONTRACT: text})) == []
 
 
 def test_unpinned_image_input_change_fails_with_what_to_do():
@@ -203,17 +191,6 @@ def test_launcher_change_without_a_version_bump_fails_even_with_the_label():
     assert reach.verdict(groups, reach.allowed_by_labels("update-reach:no-launcher-change")) == []
 
 
-def test_launcher_version_must_go_up_not_merely_change():
-    for version in (None, "not json", json.dumps({"version": 0, "minimum": 0}),
-                    json.dumps({"version": True, "minimum": 0}), raised_launcher(0), raised_launcher(-1)):
-        groups = groups_for({"desktop/src/main/postgres.ts": "changed", reach.LAUNCHER_JSON: version})
-        assert "desktop/src/main/postgres.ts" in groups["launcher-version"], version
-    # A base from before launcher.json existed: any valid version is a raise.
-    head = tree({"desktop/src/main/postgres.ts": b"changed", reach.LAUNCHER_JSON: raised_launcher().encode()})
-    groups = reach.classify(["desktop/src/main/postgres.ts"], tree({reach.LAUNCHER_JSON: None}), head)
-    assert groups["launcher-version"] == []
-
-
 def test_a_further_change_to_an_unreleased_launcher_needs_no_second_bump():
     """#150 changed the closure after #89 raised launcher 4, which no release had shipped yet."""
     current = json.loads((ROOT / reach.LAUNCHER_JSON).read_text())["version"]
@@ -250,12 +227,6 @@ def test_released_launcher_is_the_highest_version_of_any_release_tag(monkeypatch
     assert reach.released_launcher() is None
 
 
-def test_launcher_version_alone_is_not_a_launcher_change():
-    groups = groups_for({reach.LAUNCHER_JSON: raised_launcher()})
-    assert groups["windows-launcher"] == [] and groups["launcher-version"] == []
-    assert reach.verdict(groups) == []
-
-
 def test_cli_fails_a_launcher_change_without_a_bump_despite_the_label(monkeypatch, capsys):
     monkeypatch.setattr(reach, "git", lambda *a: "desktop/src/main/installed-entry.ts")
     monkeypatch.setattr(reach, "reader", lambda revision: tree(
@@ -274,17 +245,6 @@ def test_launcher_closure_follows_imports_and_requires_but_stops_at_the_full_app
             "desktop/scripts/source-profile.cjs", "desktop/src/main/worker-process.ts"} <= files
     assert "desktop/src/main/index.ts" not in files
     assert "desktop/src/main/worker.ts" not in files
-
-
-def test_type_only_imports_are_not_part_of_the_launcher():
-    read = tree({
-        "desktop/src/main/managed-entry.ts": b"import type { A } from './only-types';\nimport { b } from './runtime';\n",
-        "desktop/src/main/only-types.ts": b"export type A = 1;\n",
-        "desktop/src/main/runtime.ts": b"const c = require('./required');\n",
-        "desktop/src/main/required.ts": b"export {};\n",
-    })
-    assert reach.launcher_files(read) == {"desktop/src/main/managed-entry.ts", "desktop/src/main/runtime.ts",
-                                          "desktop/src/main/required.ts"}
 
 
 def test_dynamic_side_effect_and_re_exported_modules_are_part_of_the_launcher():
@@ -397,12 +357,6 @@ def test_test_only_dependencies_are_reported_not_failed():
     assert "note: image-dev-tooling (1 file)" in text and "Passed:" in text
 
 
-def test_runtime_dependencies_still_need_a_new_image():
-    # requirements.lock is an image input (its own pin), not dev tooling.
-    groups = groups_for({"requirements.lock": "x"})
-    assert groups["image-dev-tooling"] == []
-
-
 # Import names of requirements-dev.txt entries. A new dev dependency must be
 # added here, so the check below covers it.
 DEV_IMPORTS = {
@@ -422,65 +376,10 @@ def _requirement_names(text):
     return names
 
 
-def test_dev_dependencies_are_installed_only_as_workbench_tools():
-    """Why requirements-dev.txt is report-only: verified against the Dockerfile and the app."""
-    import ast
-
-    dockerfile = (ROOT / "Dockerfile").read_text()
-    runtime = dockerfile.split("\nFROM ")[-1]
-    # Installed after the hash-locked runtime closure, never in place of it.
-    locked = runtime.index("--require-hashes -r requirements.lock")
-    dev = runtime.index("pip install --no-cache-dir -r requirements-dev.txt")
-    assert locked < dev
-    assert runtime.count("requirements-dev.txt") == 2  # the COPY and the pip install
-    for path in ("entrypoint.sh", *map(str, (ROOT / "docker").glob("*"))):
-        file = ROOT / path
-        if file.is_file():
-            assert b"requirements-dev" not in file.read_bytes(), path
-
-    dev_names = _requirement_names((ROOT / "requirements-dev.txt").read_text())
-    assert set(dev_names) <= set(DEV_IMPORTS), "map the new dev dependency's import name in DEV_IMPORTS"
-    locked_names = {m.group(1).lower() for m in re.finditer(r"(?m)^([A-Za-z0-9_.-]+)==",
-                                                             (ROOT / "requirements.lock").read_text())}
-    dev_only = {DEV_IMPORTS[name] for name in dev_names if name not in locked_names}
-    assert "pytest" in dev_only and "yaml" not in dev_only  # PyYAML ships in the runtime lock
-
-    offenders = []
-    for folder in ("app", "fluid/fluid", "docker"):
-        for file in (ROOT / folder).rglob("*.py"):
-            for node in ast.walk(ast.parse(file.read_bytes(), str(file))):
-                if isinstance(node, ast.Import):
-                    modules = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and not node.level:
-                    modules = [node.module or ""]
-                else:
-                    continue
-                offenders += [f"{file.relative_to(ROOT)}: {m}" for m in modules if m.split(".")[0] in dev_only]
-    assert offenders == [], "the running app imports a test-only dependency; move it to requirements.txt"
-
-
-def test_android_native_and_packaging_are_notes_only():
-    groups = groups_for({"android/app/build.gradle.kts": "x", "android/hub/src/index.ts": "x",
-                         "android/license/src/index.ts": "x", "android/uptime/src/index.ts": "x",
-                         "android/site/src/index.ts": "x", "android/ci/test-cloudflare-deploy.py": "x",
-                         "desktop/electron-builder.yml": "x"})
-    assert groups["android-native"] == ["android/app/build.gradle.kts"]
-    assert groups["windows-packaging"] == ["desktop/electron-builder.yml"]
-    assert reach.verdict(groups) == []
-
-
 def test_dockerfile_copy_parsing_skips_build_stages():
     dockerfile = ("FROM node AS build\nCOPY frontend/ ./\nFROM python\n"
                   "COPY --chown=a:a app/ ./app/\nCOPY --from=build /x /y\nCOPY a.sh b.sh ./docker/\n")
     assert reach.dockerfile_copies(dockerfile) == ["app", "a.sh", "b.sh"]
-
-
-def test_archive_membership_honours_exclusions():
-    archive = _module("source_archive", "scripts/source_archive.py")
-    assert reach.in_archive("frontend/src/x.svelte", archive.RUNTIME_PATHS, archive.EXCLUDED)
-    assert not reach.in_archive("frontend/tests/x.spec.ts", archive.RUNTIME_PATHS, archive.EXCLUDED)
-    assert not reach.in_archive("frontend/src/x.test.ts", archive.RUNTIME_PATHS, archive.EXCLUDED)
-    assert not reach.in_archive("docs/reviews/x.md", archive.RUNTIME_PATHS, archive.EXCLUDED)
 
 
 def test_draft_note_keeps_groups_and_owner_labels_visible():

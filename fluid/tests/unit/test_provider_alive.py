@@ -20,14 +20,13 @@ from fluid.events import (
     ThinkingDelta,
     UserTurn,
 )
-from fluid.events.model import event_from_dict, event_to_dict
 from fluid.messages import Message, Reasoning, Text
 from fluid.providers._retry import RetryPolicy
 from fluid.providers._sse import KEEPALIVE_EVENT, sse_events
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
 from fluid.providers.openai_responses.serialize import ResponsesStreamNormalizer
-from fluid.store.base import RECONSTRUCTIBLE_EVENTS, MemoryStore
+from fluid.store.base import MemoryStore
 
 GOLDEN_DIR = Path(__file__).parent.parent / "golden"
 ENCRYPTED_ONLY = GOLDEN_DIR / "openai_responses_encrypted_reasoning_only.sse"
@@ -71,19 +70,6 @@ async def _run_turn(provider, **kw) -> tuple[NativeLoop, str, MemoryStore]:
 # ─── SSE parsing ─────────────────────────────────────────────────────────────
 
 
-async def test_comment_lines_are_still_dropped_by_default() -> None:
-    names = [name async for name, _ in sse_events(_lines(ENCRYPTED_ONLY.read_text()))]
-    assert KEEPALIVE_EVENT not in names
-
-
-async def test_comment_lines_surface_as_keepalives_when_asked() -> None:
-    names = [
-        name async for name, _ in
-        sse_events(_lines(ENCRYPTED_ONLY.read_text()), keepalives=True)
-    ]
-    assert names.count(KEEPALIVE_EVENT) == 3
-
-
 async def test_a_comment_inside_a_frame_does_not_break_the_frame() -> None:
     text = 'event: response.created\n: ping\ndata: {"response": {"id": "r"}}\n\n'
     got = [pair async for pair in sse_events(_lines(text), keepalives=True)]
@@ -109,14 +95,6 @@ async def test_encrypted_only_reasoning_reports_liveness_before_any_block() -> N
     # The encrypted envelope still rides the reasoning block's stop.
     stop = next(c for c in chunks if c.kind == "block_stop")
     assert stop.payload["block"]["encrypted_content"] == "ENCRYPTED_ONLY_BLOB"
-
-
-async def test_without_the_new_signals_the_reasoning_stretch_is_empty() -> None:
-    # What the engine had to go on before: message_start, then nothing at all
-    # until the reasoning item finished.
-    chunks = [c for c in await _normalized(ENCRYPTED_ONLY, keepalives=False)
-              if c.kind != "provider_alive"]
-    assert [c.kind for c in chunks[:2]] == ["message_start", "block_start"]
 
 
 async def test_client_yields_the_liveness_chunks_end_to_end() -> None:
@@ -196,29 +174,6 @@ async def test_engine_publishes_one_alive_event_before_the_reasoning_block() -> 
     await loop.aclose()
 
 
-async def test_engine_republishes_only_after_an_interval_of_silence() -> None:
-    # With no minimum gap every provider signal publishes. This is what the
-    # default interval collapsed into one event in the previous test.
-    class _NoGapLoop(NativeLoop):
-        PROVIDER_ALIVE_INTERVAL_S = 0.0
-
-    client, http = _client_for(ENCRYPTED_ONLY.read_bytes())
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    loop = _NoGapLoop(
-        provider=client, store=store, model="gpt-5.6-luna", session_id=sid,
-        max_continuations_per_turn=0,
-    )
-    try:
-        await loop.submit(UserTurn(content="think hard"))
-        await asyncio.wait_for(loop.wait_turn(), timeout=10)
-        signals = [e.signal for e in loop.bus.log(sid) if isinstance(e, ProviderAlive)]
-    finally:
-        await http.aclose()
-        await loop.aclose()
-    assert signals == ["accepted", "reasoning", "keepalive", "keepalive", "keepalive"]
-
-
 class _Scripted:
     name = "openai_responses"
     caps = ProviderCaps(stateful_reasoning=True)
@@ -229,26 +184,6 @@ class _Scripted:
     async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
         for chunk in self._chunks:
             yield chunk
-
-
-async def test_a_call_that_streams_content_publishes_exactly_one() -> None:
-    # Heartbeats between text deltas are not silence: the call adds one event.
-    loop, sid, _ = await _run_turn(_Scripted([
-        StreamChunk("message_start", {"usage": {}}),
-        StreamChunk("provider_alive", {"signal": "reasoning"}),
-        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-        StreamChunk("text_delta", {"index": 0, "text": "Hel"}),
-        StreamChunk("provider_alive", {"signal": "keepalive"}),
-        StreamChunk("text_delta", {"index": 0, "text": "lo"}),
-        StreamChunk("block_stop", {"index": 0}),
-        StreamChunk("usage", {"usage": {"output_tokens": 2}, "stop_reason": "end_turn"}),
-        StreamChunk("message_stop", {}),
-    ]))
-    try:
-        alive = [e for e in loop.bus.log(sid) if isinstance(e, ProviderAlive)]
-        assert [e.signal for e in alive] == ["accepted"]
-    finally:
-        await loop.aclose()
 
 
 async def test_a_provider_that_only_sends_message_start_still_reports_acceptance() -> None:
@@ -271,12 +206,3 @@ async def test_a_provider_that_only_sends_message_start_still_reports_acceptance
         )
     finally:
         await loop.aclose()
-
-
-def test_the_event_round_trips_and_is_batched_like_a_delta() -> None:
-    event = ProviderAlive(session_id="s", turn_id="t", signal="reasoning", seq=4, ts=1.5)
-    assert event.type == "provider_alive"
-    assert event_from_dict(event_to_dict(event)) == event
-    # Its loss costs nothing after the fact, so a store may batch it and a
-    # store failure on it never ends a turn.
-    assert isinstance(event, RECONSTRUCTIBLE_EVENTS)

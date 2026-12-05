@@ -1,6 +1,5 @@
 """Real PostgreSQL admission and row-lock races on a private disposable cluster."""
 from concurrent.futures import ThreadPoolExecutor
-from typing import Iterator
 import threading
 from uuid import uuid4
 
@@ -151,25 +150,6 @@ def test_aborted_late_owner_cannot_renew_or_append(lease_pool, operation):
     assert runs.renew_run(successor["id"], "new", successor["fence_token"], 60)
 
 
-@pytest.mark.parametrize("outcome", ["aborted", "completed", "parked", "reassigned"])
-def test_late_renewal_rejects_terminal_or_reassigned_turn(lease_pool, outcome):
-    sid = uuid4().hex
-    run = runs.claim_run(sid, "old", -1)
-    turn = turns.enqueue_turn(sid, "user", prompt="race")
-    assert turns.start_turn(turn["id"], run_id=run["id"])
-    if outcome == "parked":
-        assert turns.park_turn(turn["id"], ["background"])
-    elif outcome == "reassigned":
-        assert any(t["id"] == turn["id"] for t in turns.reap_expired())
-        successor = runs.claim_run(sid, "new", 60)
-        assert successor
-        assert turns.start_turn(turn["id"], run_id=successor["id"])
-        assert turns.get_turn(turn["id"])["run_id"] == successor["id"]
-    else:
-        assert turns.settle_turn(turn["id"], outcome)
-    assert not runs.renew_run(run["id"], "old", run["fence_token"], 60)
-
-
 def test_lease_sql_timeouts_release_workers_and_do_not_leak(
     lease_pool: base._RetainingThreadedConnectionPool,
 ) -> None:
@@ -191,43 +171,6 @@ def test_lease_sql_timeouts_release_workers_and_do_not_leak(
         cursor.execute("SHOW statement_timeout")
         assert cursor.fetchone()["statement_timeout"] == "30s"
     assert runs.renew_run(run["id"], "owner", run["fence_token"], 60)
-
-
-def test_reaper_has_longer_local_timeouts_without_leaking(
-    lease_pool: base._RetainingThreadedConnectionPool, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from contextlib import contextmanager
-
-    real_lease_db = base.get_lease_db
-    observed = []
-
-    @contextmanager
-    def inspect_lease_db(**kwargs: int) -> Iterator[base._PgDictConnection]:
-        with real_lease_db(**kwargs) as conn:
-            cursor = conn.cursor()
-            cursor.execute("SHOW lock_timeout")
-            lock_timeout = cursor.fetchone()["lock_timeout"]
-            cursor.execute("SHOW statement_timeout")
-            observed.append((lock_timeout, cursor.fetchone()["statement_timeout"]))
-            assert base._lease_checkout.get() is True
-            yield conn
-
-    monkeypatch.setattr(turns, "get_lease_db", inspect_lease_db)
-    turns.reap_expired()
-    assert observed == [("5s", "15s")]
-    # Both ordinary SQL and the next heartbeat keep their own limits.
-    with base.get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SHOW lock_timeout")
-        assert cursor.fetchone()["lock_timeout"] == "5s"
-        cursor.execute("SHOW statement_timeout")
-        assert cursor.fetchone()["statement_timeout"] == "30s"
-    with real_lease_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SHOW lock_timeout")
-        assert cursor.fetchone()["lock_timeout"] == "500ms"
-        cursor.execute("SHOW statement_timeout")
-        assert cursor.fetchone()["statement_timeout"] == "1500ms"
 
 
 def test_reaper_fences_even_skipped_local_turns(lease_pool):

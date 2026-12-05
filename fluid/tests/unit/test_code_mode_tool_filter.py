@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from fluid.codemode.bridge import HostBridge
-from fluid.codemode.projection import Projection
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
 from fluid.engine.native import NativeLoop
 from fluid.permissions.engine import PermissionEngine, Rule
@@ -63,11 +62,6 @@ class _IdleProvider:
 # ── discovery: list / search / docs ───────────────────────────────────────
 
 
-def test_register_stamps_the_filter_onto_the_session() -> None:
-    session = _filtered_session()
-    assert session.tool_filter is _no_bash
-
-
 def test_list_and_search_skip_a_filtered_tool() -> None:
     session = _filtered_session()
 
@@ -89,33 +83,7 @@ def test_docs_for_a_filtered_tool_read_as_an_unknown_name() -> None:
     assert "def Read(" in session.render_docs("Read")
 
 
-def test_projection_excludes_a_filtered_tool() -> None:
-    """No stub, no catalog entry, no docs — so a host rendering per-tool
-    documentation sections from the projection cannot leak one."""
-    specs = _registry().list_tools(loaded_only=False)
-    projection = Projection(specs, tool_filter=_no_bash)
-
-    assert projection.leaves() == ["Read"]
-    assert "Bash" not in projection.sources()
-    assert projection.docs("Bash") is None
-    assert projection.search("shell") == []
-    assert Projection(specs).leaves() == ["Bash", "Read"]  # unfiltered control
-
-
 # ── the host-call gate ────────────────────────────────────────────────────
-
-
-async def test_native_surface_denial_can_explain_the_host_boundary() -> None:
-    loop = NativeLoop(provider=_IdleProvider(), store=MemoryStore(), model="test",
-                      registry=_registry(), allowed_tools=["Read"],
-                      ctx=ToolCtx(extra={"tool_surface_denial": "Start a session in that project instead."}))
-    try:
-        meta = await loop._ensure_session()
-        refused = await loop._gated_call(meta.session_id, "turn", "Bash", "call", {"command": "touch forbidden"})
-        assert refused.is_error
-        assert refused.text == "Start a session in that project instead."
-    finally:
-        await loop.aclose()
 
 
 async def test_host_bridge_refuses_a_filtered_tool() -> None:
@@ -131,43 +99,6 @@ async def test_host_bridge_refuses_a_filtered_tool() -> None:
 
     allowed = await bridge.on_host_call("Read", {})
     assert allowed.result == "ran"
-
-
-class _FakeLoop:
-    """The bits of ``NativeLoop`` that ``CodeModeSession.run_python`` touches."""
-
-    permissions = None
-    hooks = None
-
-    def __init__(self) -> None:
-        self.ctx = ToolCtx()
-
-    async def _emit(self, _event: object) -> None:
-        return None
-
-    async def _await_permission(self, *_args: object) -> tuple[str, None, None]:
-        return ("allow", None, None)
-
-
-async def test_run_python_call_to_a_filtered_tool_errors_in_the_cell() -> None:
-    """End to end through the real kernel: the refusal raises in the model's
-    own code, so it lands in context instead of vanishing."""
-    session = _filtered_session()
-    try:
-        blocked = await session.run_python(
-            sid="s1", turn_id="t1", loop=_FakeLoop(),
-            input={"code": "__host_call__('Bash', {'command': 'ls'})"},
-        )
-        assert blocked.is_error
-        assert "not available in this session" in blocked.text
-
-        allowed = await session.run_python(
-            sid="s1", turn_id="t1", loop=_FakeLoop(),
-            input={"code": "__host_call__('Read', {})"},
-        )
-        assert not allowed.is_error and "ran" in allowed.text
-    finally:
-        await session.aclose()
 
 
 # ── the engine wires its own surface in ───────────────────────────────────

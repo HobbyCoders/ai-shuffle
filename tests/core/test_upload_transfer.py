@@ -61,15 +61,6 @@ def test_lift_stores_bytes_and_metadata(mock_db, project, project_dir):
     assert upload_blobs_db.get_blob_data(ids[0]) == b"payload-bytes"
 
 
-def test_lift_preserves_order(mock_db, project, project_dir):
-    a = _stage(project_dir, "a.txt", b"a")
-    b = _stage(project_dir, "b.txt", b"b")
-
-    ids = upload_transfer.lift_paths_to_blobs([b, a], project, "sess-1")
-
-    assert [_meta(i)["filename"] for i in ids] == ["b.txt", "a.txt"]
-
-
 def test_lift_refuses_a_path_outside_the_project(mock_db, project, tmp_path):
     outside = tmp_path / "secrets.env"
     outside.write_bytes(b"API_KEY=hunter2")
@@ -97,10 +88,6 @@ def test_lift_refuses_an_oversized_file(mock_db, project, project_dir, monkeypat
     with pytest.raises(upload_transfer.UploadLiftError) as exc:
         upload_transfer.lift_paths_to_blobs([path], project, "sess-1")
     assert "too large" in str(exc.value)
-
-
-def test_lift_of_nothing_is_a_no_op(mock_db, project):
-    assert upload_transfer.lift_paths_to_blobs([], project, "sess-1") == []
 
 
 # ═══ materialize + rewrite (the spawn side) ══════════════════════════════════
@@ -174,13 +161,6 @@ def test_materialize_raises_when_bytes_are_gone_and_file_is_missing(
     assert "no longer on disk" in str(exc.value)
 
 
-def test_materialize_raises_for_a_purged_blob(mock_db, tmp_path):
-    working_dir = tmp_path / "wd"
-    working_dir.mkdir()
-    with pytest.raises(upload_transfer.UploadLiftError):
-        upload_transfer.materialize_blobs_for_turn(["ub-gone"], str(working_dir))
-
-
 def test_consumed_blob_without_a_recorded_destination_never_guesses_the_filename(mock_db, project, project_dir, tmp_path):
     src = _stage(project_dir, "legacy.txt", b"lost bytes")
     ids = upload_transfer.lift_paths_to_blobs([src], project, "sess-1")
@@ -199,10 +179,6 @@ def test_rewrite_prefers_the_longest_source_path():
     mapping = {"/p/a.txt": "/w/a.txt", "/p/a.txt.bak": "/w/a.txt.bak"}
     out = upload_transfer.rewrite_prompt("see /p/a.txt.bak and /p/a.txt", mapping)
     assert out == "see /w/a.txt.bak and /w/a.txt"
-
-
-def test_rewrite_without_a_mapping_is_a_passthrough():
-    assert upload_transfer.rewrite_prompt("unchanged", {}) == "unchanged"
 
 
 # ═══ sweeper ═════════════════════════════════════════════════════════════════

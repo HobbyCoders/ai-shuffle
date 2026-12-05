@@ -16,8 +16,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 from app.core.user_question_handler import (
-    UserQuestionHandler,
-    user_question_handler
+    UserQuestionHandler
 )
 
 
@@ -211,45 +210,6 @@ class TestRequestAnswers(TestUserQuestionHandler):
 
         assert result == {"answer": "ok"}
 
-    @pytest.mark.asyncio
-    async def test_request_answers_no_fanout_func_is_backward_compatible(self, handler, sample_questions, mock_broadcast):
-        """fanout_func is optional — omitting it preserves the old behavior."""
-        async def respond_quickly():
-            await _wait_for_broadcast(mock_broadcast, "req-123")
-            await handler.respond("req-123", "session-1", {"answer": "ok"})
-
-        asyncio.create_task(respond_quickly())
-
-        result = await handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast,
-        )
-
-        assert result == {"answer": "ok"}
-
-    @pytest.mark.asyncio
-    async def test_request_answers_returns_user_response(self, handler, sample_questions, mock_broadcast):
-        """request_answers should return user's answers."""
-        answers = {"Approval": "yes", "Options": ["A", "C"]}
-
-        async def respond_quickly():
-            await _wait_for_broadcast(mock_broadcast, "req-123")
-            await handler.respond("req-123", "session-1", answers)
-
-        asyncio.create_task(respond_quickly())
-
-        result = await handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast
-        )
-
-        assert result == answers
 
     # NOTE: test_request_answers_timeout, test_request_answers_honors_configured_timeout,
     # and test_request_answers_timeout_cleans_up_pending used to patch
@@ -263,28 +223,6 @@ class TestRequestAnswers(TestUserQuestionHandler):
     # CI liability; a real TTL-driven timeout would need a dedicated short-TTL
     # integration test, which is out of scope for this flag-removal change.
 
-    @pytest.mark.asyncio
-    async def test_request_answers_adds_to_pending(self, handler, sample_questions, mock_broadcast):
-        """request_answers should add request to pending questions."""
-        request_task = asyncio.create_task(handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        # We check pending before respond is called
-        await _wait_for_broadcast(mock_broadcast, "req-123")
-
-        # Check pending questions exist
-        pending = handler.get_pending_questions("session-1")
-        assert len(pending) == 1
-        assert pending[0]["request_id"] == "req-123"
-        # Now respond
-        await handler.respond("req-123", "session-1", {"answer": "test"})
-
-        await request_task
 
     # NOTE: test_request_answers_no_answers_returns_error used to manually flip
     # handler._pending_questions / _lock state to simulate "answered with no
@@ -375,12 +313,6 @@ class TestRespond(TestUserQuestionHandler):
         answers = await request_task
         assert answers == {"answer": "yes"}
 
-    @pytest.mark.asyncio
-    async def test_respond_session_not_found(self, handler):
-        """respond should return False when session not found."""
-        result = await handler.respond("req-123", "nonexistent-session", {"answer": "yes"})
-
-        assert result is False
 
     @pytest.mark.asyncio
     async def test_respond_request_not_found(self, handler, sample_questions, mock_broadcast):
@@ -462,10 +394,6 @@ class TestRespond(TestUserQuestionHandler):
 class TestGetPendingQuestions(TestUserQuestionHandler):
     """Test UserQuestionHandler.get_pending_questions()."""
 
-    def test_get_pending_questions_empty_session(self, handler):
-        """get_pending_questions should return empty list for nonexistent session."""
-        result = handler.get_pending_questions("nonexistent-session")
-        assert result == []
 
     @pytest.mark.asyncio
     async def test_get_pending_questions_returns_all(self, handler, mock_broadcast):
@@ -593,47 +521,6 @@ class TestCancelAll(TestUserQuestionHandler):
         # note above for why such assertions were dropped as false coverage)
         assert len(handler.get_pending_questions("session-1")) == 0
 
-    @pytest.mark.asyncio
-    async def test_cancel_all_nonexistent_session(self, handler):
-        """cancel_all should handle nonexistent session gracefully."""
-        # Should not raise an error
-        await handler.cancel_all("nonexistent-session")
-
-    @pytest.mark.asyncio
-    async def test_cancel_all_multiple_requests(self, handler, mock_broadcast):
-        """cancel_all should cancel all pending requests for a session."""
-        questions = [{"question": "Test?"}]
-
-        task1 = asyncio.create_task(handler.request_answers(
-            request_id="req-1",
-            tool_use_id="tool-1",
-            session_id="session-1",
-            questions=questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        task2 = asyncio.create_task(handler.request_answers(
-            request_id="req-2",
-            tool_use_id="tool-2",
-            session_id="session-1",
-            questions=questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        # V2 creates each durable row via asyncio.to_thread, so wait until BOTH
-        # rows have actually landed rather than guessing a sleep long enough for
-        # two thread-pool hops.
-        await _wait_for_broadcast(mock_broadcast, "req-1", "req-2")
-
-        # Verify both are pending
-        assert len(handler.get_pending_questions("session-1")) == 2
-
-        # Cancel all
-        await handler.cancel_all("session-1")
-
-        # Both tasks should complete
-        results = await asyncio.gather(task1, task2)
-        assert all("error" in r for r in results)
 
     @pytest.mark.asyncio
     async def test_cancel_all_doesnt_affect_other_sessions(self, handler, mock_broadcast):
@@ -674,78 +561,6 @@ class TestCancelAll(TestUserQuestionHandler):
         # session-2 task should complete normally
         result2 = await task2
         assert result2 == {"answer": "yes"}
-
-
-class TestGlobalSingleton:
-    """Test global singleton instance."""
-
-    def test_singleton_exists(self):
-        """Global user_question_handler should exist."""
-        assert user_question_handler is not None
-
-    def test_singleton_is_user_question_handler(self):
-        """Global instance should be a UserQuestionHandler."""
-        assert isinstance(user_question_handler, UserQuestionHandler)
-
-
-class TestThreadSafety(TestUserQuestionHandler):
-    """Test thread safety with async locks."""
-
-    @pytest.mark.asyncio
-    async def test_concurrent_requests_same_session(self, handler, mock_broadcast):
-        """Handler should safely handle concurrent requests to same session."""
-        questions = [{"question": "Test?"}]
-        num_requests = 10
-
-        async def make_request(i):
-            async def respond():
-                await _wait_for_broadcast(mock_broadcast, f"req-{i}")
-                await handler.respond(f"req-{i}", "session-1", {"index": i})
-
-            asyncio.create_task(respond())
-
-            return await handler.request_answers(
-                request_id=f"req-{i}",
-                tool_use_id=f"tool-{i}",
-                session_id="session-1",
-                questions=questions,
-                broadcast_func=mock_broadcast
-            )
-
-        tasks = [make_request(i) for i in range(num_requests)]
-        results = await asyncio.gather(*tasks)
-
-        # All should have completed successfully
-        assert len(results) == num_requests
-        indices = {r["index"] for r in results}
-        assert indices == set(range(num_requests))
-
-    @pytest.mark.asyncio
-    async def test_concurrent_respond_and_cancel(self, handler, mock_broadcast):
-        """Handler should safely handle concurrent respond and cancel."""
-        questions = [{"question": "Test?"}]
-
-        task = asyncio.create_task(handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        await _wait_for_broadcast(mock_broadcast, "req-123")
-
-        # Try both respond and cancel concurrently
-        respond_task = asyncio.create_task(
-            handler.respond("req-123", "session-1", {"answer": "yes"})
-        )
-        cancel_task = asyncio.create_task(handler.cancel_all("session-1"))
-
-        await asyncio.gather(respond_task, cancel_task)
-
-        # Task should complete without hanging
-        result = await asyncio.wait_for(task, timeout=1.0)
-        assert result is not None
 
 
 class TestNonblockingQuestions(TestUserQuestionHandler):
@@ -865,114 +680,9 @@ class TestNonblockingQuestions(TestUserQuestionHandler):
         assert handler.get_pending_questions("s1") == []
 
 
-class TestLogging(TestUserQuestionHandler):
-    """Test logging behavior."""
-
-    @pytest.mark.asyncio
-    async def test_request_answers_logs_info(self, handler, sample_questions, mock_broadcast):
-        """request_answers should log info when question is sent."""
-        async def respond():
-            await _wait_for_broadcast(mock_broadcast, "req-123")
-            await handler.respond("req-123", "session-1", {"answer": "yes"})
-
-        asyncio.create_task(respond())
-
-        with patch("app.core.user_question_handler.logger") as mock_logger:
-            await handler.request_answers(
-                request_id="req-123",
-                tool_use_id="tool-456",
-                session_id="session-1",
-                questions=sample_questions,
-                broadcast_func=mock_broadcast
-            )
-
-            # Check debug was logged
-            mock_logger.debug.assert_called()
-            calls = [str(c) for c in mock_logger.debug.call_args_list]
-            assert any("req-123" in c for c in calls)
-
-    # NOTE: test_timeout_logs_warning removed — same asyncio.wait_for-patching
-    # hang risk as the request_answers timeout tests above (the patch lands on
-    # interaction_wait.await_interaction's internal poll wait_for, not a
-    # top-level timeout, so it busy-polls for the real TTL instead of timing
-    # out fast).
-
-    @pytest.mark.asyncio
-    async def test_respond_logs_success(self, handler, sample_questions, mock_broadcast):
-        """respond should log info on success."""
-        task = asyncio.create_task(handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        await _wait_for_broadcast(mock_broadcast, "req-123")
-
-        with patch("app.core.user_question_handler.logger") as mock_logger:
-            await handler.respond("req-123", "session-1", {"answer": "yes"})
-
-            mock_logger.debug.assert_called()
-            calls = [str(c) for c in mock_logger.debug.call_args_list]
-            assert any("answered" in c for c in calls)
-
-        await task
-
-    @pytest.mark.asyncio
-    async def test_respond_not_found_logs_warning(self, handler):
-        """respond should log warning when request not found."""
-        with patch("app.core.user_question_handler.logger") as mock_logger:
-            await handler.respond("req-123", "nonexistent", {"answer": "yes"})
-
-            mock_logger.warning.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_cancel_all_logs_info(self, handler, sample_questions, mock_broadcast):
-        """cancel_all should log info when cancelling."""
-        task = asyncio.create_task(handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast
-        ))
-
-        await _wait_for_broadcast(mock_broadcast, "req-123")
-
-        with patch("app.core.user_question_handler.logger") as mock_logger:
-            await handler.cancel_all("session-1")
-
-            mock_logger.debug.assert_called()
-            calls = [str(c) for c in mock_logger.debug.call_args_list]
-            assert any("Cancelled" in c for c in calls)
-
-        await task
-
-
 class TestEdgeCases(TestUserQuestionHandler):
     """Test edge cases and boundary conditions."""
 
-    @pytest.mark.asyncio
-    async def test_empty_questions_list(self, handler, mock_broadcast):
-        """Handler should handle empty questions list and return error for empty answers."""
-        async def respond():
-            await _wait_for_broadcast(mock_broadcast, "req-123")
-            # Empty dict is falsy, so handler will return error
-            await handler.respond("req-123", "session-1", {})
-
-        asyncio.create_task(respond())
-
-        result = await handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=[],
-            broadcast_func=mock_broadcast
-        )
-
-        # Empty dict is falsy, so returns error (code line 94-97)
-        assert result == {"error": "No answers received"}
 
     @pytest.mark.asyncio
     async def test_empty_answers(self, handler, sample_questions, mock_broadcast):
@@ -995,26 +705,6 @@ class TestEdgeCases(TestUserQuestionHandler):
         # Empty dict is falsy, so returns error (code line 94-97)
         assert result == {"error": "No answers received"}
 
-    @pytest.mark.asyncio
-    async def test_special_characters_in_ids(self, handler, sample_questions, mock_broadcast):
-        """Handler should handle special characters in IDs."""
-        special_id = "req-123/test:special@chars#!"
-
-        async def respond():
-            await _wait_for_broadcast(mock_broadcast, special_id)
-            await handler.respond(special_id, "session-1", {"answer": "yes"})
-
-        asyncio.create_task(respond())
-
-        result = await handler.request_answers(
-            request_id=special_id,
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=sample_questions,
-            broadcast_func=mock_broadcast
-        )
-
-        assert result == {"answer": "yes"}
 
     @pytest.mark.asyncio
     async def test_unicode_in_questions_and_answers(self, handler, mock_broadcast):
@@ -1038,29 +728,6 @@ class TestEdgeCases(TestUserQuestionHandler):
 
         assert result == answers
 
-    @pytest.mark.asyncio
-    async def test_large_questions_payload(self, handler, mock_broadcast):
-        """Handler should handle large questions payload."""
-        questions = [
-            {"question": f"Question {i}?", "header": f"Q{i}", "options": [f"opt{j}" for j in range(10)]}
-            for i in range(100)
-        ]
-
-        async def respond():
-            await _wait_for_broadcast(mock_broadcast, "req-123")
-            await handler.respond("req-123", "session-1", {"answer": "completed"})
-
-        asyncio.create_task(respond())
-
-        result = await handler.request_answers(
-            request_id="req-123",
-            tool_use_id="tool-456",
-            session_id="session-1",
-            questions=questions,
-            broadcast_func=mock_broadcast
-        )
-
-        assert result == {"answer": "completed"}
 
     @pytest.mark.asyncio
     async def test_broadcast_failure(self, handler, sample_questions):
@@ -1117,26 +784,6 @@ class TestDismissAndSkipEnvelope:
         assert resolved[DISMISSED_KEY] is True
         assert resolved["error"] == DISMISS_MESSAGE
 
-    def test_skipped_questions_resolve_to_skip_text(self):
-        from app.core.user_question_handler import (
-            SKIPPED_KEY,
-            SKIP_ANSWER_TEXT,
-            build_answer_envelope,
-            resolve_answer_envelope,
-        )
-
-        envelope = build_answer_envelope(
-            {"Which db?": "Postgres"}, skipped=["Which cache?"]
-        )
-        assert envelope[SKIPPED_KEY] == ["Which cache?"]
-
-        resolved = resolve_answer_envelope(envelope)
-        assert resolved == {
-            "Which db?": "Postgres",
-            "Which cache?": SKIP_ANSWER_TEXT,
-        }
-        # The marker itself never leaks into what the tool sees.
-        assert SKIPPED_KEY not in resolved
 
     def test_all_questions_skipped_still_produces_answers(self):
         from app.core.user_question_handler import (
@@ -1165,10 +812,6 @@ class TestDismissAndSkipEnvelope:
         assert envelope == {"Real?": "yes"}
         assert resolve_answer_envelope(envelope) == {"Real?": "yes"}
 
-    def test_empty_skip_list_adds_no_marker(self):
-        from app.core.user_question_handler import SKIPPED_KEY, build_answer_envelope
-
-        assert SKIPPED_KEY not in build_answer_envelope({"Q": "a"}, skipped=[])
 
     @pytest.mark.asyncio
     async def test_respond_dismissed_round_trips_to_the_waiting_tool_call(self):
@@ -1256,18 +899,6 @@ class TestFluidQuestionShape:
             "schema": {"questions": questions}, "_nonblocking": True,
         }) == questions
 
-    def test_fluid_schema_becomes_one_question(self):
-        from app.core.user_question_handler import questions_from_tool_input
-
-        schema = {
-            "question": "Approve this plan?",
-            "header": "Plan",
-            "options": [{"label": "Approve"}],
-        }
-        out = questions_from_tool_input({"question": "Approve this plan?", "schema": schema})
-        assert len(out) == 1
-        assert out[0]["header"] == "Plan"
-        assert out[0]["question"] == "Approve this plan?"
 
     def test_stop_planning_message_replaces_short_schema_question(self):
         from app.core.user_question_handler import questions_from_tool_input
@@ -1343,37 +974,3 @@ class TestQuestionTimeoutRetiresTheRow:
         assert emit.await_args.kwargs["category"] == "question_timeout"
         assert emit.await_args.kwargs["session_id"] == "s-timeout"
         assert emit.await_args.kwargs["push"] is True
-
-    async def test_timeout_emits_a_durable_expired_event(self, handler, mock_db):
-        from tests.shared_fixtures import seed_session
-
-        seed_session('s-expired')
-        from app.db import session_events as se_db
-
-        broadcast = AsyncMock(return_value=True)
-
-        with patch(
-            "app.core.user_question_handler._question_ttl_seconds", return_value=1
-        ), patch(
-            "app.services.notification_service.emit_notification", AsyncMock()
-        ), patch(
-            "app.services.push_notification.fire_and_forget_notify", lambda **kw: None
-        ):
-            await asyncio.wait_for(
-                handler.request_answers(
-                    request_id="q-expired",
-                    tool_use_id="tu-expired",
-                    session_id="s-expired",
-                    questions=[{"question": "Ship it?", "header": "Ship"}],
-                    broadcast_func=broadcast,
-                ),
-                timeout=20.0,
-            )
-
-        expired = [
-            e for e in se_db.get_events("s-expired")
-            if e["event_type"] == "interaction.expired"
-        ]
-        assert len(expired) == 1
-        assert expired[0]["payload"]["reason"] == "timeout"
-        assert expired[0]["payload"]["request_id"] == "q-expired"

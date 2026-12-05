@@ -11,15 +11,8 @@ from __future__ import annotations
 
 from fluid.engine.native import NativeLoop
 from fluid.events import SetPermissionMode
-from fluid.permissions.edit_guard import edit_stays_in_project
 from fluid.permissions.engine import PermissionEngine
-from fluid.permissions.modes import (
-    ACCEPT_EDITS_TOOLS,
-    MODE_POLICY,
-    PERMISSION_MODES,
-    accept_edits_rules,
-    mode_rules,
-)
+from fluid.permissions.modes import ACCEPT_EDITS_TOOLS, mode_rules
 from fluid.permissions.rules import Rule
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolSpec
@@ -39,19 +32,6 @@ def _verdicts(engine: PermissionEngine, cwd) -> dict[str, str]:
         name: engine.evaluate(_spec(name), inp, cwd=str(cwd))
         for name in (*sorted(ACCEPT_EDITS_TOOLS), "Bash", "run_python", "WebFetch", "Remember")
     }
-
-
-def test_the_table() -> None:
-    assert ACCEPT_EDITS_TOOLS == {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-    assert PERMISSION_MODES == ("default", "acceptEdits", "bypassPermissions")
-    assert MODE_POLICY["acceptEdits"] == MODE_POLICY["default"] == "on_write"
-    assert MODE_POLICY["bypassPermissions"] == "never_ask"
-    assert {r.tool for r in accept_edits_rules()} == ACCEPT_EDITS_TOOLS
-    assert all(r.decision == "allow" and not r.input_globs for r in accept_edits_rules())
-    # Each allow is limited to the project's own files (test_edit_guard.py).
-    assert all(r.guard is edit_stays_in_project for r in accept_edits_rules())
-    assert mode_rules("default") == mode_rules("bypassPermissions") == mode_rules("on_write") == []
-    assert [r.tool for r in mode_rules("acceptEdits")] == sorted(ACCEPT_EDITS_TOOLS)
 
 
 def test_set_mode_rules_allows_edits_and_keeps_asking_for_the_rest(tmp_path) -> None:

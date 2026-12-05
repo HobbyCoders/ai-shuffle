@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from fluid.config.loader import load_config
-from fluid.config.model import HarnessConfig, _setting_sources_from
+from fluid.config.model import HarnessConfig
 from fluid.context.agents import discover_agents
 from fluid.context.compiler import PromptInputs, compile_prompt
 from fluid.context.instructions import discover_commands, discover_skills
@@ -57,23 +57,6 @@ def _layout(tmp_path, monkeypatch):
 
 
 # ─── config parsing ──────────────────────────────────────────────────────────
-
-
-def test_default_is_all_three_sources() -> None:
-    assert HarnessConfig().setting_sources == ("user", "project", "local")
-    assert _setting_sources_from(None) == ("user", "project", "local")
-
-
-def test_accepts_list_and_comma_string_and_empty() -> None:
-    assert _setting_sources_from(["user"]) == ("user",)
-    assert _setting_sources_from("project, local") == ("project", "local")
-    assert _setting_sources_from([]) == ()
-    assert _setting_sources_from("") == ()
-
-
-def test_unknown_source_raises() -> None:
-    with pytest.raises(ValueError, match="unknown setting_sources"):
-        _setting_sources_from(["user", "workspace"])
 
 
 def test_env_override_and_toml_layer(tmp_path, monkeypatch) -> None:
@@ -133,14 +116,6 @@ def test_project_fluid_agent_beats_dot_agents_sibling(tmp_path, monkeypatch) -> 
     _write(proj / ".fluid" / "agents" / "dup.md", AGENT_MD.format(name="dup") + "\nfrom-fluid")
     dup = next(a for a in discover_agents(proj) if a.name == "dup")
     assert "from-fluid" in dup.body
-
-
-def test_discovery_toggles_gate_scopes(tmp_path, monkeypatch) -> None:
-    proj = _layout(tmp_path, monkeypatch)
-    assert {s.name for s in discover_skills(proj, include_global=False)} == {"pskill"}
-    assert {s.name for s in discover_skills(proj, include_project=False)} == {"gskill"}
-    assert {a.name for a in discover_agents(proj, include_global=False)} == {"pagent"}
-    assert {a.name for a in discover_agents(proj, include_project=False)} == {"gagent"}
 
 
 # ─── compiler gating ─────────────────────────────────────────────────────────

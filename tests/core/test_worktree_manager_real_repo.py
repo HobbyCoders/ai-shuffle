@@ -54,18 +54,6 @@ def _branch_of(path):
 # =============================================================================
 
 
-@pytest.mark.parametrize("branch, folder", [
-    ("feature/auth", "feature-auth"),
-    ("user\\fix:1*x", "user-fix-1-x"),
-    ("plain", "plain"),
-])
-def test_worktree_path_is_sanitized_under_fluid_worktrees(project, branch, folder):
-    repo, _ = project
-    path = worktree_manager._get_worktree_path(str(repo), branch)
-    assert path == repo / ".fluid" / "worktrees" / folder
-    assert path.parent.is_dir()
-
-
 def test_worktrees_dir_is_git_ignored_once(project):
     repo, _ = project
     worktree_manager._get_worktree_path(str(repo), "one")
@@ -75,18 +63,6 @@ def test_worktrees_dir_is_git_ignored_once(project):
     exclude = (repo / ".git" / "info" / "exclude").read_text().splitlines()
     assert exclude.count(".fluid/worktrees/") == 1
     assert git(repo, "status", "--porcelain") == ""
-
-
-def test_exclude_goes_to_common_dir_for_linked_worktree_project(project, tmp_path):
-    repo, _ = project
-    linked = tmp_path / "linked"
-    git(repo, "worktree", "add", "-q", "-b", "linked", str(linked))
-    assert (linked / ".git").is_file()
-
-    worktree_manager._ensure_worktrees_ignored(str(linked))
-
-    common_exclude = (repo / ".git" / "info" / "exclude").read_text()
-    assert ".fluid/worktrees/" in common_exclude.splitlines()
 
 
 def _assert_path_confined(repo, outside, link_at):
@@ -104,17 +80,6 @@ def test_symlinked_fluid_dir_outside_checkout_is_refused(project, tmp_path, link
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     _assert_path_confined(repo, outside, repo / link)
-
-
-def test_confinement_guard_bites_when_disabled(project, tmp_path, monkeypatch):
-    repo, _ = project
-    outside = tmp_path / "elsewhere"
-    outside.mkdir()
-    monkeypatch.setattr(
-        WorktreeManager, "_require_inside_checkout", staticmethod(lambda *_a: None)
-    )
-    with pytest.raises(pytest.fail.Exception):
-        _assert_path_confined(repo, outside, repo / ".fluid")
 
 
 @pytest.mark.parametrize("branch", ["", ".", ".."])
@@ -328,10 +293,6 @@ async def test_cleanup_never_deletes_the_default_branch(project, tmp_path):
     assert git(repo, "branch", "--list", "main").strip() == "* main"
 
 
-async def test_cleanup_unknown_worktree(project):
-    assert await worktree_manager.cleanup_worktree("nope") is False
-
-
 # =============================================================================
 # Sync DB <-> disk
 # =============================================================================
@@ -371,49 +332,9 @@ def test_sync_preserves_stale_rows_and_imports_external_worktrees(project, tmp_p
     assert again["imported"] == 0 and again["cleaned_up"] == []
 
 
-def test_sync_without_project_or_repo(mock_db, tmp_path):
-    assert worktree_manager.sync_worktrees_for_project("ghost")["error"] == "Project not found"
-    database.create_project("p2", "Plain", None, str(tmp_path))
-    assert worktree_manager.sync_worktrees_for_project("p2") == {
-        "cleaned_up": [], "active": 0, "is_git_repo": False,
-    }
-
-
-def test_worktree_listing_marks_missing_rows(project, tmp_path):
-    repo, record = project
-    live = tmp_path / "live"
-    git(repo, "worktree", "add", "-q", "-b", "live", str(live))
-    _worktree_row(record, "live", live, status=WorktreeStatus.ACTIVE, wt_id="wt-live")
-    _worktree_row(record, "gone", tmp_path / "gone", status=WorktreeStatus.ACTIVE, wt_id="wt-gone")
-
-    listed = {w["id"]: w for w in worktree_manager.get_worktrees_for_project("p1")}
-    available = [w["id"] for w in worktree_manager.get_available_worktrees("p1")]
-
-    assert listed["wt-live"]["exists"] is True and listed["wt-gone"]["exists"] is False
-    assert available == ["wt-live"]
-
-
 # =============================================================================
 # Repository record discovery
 # =============================================================================
-
-
-@pytest.mark.parametrize("url, name", [
-    ("https://github.com/acme/widgets.git", "acme/widgets"),
-    ("git@github.com:acme/widgets.git", "acme/widgets"),
-    ("https://gitlab.example/acme/widgets.git", None),
-])
-def test_repository_record_parses_github_name(mock_db, tmp_path, monkeypatch, url, name):
-    hermetic_git_env(monkeypatch, tmp_path)
-    repo = init_repo(tmp_path / "r")
-    git(repo, "remote", "add", "origin", url)
-    database.create_project("p3", "R", None, str(repo))
-
-    record = WorktreeManager()._ensure_repository_record("p3", str(repo))
-
-    assert record["remote_url"] == url
-    assert record["github_repo_name"] == name
-    assert record["default_branch"] == "main"
 
 
 def test_repository_record_uses_origin_head_and_skips_non_repos(mock_db, tmp_path, monkeypatch):

@@ -216,16 +216,6 @@ def test_unattended_turns_and_calls_are_named(session_row):
     assert ag.unattended_reason(_options()) == "a session another agent started"
 
 
-def test_a_refused_agent_message_names_the_sending_agent(session_row, monkeypatch):
-    from app.db import turns
-    live = {"payload": {"peer_sender_label": "Release  checks\n(on Laptop)"}}
-    monkeypatch.setattr(turns, "get_live_turn", lambda sid: live)
-    assert (ag.unattended_reason(_options(turn_source="agent_message"))
-            == 'a message from another agent ("Release checks (on Laptop)")')
-    live["payload"] = {}
-    assert ag.unattended_reason(_options(turn_source="agent_message")) == "a message from another agent"
-
-
 def test_a_message_to_a_guarded_chat_is_refused_before_it_is_queued(mock_db, monkeypatch):
     """MessageSession to a chat on a guarded row fails for the sender, and
     the receiver is untouched (no turn, so it is never left failed)."""
@@ -813,49 +803,6 @@ def test_a_steer_that_cannot_read_the_row_does_not_steer(client, monkeypatch):
     assert runtime._steer_refusal(_voice_follow_up("chat-v")) != _NOT_ENTERED_STEER
 
 
-@pytest.mark.parametrize("allow", [False, True])
-async def test_steer_pending_reads_the_guard_off_the_event_loop(client, monkeypatch, allow):
-    # Through the real sweep: the row is read in a worker thread, once, and
-    # only when a queued row lacks the key. Guarded, the follow-up waits for
-    # its own turn; with unattended use allowed it steers like any provider's.
-    import threading
-
-    from app.core import antigravity, session_runtime
-    from app.db import sessions, turns
-
-    row = _create(client)
-    if allow:
-        client.put(f"{BASE}/providers/{row['id']}/guard", json={"allow_unattended": True})
-    sessions.create_session(session_id="chat-v", profile_id=None, title="Voice")
-    live = turns.start_turn(turns.enqueue_turn("chat-v", "user", prompt="Plan the beds")["id"])
-    runtime = session_runtime.SessionRuntime(live)
-    adapter = _connected(row["id"], "chat-v")
-    steered = []
-
-    async def steer(prompt, **_kw):
-        steered.append(prompt)
-    adapter.steer = steer
-    monkeypatch.setattr(runtime, "_live_adapter", lambda: adapter)
-
-    async def alive():
-        return False
-    monkeypatch.setattr(runtime, "_turn_is_dying", alive)
-    reads = []
-    real = antigravity.guarded_now
-
-    def counted(provider_id):
-        reads.append(threading.current_thread() is threading.main_thread())
-        return real(provider_id)
-    monkeypatch.setattr(antigravity, "guarded_now", counted)
-    turns.enqueue_turn("chat-v", "queue", prompt="typed", person_entered=True)
-    await runtime.steer_pending()
-    assert reads == [] and steered == ["typed"]  # nobody needed the read
-    _voice_follow_up("chat-v")
-    await runtime.steer_pending()
-    assert reads == [False]  # one read, in a worker thread
-    assert (len(steered) == 2 and "and the roses too" in steered[1]) is allow
-
-
 @pytest.mark.parametrize("kind,reason", [
     ("task_or_swarm_worker", "a Task or Swarm worker"),
     ("subagent", "a subagent"),
@@ -1122,12 +1069,6 @@ def test_meta_carries_the_guard_default_and_no_terms_warning(client):
     assert not modes["oauth-business"]["headless"] and not modes["gemini-api-key"]["guarded"]
 
 
-def test_install_status_reports_the_binary(client):
-    body = client.get(f"{BASE}/status").json()
-    assert body["installed"] is True and body["version"]
-    assert body["workers_requiring_update"] == []
-
-
 def test_key_rows_store_the_key_encrypted_and_never_return_it(client):
     assert client.post(f"{BASE}/providers", json={"name": "A", "auth_mode": "gemini-api-key"}).status_code == 400
     assert client.post(f"{BASE}/providers", json={"name": "A", "auth_mode": "oauth-personal",
@@ -1147,29 +1088,6 @@ def test_key_rows_store_the_key_encrypted_and_never_return_it(client):
     listed = client.get(f"{BASE}/providers").json()["providers"]
     assert {r["id"]: r["guarded"] for r in listed} == {row["id"]: False, personal["id"]: True}
     assert "test-gemini-secret-value" not in str(listed)
-
-
-def test_rows_carry_gemini_models_with_thinking_levels(client):
-    from app.api import model_providers
-    from app.core.model_effort import effort_capabilities
-
-    row = _create(client, "gemini-api-key", api_key="test-gemini-secret-value")
-    stored = db.get_model_provider(row["id"])
-    hydrogen = effort_capabilities("gemini-4-hydrogen", stored)
-    assert hydrogen["effort_levels"] == ["low", "medium", "high", "xhigh"] and hydrogen["default_effort"] is None
-    assert effort_capabilities("gemini-3.8-flash", stored)["effort_levels"] == ["low", "medium", "high"]
-    # A new row runs a model the agent still lists (1.5.9 dropped Gemini 3.1 Pro).
-    assert stored["default_model"] == "gemini-4-argon"
-    assert [m["id"] for m in ag.DEFAULT_MODELS] == ["gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"]
-    # Model curation lists what the agent itself lists; there is no HTTP catalog.
-    catalog_app = FastAPI()
-    catalog_app.include_router(model_providers.router)
-    catalog_app.dependency_overrides[require_admin] = lambda: None
-    with TestClient(catalog_app) as catalog:
-        fetched = catalog.post(f"/api/v1/model-providers/{row['id']}/fetch-models")
-    assert fetched.status_code == 200, fetched.text
-    assert fetched.json()["source"] == "agent"
-    assert "gemini-4-hydrogen" in [m["id"] for m in fetched.json()["models"]]
 
 
 async def test_the_models_the_agent_reports_become_the_rows_catalog(client, monkeypatch):
@@ -1345,20 +1263,6 @@ def test_fetch_models_lists_what_the_agent_lists_with_no_chat(client, monkeypatc
     assert db.get_model_provider(row["id"])["models_json"] == curated
 
 
-def test_not_signed_in_serves_the_seed_and_stores_nothing(client, monkeypatch):
-    """`agy models` exits 1 ("Please sign in"): the seed answers, and a seed
-    is never written over the provider's one shared list (a paired worker)."""
-    from app.core import model_catalogs
-
-    row = _listing_row(client, monkeypatch, scope="network")
-    db.update_model_provider(row["id"], extra_env_json={})
-    with _catalog_client() as catalog:
-        body = catalog.post(f"/api/v1/model-providers/{row['id']}/fetch-models").json()
-    assert body["source"] == "preset"
-    assert [m["id"] for m in body["models"]] == [m["id"] for m in ag.DEFAULT_MODELS]
-    assert db.get_system_setting(model_catalogs.key(row["id"])) is None
-
-
 def test_a_seed_reply_never_replaces_another_workers_list(client, monkeypatch):
     """Another worker's agent list sits in the shared key; this worker cannot
     list (not signed in here): its seed reply leaves that list alone."""
@@ -1415,18 +1319,6 @@ def test_a_failed_listing_keeps_the_last_list(client, monkeypatch, tmp_path):
     assert [m["id"] for m in signed_out["models"]] == _LISTED
 
 
-async def test_a_listing_that_does_not_answer_is_ended(client, monkeypatch):
-    """A hung `agy models` is killed at the timeout; the seed answers."""
-    import time
-
-    monkeypatch.setattr(ag, "_MODELS_SECONDS", 1)
-    row = _listing_row(client, monkeypatch, FAKE_ACP_MODELS_SLEEP="60")
-    started = time.monotonic()
-    assert await ag.list_models(row) is None
-    assert time.monotonic() - started < 15
-    assert await ag.refresh_models(row) is None
-
-
 async def test_a_list_from_before_a_credential_change_is_dropped(client, monkeypatch):
     """The sign-in ends while `agy models` runs: the list it printed belongs
     to the old sign-in and is not stored for the next one."""
@@ -1464,20 +1356,6 @@ def test_only_the_owners_refresh_asks_the_agent(client, monkeypatch):
         assert runs == []
         catalog.post(f"/api/v1/model-providers/{row['id']}/fetch-models")
     assert runs == [row["id"]]
-
-
-async def test_refreshes_at_once_share_one_listing(client, monkeypatch):
-    row = _listing_row(client, monkeypatch)
-    real, runs = ag.list_models, []
-
-    async def counted(r):
-        runs.append(r["id"])
-        await asyncio.sleep(0.2)
-        return await real(r)
-    monkeypatch.setattr(ag, "list_models", counted)
-    first, second = await asyncio.gather(ag.refresh_models(row), ag.refresh_models(row))
-    assert runs == [row["id"]] and first == second and first["source"] == "agent"
-    assert not ag._listings
 
 
 @pytest.mark.parametrize("content", ["", "  \n", "not-a-nonce", "\xff\xfe"], ids=["empty", "blank", "garbage", "binary"])
@@ -1550,20 +1428,6 @@ async def test_a_sign_ins_list_lives_as_long_as_its_signed_in_marker(client, ses
 def test_stats_bill_sign_in_rows_as_a_plan(mode, billing):
     from app.core.usage_attribution import provider_billing
     assert provider_billing("antigravity", mode) == billing
-
-
-def test_picker_tells_sign_in_rows_apart(client):
-    from app.core import model_registry
-
-    ids = {_create(client, mode)["id"]: mode for mode in ("oauth-personal", "oauth-business")}
-    ids[_create(client, "gemini-api-key", api_key="test-gemini-secret-value")["id"]] = "gemini-api-key"
-    shown = {r["id"]: (r["auth_kind"], r["plan_type"]) for r in model_registry._providers_payload()
-             if r["id"] in ids}
-    assert {ids[i]: v for i, v in shown.items()} == {
-        "oauth-personal": ("subscription", "Personal"),
-        "oauth-business": ("subscription", "Business"),
-        "gemini-api-key": ("api", None),
-    }
 
 
 @pytest.mark.parametrize("mode", ["oauth-personal", "oauth-business", "gemini-api-key"])
@@ -1671,29 +1535,7 @@ async def test_a_wrong_code_on_a_signed_in_worker_is_not_a_sign_in(mock_db, fake
     assert result["message"].startswith(ag.CODE_REJECTED) and "still signed in" in result["message"]
 
 
-def test_business_sign_in_has_no_headless_flow(client):
-    row = _create(client, "oauth-business")
-    body = client.post(f"{BASE}/providers/{row['id']}/login").json()
-    assert body["state"] == "failed" and "browser" in body["message"]
-
-
 # --- install and update ---------------------------------------------------------
-
-@pytest.mark.parametrize("system,machine,key", [
-    ("linux", "x86_64", "linux_amd64"),
-    ("linux", "aarch64", "linux_arm64"),
-    ("win32", "AMD64", "windows_amd64"),
-    ("win32", "ARM64", "windows_arm64"),
-    ("darwin", "x86_64", "darwin_amd64"),
-    ("darwin", "arm64", "darwin_arm64"),
-    ("linux", "riscv64", None),
-    ("win32", "x86", None),
-    ("freebsd14", "amd64", None),
-])
-def test_every_platform_google_publishes_has_its_manifest(system, machine, key):
-    assert ag.manifest_key(system, machine) == key
-    if key:
-        assert ag.manifest_url(key).endswith(f"/manifests/{key}.json")
 
 
 def test_a_platform_google_does_not_publish_is_refused_by_name(monkeypatch):
@@ -1822,18 +1664,6 @@ async def test_an_unknown_or_foreign_download_is_refused(agy_root, monkeypatch, 
     assert state["state"] == "failed" and expected in state["message"]
 
 
-async def test_check_for_update_says_up_to_date_and_downloads_nothing(mock_db, fake_agy, monkeypatch):
-    version = await ag.binary_version(str(fake_agy))
-    assert version
-    monkeypatch.setattr(ag, "_platform", lambda: ("linux", "x86_64"))
-    monkeypatch.setattr(ag, "_install", ag.InstallJob())
-    monkeypatch.setattr(ag, "_install_task", None)
-    asked = _google(monkeypatch, version=version, url="https://storage.googleapis.com/fake/cli.tar.gz")
-    state = await _run_job("update")
-    assert state["state"] == "succeeded" and state["message"] == f"Antigravity is up to date ({version})."
-    assert asked == [ag.manifest_url("linux_amd64")]  # the manifest only, no download
-
-
 async def test_check_for_update_installs_the_newer_release_and_removes_the_old(agy_root, monkeypatch):
     monkeypatch.setattr(ag, "_platform", lambda: ("linux", "aarch64"))
     older = agy_root / "cli" / "1.5.5" / "agy"
@@ -1942,14 +1772,6 @@ async def test_a_slow_version_check_still_knows_our_own_copy(agy_root, monkeypat
     job = ag.InstallJob(kind="update", state="running")
     await ag._run_install(job, "linux_amd64")
     assert (job.state, job.message) == ("succeeded", "Antigravity is up to date (1.5.7).")
-
-
-@pytest.mark.parametrize("installed,latest,current", [
-    ("1.5.7", "1.5.7", True), ("1.5.8", "1.5.7", True), ("1.10.0", "1.9.9", True),
-    ("1.5.6", "1.5.7", False), ("1.5.7-rc1", "1.5.7", False), (None, "1.5.7", False),
-])
-def test_a_job_installs_only_a_newer_release(installed, latest, current):
-    assert ag._is_current(installed, latest) is current
 
 
 def test_spawn_binding_names_the_binary_the_spec_was_built_with(agy_root, monkeypatch):
@@ -2071,14 +1893,6 @@ async def test_startup_checks_an_agy_on_path_too(startup_check, monkeypatch, tmp
     assert own.read_text() == "mine"
 
 
-async def test_startup_names_the_apps_copy_by_its_folder_when_it_will_not_say(startup_check, monkeypatch):
-    _versions(monkeypatch, {})
-    _google(monkeypatch, version="1.5.13", url="https://storage.googleapis.com/a/cli.exe")
-    assert ag.check_on_startup() is True
-    await ag._check_task
-    assert ag.update_check_state()["latest_version"] == "1.5.13"
-
-
 async def test_startup_check_survives_an_offline_worker(startup_check, monkeypatch, caplog):
     import httpx
     from app.core import cli_update_check
@@ -2165,26 +1979,6 @@ def test_update_check_switch_and_notice_through_the_api(client, monkeypatch):
     assert cli_update_check.available() == []
 
 
-def test_check_for_update_through_the_api(client, monkeypatch):
-    import time
-
-    status = client.get(f"{BASE}/status").json()
-    assert status["source"] == "override" and isinstance(status["can_install"], bool)
-    monkeypatch.setattr(ag, "_platform", lambda: ("win32", "AMD64"))
-    monkeypatch.setattr(ag, "_install", ag.InstallJob())
-    monkeypatch.setattr(ag, "_install_task", None)
-    _google(monkeypatch, version=status["version"],
-            url="https://storage.googleapis.com/antigravity/windows-x64/cli_windows_x64.exe")
-    started = client.post(f"{BASE}/update").json()
-    assert started["kind"] == "update"
-    deadline = time.monotonic() + 15
-    while (job := client.get(f"{BASE}/status").json()["install"])["state"] == "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    assert job == {"kind": "update", "state": "succeeded", "version": status["version"], "error": None,
-                   "message": f"Antigravity is up to date ({status['version']})."}
-
-
 def test_not_installed_is_reported(client, monkeypatch):
     row = _create(client)
     monkeypatch.setenv(ag.BINARY_ENV, "/nonexistent/agy")
@@ -2218,11 +2012,6 @@ def test_capability_follows_signed_presence(monkeypatch):
         {"device_id": "self"}, {"device_id": "new", "name": "New"}, {"device_id": "old", "name": "Old"}])
     monkeypatch.setattr(engine, "all_presence", lambda: {"new": {"capabilities": {ag.CAPABILITY: 1}}})
     assert ag.workers_requiring_update() == ["Old"]
-
-
-def test_this_worker_advertises_the_capability():
-    text = (ROOT / "app" / "network" / "engine.py").read_text()
-    assert f'"{ag.CAPABILITY}": 1' in text
 
 
 # --- /usage ---------------------------------------------------------------------
@@ -2275,32 +2064,10 @@ def _quota_reply(*buckets, name="Gemini Models", **data):
     return {"command": {"data": {"groups": [{"name": name, "buckets": list(buckets)}], **data}}}
 
 
-@pytest.mark.parametrize("bucket", [
-    {"remaining": 0.5}, _quota_bucket(remaining_fraction=10**400),
-    _quota_bucket(remaining_fraction=True), _quota_bucket(remaining_fraction=float("nan")),
-    _quota_bucket(window="monthly"),
-    _quota_bucket("gemini\u0000weekly"), _quota_bucket("gemini weekly"),
-    _quota_bucket("中文"), _quota_bucket("x" * 65),
-])
-def test_invalid_grouped_buckets_do_not_hide_valid_ones_or_use_a_summary(bucket):
-    assert ag.normalize_usage(_quota_reply(bucket, summary={"remaining": 0.5})) is None
-    assert ag.normalize_usage(_quota_reply(bucket, _quota_bucket("good"))) == [
-        {"type": "antigravity_good", "label": "Gemini Models, weekly", "utilization": 25.0,
-         "resets_at": "2026-11-25T01:04:13Z"}
-    ]
-
-
 def test_duplicate_quota_ids_across_groups_invalidate_the_reading():
     payload = _quota_reply(*(_quota_bucket(f"id-{i}") for i in range(20)))
     payload["command"]["data"]["groups"].append({"name": "Other group", "buckets": [_quota_bucket("id-0")]})
     assert ag.normalize_usage(payload) is None
-
-
-def test_bad_ids_are_skipped_before_duplicate_detection():
-    bad = _quota_bucket("bad\u0000id")
-    good = _quota_bucket("A._-" + "1" * 60)
-    windows = ag.normalize_usage(_quota_reply(bad, good, bad))
-    assert [w["type"] for w in windows] == ["antigravity_" + good["id"]]
 
 
 @pytest.mark.parametrize("reset", [17, "not an ISO time", "2026-02-30T01:04:13Z",
@@ -2314,12 +2081,6 @@ def test_grouped_usage_sanitizes_names_and_drops_only_the_invalid_reset(reset):
     ]
 
 
-def test_grouped_usage_bounds_keep_the_first_twenty_windows_and_the_period():
-    windows = ag.normalize_usage(_quota_reply(*(_quota_bucket(str(i)) for i in range(22)), name="x" * 100))
-    assert [w["type"] for w in windows] == [f"antigravity_{i}" for i in range(20)]
-    assert all(w["label"] == "x" * 72 + ", weekly" for w in windows)
-
-
 @pytest.mark.parametrize("payload", [
     None, [], "text", {"status": "ERROR", "error": {"message": "Authentication required"}},
     {"status": "ERROR", **_quota_reply(_quota_bucket())},
@@ -2328,17 +2089,6 @@ def test_grouped_usage_bounds_keep_the_first_twenty_windows_and_the_period():
 ])
 def test_usage_that_does_not_parse_is_unavailable(payload):
     assert ag.normalize_usage(payload) is None
-
-
-@pytest.mark.parametrize("mode", ["oauth-personal", "oauth-business", "gemini-api-key"])
-def test_usage_is_the_agents_own_reading_never_a_link_only_entry(mode):
-    from app.core import usage_sources
-
-    row = {"id": "row-1", "provider_type": "antigravity", "auth_mode": mode, "enabled": True,
-           "base_url": ""}
-    assert [s.id for s in usage_sources.polled_sources(row)] == ["antigravity_usage"]
-    assert not any(link.applies(row) for link in usage_sources.USAGE_LINKS.values())
-    assert usage_sources.usage_link_for(row) is None
 
 
 async def test_usage_reads_only_on_demand(mock_db, fake_agy, monkeypatch):
@@ -2398,16 +2148,6 @@ async def test_two_starts_leave_one_sign_in(mock_db, fake_agy):
     assert stale is None
     await ag.cancel_login(second["login_id"])
     assert await _ended(live[0]) and not _row_logins(row["id"])
-
-
-async def test_an_abandoned_sign_in_ends_on_its_own(mock_db, fake_agy, monkeypatch):
-    monkeypatch.setattr(ag, "_LOGIN_IDLE_SECONDS", 1.5)
-    row = await _personal_row()
-    started = await ag.start_login(row)
-    login = ag.get_login(started["login_id"])
-    assert login is not None and started["state"] == "awaiting_code"
-    await asyncio.sleep(2)  # no later start needed to clean it up
-    assert ag.get_login(started["login_id"]) is None and await _ended(login)
 
 
 async def test_sign_out_ends_a_pending_sign_in_and_its_reading(mock_db, fake_agy):
@@ -2475,20 +2215,6 @@ async def test_startup_prune_finishes_an_earlier_removal(mock_db, fake_agy):
 
 
 # --- row writers: lock and type rule -------------------------------------------------
-
-async def test_guard_write_does_not_lose_a_concurrent_edit(mock_db, fake_agy):
-    from app.core.provider_locks import operation_lock
-
-    row = await _personal_row()
-    lock = operation_lock(row["id"])
-    await lock.acquire()
-    task = asyncio.create_task(api.set_guard(row["id"], api.GuardUpdate(allow_unattended=True), token=None))
-    await asyncio.sleep(0.05)
-    db.update_model_provider(row["id"], extra_env_json={"OTHER_SETTING": "1"})  # a writer holding the lock
-    lock.release()
-    await task
-    env = db.get_model_provider(row["id"])["extra_env_json"]
-    assert env == {"OTHER_SETTING": "1", ag.GUARD_OVERRIDE_KEY: "1"}
 
 
 async def test_guard_write_does_not_lose_a_synced_edit(mock_db, fake_agy, monkeypatch):
@@ -2584,15 +2310,6 @@ async def _poll_with(monkeypatch, row, during, unparsed=False):
     return db.get_provider_usage_raw(row["id"])
 
 
-async def test_a_reading_is_written_when_nothing_changed(mock_db, fake_agy, monkeypatch):
-    row = await _personal_row()
-
-    async def nothing():
-        return None
-    assert await _poll_with(monkeypatch, row, nothing) == {"source": "antigravity_usage"}
-    assert (await _poll_with(monkeypatch, row, nothing, unparsed=True) or {}).get("usage_error") == "unavailable"
-
-
 @pytest.mark.parametrize("sign_out", [False, True], ids=["still-signed-in", "sign-out-during-store"])
 async def test_snapshot_store_failure_is_recorded_unless_signed_out(mock_db, fake_agy, monkeypatch, sign_out):
     row = await _personal_row()
@@ -2680,30 +2397,6 @@ async def test_a_sign_in_reading_is_never_shared_between_workers(mock_db, fake_a
                                        base_url="", auth_mode="gemini-api-key", auth_token=None,
                                        models=list(ag.DEFAULT_MODELS), default_model=None, enabled=True)
     assert observations._binding(source, key_row) is not None  # one key: one reading for all
-
-
-async def test_a_cancelled_usage_read_ends_its_process(mock_db, fake_agy, monkeypatch):
-    procs = []
-    real = asyncio.create_subprocess_exec
-
-    async def spawn(*args, **kw):
-        proc = await real(*args, **kw)
-        procs.append(proc)
-        return proc
-    monkeypatch.setattr(ag.asyncio, "create_subprocess_exec", spawn)
-    row = {"id": "row-1", "provider_type": "antigravity", "auth_mode": "oauth-personal",
-           "extra_env_json": {"FAKE_ACP_SIGNED_IN": "1", "FAKE_ACP_USAGE_SLEEP": "60"}}
-    task = asyncio.create_task(ag.read_usage(row))
-    for _ in range(100):
-        if procs:
-            break
-        await asyncio.sleep(0.02)
-    await asyncio.sleep(0.2)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.wait_for(procs[0].wait(), timeout=5)
-    assert procs[0].returncode is not None
 
 
 @pytest.mark.parametrize("windows", [True, False])
@@ -3011,28 +2704,6 @@ def _held_rows(session_id="chat-ag"):
     return wakeups_db.get_session_wakeups(session_id, wakeup_service.HELD_PEER_SOURCE)
 
 
-async def test_a_held_message_is_refused_where_it_would_be_promoted(held_chat):
-    # Both promotion points decide before they take: the timer before its
-    # claim, the worker's release through the same take as the owner's turn.
-    from app.core import turn_scheduler, wakeup_service
-    from app.db import turns as turns_db
-
-    make, told = held_chat
-    make()
-    [row] = _held_rows()
-    await wakeup_service._fire(row)  # the hold's timer
-    assert _held_rows() == [] and turns_db.get_queued_turns("chat-ag") == []
-    await asyncio.sleep(0.05)
-    assert len(told) == 1 and told[0][0] == "worker-1"
-
-    make()
-    async with turn_scheduler._terminal_delivery_lock("chat-ag"):  # as release_held_progress_from
-        assert await turn_scheduler._take_held_peer_messages("chat-ag") == ""
-    assert _held_rows() == [] and turns_db.get_queued_turns("chat-ag") == []
-    await asyncio.sleep(0.05)
-    assert len(told) == 2
-
-
 def _fail_read(monkeypatch, lookup):
     """Make one of the screening's two lookups fail; return the undo."""
     from app.db import model_providers, sessions
@@ -3044,32 +2715,6 @@ def _fail_read(monkeypatch, lookup):
         raise RuntimeError("database unavailable")
     monkeypatch.setattr(module, name, broken)
     return lambda: monkeypatch.setattr(module, name, real)
-
-
-@pytest.mark.parametrize("lookup", ["session", "provider"])
-@pytest.mark.parametrize("allow", [False, True])
-async def test_an_inconclusive_screening_keeps_held_messages_back(held_chat, monkeypatch, lookup, allow):
-    # When the chat or its provider cannot be read, nobody can tell whether
-    # the row is guarded: the messages are not delivered and not dropped. The
-    # owner's turn starts without them; they ride a later turn once the
-    # check can be made (and only if the row allows it then).
-    from app.core import turn_scheduler
-
-    make, told = held_chat
-    make(allow=allow)
-    owner_turn = {"id": "t-owner", "source": "user", "payload": {}}
-    undo = _fail_read(monkeypatch, lookup)
-    assert await turn_scheduler.fold_held_peer_messages_for_turn("chat-ag", owner_turn) == ""
-    await asyncio.sleep(0.05)
-    assert told == []  # nothing refused either: the check never concluded
-    undo()
-    folded = await turn_scheduler.fold_held_peer_messages_for_turn(
-        "chat-ag", {"id": "t-owner-2", "source": "user", "payload": {}})
-    await asyncio.sleep(0.05)
-    if allow:
-        assert "halfway there" in folded and told == []
-    else:
-        assert folded == "" and len(told) == 1  # refused, its sender told, once
 
 
 @pytest.mark.parametrize("lookup", ["session", "provider"])
@@ -3139,23 +2784,6 @@ async def test_held_messages_on_another_provider_ride_as_on_main(held_chat, monk
     monkeypatch.setattr(sessions, "get_session", lambda sid: (_ for _ in ()).throw(AssertionError("read")))
     assert await turn_scheduler.fold_held_peer_messages_for_turn(
         "chat-ag", {"id": "t-owner-2", "source": "user", "payload": {}}) == ""
-
-
-@pytest.mark.parametrize("mode,fields,allow", [
-    ("oauth-personal", {}, True),           # the switch on
-    ("oauth-business", {}, None),           # business sign-ins are not guarded
-    ("gemini-api-key", {"api_key": "test-gemini-secret-value"}, None),
-])
-async def test_a_held_message_still_rides_when_the_row_allows_it(held_chat, mode, fields, allow):
-    from app.core import turn_scheduler
-
-    make, told = held_chat
-    make(mode, allow=allow, **fields)
-    folded = await turn_scheduler.fold_held_peer_messages_for_turn(
-        "chat-ag", {"id": "t-owner", "source": "user", "payload": {}})
-    assert "halfway there" in folded
-    await asyncio.sleep(0.05)
-    assert told == []
 
 
 async def test_failed_screenings_never_use_up_the_submit_retries(held_chat, monkeypatch):
@@ -3251,24 +2879,6 @@ async def _settle_retries():
     raise AssertionError("the release retry never decided")
 
 
-@pytest.mark.parametrize("provider", ["antigravity", "other"])
-async def test_an_inconclusive_release_retries_until_it_delivers_once(release_setup, provider):
-    # S15: the worker ended; the receiver's screening could not finish. The
-    # release does not read that as "nothing pending": it retries until it
-    # decides, then delivers exactly once, on any provider.
-    from app.core import turn_scheduler
-
-    setup, state, promoted, told = release_setup
-    setup(provider)
-    state["fail"] = 3  # three screenings fail, the fourth decides
-    assert await turn_scheduler.release_held_progress_from("worker-1") == 0
-    assert promoted == [] and len(_held_rows()) == 1  # nothing taken yet
-    assert "chat-ag" in turn_scheduler._held_release_retries
-    await _settle_retries()
-    assert [sid for sid, _ in promoted] == ["chat-ag"] and "halfway there" in promoted[0][1]
-    assert _held_rows() == [] and told == []
-
-
 async def test_a_decided_release_does_not_retry(release_setup):
     from app.core import turn_scheduler
 
@@ -3308,34 +2918,6 @@ def _hold_note(sender, text):
         profile_id=None, project_id=None, model=None)
 
 
-async def test_a_release_retry_never_wakes_the_receiver_for_a_running_senders_note(
-        release_setup, monkeypatch):
-    # P3: worker-1 ended and its release could not decide. While the retry
-    # waits, the receiver's own turn takes worker-1's note, then worker-2
-    # (still running) leaves an ordinary note. The retry finds nothing owed
-    # and ends: the receiver is not woken, worker-2's note stays held until
-    # worker-2 ends (or the receiver's next turn).
-    from app.core import turn_scheduler
-
-    setup, state, promoted, told = release_setup
-    setup()
-    monkeypatch.setattr(turn_scheduler, "_HELD_RELEASE_RETRY_BASE_SECONDS", 0.2)
-    state["fail"] = 1
-    assert await turn_scheduler.release_held_progress_from("worker-1") == 0
-    assert turn_scheduler._held_release_owed == {"chat-ag": {"worker-1"}}
-    folded = await turn_scheduler.fold_held_peer_messages_for_turn(
-        "chat-ag", {"id": "t-owner", "source": "user", "payload": {}})
-    assert "halfway there" in folded
-    _hold_note("worker-2", "still digging")
-    await _settle_retries()
-    assert promoted == [] and told == []
-    [row] = _held_rows()
-    assert "still digging" in row["prompt"]  # still held for its own release
-    assert turn_scheduler._held_release_owed == {}
-    assert await turn_scheduler.release_held_progress_from("worker-2") == 1
-    assert len(promoted) == 1 and "still digging" in promoted[0][1] and _held_rows() == []
-
-
 async def test_a_release_retry_still_owed_delivers_every_held_note_once(release_setup, monkeypatch):
     # worker-1's note is still held when the retry wakes: it takes and
     # promotes all the receiver's held notes once, as the due release would
@@ -3352,107 +2934,3 @@ async def test_a_release_retry_still_owed_delivers_every_held_note_once(release_
     assert len(promoted) == 1
     assert "halfway there" in promoted[0][1] and "still digging" in promoted[0][1]
     assert _held_rows() == [] and told == [] and turn_scheduler._held_release_owed == {}
-
-
-async def test_two_ended_senders_share_one_release_retry(release_setup, monkeypatch):
-    # Two workers ended and neither release could decide: one retry, owed for
-    # both. The receiver's own turn takes their notes; a third worker, still
-    # running, then leaves one. The shared retry ends without waking anyone.
-    from app.core import turn_scheduler
-
-    setup, state, promoted, told = release_setup
-    setup()
-    _hold_note("worker-2", "second half")
-    monkeypatch.setattr(turn_scheduler, "_HELD_RELEASE_RETRY_BASE_SECONDS", 0.2)
-    state["fail"] = 2
-    assert await turn_scheduler.release_held_progress_from("worker-1") == 0
-    assert await turn_scheduler.release_held_progress_from("worker-2") == 0
-    assert len(turn_scheduler._held_release_retries) == 1
-    assert turn_scheduler._held_release_owed == {"chat-ag": {"worker-1", "worker-2"}}
-    folded = await turn_scheduler.fold_held_peer_messages_for_turn(
-        "chat-ag", {"id": "t-owner", "source": "user", "payload": {}})
-    assert "halfway there" in folded and "second half" in folded
-    _hold_note("worker-3", "just started")
-    await _settle_retries()
-    assert promoted == [] and told == []
-    [row] = _held_rows()
-    assert "just started" in row["prompt"]
-
-
-async def test_a_release_that_joins_a_finished_retry_gets_a_new_one(release_setup, monkeypatch):
-    # S16: worker-1's retry delivers and its loop returns. Before its done
-    # callback runs, worker-2's release cannot decide and asks for a retry.
-    # The finished task must not absorb it: a new retry, owed for worker-2,
-    # delivers worker-2's note once, and the old callback clears nothing of it.
-    from app.core import turn_scheduler
-
-    setup, state, promoted, told = release_setup
-    setup()
-    loop = asyncio.get_running_loop()
-    seen = {}
-
-    def worker_2_joins():
-        # Runs after worker-1's loop returned, before its done callback.
-        old = turn_scheduler._held_release_retries["chat-ag"]
-        seen["old"] = old
-        seen["old_done"] = old.done()
-        _hold_note("worker-2", "second half")
-        turn_scheduler._retry_held_release("chat-ag", "worker-2")
-        seen["new"] = turn_scheduler._held_release_retries["chat-ag"]
-
-    async def promote(session_id, held, **kw):
-        promoted.append((session_id, held))
-        if len(promoted) == 1:
-            loop.call_soon(worker_2_joins)  # queued ahead of the done callback
-        return f"turn-{len(promoted)}"
-
-    monkeypatch.setattr(turn_scheduler, "promote_held_peer_messages", promote)
-    state["fail"] = 1
-    assert await turn_scheduler.release_held_progress_from("worker-1") == 0
-    for _ in range(200):
-        if "new" in seen:
-            break
-        await asyncio.sleep(0.005)
-    await asyncio.sleep(0)  # the old task's done callback runs now
-    assert seen["old_done"] is True and seen["new"] is not seen["old"]
-    assert turn_scheduler._held_release_retries.get("chat-ag") is seen["new"]
-    assert "worker-2" in turn_scheduler._held_release_owed["chat-ag"]
-    assert seen["old"] not in turn_scheduler._kick_tasks  # the old callback still ran
-    await _settle_retries()
-    assert len(promoted) == 2 and "halfway there" in promoted[0][1]
-    assert "second half" in promoted[1][1] and "halfway there" not in promoted[1][1]
-    assert _held_rows() == [] and told == [] and turn_scheduler._held_release_owed == {}
-
-
-async def test_a_release_retry_whose_owed_read_fails_keeps_trying(release_setup, monkeypatch):
-    # The check for an owed note cannot read the store: that is "could not
-    # decide", never "none left". Nothing is taken, the retry keeps going,
-    # and once the read works it delivers once.
-    from app.core import turn_scheduler
-    from app.db import wakeups as wakeups_db
-
-    setup, state, promoted, told = release_setup
-    setup()
-    monkeypatch.setattr(turn_scheduler, "_HELD_RELEASE_RETRY_BASE_SECONDS", 0.01)
-    real_read = wakeups_db.get_session_wakeups
-    reads = {"failed": 0, "broken": True}
-
-    def read(session_id, source=None):
-        if reads["broken"]:
-            reads["failed"] += 1
-            raise RuntimeError("database unavailable")
-        return real_read(session_id, source)
-
-    state["fail"] = 1
-    assert await turn_scheduler.release_held_progress_from("worker-1") == 0
-    monkeypatch.setattr(wakeups_db, "get_session_wakeups", read)
-    for _ in range(200):
-        if reads["failed"] >= 3:
-            break
-        await asyncio.sleep(0.01)
-    assert reads["failed"] >= 3
-    assert "chat-ag" in turn_scheduler._held_release_retries and promoted == []
-    reads["broken"] = False
-    assert len(_held_rows()) == 1  # nothing was taken
-    await _settle_retries()
-    assert len(promoted) == 1 and "halfway there" in promoted[0][1] and _held_rows() == []

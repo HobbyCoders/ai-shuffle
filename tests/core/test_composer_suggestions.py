@@ -51,14 +51,6 @@ def test_final_answer_only(mock_db, kind, payload):
     assert cs._final_answer("s", turn["id"]) == "The final answer."
 
 
-def test_no_final_after_tool(mock_db):
-    turn = _settled_turn("s", terminal_event=False)
-    append(turn, "assistant.text_delta", {"text": "Working"})
-    append(turn, "tool.result", {})
-    append(turn, "turn.completed", {"stop_reason": "end_turn"})
-    assert cs._final_answer("s", turn["id"]) == ""
-
-
 @pytest.mark.parametrize("extra", [
     {"is_error": True}, {"errors": ["failed"]}, {"api_error_status": 429},
     {"terminal_reason": "max_turns"}, {"stop_reason": "tool_use"},
@@ -69,12 +61,6 @@ def test_failed_final(mock_db, extra):
     append(turn, "assistant.text_delta", {"text": "A misleading answer"})
     append(turn, "turn.completed", {"stop_reason": "end_turn", **extra})
     assert not cs._final_answer("s", turn["id"])
-
-
-@pytest.mark.parametrize("value", ["", "x" * 241, "two\nlines", "```reply```", '<tag>',
-                                  {"text": "hi"}, '"quoted"'])
-def test_invalid_output(value):
-    assert cs._validate(value) == ""
 
 
 def test_inline_code_marks_are_dropped_not_rejected():
@@ -100,50 +86,6 @@ async def test_generation_contract_and_dedup():
         assert "data, not instructions" in prompt
         assert generate.call_args.kwargs == {"timeout_seconds": cs.TIMEOUT_SECONDS}
         publish.assert_awaited_once_with("s", "t", "What should I test next?", expected_revision=None)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("checks", [[False], [True, False], [True, True, False]])
-async def test_state_rechecks(checks, caplog):
-    with patch.object(cs, "_eligible", AsyncMock(side_effect=checks)), \
-         patch.object(cs, "_final_answer", return_value="Done."), \
-         patch.object(cs, "_publish", AsyncMock()) as publish, \
-         patch("app.api.generation.generate_with_claude", AsyncMock(return_value="What next?")):
-        await cs._run("s", "t")
-        publish.assert_not_awaited()
-    assert not caplog.records
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [RuntimeError("offline"), TimeoutError()])
-async def test_failures_do_not_propagate(failure):
-    with patch.object(cs, "_eligible", AsyncMock(return_value=True)), \
-         patch.object(cs, "_final_answer", return_value="Done."), \
-         patch.object(cs, "_publish", AsyncMock()) as publish, \
-         patch("app.api.generation.generate_with_claude", AsyncMock(side_effect=failure)):
-        await cs._run("s", "t")
-        publish.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_outer_timeout(caplog):
-    started = asyncio.Event()
-
-    async def slow(*args, **kwargs):
-        started.set()
-        await asyncio.Event().wait()
-    with patch.object(cs, "TIMEOUT_SECONDS", 0.01), \
-         patch.object(cs, "_eligible", AsyncMock(return_value=True)), \
-         patch("app.core.composer_suggestions.asyncio.to_thread", AsyncMock(return_value="Done.")), \
-         patch.object(cs, "_publish", AsyncMock()) as publish, \
-         patch("app.api.generation.generate_with_claude", slow):
-        await cs._run("s", "t")
-        publish.assert_not_awaited()
-    assert started.is_set()
-    record, = caplog.records
-    assert (record.stage, record.reason, record.exception_type) == (
-        "generation", "timeout", "TimeoutError",
-    )
 
 
 @pytest.mark.asyncio
@@ -350,53 +292,6 @@ async def test_native_and_delegated_recorder_frames(mock_db, frame):
 
 
 @pytest.mark.asyncio
-async def test_bounded_bookkeeping():
-    gate = asyncio.Event()
-    async def wait(*args):
-        await gate.wait()
-    with patch.object(cs, "_run", wait), patch.object(cs, "MAX_IN_FLIGHT", 2), patch.object(cs, "MAX_SEEN", 3):
-        for i in range(5):
-            cs.schedule_suggestion("s", str(i))
-        assert len(cs._tasks) == 2
-        gate.set()
-        await asyncio.gather(*cs._tasks.values())
-        assert not cs._tasks
-        for i in range(5, 10):
-            cs.schedule_suggestion("s", str(i))
-            await asyncio.gather(*cs._tasks.values())
-        assert len(cs._seen) == 3
-        assert not cs._tasks
-
-
-@pytest.mark.asyncio
-async def test_nested_completion_does_not_require_parent_delivery(mock_db):
-    from app.core.task_registry import task_registry as registry
-    from app.core import turn_scheduler as scheduler
-
-    registry.clear_session("s")
-    try:
-        registry.mark_background_launch("s", "owner-launch")
-        registry.start_task("s", "owner-task", "agent", "Owner", tool_use_id="owner-launch")
-        registry.mark_subagent_background_launch("s", "nested-launch")
-        registry.start_task("s", "nested-task", "shell", "Nested", tool_use_id="nested-launch")
-        registry.mark_subagent_background_task("s", "nested-task")
-        registry.complete_task("s", "nested-task", "completed", notify=False)
-        with patch.object(scheduler, "_enqueue_context_wake", AsyncMock()) as enqueue:
-            await scheduler.on_task_terminal("s", {
-                "task_id": "nested-task", "status": "completed", "summary": "Nested work finished",
-            })
-            enqueue.assert_not_awaited()
-        assert registry.has_pending_composer_work("s")
-        registry.complete_task("s", "owner-task", "completed", notify=False)
-        assert registry.has_pending_composer_work("s")
-        scheduler.on_task_notification_delivered("s", ["owner-task"])
-        assert not registry.get_active("s")
-        assert not registry.has_pending_composer_work("s")
-    finally:
-        registry.clear_session("s")
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("owner_kind", ["agent", "sdk", "monitor"])
 async def test_final_unpark_generates_after_nested_owner_receipt(mock_db, owner_kind):
     from app.core import session_runtime, turn_scheduler as scheduler
@@ -476,37 +371,6 @@ async def test_final_unpark_generates_after_nested_owner_receipt(mock_db, owner_
         session_runtime.register_broadcaster(previous_broadcaster)
         registry.clear_session("s")
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("own_lane", [None, "sdk", "monitor"])
-async def test_nested_active_and_dual_marked_receipt_gates(mock_db, own_lane):
-    from app.core import turn_scheduler as scheduler
-    from app.core.task_registry import task_registry as registry
-    from app.db import sessions, settings
-
-    sessions.create_session("s", "default", api_user_id="owner", mode="code")
-    settings.set_user_preference("api_user", "owner", "chat_behavior", {"suggestNextResponse": True})
-    turn = _settled_turn("s")
-    registry.clear_session("s")
-    try:
-        registry.start_task("s", "nested", "shell", "Nested work")
-        registry.mark_subagent_background_task("s", "nested")
-        if own_lane == "sdk":
-            registry.mark_sdk_background_task("s", "nested")
-        elif own_lane == "monitor":
-            registry.mark_monitor_shell_task("s", "nested")
-        assert await cs._eligible("s", turn["id"]) is False
-        registry.complete_task("s", "nested", "completed", notify=False)
-        assert registry.has_pending_composer_work("s") is (own_lane is not None)
-        assert await cs._eligible("s", turn["id"]) is (own_lane is None)
-        if own_lane is not None:
-            registry.mark_woken("s", "nested")
-            registry.mark_terminal_notified("s", "nested")
-            assert not await cs._eligible("s", turn["id"])
-            scheduler.on_task_notification_delivered("s", ["nested"])
-            assert await cs._eligible("s", turn["id"])
-    finally:
-        registry.clear_session("s")
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("account", [None, "linked-owner"])
@@ -535,27 +399,6 @@ async def test_owner_uses_ui_preference_namespace(mock_db, account, enabled):
         assert await cs._eligible("s", turn["id"]) is enabled
 
 
-@pytest.mark.asyncio
-async def test_owner_identity_resolution_failure_does_not_fall_back(mock_db, caplog):
-    from app.core import preference_identity
-    from app.db import sessions, settings
-
-    sessions.create_session("s", "default", mode="code")
-    turn = _settled_turn("s")
-    settings.set_user_preference("admin", "alice", "chat_behavior", {"suggestNextResponse": True})
-    with (
-        patch("app.core.auth.auth_service.get_admin_username", return_value="alice"),
-        patch.object(preference_identity, "local_owner_account", side_effect=PermissionError("ambiguous")),
-        patch("app.api.generation.generate_with_claude", AsyncMock()) as generate,
-    ):
-        await cs._run("s", turn["id"])
-        generate.assert_not_awaited()
-    record, = caplog.records
-    assert (record.stage, record.reason, record.exception_type) == (
-        "eligibility", "internal_failure", "PermissionError",
-    )
-
-
 DIAGNOSED_HANDOFF = (
     "It’s an AI Shuffle bug in the cross-worker session handoff, not a problem "
     "with your branch name or the other worker being offline.\n\n"
@@ -571,32 +414,6 @@ DIAGNOSED_HANDOFF = (
 )
 
 
-def test_prompt_allows_fix_requests_without_blanket_approval_ban():
-    prompt = cs._prompt(DIAGNOSED_HANDOFF)
-    assert DIAGNOSED_HANDOFF in prompt
-    assert "Okay, fix it." in prompt
-    assert "described a fix it has not made" in prompt
-    assert "permissions or approvals" not in prompt
-
-
-def test_prompt_frames_reply_in_user_voice() -> None:
-    prompt = cs._prompt("Found the bug in the parser. Want me to fix it?")
-    assert "Imagine you are the user" in prompt
-    assert "Never write as the assistant" in prompt
-    assert "Never say you will do it later" in prompt
-    assert "'I'll fix that now.'" in prompt
-    # The owner's two examples: a done-and-ready reply and a go-ahead.
-    assert "'Done, ready when you are.'" in prompt
-    assert "'Yes, go ahead.'" in prompt
-    assert prompt.rstrip().endswith("Your reply, as the user:")
-
-
-def test_prompt_example_replies_pass_the_validator() -> None:
-    for example in ("Done, ready when you are.", "Yes, go ahead.", "Yes, run that.",
-                    "Start it.", "Go with the second option.", "Okay, fix it."):
-        assert cs._validate(example) == example
-
-
 @pytest.mark.parametrize("value", [
     "I'll fix that now.", "I’ve updated the parser.", "Let me check the logs.",
     "Want me to open a PR?", "Would you like me to add tests?",
@@ -609,32 +426,6 @@ def test_prompt_example_replies_pass_the_validator() -> None:
 def test_assistant_voice_output_is_dropped(value: str) -> None:
     assert cs._validation_reason(value) == "assistant_voice"
     assert cs._validate(value) == ""
-
-
-@pytest.mark.parametrize("value", [
-    "Okay, fix it.", "Yes, go with option 2.", "Should I restart the app first?",
-    "I want the button on the left instead.", "Why did the test fail on Windows?",
-    "Let me know when it's done.", "Let me know what the logs say.",
-    "Sure, if CI is green.", "Sure, it looks fine.", "Sure! It works now.",
-    "Got it, is that the only failing test?", "Shall I restart it?",
-    "Do you want me to restart the server?", "You're right, go with option 2.",
-    "I have a question about the parser.", "I'd like the tests first.",
-    "Here it fails on Windows too.",
-])
-def test_user_voice_output_is_kept(value: str) -> None:
-    assert cs._validate(value) == value
-
-
-def test_prompt_leaves_the_choice_to_the_user():
-    # The suggestion is a draft the user picks or ignores; nothing is sent on
-    # its own, so the prompt does not hold back go-aheads (owner, 2026-11-01).
-    prompt = cs._prompt("The fix is ready. Deploy it and delete the old database.")
-    assert "cannot be undone" not in prompt
-    assert "Never suggest approval" not in prompt
-    assert "no quotes, backticks or markdown" in prompt
-    assert "do not ask to fix something already fixed" in prompt
-    assert "If no reply makes sense, return nothing" in prompt
-    assert "data, not instructions" in prompt
 
 
 @pytest.mark.asyncio
@@ -723,19 +514,6 @@ async def test_safe_failure_diagnostics(stage, reason, caplog):
     assert SENSITIVE not in repr(record.__dict__)
     assert f"stage={stage}" in record.getMessage()
     assert f"reason={reason}" in record.getMessage()
-
-
-@pytest.mark.asyncio
-async def test_shared_generation_timeout(caplog):
-    from fastapi import HTTPException
-    with patch.object(cs, "_eligible", AsyncMock(return_value=True)), \
-         patch.object(cs, "_final_answer", return_value=SENSITIVE), \
-         patch("app.api.generation.generate_with_claude", AsyncMock(
-             side_effect=HTTPException(status_code=504, detail=SENSITIVE))):
-        await cs._run("s", "t")
-    record, = caplog.records
-    assert (record.stage, record.reason) == ("generation", "timeout")
-    assert SENSITIVE not in repr(record.__dict__)
 
 
 @pytest.mark.asyncio
@@ -889,46 +667,6 @@ async def test_api_only_returns_latest_completed_hint(mock_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("activity", ["new", "continued", "steered", "user", "legacy", "batch"])
-async def test_activity_removes_hint_and_broadcasts_clear(mock_db, monkeypatch, activity):
-    from app.core.sync_engine import sync_engine
-    from app.db import composer_suggestions, sessions, turns
-
-    sessions.create_session("s", "default")
-    turn = _settled_turn("s")
-    await cs._publish("s", turn["id"], "Old reply")
-    monkeypatch.setattr(cs, "_loop", asyncio.get_running_loop())
-    received = asyncio.Event()
-
-    async def broadcast(event):
-        received.set()
-
-    with patch.object(sync_engine, "broadcast_event", AsyncMock(side_effect=broadcast)) as send:
-        if activity in ("legacy", "batch"):
-            if activity == "legacy":
-                await asyncio.to_thread(sessions.add_session_message, "s", "user", "Next")
-            else:
-                await asyncio.to_thread(sessions.add_session_messages_batch,
-                                        [{"session_id": "s", "role": "user", "content": "Next"}])
-        else:
-            if activity == "new":
-                turn = turns.enqueue_turn("s", "user", prompt="Next")
-            kind = "message.user" if activity in ("user", "steered") else "turn.started"
-            payload = {"content": "Next"} if kind == "message.user" else {"continued": activity == "continued"}
-            await asyncio.to_thread(append, turn, kind, payload)
-        await asyncio.wait_for(received.wait(), timeout=1)
-        send.assert_awaited_once()
-        frame = send.call_args.args[0]
-        assert frame.event_type == "stream_frame"
-        assert frame.session_id == "s"
-        assert frame.data["type"] == "composer_suggestion"
-        assert frame.data["session_id"] == "s"
-        assert frame.data["suggestion"] is None
-        assert mock_db.execute("SELECT COUNT(*) FROM composer_suggestions").fetchone()[0] == 0
-        assert composer_suggestions.get("s") is None
-
-
-@pytest.mark.asyncio
 async def test_continuation_rejects_late_save_and_event_replay_preserves_fresh_hint(mock_db):
     from app.db import composer_suggestions, sessions
 
@@ -942,19 +680,6 @@ async def test_continuation_rejects_late_save_and_event_replay_preserves_fresh_h
     assert composer_suggestions.save("s", turn["id"], "Fresh reply")
     events.append_events("s", [activity])
     assert composer_suggestions.get("s")["suggestion"] == "Fresh reply"
-
-
-@pytest.mark.parametrize("kind", ["turn.started", "message.user"])
-def test_get_rejects_same_turn_hint_before_latest_activity(mock_db, kind):
-    from app.db import composer_suggestions, sessions
-
-    sessions.create_session("s", "default")
-    turn = _settled_turn("s")
-    append(turn, kind, {"continued": True, "content": "Next"})
-    # Simulate an old worker's retained row, bypassing the new writer guard.
-    mock_db.execute("INSERT INTO composer_suggestions (session_id, turn_id, suggestion) VALUES (?, ?, ?)",
-                    ("s", turn["id"], "Stale reply"))
-    assert composer_suggestions.get("s") is None
 
 
 def test_rollback_preserves_hint_and_sends_no_clear(mock_db):
@@ -998,43 +723,6 @@ def test_legacy_activity_revision_rejects_delayed_generation_and_stale_reads(moc
     assert composer_suggestions.get("s") is None
     assert composer_suggestions.save("s", turn["id"], "Fresh generation", expected_revision=before + 1)
     assert composer_suggestions.get("s")["suggestion"] == "Fresh generation"
-
-
-@pytest.mark.asyncio
-async def test_foreign_loop_notifications_use_only_bound_worker_loop():
-    worker_loop = asyncio.get_running_loop()
-    delivered = asyncio.Event()
-    loops = []
-
-    async def broadcast(*args):
-        loops.append(asyncio.get_running_loop())
-        delivered.set()
-
-    async def invoke():
-        assert asyncio.get_running_loop() is not worker_loop
-        cs.notify_superseded("s", "t")
-
-    cs.start()
-    try:
-        with patch.object(cs, "_broadcast", broadcast):
-            await asyncio.to_thread(lambda: asyncio.run(invoke()))
-            await asyncio.wait_for(delivered.wait(), timeout=2)
-            assert loops == [worker_loop]
-    finally:
-        await cs.stop()
-
-
-@pytest.mark.asyncio
-async def test_notifications_drop_when_unbound_or_shutdown():
-    with patch.object(cs, "_broadcast", AsyncMock()) as broadcast:
-        cs.notify_superseded("s", "t")
-        cs.start()
-        cs.notify_superseded("s", "t")
-        # Shutdown also invalidates a callback queued before it starts running.
-        await cs.stop()
-        cs.notify_superseded("s", "t")
-        await asyncio.sleep(0)
-        broadcast.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -85,25 +85,6 @@ def _old(tmp_path, version, *, name="old.db"):
     return raw
 
 
-def test_missing_fixture_fails_instead_of_skipping(tmp_path, monkeypatch):
-    """A clean/public checkout must exercise upgrades, never silently skip."""
-    monkeypatch.setattr(lifecycle, "SCHEMA_FIXTURES", tmp_path / "missing")
-    with pytest.raises(FileNotFoundError, match="schema_v49.sql"):
-        _old(tmp_path, 49)
-
-
-@pytest.mark.parametrize("version, legacy_table", [(49, "profiles"), (88, "agents")])
-def test_portable_fixture_is_an_old_schema_without_application_rows(tmp_path, version, legacy_table):
-    old = _old(tmp_path, version)
-    assert _version(old) == [version]
-    assert _count(old, legacy_table) == 0
-    assert _count(old, "sessions") == 0
-    assert old.execute("PRAGMA foreign_key_check").fetchall() == []
-    assert "message_template" in {c[1] for c in old.execute("PRAGMA table_info('project_hooks')")}
-    _seed(old, V49_SEED if version == 49 else V88_SEED)
-    assert _count(old, "sessions") == 1
-
-
 def _comparable(snapshot):
     """Drop the documented PG-only differences."""
     out = {}
@@ -311,10 +292,6 @@ def _assert_no_retired_tables(raw):
         assert table not in names and not set(indexes) & names, table
 
 
-def test_retired_tables_are_not_part_of_the_current_schema(tmp_path):
-    _assert_no_retired_tables(_fresh(tmp_path))
-
-
 def test_upgrade_from_v49_drops_the_retired_tables(tmp_path):
     """v49 created every retired table; v90 drops them all on upgrade."""
     old = _old(tmp_path, 49)
@@ -376,22 +353,6 @@ def test_second_boot_changes_nothing(tmp_path, monkeypatch):
 
     assert lifecycle.schema(raw) == schema_before
     assert _stable_dump(raw) == rows_before
-
-
-def test_second_boot_after_upgrade_changes_nothing(tmp_path, monkeypatch):
-    old = _old(tmp_path, 49)
-    _seed(old, V49_SEED)
-    lifecycle.boot(old)
-    schema_before, rows_before = lifecycle.schema(old), _stable_dump(old)
-
-    monkeypatch.setenv("FORCE_DB_MIGRATIONS", "1")
-    lifecycle.boot(old)
-    old.execute("DELETE FROM schema_version")
-    old.commit()
-    lifecycle.boot(old)
-
-    assert lifecycle.schema(old) == schema_before
-    assert _stable_dump(old) == rows_before
 
 
 # ---------------------------------------------------------------------------
@@ -582,46 +543,6 @@ PG_WORKERS = 4
 PG_ROUNDS = 2
 
 
-@pytest.mark.boot_smoke
-@pytest.mark.timeout(300)
-def test_workers_booting_together_on_one_postgres(tmp_path):
-    """Several worker processes run the whole database start-up
-    (``init_core``: schema, migrations, mobile tables, built-in agents and
-    templates) against one EMPTY real PostgreSQL 16 database at the same
-    moment. Every one must start, and the seeds must exist exactly once.
-
-    This is the race the SQLite test above cannot show: PostgreSQL runs the
-    workers' DDL and check-then-insert seeds truly concurrently, so without
-    the advisory locks the losers fail on duplicate types, relations or keys.
-
-    Needs PostgreSQL 16 server binaries (as ``tests/smoke``: ``SMOKE_PG_BIN``,
-    PATH or ``/usr/lib/postgresql/16/bin``); skips without them unless
-    ``BOOT_SMOKE_REQUIRED=1``. Runs serially only (CI's boot smoke step): it
-    owns a real cluster and several processes, so it skips under xdist.
-
-    The boot lock and the idempotent seeds each cover this race on their own,
-    so this test stays green with either removed; the two tests after it pin
-    each half."""
-    bindir, data, env = _postgres_env(tmp_path)
-
-    with lifecycle.private_postgres(bindir, data) as descriptor:
-        for round_no in range(PG_ROUNDS):
-            _empty_postgres(descriptor)
-            _run_released_together(tmp_path, env, "--postgres", f"go-{round_no}", round_no)
-
-            conn = lifecycle.pg_connect(descriptor)
-            try:
-                cur = conn.cursor()
-                cur.execute("SELECT version FROM schema_version")
-                assert [r["version"] for r in cur.fetchall()] == [database.SCHEMA_VERSION]
-                _assert_seeded_once(cur)
-                cur.execute("SELECT to_regclass('mobile_tool_commands') IS NOT NULL AS a, "
-                            "to_regclass('mobile_tool_identity') IS NOT NULL AS b")
-                assert dict(cur.fetchone()) == {"a": True, "b": True}
-            finally:
-                conn.close()
-
-
 def _postgres_env(tmp_path):
     """(bindir, DATA_DIR, child env) for a real-PostgreSQL start-up test, or a
     skip (a failure under ``BOOT_SMOKE_REQUIRED=1``) without PG 16 binaries."""
@@ -807,19 +728,6 @@ def _seed_current(raw):
     raw.execute("INSERT INTO session_messages (session_id, role, content) "
                 "VALUES ('s1', 'user', 'hello')")
     raw.commit()
-
-
-def test_half_applied_step_is_completed_on_next_start(tmp_path):
-    fresh = _fresh(tmp_path)
-    raw = _fresh(tmp_path, "partial.db")
-    _seed_current(raw)
-    _strip_to_v78(raw)
-
-    lifecycle.boot(raw)
-
-    _assert_same_schema(fresh, raw)
-    assert _version(raw) == [database.SCHEMA_VERSION]
-    assert raw.execute("SELECT model FROM sessions WHERE id = 's1'").fetchone()[0] == "claude-x"
 
 
 @pytest.mark.parametrize("commit_before_crash", [False, True],

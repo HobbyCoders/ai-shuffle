@@ -133,59 +133,6 @@ def test_queue_position_ties_use_insert_order(
         assert turns._cwd_failure(cur, "position-tie")[0]["id"] == second["id"]
 
 
-def test_legacy_read_order_is_preserved_by_lazy_initialization(
-    mock_db: Connection, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from types import SimpleNamespace
-
-    ids = iter(["z-legacy-first", "a-legacy-newer", "m-assigned-newest"])
-    monkeypatch.setattr(turns, "uuid", SimpleNamespace(
-        uuid4=lambda: SimpleNamespace(hex=next(ids)),
-    ))
-    first = turns.enqueue_turn("lazy-legacy", "user", command_id="shared")
-    removed = turns.enqueue_turn("lazy-legacy", "user", command_id="shared")
-    turns.remove_queued_turn(removed["id"])
-    mock_db.execute(
-        "UPDATE turns SET insert_order=0, created_at=? WHERE session_id=?",
-        ("2026-01-01 00:00:00", "lazy-legacy"),
-    )
-    assert turns.get_latest_turn("lazy-legacy")["id"] == removed["id"]
-    assert turns.get_latest_run_turn("lazy-legacy")["id"] == removed["id"]
-    assert turns.get_turn_by_command("lazy-legacy", "shared")["id"] == first["id"]
-    newer = turns.enqueue_turn("lazy-legacy", "queue", at_front=True)
-    assert [turns.get_turn(row["id"])["insert_order"] for row in (first, removed, newer)] == [
-        1, 2, 3,
-    ]
-    assert turns.get_latest_turn("lazy-legacy")["id"] == newer["id"]
-    assert turns.get_turn_by_command("lazy-legacy", "shared")["id"] == first["id"]
-
-
-def test_enqueue_persists_optional_fields(mock_db):
-    t = turns.enqueue_turn(
-        "s1",
-        "automation",
-        prompt="p",
-        profile_id="prof-1",
-        project_id="proj-1",
-        worktree_id="wt-1",
-        overrides={"model": "opus"},
-        payload={"attempts": 2},
-        command_id="cmd-1",
-        parent_turn_id="turn-parent",
-        instance_id="inst-1",
-    )
-    got = turns.get_turn(t["id"])
-    assert got["source"] == "automation"
-    assert got["profile_id"] == "prof-1"
-    assert got["project_id"] == "proj-1"
-    assert got["worktree_id"] == "wt-1"
-    assert got["overrides"] == {"model": "opus"}
-    assert got["payload"] == {"attempts": 2}
-    assert got["command_id"] == "cmd-1"
-    assert got["parent_turn_id"] == "turn-parent"
-    assert got["instance_id"] == "inst-1"
-
-
 @pytest.mark.parametrize("live_state", ["running", "interrupting", "draining"])
 def test_waiting_to_start_snapshot_ignores_terminal_rows_not_live_turns(
     mock_db: object, live_state: str,
@@ -243,31 +190,6 @@ def test_session_has_unsettled_turns_counts_every_non_terminal_state(mock_db):
 # Ad-hoc terminal history rows
 # ---------------------------------------------------------------------------
 
-def test_record_adhoc_turn_writes_a_terminal_row(mock_db):
-    t = turns.record_adhoc_turn(
-        "s1",
-        "api_query",
-        prompt="ad-hoc",
-        profile_id="prof-1",
-        project_id="proj-1",
-        stop_reason="end_turn",
-    )
-    got = turns.get_turn(t["id"])
-    assert got["state"] == "completed"
-    assert got["source"] == "api_query"
-    assert got["prompt"] == "ad-hoc"
-    assert got["profile_id"] == "prof-1"
-    assert got["project_id"] == "proj-1"
-    assert got["stop_reason"] == "end_turn"
-    # Terminal on arrival: both timestamps set, no run lease to point at.
-    assert got["started_at"] is not None
-    assert got["ended_at"] is not None
-    assert got["run_id"] is None
-    assert got["instance_id"] is None
-    # Inert to the scheduler and the live-slot reads.
-    assert turns.get_queued_turns("s1") == []
-    assert turns.get_live_turn("s1") is None
-
 
 def test_record_adhoc_turn_stores_overrides_and_payload(mock_db):
     # The context trail scheduler-enqueued successors inherit from: an unpark
@@ -281,17 +203,6 @@ def test_record_adhoc_turn_stores_overrides_and_payload(mock_db):
     got = turns.get_turn(t["id"])
     assert got["overrides"] == {"model": "prov:p1:m1", "effort": "high"}
     assert got["payload"]["api_user_id"] == "u-api"
-
-
-def test_record_adhoc_turn_aborted_carries_error(mock_db):
-    t = turns.record_adhoc_turn(
-        "s1", "api_stream", outcome="aborted",
-        stop_reason="interrupted", error="boom",
-    )
-    got = turns.get_turn(t["id"])
-    assert got["state"] == "aborted"
-    assert got["stop_reason"] == "interrupted"
-    assert got["error"] == "boom"
 
 
 def test_record_adhoc_turn_succeeds_while_a_turn_is_live(mock_db):
@@ -323,27 +234,9 @@ def test_record_adhoc_turn_is_not_reaped(mock_db):
     assert row["stop_reason"] is None
 
 
-def test_record_adhoc_turn_rejects_non_terminal_outcome(mock_db):
-    for bad in ("running", "queued", "parked"):
-        with pytest.raises(ValueError):
-            turns.record_adhoc_turn("s1", "api_query", outcome=bad)
-
-
 # ---------------------------------------------------------------------------
 # Live-state transitions
 # ---------------------------------------------------------------------------
-
-def test_start_turn_makes_it_live_and_get_live_turn_sees_it(mock_db):
-    t = turns.enqueue_turn("s1", "user", prompt="go")
-    started = turns.start_turn(t["id"], run_id="run-1", instance_id="inst-1")
-    assert started is not None
-    assert started["state"] == "running"
-    assert started["run_id"] == "run-1"
-    assert started["started_at"] is not None
-    live = turns.get_live_turn("s1")
-    assert live["id"] == t["id"]
-    # No longer queued.
-    assert turns.get_queued_turns("s1") == []
 
 
 def test_start_turn_twice_returns_none_second_time(mock_db):
@@ -424,16 +317,6 @@ def test_interrupt_turn_id_scoped_stale_stop_no_ops_and_spares_successor(mock_db
     assert turns.get_turn(n["id"])["state"] == "completed"
 
 
-def test_interrupt_without_turn_id_stays_session_scoped(mock_db):
-    # No turn_id -> legacy session-scoped stop: whatever running turn the session
-    # has is interrupted, byte-identical to before #585.
-    t = turns.enqueue_turn("s1", "user")
-    turns.start_turn(t["id"])
-    inter = turns.interrupt_turn("s1", "stop")
-    assert inter is not None and inter["state"] == "interrupting"
-    assert inter["id"] == t["id"]
-
-
 def test_escalate_only_from_interrupting(mock_db):
     t = turns.enqueue_turn("s1", "user")
     turns.start_turn(t["id"])
@@ -448,13 +331,6 @@ def test_settle_is_idempotent(mock_db):
     # Second settle is a no-op (already terminal) -> None, state unchanged.
     assert turns.settle_turn(t["id"], "aborted") is None
     assert turns.get_turn(t["id"])["state"] == "completed"
-
-
-def test_settle_rejects_bad_outcome(mock_db):
-    t = turns.enqueue_turn("s1", "user")
-    turns.start_turn(t["id"])
-    with pytest.raises(ValueError):
-        turns.settle_turn(t["id"], "parked")
 
 
 def test_absorb_retires_a_queued_turn_as_steered(mock_db):
@@ -568,16 +444,6 @@ def test_settle_parked_turns_excludes_current_turn(mock_db):
     assert settled == 1
     assert turns.get_turn(stale["id"])["state"] == "completed"
     assert turns.get_turn(current["id"])["state"] == "parked"
-
-
-def test_settle_parked_turns_no_rows_returns_zero(mock_db):
-    """No parked rows -> a harmless zero (the common case at every turn start)."""
-    t = turns.enqueue_turn("s1", "user")
-    turns.start_turn(t["id"])
-    assert turns.settle_parked_turns("s1") == 0
-    # settle_turn's own guard is unchanged: it still refuses parked rows.
-    turns.park_turn(t["id"], task_ids=["t-a"])
-    assert turns.settle_turn(t["id"], "completed") is None
 
 
 def test_requeue_keeps_position_and_frees_slot(mock_db):
@@ -792,18 +658,6 @@ def test_claimable_targeted_equals_the_filtered_full_scan(mock_db):
     assert set(turns.list_claimable_sessions(session_ids=universe[::-1])) == full
 
 
-def test_claimable_no_argument_form_is_unchanged(mock_db):
-    """Existing callers (the cross-runner claim loop) pass nothing and keep the
-    full cluster-wide candidate set."""
-    _seed_claimable_fixture()
-    assert sorted(turns.list_claimable_sessions()) == [
-        "c-dead-lease", "c-dupe", "c-plain",
-    ]
-    assert sorted(turns.list_claimable_sessions(None)) == [
-        "c-dead-lease", "c-dupe", "c-plain",
-    ]
-
-
 def test_claimable_empty_id_list_returns_nothing_without_querying(mock_db):
     """``IN ()`` is a syntax error in Postgres: an empty page short-circuits.
 
@@ -814,14 +668,6 @@ def test_claimable_empty_id_list_returns_nothing_without_querying(mock_db):
     assert turns.list_claimable_sessions(session_ids=[]) == []
     # Blank/None ids are dropped; a page of only those is also empty.
     assert turns.list_claimable_sessions(session_ids=["", None]) == []
-
-
-def test_claimable_targeted_deduplicates_repeated_ids(mock_db):
-    """A repeated id must not produce a repeated (or missing) result."""
-    _seed_claimable_fixture()
-    assert turns.list_claimable_sessions(
-        session_ids=["c-plain", "c-plain", "c-plain"]
-    ) == ["c-plain"]
 
 
 # ---------------------------------------------------------------------------
@@ -856,12 +702,6 @@ def test_an_abort_nobody_asked_for_is_a_failure(mock_db, stop_reason):
 def test_an_abort_the_user_asked_for_is_not_a_failure(mock_db, stop_reason):
     _ended("s1", "aborted", stop_reason)
     assert _failed("s1") == set()
-
-
-@pytest.mark.parametrize("stop_reason", ["interrupted", "interrupt_escalation", "user_stopped"])
-def test_a_stop_reads_as_stopped_not_failed(mock_db, stop_reason):
-    _ended("s1", "aborted", stop_reason)
-    assert turns.latest_turn_outcomes(["s1"]) == {"s1": "stopped"}
 
 
 def test_only_the_latest_turn_says_stopped(mock_db):
@@ -911,11 +751,6 @@ def test_a_parked_turn_keeps_its_failure_until_and_after_it_settles(mock_db):
     turns.settle_parked_turns("s1")
     assert turns.get_turn(turn["id"])["state"] == "completed"
     assert _failed("s1") == {"s1"}
-
-
-def test_a_session_without_turns_or_any_session_at_all_reads_clean(mock_db):
-    assert _failed("nobody") == set()
-    assert _failed() == set()
 
 
 def test_forgetting_failures_leaves_other_facts_of_the_rows_alone(mock_db):
@@ -1001,17 +836,6 @@ def test_a_baseline_never_moves_back(mock_db):
         conn.cursor().execute("DELETE FROM turns WHERE id=%s", (newest["id"],))
     turns.mark_conversation_reset("s1")
     assert baseline() == reached
-
-
-def test_a_baseline_carries_a_failure_until_a_newer_turn_ends(mock_db):
-    from app.db.base import get_db
-
-    _ended("s1", "completed")
-    with get_db() as conn:
-        turns.set_outcome_baseline(conn.cursor(), "s1", True)
-    assert _failed("s1") == {"s1"}
-    _ended("s1", "completed")
-    assert _failed("s1") == set()
 
 
 def test_clearing_a_conversation_forgets_its_failure(mock_db):

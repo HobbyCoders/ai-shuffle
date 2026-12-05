@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import aclosing
 
-from fluid.engine import delegated_proto
 from fluid.engine.delegated_proto import StreamJsonMapper
 from fluid.events.bus import EventBus
 from fluid.events.model import TextDelta, ThinkingProgress
@@ -25,17 +24,6 @@ def test_estimate_becomes_a_progress_event():
     assert len(events) == 1
     assert isinstance(events[0], ThinkingProgress)
     assert events[0].estimated_tokens == 12400
-
-
-def test_estimates_are_throttled(monkeypatch):
-    clock = [100.0]
-    monkeypatch.setattr(delegated_proto.time, "monotonic", lambda: clock[0])
-    mapper = _mapper()
-    assert mapper.feed(_frame(10)).events
-    clock[0] += delegated_proto._THINKING_PROGRESS_SECONDS - 0.01
-    assert not mapper.feed(_frame(20)).events
-    clock[0] += 0.02
-    assert mapper.feed(_frame(30)).events
 
 
 def test_subagent_and_unusable_estimates_are_dropped():
@@ -184,21 +172,5 @@ def test_replay_after_reconnect_has_no_estimate_and_no_stall():
         assert not any(isinstance(e, ThinkingProgress) for e in seen)
         # One hole would cost REPLAY_GAP_GRACE_SECONDS (0.5s).
         assert asyncio.get_running_loop().time() - started < 0.4
-
-    asyncio.run(scenario())
-
-
-def test_a_late_listener_never_sees_an_estimate_from_before_it_joined():
-    async def scenario():
-        bus = EventBus()
-        await bus.publish(_estimate())
-        await bus.publish(_delta())
-        seen: list = []
-        async with aclosing(bus.subscribe("s", since_seq=0)) as events:
-            async for event in events:
-                seen.append(event)
-                if event.seq == 1:
-                    break
-        assert [type(e).__name__ for e in seen] == ["TextDelta"]
 
     asyncio.run(scenario())

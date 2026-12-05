@@ -13,7 +13,7 @@ vi.mock('$app/state', () => ({ updated: { current: false, check: kit.check } }))
 
 import { pwa } from './pwa.svelte';
 import { installAppUpdateWatch } from '$lib/services/app-update-watch';
-import { AUTO_RELOAD_COOLDOWN_MS, RESUME_GRACE_MS, registerReloadBlocker } from '$lib/services/app-update';
+import { RESUME_GRACE_MS, registerReloadBlocker } from '$lib/services/app-update';
 import { notifications, notify } from '$lib/stores/notifications';
 
 let visibility: DocumentVisibilityState = 'visible';
@@ -92,13 +92,6 @@ it('a hidden tab reloads once; a second activation inside the cooldown does not 
 	await activate();
 	expect(reload).toHaveBeenCalledTimes(1);
 	expect(banners()).toHaveLength(1);
-});
-
-it('the cooldown is per build and time: another build after it may reload again', async () => {
-	sessionStorage.setItem('ai-shuffle-update-auto-reload', JSON.stringify({ from: 'older-build', at: Date.now() - AUTO_RELOAD_COOLDOWN_MS }));
-	visibility = 'hidden';
-	await activate();
-	expect(reload).toHaveBeenCalledTimes(1);
 });
 
 it('a visible tab gets the banner and reloads on the next hide', async () => {

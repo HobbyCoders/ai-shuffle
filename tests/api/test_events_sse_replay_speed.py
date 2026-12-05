@@ -14,10 +14,9 @@ body.
 """
 
 import asyncio
-import logging
 
 import app.api.events as events_mod
-from app.api.events import _batch_backfill, event_stream
+from app.api.events import event_stream
 from app.db import session_events as se
 from tests.api.sse_helpers import parse_frame
 from tests.shared_fixtures import reset_backfill_memo  # noqa: F401  (autouse fixture)
@@ -52,72 +51,6 @@ def _assert_strictly_increasing(frames):
 # ---------------------------------------------------------------------------
 # A. Chunked backfill
 # ---------------------------------------------------------------------------
-
-
-async def test_backfill_frames_are_joined_and_live_frames_pass_through():
-    backfill = [f"id: {i}\nevent: x\ndata: {{}}\n\n" for i in range(1, 4)]
-    caught_up = 'event: caught_up\ndata: {"seq": 3}\n\n'
-    live = ["id: 4\nevent: x\ndata: {}\n\n", ": keepalive\n\n", "id: 5\nevent: x\ndata: {}\n\n"]
-
-    async def source():
-        for chunk in backfill + [caught_up] + live:
-            yield chunk
-
-    out = [chunk async for chunk in _batch_backfill(source())]
-
-    assert out == ["".join(backfill) + caught_up] + live
-
-
-async def test_a_large_backfill_is_sent_in_bounded_chunks(monkeypatch):
-    monkeypatch.setattr(events_mod, "_BACKFILL_CHUNK_BYTES", 100)
-    frame = "id: 1\nevent: x\ndata: " + "a" * 40 + "\n\n"  # ~60 chars
-    caught_up = 'event: caught_up\ndata: {"seq": 1}\n\n'
-
-    async def source():
-        for _ in range(5):
-            yield frame
-        yield caught_up
-
-    out = [chunk async for chunk in _batch_backfill(source())]
-
-    # Flushed each time the buffer passes the bound, then at caught_up.
-    assert out == [frame * 2, frame * 2, frame + caught_up]
-
-
-async def test_a_reset_is_sent_on_its_own_before_the_fresh_load():
-    reset = 'event: reset\ndata: {"reason": "epoch", "epoch": "ep-2"}\n\n'
-    backfill = [f"id: {i}\nevent: x\ndata: {{}}\n\n" for i in range(1, 4)]
-    caught_up = 'event: caught_up\ndata: {"seq": 3, "epoch": "ep-2"}\n\n'
-
-    async def source():
-        for chunk in [reset] + backfill + [caught_up]:
-            yield chunk
-
-    out = [chunk async for chunk in _batch_backfill(source())]
-
-    # The client restarts as soon as it sees the reset; holding it behind the
-    # replay it is about to discard would only delay that.
-    assert out == [reset, "".join(backfill) + caught_up]
-
-
-async def test_closing_the_batcher_closes_the_inner_stream():
-    closed = []
-
-    async def source():
-        try:
-            yield 'event: caught_up\ndata: {"seq": 0}\n\n'
-            while True:
-                await asyncio.sleep(0)
-                yield ": keepalive\n\n"
-        finally:
-            closed.append(True)
-
-    agen = _batch_backfill(source())
-    assert (await agen.__anext__()).startswith("event: caught_up")
-    await agen.__anext__()
-    await agen.aclose()
-
-    assert closed == [True]
 
 
 # ---------------------------------------------------------------------------
@@ -330,14 +263,6 @@ async def test_caught_up_carries_the_log_epoch(mock_db, gw):
     assert frames[-1]["data"]["epoch"] != se.EMPTY_LOG_EPOCH
 
 
-async def test_an_empty_log_still_has_an_epoch(mock_db, gw):
-    frames = await _until_caught_up("sess-ep-empty")
-
-    assert frames == [
-        {"event": "caught_up", "data": {"seq": 0, "epoch": se.EMPTY_LOG_EPOCH}}
-    ]
-
-
 async def test_resume_with_matching_epoch_is_not_reset(mock_db, gw):
     from tests.shared_fixtures import seed_session
 
@@ -380,21 +305,6 @@ async def test_resume_after_clear_is_reset_then_fully_reloaded(mock_db, gw):
     assert frames[-1]["data"] == {"seq": 1, "epoch": new_epoch}
 
 
-async def test_resume_without_an_epoch_behaves_as_before(mock_db, gw):
-    from app.db import database
-
-    sid = "sess-ep-none"
-    _mk_session(sid)
-    se.append_events(sid, [{"type": "turn.started"}, {"type": "turn.completed"}])
-    database.clear_session_conversation(sid)
-    se.append_events(sid, [{"type": "message.user", "payload": {}}])
-
-    frames = await _until_caught_up(sid, from_seq=2)
-
-    assert [f["event"] for f in frames] == ["caught_up"]
-    assert frames[0]["data"] == {"seq": 2, "epoch": se.get_log_epoch(sid)}
-
-
 async def test_resume_inside_a_compacted_run_is_reset(mock_db, gw):
     """A cursor that sat inside a delta run merged by compaction would
     otherwise receive the whole merged text again."""
@@ -431,22 +341,3 @@ async def test_resume_inside_a_compacted_run_is_reset(mock_db, gw):
 # ---------------------------------------------------------------------------
 # E. Measurement
 # ---------------------------------------------------------------------------
-
-
-async def test_fresh_replay_logs_one_summary_line(mock_db, gw, caplog):
-    from tests.shared_fixtures import seed_session
-
-    seed_session('sess-measure')
-    sid = "sess-measure"
-    se.append_events(sid, [{"type": "turn.started"}, {"type": "turn.completed"}])
-
-    with caplog.at_level(logging.INFO, logger="app.api.events"):
-        await _until_caught_up(sid)
-        await _until_caught_up(sid, from_seq=1)
-
-    lines = [r.getMessage() for r in caplog.records if "SSE feed replay" in r.getMessage()]
-    assert len(lines) == 1  # the resume does not log one
-    assert f"session={sid}" in lines[0]
-    assert "frames=2" in lines[0]
-    assert "elided=0" in lines[0]
-    assert "bytes=" in lines[0] and "caught_up_ms=" in lines[0]

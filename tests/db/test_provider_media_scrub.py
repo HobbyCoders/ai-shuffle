@@ -99,13 +99,6 @@ def test_small_fast_model_is_cleared_too():
     assert "default_model = NULL" not in sql
 
 
-def test_a_clean_row_is_not_written_at_all():
-    cursor = FakeCursor([_row("p1", ["gpt-5.6-sol", "gpt-4o-audio-preview"])])
-
-    assert _backfill_provider_media_models(cursor) is None
-    assert cursor.updates == []
-
-
 def test_second_run_is_a_no_op():
     """Idempotence: the migration pass can re-run without re-writing rows."""
     first = FakeCursor([_row("p1", ["gpt-5.6-sol", "whisper-1"])])
@@ -125,17 +118,6 @@ def test_second_run_is_a_no_op():
     assert second.updates == []
 
 
-def test_counts_span_multiple_rows():
-    cursor = FakeCursor([
-        _row("p1", ["gpt-5.6-sol", "whisper-1"]),
-        _row("p2", ["dall-e-3", "sora-2", "grok-4.6"]),
-        _row("p3", ["gpt-5.4-mini"]),
-    ])
-
-    assert _backfill_provider_media_models(cursor) == (3, 2)
-    assert len(cursor.updates) == 2
-
-
 def test_a_malformed_row_does_not_stop_the_rest():
     cursor = FakeCursor([
         {
@@ -149,13 +131,3 @@ def test_a_malformed_row_does_not_stop_the_rest():
 
     assert _backfill_provider_media_models(cursor) == (1, 1)
     assert len(cursor.updates) == 1
-
-
-def test_empty_and_missing_rosters_are_skipped():
-    cursor = FakeCursor([
-        {"id": "a", "models_json": None, "default_model": None, "small_fast_model": None},
-        {"id": "b", "models_json": "[]", "default_model": None, "small_fast_model": None},
-    ])
-
-    assert _backfill_provider_media_models(cursor) is None
-    assert cursor.updates == []

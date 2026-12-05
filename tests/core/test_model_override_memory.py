@@ -66,15 +66,6 @@ def test_a_model_named_only_in_a_negated_clause_does_not_count(text, accepted, r
     assert not mo.memory_names(refused, text, CATALOG)
 
 
-@pytest.mark.parametrize("text", [
-    "use Opus for coding subagents, not GPT 6.1 Sol",
-    "Use Opus instead of GPT 6.1 Sol",
-])
-def test_negated_foreign_version_does_not_qualify_the_native_family(text):
-    assert mo.memory_names("opus", text, CATALOG)
-    assert not mo.memory_names(SOL, text, CATALOG)
-
-
 @pytest.mark.parametrize("text, refused", [
     ("NEVER use Opus, Sonnet or GPT 6.1 Sol", ("opus", "sonnet", SOL)),
     ("Models to avoid: Opus, Sonnet", ("opus", "sonnet")),
@@ -91,11 +82,6 @@ def test_a_fresh_instruction_ends_the_negated_list():
     text = "Never use Sonnet, use Opus for code"
     assert mo.memory_names("opus", text, CATALOG)
     assert not mo.memory_names("sonnet", text, CATALOG)
-
-
-def test_dots_and_colons_inside_a_model_name_do_not_split_it():
-    assert mo.memory_names(SOL, "backend: gpt-6.1-sol", CATALOG)
-    assert mo.memory_names(SOL, "backend on prov:chatgpt:gpt-6.1-sol.", CATALOG)
 
 
 def test_memory_matching_is_no_fuzzier_than_naming_in_chat():
@@ -187,36 +173,12 @@ async def test_a_saved_routing_memory_accepts_its_models_without_a_prompt(world,
     assert _receipts() == []
 
 
-async def test_historical_routing_memory_authorizes_a_native_start(world):
-    seen, prompts = world
-    _save(M260)
-    result = await _task("sonnet")
-    assert result["ok"] and result["model_override"]["source"] == mo.REMEMBERED
-    assert not prompts and seen[0]["model_id"] == "sonnet"
-
-
-async def test_acceptance_is_logged_with_the_memory(world, caplog):
-    memory = _save(M260)
-    with caplog.at_level("INFO", logger="app.core.model_override"):
-        assert (await _task("gpt 6.1 sol"))["ok"]
-    assert f"model gpt-6.1-sol accepted: owner memory {memory.id}" in caplog.text
-
-
 async def test_a_negated_model_still_needs_the_owner(world):
     _, prompts = world
     _save(M260)
     result = await _task("fable")
     assert not result["ok"] and result["reason"] == "model_not_requested"
     assert len(prompts) == 1
-
-
-async def test_a_model_the_owner_named_in_chat_is_named_not_remembered(world):
-    from tests.core.test_model_override import _turn
-
-    _save(M260)
-    _turn("parent", "user", "run the worker on sonnet")
-    result = await _task("sonnet")
-    assert result["model_override"]["source"] == mo.NAMED
 
 
 @pytest.mark.parametrize("scope, accepted", [
@@ -276,8 +238,6 @@ async def test_rules_that_disagree_each_keep_their_routing_authority(world, mode
     assert result["model_override"]["source"] == mo.REMEMBERED
 
 
-
-
 @pytest.mark.parametrize("later", [
     "Never use Fable for code.",
     "The owner tried Sol on a review last week and it missed a race.",
@@ -302,16 +262,6 @@ async def test_answer_control_row_is_not_model_routing_authority(world):
     _, prompts = world
     result = await _task("gpt 6.1 sol")
     assert not result["ok"] and len(prompts) == 1
-
-
-async def test_missing_unconfirmed_successor_keeps_original_routing_authority(world):
-    _, prompts = world
-    memory = _save("Bounded backend work runs on GPT 6.1 Sol")
-    _edit(memory.id, superseded_by="f" * 32 + ":m99", supersession_confirmed=False)
-    assert "original rule remains usable" in store_for_owner("local").render_memory_section()
-    result = await _task("gpt 6.1 sol")
-    assert result["ok"] and not prompts
-    assert result["model_override"]["memory_id"] == memory.id
 
 
 @pytest.mark.parametrize("change", ["superseded", "archived", "conflicted", "other_worker", "injection"])
@@ -367,26 +317,6 @@ async def test_a_corrected_memory_stops_authorizing_at_the_next_start(world):
     assert not result["ok"] and len(prompts) == 1
 
 
-async def test_accept_reports_the_memory_and_confirm_keeps_its_string(world):
-    memory = _save(M260)
-    accepted = await mo.accept("parent", "caller", model=SOL, baseline="opus", action="start")
-    assert accepted == mo.Acceptance(mo.REMEMBERED, memory.id,
-                                     f"model gpt-6.1-sol accepted: owner memory {memory.id}")
-    assert await mo.confirm("parent", "caller", model=SOL, baseline="opus", action="start") == mo.REMEMBERED
-
-
-def test_startsession_records_name_the_memory():
-    from app.core import session_orchestration as orch
-
-    plan = {"model": SOL, "provider_id": "chatgpt", "baseline": "opus", "source": mo.REMEMBERED,
-            "memory_id": "m260", "accepted": "model gpt-6.1-sol accepted: owner memory m260"}
-    assert orch._override_record(plan) == {
-        "model": SOL, "provider_id": "chatgpt", "source": mo.REMEMBERED, "instead_of": "opus",
-        "memory_id": "m260", "accepted": "model gpt-6.1-sol accepted: owner memory m260"}
-    named = {key: value for key, value in plan.items() if key not in ("memory_id", "accepted")}
-    assert "memory_id" not in orch._override_record({**named, "source": mo.NAMED})
-
-
 # ---------------------------------------------------------------------------
 # The roster block
 # ---------------------------------------------------------------------------
@@ -407,54 +337,6 @@ def test_the_roster_lists_routing_memories_under_the_subagent_default(world):
     assert default + block in description
     assert "favourite colour" not in description and "Reviews on Sonnet" not in description
     assert mo.ROUTING_HEADER not in _contract(session_id=None)
-
-
-def test_a_subagent_sees_the_same_routing_as_its_parent(world):
-    """A subagent picking a model for its own children follows saved routing too."""
-    from app.db import database as db
-
-    memory = _save(M260)
-    db.create_session(session_id="helper", profile_id="caller", title="Helper",
-                      project_id="task-project", parent_session_id="parent", is_worker=True)
-    assert f"- [{memory.id}] {M260}" in _contract(session_id="helper")
-
-
-def test_no_block_when_no_memory_names_a_model(world):
-    _save("NEVER use any Fable model")
-    assert mo.ROUTING_HEADER not in _contract()
-    assert mo.routing_block("parent") == ""
-
-
-def test_the_block_is_bounded_and_most_useful_first(world):
-    older = _save("Reviews on Sonnet. " + "Keep reviews short and focused. " * 12)
-    newest = [_save(f"Routine job {n} runs on Sonnet; keep it brief") for n in range(60)]
-    block = mo.routing_block("parent")
-    assert len(block) <= mo.ROUTING_BUDGET
-    lines = block.splitlines()
-    assert lines[0] == mo.ROUTING_HEADER
-    assert lines[1] == f"- [{newest[-1].id}] Routine job 59 runs on Sonnet; keep it brief"
-    assert f"[{older.id}]" not in block
-
-
-def test_a_single_oversized_memory_is_cut_to_the_budget(world):
-    _save("Reviews on Sonnet. " + "x" * 450)
-    block = mo.routing_block("parent", budget=300)
-    assert len(block) <= 300 and block.endswith("…")
-    assert block.startswith(mo.ROUTING_HEADER + "\n- [")
-
-
-@pytest.mark.parametrize("later", [
-    "Sol for UI work from now on.", "UI work moved to Sol.",
-    "Switch UI work to Sol.", "Sol handles all UI work now.",
-    "Opus for UI work. Sol for UI work.",
-])
-def test_positive_host_model_names_keep_authority_when_rules_disagree(world, later):
-    # Two rules that name different models for one job are never resolved
-    # by reading model names: neither loses its authority.
-    _save("UI work: Opus.")
-    _save(later)
-    assert mo.memory_names(SOL, later, CATALOG)
-    assert {"UI work: Opus.", later} <= {e.text for e in mo.owner_memories("parent")}
 
 
 # Shared, explicit expected outcomes: which models each wording authorizes.

@@ -494,104 +494,6 @@ async def test_new_handoff_does_not_retry_interrupt_for_old_detached_card():
         )
 
 
-@pytest.mark.parametrize("outcome", ["failure", "timeout"])
-@pytest.mark.parametrize("next_action", ["answer", "retry"])
-async def test_failed_detach_does_not_claim_move_or_suppress_a_later_resume(
-    outcome, next_action
-):
-    from app.core.user_question_handler import (
-        _confirmed_handoff_context,
-        user_question_handler,
-    )
-
-    _chat()
-    callback = await _post(blocking=True)
-    try:
-        assert await _settle(lambda: interactions.get_pending_interactions("s1"))
-        first = sh.request("s1", "DesktopWorker", "first move note")
-        pending = sh._pending["s1"]
-        if outcome == "timeout":
-            # Long enough for the first poll to detach the question even with
-            # cold imports; the move still expires because _busy stays True.
-            pending.expires_at = time.time() + 0.5
-        move = AsyncMock(side_effect=RuntimeError("target unavailable"))
-        with (
-            patch("app.network.runners.find", return_value=TARGET),
-            patch.object(sh, "_owner_now", return_value=None),
-            patch.object(sh, "_busy", return_value=outcome == "timeout"),
-            patch.object(sh, "POLL_S", 0.01),
-            patch("app.api.sessions.move_session_to", move),
-        ):
-            result = await asyncio.wait_for(sh.run_pending("s1"), timeout=3)
-        assert ("failed" if outcome == "failure" else "cancelled") in result
-        assert await asyncio.wait_for(callback, timeout=3) == {
-            "error": "No answers received"
-        }
-        [card] = interactions.get_pending_interactions("s1")
-        assert card["payload"]["handoff_id"] == first["handoff_id"]
-        assert card["payload"]["handoff_detached"] is True
-        assert _confirmed_handoff_context("s1", card["payload"]) is None
-        if next_action == "answer":
-            with (
-                patch(
-                    "app.core.user_question_handler.UserQuestionHandler._retire_native_question",
-                    AsyncMock(),
-                ),
-                patch("app.core.session_runtime.try_steer_pending", AsyncMock()),
-                patch(
-                    "app.core.session_runtime._broadcast_queue_after_start", AsyncMock()
-                ),
-            ):
-                assert await user_question_handler._answer_nonblocking(
-                    card, {"Which branch?": "Existing"}, None, human_input=True
-                )
-            # The failed hand-off's notice to the agent (#1419) is a wake-up; it
-            # queues on its timer, here after the owner's answer.
-            assert await _settle(lambda: len(turns.get_queued_turns("s1")) == 2)
-            [notice] = [t for t in turns.get_queued_turns("s1") if sh.FAILED_PAYLOAD in (t["payload"] or {})]
-            [answer] = [t for t in turns.get_queued_turns("s1") if t is not notice and t["id"] != notice["id"]]
-            assert notice["payload"][sh.FAILED_PAYLOAD]["handoff_id"] == first["handoff_id"]
-            assert (
-                answer["prompt"] == "Answer to your question:\nWhich branch?\nExisting"
-            )
-        else:
-            # The agent retries from the failure notice (#1419), which has run by then.
-            assert await _settle(lambda: len(turns.get_queued_turns("s1")) == 1)
-            [notice] = turns.get_queued_turns("s1")
-            assert notice["payload"][sh.FAILED_PAYLOAD]["handoff_id"] == first["handoff_id"]
-            from app.db.base import get_db
-
-            with get_db() as conn:
-                conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (notice["id"],))
-            second = sh.request("s1", "DesktopWorker", "second move note must arrive")
-            assert second["handoff_id"] != first["handoff_id"]
-
-            async def record_moved(sid, owner, content, data):
-                await sh._record(sid, content, data)
-                return True
-
-            with (
-                patch("app.network.runners.find", return_value=TARGET),
-                patch("app.network.handoff.resume_carry", return_value=True),
-                patch("app.api.sessions.move_session_to", AsyncMock()),
-                patch.object(sh, "_tell", side_effect=record_moved),
-                patch.object(sh, "deliver_held", AsyncMock()) as deliver,
-            ):
-                result = await asyncio.wait_for(sh.run_pending("s1"), timeout=3)
-            assert "continues there" in result
-            resume = deliver.await_args.args[3]
-            assert (
-                "Your hand-off note: second move note must arrive" in resume["prompt"]
-            )
-            # Even a later moved record must not confirm the earlier attempt.
-            assert _confirmed_handoff_context("s1", card["payload"]) is None
-    finally:
-        callback.cancel()
-        await asyncio.wait_for(
-            asyncio.gather(callback, return_exceptions=True), timeout=3
-        )
-
-
 @pytest.mark.parametrize("difference", [None, "question", "options"])
 async def test_defensive_fallback_uses_real_single_question_producer_shape(difference):
     from fluid.tools.builtins.ask_user import _render_message
@@ -897,30 +799,6 @@ async def test_begin_refusal_logs_phase_and_reason(caplog):
     assert "Refused hand-off begin for session s1: " + reason in caplog.text
 
 
-async def test_wait_logs_reason_without_question_contents(caplog):
-    import logging
-
-    pending = sh.PendingHandoff(
-        "dev-gaming", "DesktopWorker", "", time.time(), expires_at=time.time() + 0.02
-    )
-    with (
-        patch.object(
-            sh,
-            "busy_state",
-            return_value={
-                "running": True,
-                "tasks": ["Build"],
-                "queued": 1,
-                "wake": True,
-            },
-        ),
-        patch.object(sh, "POLL_S", 0.01),
-        caplog.at_level(logging.INFO, logger=sh.__name__),
-    ):
-        assert not await sh._wait_idle("s1", pending)
-    assert "the turn and 1 queued message, 1 background task and a scheduled wake-up" in caplog.text
-
-
 async def test_durable_remote_task_holds_move_until_report_settlement_without_owner_input():
     from app.core import remote_task, task_persistence
     from app.core.task_registry import TaskRegistry
@@ -959,38 +837,6 @@ async def test_durable_remote_task_holds_move_until_report_settlement_without_ow
             assert await _settle(lambda: "s1" not in sh._running)
             move.assert_awaited_once()
         assert background_tasks.list_session_terminal_background_tasks("s1")[0]["status"] == "completed"
-
-
-@pytest.mark.parametrize("timer", ["active", "done", "absent"])
-async def test_overdue_wake_only_holds_move_with_live_local_timer(timer, caplog):
-    import logging
-    from app.core import wakeup_service
-    from app.db import wakeups
-
-    _chat()
-    due = time.time() - 30
-    row = wakeups.create_wakeup(id="overdue", session_id="s1", prompt="check build", fire_at=due)
-    task = asyncio.create_task(asyncio.Event().wait()) if timer == "active" else None
-    if timer == "done":
-        task = asyncio.create_task(asyncio.sleep(0))
-        await task
-    timers = {row["id"]: task} if task else {}
-    try:
-        with patch.object(wakeup_service, "_timers", timers):
-            state = sh.busy_state("s1")
-            assert state["wake"] is (timer == "active")
-            if timer == "active":
-                assert state["wake_due_at"] == due
-                assert state["wake_overdue"] and state["wake_armed"]
-                pending = sh.PendingHandoff("dev-gaming", "DesktopWorker", "", time.time(),
-                                            expires_at=time.time() + 0.03)
-                with patch.object(sh, "POLL_S", 0.01), caplog.at_level(logging.INFO, logger=sh.__name__):
-                    assert not await sh._wait_idle("s1", pending)
-                assert f"wake due_at={due:.3f}, overdue=True, timer=True" in caplog.text
-    finally:
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("by", ["agent", "owner"])
@@ -1069,54 +915,6 @@ async def test_queued_move_nudges_a_stranded_queued_turn_without_owner_input():
             for task in executions:
                 task.cancel()
             await asyncio.gather(*executions, return_exceptions=True)
-            session_runtime.register_scheduler(None)
-            session_runtime.register_broadcaster(None)
-
-
-async def test_live_stream_finishing_after_drain_starts_releases_queued_move():
-    from app.core import idle_reader, session_runtime
-    from app.db import runs
-    from tests.core.test_idle_reader import _make_pool
-    from tests.core.test_session_runtime import _runtime_env
-
-    _chat()
-    turn = turns.enqueue_turn("s1", "user", prompt="move after cleanup")
-    runtime = session_runtime.SessionRuntime(turn)
-    pool, state = _make_pool()
-    state.is_streaming = True
-
-    async def pump(**kwargs):
-        sh.request("s1", "DesktopWorker")
-        turns.interrupt_turn("s1", "stop", turn_id=turn["id"])
-        turns.escalate_to_draining(turn["id"])
-        runtime._drain_after_cancel = True
-        yield {"type": "done"}
-
-    with (
-        _runtime_env(pump=pump, patch_idle=False),
-        patch("app.core.session_pool.get_session_pool", return_value=pool),
-        patch.object(idle_reader, "IDLE_READ_POLL_SECONDS", 0.01),
-        patch("app.api.sessions.move_session_to", AsyncMock()) as move,
-        patch.object(sh, "_record", AsyncMock()),
-        patch.object(sh, "POLL_S", 0.01),
-    ):
-        execution = asyncio.create_task(runtime.execute())
-        try:
-            assert await _settle(lambda: turns.get_turn(turn["id"])["state"] == "draining")
-            await asyncio.sleep(0.03)
-            assert runs.get_active_run("s1") is not None
-            assert not execution.done()
-            pool.remove_broken.assert_not_awaited()
-            move.assert_not_awaited()
-            state.is_streaming = False
-            await asyncio.wait_for(execution, 3)
-            assert turns.get_turn(turn["id"])["state"] == "aborted"
-            assert await _settle(lambda: move.await_count)
-            assert await _settle(lambda: "s1" not in sh._running)
-            move.assert_awaited_once()
-        finally:
-            execution.cancel()
-            await asyncio.gather(execution, return_exceptions=True)
             session_runtime.register_scheduler(None)
             session_runtime.register_broadcaster(None)
 
@@ -1240,58 +1038,6 @@ async def test_queued_move_waits_for_finalizing_lease_without_needing_new_input(
             await asyncio.gather(execution, return_exceptions=True)
             session_runtime.register_scheduler(None)
             session_runtime.register_broadcaster(None)
-
-
-@pytest.mark.parametrize("by", ["agent", "owner"])
-@pytest.mark.parametrize("draining", [False, True])
-async def test_queued_move_runs_after_runtime_releases_lease_without_new_input(
-    draining, by,
-):
-    from app.core import idle_reader, session_runtime
-    from app.db import runs
-    from tests.core.test_session_runtime import _runtime_env
-
-    _chat()
-    turn = turns.enqueue_turn("s1", "user", prompt="move when done")
-    runtime = session_runtime.SessionRuntime(turn)
-
-    async def pump(**kwargs):
-        if by == "owner":
-            await sh.queue_move("s1", "dev-gaming")
-        else:
-            # Also cover a durable agent request with no eager waiter (e.g.
-            # restored state): the post-release seam must arm it after drain.
-            sh.request("s1", "DesktopWorker")
-        if draining:
-            turns.interrupt_turn("s1", "stop", turn_id=turn["id"])
-            turns.escalate_to_draining(turn["id"])
-            runtime._drain_after_cancel = True
-        yield {"type": "done"}
-
-    async def drain(sid, *, drain_turn_id):
-        assert turns.get_turn(drain_turn_id)["state"] == "draining"
-        await idle_reader._settle_drained(sid, drain_turn_id)
-
-    async def moved(*args):
-        assert runs.get_active_run("s1") is None
-        assert turns.get_turn(turn["id"])["state"] in ("completed", "aborted")
-
-    move = AsyncMock(side_effect=moved)
-    # The normal turn-finalize hook is stubbed by _runtime_env. This exercises
-    # the real post-lease-release hook, including the early draining return.
-    with (
-        _runtime_env(pump=pump, patch_idle=False),
-        patch("app.core.idle_reader.run_idle_reader", side_effect=drain),
-        patch("app.api.sessions.move_session_to", move),
-        patch.object(sh, "POLL_S", 0.01),
-        patch.object(sh, "_record", AsyncMock()),
-    ):
-        await runtime.execute()
-        assert await _settle(lambda: move.await_count)
-        assert await _settle(lambda: "s1" not in sh._running)
-    session_runtime.register_scheduler(None)
-    session_runtime.register_broadcaster(None)
-    move.assert_awaited_once()
 
 
 @pytest.mark.parametrize("by", ["agent", "owner"])

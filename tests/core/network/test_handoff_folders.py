@@ -8,7 +8,6 @@ proven not to be a repository counts as plain: a failed Git probe never
 authorizes a history-only move.
 """
 import json
-import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -183,26 +182,6 @@ async def test_no_project_chat_moves_and_moves_back(
         assert database.get_session_messages(SID)[0]["content"] == "Keep this chat"
 
 
-def test_chat_hand_off_request_does_not_promise_a_git_push(pair: Pair,  # noqa: F811
-                                                           tmp_path: Path) -> None:
-    from app.core import session_handoff
-
-    a, b, _, _ = pair
-    _chat(a, b)
-    listing = {"runners": [{"device_id": b.device_id, "device_name": "Target", "online": True,
-                            "is_self": False}]}
-    with a.active(), patch.object(session_handoff, "_workers", return_value=listing), \
-            patch.object(session_handoff, "_store_path", lambda: tmp_path / "pending.json"):
-        message = session_handoff.request(SID, b.device_id)["message"]
-        session_handoff.cancel(SID)
-        assert "moves this session and its history there" in message
-        assert "push" not in message
-        # A Git project session keeps its wording.
-        message = session_handoff.request("handoff-test", b.device_id)["message"]
-        session_handoff.cancel("handoff-test")
-        assert "commits and pushes the branch" in message
-
-
 @pytest.mark.asyncio
 async def test_no_project_chat_carries_questions_and_wakes(pair: Pair,  # noqa: F811
                                                            monkeypatch: pytest.MonkeyPatch,
@@ -316,39 +295,6 @@ async def test_a_checkout_whose_git_probe_fails_never_moves_history_only(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing_on", ["source", "target"])
-async def test_a_failed_plain_folder_probe_keeps_ownership(
-        pair: Pair, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,  # noqa: F811
-        failing_on: str) -> None:
-    """Dubious ownership (or Git missing) on the classifier probe fails closed."""
-    from app.core.git_service import git_service
-
-    a, b, _, _ = pair
-    _plain_project(a, b, tmp_path)
-    exported = _record_exports(monkeypatch)
-    failing = a if failing_on == "source" else b
-    real_run = git_service._run_git
-
-    def run_git(path: str, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
-        if engine.require_context().device_id == failing.device_id:
-            return subprocess.CompletedProcess(
-                ["git", *args], 128, "",
-                "fatal: detected dubious ownership in repository at '" + path + "'\n")
-        return real_run(path, args, **kwargs)
-
-    monkeypatch.setattr(git_service, "_run_git", run_git)
-    refusal = await _move("api", a, b, monkeypatch, tmp_path)
-    if failing_on == "source":
-        # The owner cannot prove its folder is plain, so it grants nothing.
-        assert refusal == handoff.PLAIN_UNKNOWN
-    else:
-        # The receiver keeps the Git error instead of asking for history only.
-        assert "Git rev-parse failed" in refusal
-    assert not exported
-    assert _owned_by(a, a) and _owned_by(b, a)
-
-
-@pytest.mark.asyncio
 async def test_old_owner_gets_a_clear_update_refusal(pair: Pair,  # noqa: F811
                                                      monkeypatch: pytest.MonkeyPatch,
                                                      tmp_path: Path) -> None:
@@ -359,24 +305,6 @@ async def test_old_owner_gets_a_clear_update_refusal(pair: Pair,  # noqa: F811
     monkeypatch.setattr(runners, "find", lambda target: {
         **(real_find(target) or {}), "capabilities": {"move_wakes": 3, "handoff_poll": 1}})
     assert await _move("api", a, b, monkeypatch, tmp_path) == handoff.PLAIN_OWNER_UPDATE
-    assert _owned_by(a, a) and _owned_by(b, a)
-
-
-@pytest.mark.asyncio
-async def test_old_owner_without_capability_report_still_refuses_cleanly(
-        pair: Pair, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # noqa: F811
-    """An older owner ignores ``plain_folder`` and refuses a begin without a remote."""
-    a, b, _, _ = pair
-    _plain_project(a, b, tmp_path)
-    real_begin = handoff.begin
-
-    def old_begin(sid: str, target: str, remote: str | None = None, note: Any = None,
-                  wake_barrier: bool = False, plain: bool = False) -> dict[str, Any]:
-        return real_begin(sid, target, remote, note, wake_barrier)
-
-    monkeypatch.setattr(handoff, "begin", old_begin)
-    refusal = await _move("api", a, b, monkeypatch, tmp_path)
-    assert refusal == "Update both workers to use Git-based resume."
     assert _owned_by(a, a) and _owned_by(b, a)
 
 

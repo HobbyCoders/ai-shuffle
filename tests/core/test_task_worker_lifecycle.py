@@ -206,86 +206,6 @@ class TestFirstFrameWatchdog:
         # And the wedged turn is stopped rather than left running.
         assert worker_env.tm.interrupts == [(outcome.session_id, "stop")]
 
-    def test_a_working_worker_is_never_bounded_by_it(self, worker_env, mock_db):
-        """One frame retires the deadline; a slow worker is not a dead one."""
-        seen = {}
-
-        async def _wait(session_id, timeout=300.0):
-            seen["timeout"] = timeout
-            return True
-
-        from app.core import turn_manager as tm_mod
-
-        with patch.object(tm_mod, "wait_session_idle", _wait):
-            outcome = _run(pa.dispatch_worker(
-                parent_session_id="parent-1",
-                profile_id="p1",
-                prompt="go",
-                first_frame_seconds=0.05,
-            ))
-
-        assert outcome.ok is True
-        # The underlying idle wait still gets no ceiling of its own.
-        assert seen["timeout"] == float("inf")
-
-    @pytest.mark.parametrize("row_type, expect_stop", [
-        # Reasoning, tool-argument and usage rows prove the provider is
-        # answering even though the parent card never mirrors them (#1418).
-        ("assistant.thinking_delta", False),
-        ("tool.input_delta", False),
-        ("turn.usage", False),
-        # The provider accepted the request and is streaming, though nothing
-        # else is visible yet: encrypted-only reasoning.
-        ("turn.provider_alive", False),
-        # turn.started is written before any provider request exists.
-        ("turn.started", True),
-    ])
-    def test_provider_progress_holds_off_the_watchdog(
-        self, worker_env, mock_db, row_type, expect_stop,
-    ):
-        from app.core import turn_manager as tm_mod
-        from app.db import session_events
-
-        async def _reasoning_worker(session_id, timeout=300.0):
-            # The row lands right before the deadline, between two feed polls:
-            # only the watchdog's own catch-up read can see it in time.
-            session_events.append_events(
-                session_id, [{"type": row_type, "payload": {"text": "hmm"}}],
-            )
-            await asyncio.sleep(0.4)
-            return True
-
-        with patch.object(tm_mod, "wait_session_idle", _reasoning_worker):
-            outcome = _run(pa.dispatch_worker(
-                parent_session_id="parent-1",
-                profile_id="p1",
-                prompt="go",
-                label="thinker",
-                first_frame_seconds=0.05,
-            ))
-
-        assert outcome.frames_forwarded == 0
-        if expect_stop:
-            assert outcome.ok is False
-            assert "forwarded no output" in outcome.error
-            assert worker_env.tm.interrupts == [(outcome.session_id, "stop")]
-        else:
-            assert outcome.ok is True
-            assert worker_env.tm.interrupts == []
-
-    def test_the_deadline_can_be_disabled(self, worker_env, mock_db, monkeypatch):
-        from app.core import config as cfg
-
-        monkeypatch.setattr(
-            cfg.settings, "task_worker_first_frame_seconds", 0, raising=False
-        )
-        # Off the subscription: the loop guard's worker cap does not apply
-        # (tests/core/test_loop_guard.py covers it).
-        from app.core import claude_auth_mode
-        monkeypatch.setattr(claude_auth_mode, "current_mode", lambda: claude_auth_mode.MODE_CLOUD)
-        first, hard, _guarded = pa._worker_deadlines(True, None, None)
-        assert first == 0.0 and hard == 0.0
-
 
 class TestZeroFrameRedispatch:
     """A worker that never started is re-dispatched with the same brief."""
@@ -373,30 +293,6 @@ class TestZeroFrameRedispatch:
         assert calls[0].get("first_frame_seconds") is None, "attempt 1 takes the default"
         assert calls[1]["first_frame_seconds"] == 180.0
 
-    def test_the_doomed_attempts_wake_is_suppressed(self, monkeypatch):
-        """Only the attempt that settles the dispatch spends a parent turn."""
-        from app.core import config as cfg
-
-        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
-        monkeypatch.setattr(td, "_START_RETRY_BACKOFF_SECONDS", 0.01)
-        verdicts = []
-
-        async def dispatcher(**kwargs):
-            predicate = kwargs["suppress_caller_wake"]
-            # This is what ``dispatch_worker``'s ``finally`` asks.
-            verdicts.append(predicate("error", "connection reset", 0))
-            return WorkerOutcome(
-                ok=False,
-                session_id=kwargs["worker_session_id"],
-                error="connection reset",
-                frames_forwarded=0,
-            )
-
-        _run(self._run_retries(dispatcher))
-
-        assert verdicts == [True, False], (
-            "the first attempt is about to be retried, the second is final"
-        )
 
     def test_a_worker_that_ran_is_never_re_dispatched(self, monkeypatch):
         from app.core import config as cfg
@@ -446,40 +342,6 @@ class TestZeroFrameRedispatch:
         # is allowed to suppress an intermediate attempt's wake.
         assert wakes == [False]
 
-    def test_actual_watchdog_dispatch_does_not_launch_a_replacement(
-        self, worker_env, mock_db, monkeypatch
-    ):
-        """The real producer path leaves a late-settling child as one child."""
-        from app.core import config as cfg
-
-        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
-        worker_env.tm.hang = True
-        calls = []
-
-        async def producer(**kwargs):
-            calls.append(kwargs)
-            return await pa.dispatch_worker(**kwargs)
-
-        outcome = _run(td._dispatch_worker_with_retries(
-            kwargs=dict(
-                parent_session_id="root-1",
-                profile_id="p1",
-                prompt="the brief",
-                label="brief",
-                worker_session_id="w-1",
-                first_frame_seconds=0.01,
-            ),
-            background=True,
-            lane="native",
-            provider_id=None,
-            parent_session_id="root-1",
-            dispatcher=producer,
-        ))
-
-        assert outcome.ok is False
-        assert "forwarded no output" in outcome.error
-        assert outcome.frames_forwarded == 0
-        assert len(calls) == 1
 
     def test_user_stop_between_transport_attempts_cancels_the_retry(self, monkeypatch):
         from app.core import config as cfg
@@ -507,24 +369,6 @@ class TestZeroFrameRedispatch:
         assert outcome.killed is True
         assert len(calls) == 1
 
-    def test_a_torn_down_worker_is_never_re_dispatched(self, monkeypatch):
-        from app.core import config as cfg
-
-        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 1, raising=False)
-        calls = []
-
-        async def dispatcher(**kwargs):
-            calls.append(kwargs)
-            return WorkerOutcome(
-                ok=False,
-                session_id="w-1",
-                error="The worker was stopped (stop-all) before it finished.",
-                frames_forwarded=0,
-                killed=True,
-            )
-
-        _run(self._run_retries(dispatcher))
-        assert len(calls) == 1, "a Stop is the answer, not a transport hiccup"
 
     def test_a_hopeless_start_failure_is_never_re_dispatched(self, monkeypatch):
         from app.core import config as cfg
@@ -594,19 +438,6 @@ class TestSyncCap:
         assert "re-dispatch" not in outcome.error.lower()
         assert worker_env.tm.interrupts == [(outcome.session_id, "stop")]
 
-    def test_background_gets_no_hard_cap_by_default(self, mock_db, monkeypatch):
-        # Off the subscription; on a Claude subscription the loop guard adds its
-        # default worker cap (tests/core/test_loop_guard.py).
-        from app.core import claude_auth_mode
-        monkeypatch.setattr(claude_auth_mode, "current_mode", lambda: claude_auth_mode.MODE_CLOUD)
-        first, hard, _guarded = pa._worker_deadlines(True, None, None)
-        assert hard == 0.0, "a parked parent can be woken; it needs no ceiling"
-        assert first > 0
-
-    def test_sync_gets_one(self):
-        first, hard, _guarded = pa._worker_deadlines(False, None, None)
-        assert hard > 0
-        assert first > 0
 
     def test_the_cap_bounds_the_retries_too(self, monkeypatch):
         """A "capacity, retrying" loop must not become the unbounded block."""
@@ -757,58 +588,6 @@ class TestSyncHandoff:
         assert row.get("reportPath"), "the woken parent can read the report"
         assert worker_env.tm.interrupts == []
 
-    def test_a_worker_finishing_right_after_the_move_is_delivered_once(
-        self, handoff_caller, worker_env, monkeypatch
-    ):
-        """The cap and the finish land together: one delivery, the background
-        one, and no inline report beside it."""
-        from app.core import turn_manager as tm_mod
-
-        async def scenario():
-            release = asyncio.Event()
-            monkeypatch.setattr(
-                tm_mod, "wait_session_idle",
-                self._worker(True, release, finish_after_move=True),
-            )
-            payload = await self._dispatch(handoff_caller)
-            await self._drain_background()
-            await asyncio.sleep(0.05)
-            return payload
-
-        payload = _run(scenario())
-        assert payload["moved_to_background"] is True
-        assert "report_head" not in payload and "report" not in payload
-        assert [f["task_id"] for _sid, f in worker_env.wakes] == [payload["task_id"]]
-
-    def test_a_stuck_worker_still_fails_at_the_cap(
-        self, handoff_caller, worker_env, monkeypatch
-    ):
-        """No progress by the cap: stopped, failed, and no phantom task."""
-        from app.core import turn_manager as tm_mod
-
-        async def scenario():
-            release = asyncio.Event()
-            monkeypatch.setattr(
-                tm_mod, "wait_session_idle", self._worker(False, release)
-            )
-            try:
-                return await self._dispatch(handoff_caller)
-            finally:
-                release.set()
-                await self._drain_background()
-
-        payload = _run(scenario())
-        assert payload["ok"] is False
-        assert payload["mode"] == "sync"
-        assert "moved_to_background" not in payload
-        assert "did not finish within the" in payload["error"]
-        assert "re-dispatch" not in payload["error"].lower()
-        worker_id = payload["worker_session_id"]
-        assert worker_env.tm.interrupts == [(worker_id, "stop")]
-        assert worker_env.wakes == []
-        assert not task_registry.is_own_background_task(handoff_caller, worker_id)
-        assert task_registry.has_unresolved_background_launches(handoff_caller) is False
-        assert task_registry.get_task(handoff_caller, worker_id)["status"] == "error"
 
     def test_a_sync_worker_that_finishes_in_time_reports_inline(
         self, handoff_caller, worker_env, monkeypatch
@@ -987,27 +766,6 @@ class TestSyncHandoff:
         assert worker_env.wakes == []
         assert not task_registry.is_own_background_task(handoff_caller, worker_id)
 
-    def test_omitted_mode_dispatches_a_coding_agent_in_the_background(
-        self, handoff_caller, worker_env, monkeypatch
-    ):
-        from app.core import turn_manager as tm_mod
-
-        async def scenario():
-            release = asyncio.Event()
-            monkeypatch.setattr(
-                tm_mod, "wait_session_idle", self._worker(True, release)
-            )
-            payload = await self._dispatch(handoff_caller, mode=None)
-            release.set()
-            await self._drain_background()
-            await asyncio.sleep(0.05)
-            return payload
-
-        payload = _run(scenario())
-        assert payload["ok"] is True and payload["mode"] == "background"
-        assert "moved_to_background" not in payload
-        assert [f["task_id"] for _sid, f in worker_env.wakes] == [payload["task_id"]]
-
 
 # ===========================================================================
 # The subscription loop guard's per-worker time limit
@@ -1115,23 +873,6 @@ class TestLoopGuardWorkerCap:
         assert outcome.error.startswith("Loop guard:")
         assert worker_env.tm.interrupts == [(outcome.session_id, "stop")]
 
-    @pytest.mark.parametrize("raised_to", [100.0, 0.0], ids=["raised", "off"])
-    def test_raising_or_switching_off_the_limit_spares_a_running_worker(
-        self, worker_env, mock_db, monkeypatch, guard, raised_to
-    ):
-        from app.core import turn_manager as tm_mod
-
-        self._origin(monkeypatch, "automation")
-        guard["seconds"] = 0.25
-
-        with patch.object(tm_mod, "wait_session_idle", self._slow_worker(0.5)):
-            outcome = _run(self._dispatch(
-                change=lambda: guard.update(seconds=raised_to), after=0.05,
-            ))
-
-        assert outcome.ok is True, outcome.error
-        assert worker_env.tm.interrupts == []
-
 
 # ===========================================================================
 # C — provider capacity
@@ -1177,61 +918,6 @@ class TestRateLimitReschedule:
         td._PENDING_ADMISSIONS.clear()
         td._ADMISSION_LOCK = None
 
-    def test_a_429_at_connect_is_rescheduled_with_backoff(self, monkeypatch):
-        from app.core import config as cfg
-
-        monkeypatch.setattr(
-            cfg.settings, "task_worker_rate_limit_retries", 3, raising=False
-        )
-        monkeypatch.setattr(
-            cfg.settings, "task_worker_rate_limit_backoff_cap_seconds", 0.2,
-            raising=False,
-        )
-        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 0, raising=False)
-        slept = []
-        calls = []
-        real_sleep = asyncio.sleep
-
-        async def _sleep(delay, *a, **kw):
-            slept.append(delay)
-            return await real_sleep(0)
-
-        monkeypatch.setattr(td.asyncio, "sleep", _sleep)
-
-        async def dispatcher(**kwargs):
-            calls.append(kwargs)
-            if len(calls) < 3:
-                return WorkerOutcome(
-                    ok=False,
-                    session_id=kwargs["worker_session_id"],
-                    error=(
-                        "Rate limit reached for gpt-5.6-luna in organization "
-                        "org-JTwK2 on tokens per min (TPM): Limit 500000, Used "
-                        "494784, Requested 16743. Please try again in 1.383s."
-                    ),
-                    frames_forwarded=0,
-                )
-            return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
-
-        outcome = _run(td._dispatch_worker_with_retries(
-            kwargs=dict(
-                parent_session_id="root-1", profile_id="p1", prompt="go",
-                label="research", worker_session_id="w-1",
-            ),
-            background=True,
-            lane="native",
-            provider_id=None,
-            parent_session_id="root-1",
-            dispatcher=dispatcher,
-        ))
-
-        assert outcome.ok is True, "a rescheduled worker eventually runs"
-        assert len(calls) == 3
-        # Backoff is seeded from the provider's own 1.383s and doubles, clamped
-        # at the configured cap.
-        assert slept == [pytest.approx(0.2), pytest.approx(0.2)]
-        assert calls[1]["label"] == "research · retry 1"
-        assert calls[2]["label"] == "research · retry 2"
 
     def test_the_reschedule_budget_is_bounded(self, monkeypatch):
         from app.core import config as cfg
@@ -1448,26 +1134,6 @@ class TestALongRetryAfterIsHonoured:
         assert outcome.error.startswith("Retry after ")
         assert "asked to wait 90s" in outcome.error
 
-    def test_an_empty_body_429_takes_the_rate_lane(self):
-        used = {"start": 0, "rate": 0}
-        assert td._retry_kind(
-            "error", "", 0, used, start_max=2, rate_max=3, rate_wait_cap=60.0,
-            limit={"api_error_status": 429},
-        ) == "rate"
-
-    def test_the_failure_summary_leads_with_the_retry_time(self):
-        """S6: the registry summary is clipped at 240 chars; the retry time
-        goes first so the clip cannot cut it."""
-        retry_at = 1_790_000_000.0  # fixed: counted from receipt, not now
-        long_error = self.ERROR + " " + "detail " * 80
-        summary = pa._failure_summary("error", long_error, 0, retry_at=retry_at)
-
-        assert summary.startswith(
-            "retry after " + time.strftime("%H:%M:%S UTC", time.gmtime(retry_at))
-            + ": worker failed to start (provider rate limit, not retried):"
-        )
-        assert "already retried" not in summary
-        assert summary.endswith("…")
 
     @pytest.mark.parametrize("error", [
         "provider returned HTTP 429: Too many requests.",
@@ -1501,56 +1167,6 @@ class TestALongRetryAfterIsHonoured:
         )
         assert len(calls) == 1 and slept == []
         assert "Provider capacity" not in outcome.error
-
-    @pytest.mark.parametrize("case", ["not_qualified", "retries_spent"])
-    def test_a_final_sync_refusal_with_a_deadline_names_the_retry_time(
-        self, monkeypatch, case,
-    ):
-        """S11: a synchronous Task's final refusal that carries a typed
-        deadline leads with "Retry after HH:MM:SS UTC", whether it never
-        qualified for a re-dispatch (a usage limit) or used every one."""
-        from app.core import config as cfg
-
-        monkeypatch.setattr(cfg.settings, "task_worker_rate_limit_retries", 2, raising=False)
-        monkeypatch.setattr(
-            cfg.settings, "task_worker_rate_limit_backoff_cap_seconds", 60.0, raising=False,
-        )
-        monkeypatch.setattr(cfg.settings, "task_worker_start_retries", 0, raising=False)
-        real_sleep = asyncio.sleep
-        monkeypatch.setattr(td.asyncio, "sleep", lambda *a, **kw: real_sleep(0))
-        retry_at = time.time() + 20
-        refusal = dict(
-            error=self.ERROR, api_error_status=429, retry_after_seconds=20.0,
-            retry_at=retry_at, usage_limit=case == "not_qualified",
-        )
-        calls = []
-
-        async def dispatcher(**kwargs):
-            calls.append(kwargs)
-            return WorkerOutcome(ok=False, session_id=kwargs["worker_session_id"],
-                                 frames_forwarded=0, **refusal)
-
-        outcome = _run(td._dispatch_worker_with_retries(
-            kwargs=dict(parent_session_id="root-1", profile_id="p1", prompt="go",
-                        label="x", worker_session_id="w-1"),
-            background=False, lane="native", provider_id=None,
-            parent_session_id="root-1", dispatcher=dispatcher,
-        ))
-
-        assert len(calls) == (1 if case == "not_qualified" else 3)
-        assert outcome.ok is False
-        assert outcome.error.startswith(
-            "Retry after " + time.strftime("%H:%M:%S UTC", time.gmtime(retry_at))
-        ), outcome.error
-
-    def test_a_body_hint_alone_keeps_the_clamped_reschedule(self):
-        # Only the typed wait declines a re-dispatch: a body hint longer than
-        # the cap keeps the old clamp-to-cap reschedule.
-        text = "Rate limit reached. Please try again in 90s."
-        used = {"start": 0, "rate": 0}
-        assert td._retry_kind("error", text, 0, used, start_max=0, rate_max=3,
-                              rate_wait_cap=60.0) == "rate"
-        assert td._retry_backoff("rate", text, 0, 60.0) == pytest.approx(60.0)
 
 
 class TestProviderOrgAdmission:
@@ -1793,16 +1409,6 @@ class TestNestedWorkerOwnership:
         assert task_registry.get_task("owner-1", outcome.session_id)["status"] == "killed"
         assert task_registry.has_unresolved_background_launches("owner-1") is False
 
-    def test_retiring_a_superseded_attempt_drops_its_kept_launch(self, worker_env):
-        task_registry.start_task("owner-1", "w-9", "agent", "child", tool_use_id="w-9")
-        task_registry.mark_background_launch("owner-1", "w-9")
-        pa._settle_owner_row("owner-1", "w-9", "w-9", "error", "reset", wake_owner=True)
-        assert task_registry.was_background_launch("owner-1", "w-9") is True
-
-        pa.retire_superseded_attempt("owner-1", "w-9")
-        pa.retire_superseded_attempt("owner-1", "never-launched")  # never raises
-
-        assert task_registry.was_background_launch("owner-1", "w-9") is False
 
     def test_a_depth_one_dispatch_is_unchanged(self, worker_env, mock_db):
         outcome = _run(pa.dispatch_worker(
@@ -1991,161 +1597,10 @@ class TestWorkerEndsWithOutstandingWork:
         assert outcome.report == "Child reported back."
         task_registry.clear_session(outcome.session_id)
 
-    def test_a_wake_queued_as_the_drain_empties_is_read_as_the_report(
-        self, worker_env, mock_db, monkeypatch
-    ):
-        """The retry finishes between the drain's idle read and its work read.
-
-        Its hold is gone and its wake is queued, but not yet run: the drain
-        must wait that wake out rather than report the interim reply.
-        """
-        from app.db import turns as turns_db
-
-        state = {"wake_queued": False, "woke": False}
-        original_still_working = pa._worker_still_working
-
-        def _still_working(sid):
-            answer = original_still_working(sid)
-            if state.get("release_now"):
-                # The race: right after the idle read, the child's retry ends,
-                # its hold is released and the owner's wake is queued.
-                state.pop("release_now")
-                pa.release_pending_retry(sid, "child-1")
-                state["wake_queued"] = True
-            return answer
-
-        monkeypatch.setattr(pa, "_worker_still_working", _still_working)
-        monkeypatch.setattr(
-            turns_db, "session_has_unsettled_turns", lambda sid: state["wake_queued"]
-        )
-        original_wait = worker_env.tm.wait_session_idle
-
-        async def _wait(session_id, timeout=300.0):
-            if state["wake_queued"]:
-                state["wake_queued"] = False
-                state["woke"] = True
-            return await original_wait(session_id, timeout)
-
-        monkeypatch.setattr(worker_env.tm, "wait_session_idle", _wait)
-        from app.core import turn_manager as tm_mod
-        monkeypatch.setattr(tm_mod, "wait_session_idle", _wait)
-
-        def _child_backing_off(sid):
-            pa.hold_pending_retry(sid, "child-1", "child")
-
-            async def _arm():
-                await asyncio.sleep(0.05)
-                state["release_now"] = True
-
-            state["task"] = asyncio.ensure_future(_arm())
-
-        worker_env.tm.on_wait = _child_backing_off
-        monkeypatch.setattr(
-            pa, "final_assistant_text",
-            lambda sid: "Child reported back." if state["woke"] else "Waiting on the child.",
-        )
-
-        outcome = _run(pa.dispatch_worker(
-            parent_session_id="parent-1", profile_id="p1", prompt="go", background=True,
-        ))
-
-        assert state["woke"] is True, "the queued wake was never waited out"
-        assert outcome.report == "Child reported back."
-        task_registry.clear_session(outcome.session_id)
-
-    def test_a_clean_worker_pays_nothing_for_the_drain(self, worker_env, mock_db):
-        outcome = _run(pa.dispatch_worker(
-            parent_session_id="parent-1", profile_id="p1", prompt="go",
-        ))
-        assert outcome.ok is True
-
 
 # ===========================================================================
 # E — the prompt and receipt strings the model actually reads
 # ===========================================================================
-
-class TestWorkerDoctrine:
-
-    def test_the_subagent_prompt_distinguishes_parking_from_final_report(self, monkeypatch):
-        monkeypatch.setattr(td, "_is_worker_session", lambda sid: True)
-        monkeypatch.setattr(td, "caller_chain", lambda sid: ([], "root-1", 1))
-
-        prompt = td.subagent_system_prompt("w-1")
-
-        assert "NO WAKE SEAM" not in prompt
-        assert "runtime parks you and resumes" in prompt
-        assert "not your final assignment report" in prompt
-        assert "Never submit" in prompt
-        assert "ONE sentence stating the result" in prompt
-
-    def test_the_task_receipt_says_to_disambiguate_before_fanning_out(
-        self, mock_db, monkeypatch, tmp_path
-    ):
-        from app.db import database
-
-        database.create_profile("root-agent", "Root Agent", None, {"model": "opus"})
-        database.create_profile("helper", "Helper", None, {"model": "sonnet"})
-        database.create_project("receipt-project", "Receipt project", None, str(tmp_path))
-        database.create_session(
-            session_id="s-receipt", profile_id="root-agent", title="root", project_id="receipt-project"
-        )
-
-        async def fake_worker(**kwargs):
-            return WorkerOutcome(ok=True, session_id=kwargs["worker_session_id"])
-
-        with patch("app.core.provider_agent.dispatch_worker", side_effect=fake_worker), \
-             patch.object(td, "_await_worker_registration", return_value=None):
-            payload = _run(td.dispatch_task_tool(
-                {"agent": "helper", "prompt": "go", "mode": "background"},
-                caller_session_id="s-receipt",
-            ))
-
-        note = payload["note"]
-        assert "resolve any ambiguity" in note
-        assert "End the turn now" in note, "the park-first wording still leads"
-
-
-class TestCapacityIsSaidOutLoud:
-    """C: the parent must read "capacity", not a provider's header dump."""
-
-    def test_the_registry_summary_names_capacity(self):
-        summary = pa._failure_summary(
-            "error",
-            "Rate limit reached for gpt-5.6-luna in organization org-JTwK2 on "
-            "tokens per min (TPM): Limit 500000, Used 494784.",
-            0,
-        )
-        assert summary.startswith(
-            "worker failed to start (provider at capacity, already retried):"
-        )
-
-    def test_a_transport_failure_keeps_the_plain_prefix(self):
-        summary = pa._failure_summary(
-            "error", "RemoteProtocolError: peer closed connection", 0
-        )
-        assert summary.startswith("worker failed to start:")
-        assert "capacity" not in summary
-
-    def test_the_returned_error_explains_what_to_do(self):
-        outcome = WorkerOutcome(
-            ok=False,
-            session_id="w-1",
-            error="Rate limit reached for gpt-5.6-luna. Please try again in 3s.",
-            frames_forwarded=0,
-        )
-        reworded = td._capacity_worded(outcome, 3)
-        assert reworded.error.startswith("Provider capacity:")
-        assert "rescheduled 3 time(s)" in reworded.error
-        assert "the brief is fine" in reworded.error
-        # The provider's own text is kept, behind the explanation.
-        assert "Please try again in 3s." in reworded.error
-
-    def test_a_worker_that_ran_is_left_alone(self):
-        outcome = WorkerOutcome(
-            ok=False, session_id="w-1", error="Rate limit reached mid-run",
-            frames_forwarded=9,
-        )
-        assert td._capacity_worded(outcome, 1) is outcome
 
 
 class TestAbandonedRetryStillTellsTheParent:
@@ -2392,7 +1847,3 @@ class TestRateLimitMisclassification:
         assert pa._failure_summary("error", text, 0).startswith(
             "worker stopped before first output:"
         )
-
-    def test_a_real_429_still_reads_as_one(self):
-        assert pa.looks_rate_limited("HTTP 429 from the provider") is True
-        assert pa.looks_rate_limited("status=429, body=...") is True

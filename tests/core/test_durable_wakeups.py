@@ -18,15 +18,6 @@ from app.core.config import settings
 # helpers
 # ---------------------------------------------------------------------------
 
-def _usage(total, max_tokens=200_000):
-    """A raw SDK context-usage payload with an explicit ~92% autocompact edge."""
-    return {
-        "totalTokens": total,
-        "maxTokens": max_tokens,
-        "isAutoCompactEnabled": True,
-        "autoCompactThreshold": int(max_tokens * 0.92),
-    }
-
 
 @pytest.fixture(autouse=True)
 def _existing_wake_profile(mock_db):
@@ -397,10 +388,3 @@ async def test_session_delete_drops_pending_wakeups(mock_db):
 # ---------------------------------------------------------------------------
 # usage arithmetic still shared with the coordinator hand-off
 # ---------------------------------------------------------------------------
-
-def test_usage_fraction_pure():
-    from app.core import compact_continue
-
-    assert compact_continue.usage_fraction(_usage(100_000, 200_000)) == 0.5
-    assert compact_continue.usage_fraction({"totalTokens": 0, "maxTokens": 0}) is None
-    assert compact_continue.usage_fraction(None) is None

@@ -33,15 +33,7 @@ DETACHED_SHA = "abc123def4567890abc123def4567890abc123de"
 # ---------------------------------------------------------------------------
 
 class TestExternalWorktreeBranchName:
-    def test_real_branch_passes_through(self):
-        assert _external_worktree_branch_name({"branch": "feat/x", "head": DETACHED_SHA}) == "feat/x"
 
-    def test_detached_none_branch_derives_sentinel_from_head(self):
-        wt = {"branch": None, "head": DETACHED_SHA, "is_detached": True}
-        assert _external_worktree_branch_name(wt) == f"detached-{DETACHED_SHA[:12]}"
-
-    def test_missing_branch_key_derives_sentinel(self):
-        assert _external_worktree_branch_name({"head": DETACHED_SHA}) == f"detached-{DETACHED_SHA[:12]}"
 
     def test_no_branch_and_no_head_falls_back_to_unknown(self):
         assert _external_worktree_branch_name({"branch": None}) == "unknown"

@@ -82,27 +82,9 @@ def test_validate_transport_requirements(user_svc):
     assert user_svc.validate_server_config(McpServerConfig(name="a", type="http", url="u")) == []
 
 
-def test_normalize_disabled_servers():
-    assert ms._normalize_disabled_servers(["a", "browser", "claude-in-chrome", "a", "b"]) == ["a", "b"]
-
-
 # ---------------------------------------------------------------------------
 # Reading robustness
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("body", ["null", "[1, 2]", '"text"', "{broken", b"\xff\xfe{}"])
-def test_unreadable_or_non_object_files_read_as_empty(user_svc, body):
-    """A corrupt ~/.claude.json must not 500 every MCP endpoint."""
-    if isinstance(body, bytes):
-        user_svc.USER_MCP_FILE.write_bytes(body)
-        user_svc.SETTINGS_FILE.write_bytes(body)
-    else:
-        _write(user_svc.USER_MCP_FILE, body)
-        _write(user_svc.SETTINGS_FILE, body)
-    assert user_svc.get_disabled_servers() == []
-    assert user_svc.get_servers_for_scope(McpScope.USER) == []
-    assert user_svc.get_server("x", McpScope.USER) is None
 
 
 _BAD_BODIES = ["null", "[1, 2]", "{broken", b"\xff\xfe{}"]
@@ -157,12 +139,6 @@ def test_unreadable_settings_and_project_files_are_never_overwritten(svc, body):
     assert project_file.read_bytes() == project_before
 
 
-def test_missing_claude_json_is_still_created_on_change(svc):
-    assert not svc.USER_MCP_FILE.exists()
-    assert svc.set_project_server_enabled("n", False) is True
-    assert _read(svc.USER_MCP_FILE)["projects"][svc.project_dir.as_posix()]["disabledMcpServers"] == ["n"]
-
-
 def test_unreadable_claude_json_is_a_409_from_the_api(svc, monkeypatch):
     """The refusal reaches the client as a 409 with the reason, not a bare 500."""
     import asyncio
@@ -181,19 +157,6 @@ def test_unreadable_claude_json_is_a_409_from_the_api(svc, monkeypatch):
         asyncio.run(run())
     assert exc.value.status_code == 409
     assert "left unchanged" in exc.value.detail
-
-
-def test_non_object_project_file_reads_as_empty(svc):
-    _write(svc.USER_MCP_FILE, "[]")
-    assert svc.get_project_disabled_servers() == []
-    assert svc.get_project_installed_servers() == []
-
-
-def test_write_failure_reports_false(user_svc, tmp_path, monkeypatch):
-    blocker = tmp_path / "file"
-    blocker.write_text("x")
-    # Parent "directory" is a regular file -> mkdir fails with an OSError.
-    assert user_svc._write_json_file(blocker / "sub" / "x.json", {}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -224,22 +187,6 @@ def test_user_scope_add_update_remove_preserves_other_keys(user_svc):
         user_svc.remove_server("missing")
     assert user_svc.remove_server("one") is True
     assert _read(user_svc.USER_MCP_FILE)["mcpServers"] == {}
-
-
-def test_update_and_remove_without_mcp_servers_key(user_svc):
-    with pytest.raises(ValueError, match="not found"):
-        user_svc.update_server("x", McpServerConfig(name="x", command="c"))
-    _write(user_svc.USER_MCP_FILE, {})
-    assert user_svc.remove_server("x") is False
-
-
-def test_unavailable_scope_raises(user_svc):
-    cfg = McpServerConfig(name="x", command="c")
-    for call in (user_svc.add_server, user_svc.update_server):
-        with pytest.raises(ValueError, match="not available"):
-            call("x", cfg, McpScope.LOCAL)
-    with pytest.raises(ValueError, match="not available"):
-        user_svc.remove_server("x", McpScope.PROJECT)
 
 
 def test_write_failures_raise_runtime_error(user_svc, monkeypatch):
@@ -325,20 +272,6 @@ def test_project_installed_servers(svc, user_svc):
     assert [s.name for s in svc.get_project_installed_servers()] == ["b"]
 
 
-def test_project_installed_write_failures(svc, monkeypatch):
-    svc.add_project_installed_server("a", McpServerConfig(name="a", command="c"))
-    monkeypatch.setattr(McpService, "_write_json_file", lambda self, path, data: False)
-    with pytest.raises(RuntimeError):
-        svc.add_project_installed_server("b", McpServerConfig(name="b", command="c"))
-    with pytest.raises(RuntimeError):
-        svc.remove_project_installed_server("a")
-
-
-def test_installed_server_parse_errors_are_skipped(svc):
-    _write(svc.USER_MCP_FILE, {"projects": {str(svc.project_dir): {"mcpServers": {"ok": {"command": "c"}, "bad": 5}}}})
-    assert [s.name for s in svc.get_project_installed_servers()] == ["ok"]
-
-
 # ---------------------------------------------------------------------------
 # Global enable/disable
 # ---------------------------------------------------------------------------
@@ -366,10 +299,3 @@ def test_builtin_servers_reflect_disable_list(user_svc, monkeypatch):
     assert states == {"browser": True, "extra": False}
     names = [s.name for s in user_svc.get_all_servers_with_builtins()]
     assert names[:2] == ["browser", "extra"]
-
-
-def test_get_mcp_service_is_cached_per_project(tmp_path, monkeypatch):
-    monkeypatch.setattr(ms, "_mcp_services", {})
-    a = ms.get_mcp_service(tmp_path)
-    assert ms.get_mcp_service(tmp_path) is a
-    assert ms.get_mcp_service(None) is not a

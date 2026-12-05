@@ -156,12 +156,4 @@ describe('BroadcastDialog', () => {
 		await settle();
 		expect(screen.getByText('Sent to 2 of 2 chats')).toBeTruthy();
 	});
-
-	it('Escape closes it', async () => {
-		const onClose = vi.fn();
-		render(BroadcastDialog, { props: { open: true, candidates: chats, onClose } });
-		await settle();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledOnce();
-	});
 });

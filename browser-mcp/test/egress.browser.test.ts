@@ -228,21 +228,6 @@ describe.skipIf(!browserPath)("egress proxy with a real Chromium", () => {
     expect(internal.connections).toBe(0);
   });
 
-  it("reports a loopback port nobody answers as a retryable network error", async () => {
-    const closed = await freePort();
-    // Its own page: the error page commits late and would race the next goto.
-    const scratch = await page.context().newPage();
-    try {
-      const failure = await scratch.goto(`http://127.0.0.1:${closed}/`).then(
-        () => "loaded",
-        (err: Error) => err.message,
-      );
-      expect(failure).toMatch(RETRYABLE_NET_ERRORS);
-    } finally {
-      await scratch.close();
-    }
-  });
-
   it("tells a policy refusal apart from a target that does not answer", async () => {
     const closed = await freePort();
     // A page per navigation: an error page commits late and would race the next goto.

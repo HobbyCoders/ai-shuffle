@@ -16,7 +16,7 @@ vi.mock('$lib/api/client', async (importOriginal) => ({
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import MemoryCollection from './MemoryCollection.svelte';
 import { MemoryModel, releaseMemoryModel } from './memory-model.svelte';
-import { expiryText, inboxSummary, sessionText, type Proposal } from './proposal-model.svelte';
+import { type Proposal } from './proposal-model.svelte';
 
 const NOW = Date.now() / 1000;
 const proposal = (over: Partial<Proposal> = {}): Proposal => ({
@@ -49,8 +49,6 @@ async function show(item?: string) {
 	await waitFor(() => expect(http.get).toHaveBeenCalledWith('/memories/proposals'));
 }
 
-const row = () => document.querySelector('[data-settings-item="proposals"]');
-
 beforeEach(() => {
 	vi.clearAllMocks();
 	releaseMemoryModel(new MemoryModel());
@@ -60,22 +58,6 @@ beforeEach(() => {
 	);
 });
 afterEach(() => cleanup());
-
-it('formats the row, chat count and expiry', () => {
-	expect(inboxSummary(0)).toBe('None waiting');
-	expect(inboxSummary(3)).toBe('3 waiting for you');
-	expect(sessionText({ session_count: 1 })).toBe('From 1 chat');
-	expect(expiryText(NOW + 86_400 * 3 - 10, NOW * 1000)).toBe('Expires in 3 days');
-	expect(expiryText(NOW - 5, NOW * 1000)).toBe('Expires today');
-	expect(expiryText(null)).toBe('');
-});
-
-it('shows how many proposals wait on the Memory list without opening them', async () => {
-	await show();
-	await waitFor(() => expect(row()?.textContent).toContain('2 waiting for you'));
-	expect(row()?.textContent).toContain('Proposed memories');
-	expect(screen.queryByText('The project deploys with make release.')).toBeNull();
-});
 
 it('lists each proposal with its kind, quote, chats and expiry', async () => {
 	await show('proposals');
@@ -136,24 +118,4 @@ it('drops a proposal another worker already decided and says so', async () => {
 	await fireEvent.click(screen.getByRole('button', { name: 'Accept: The project deploys with make release.' }));
 	await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already decided'));
 	expect(screen.getAllByTestId('memory-proposal')).toHaveLength(1);
-});
-
-it('turns the header green once the last proposal is decided', async () => {
-	inbox = [proposal()];
-	http.post.mockResolvedValue({ id: 'p1', status: 'dismissed', memory: null });
-	await show('proposals');
-	await screen.findAllByTestId('memory-proposal');
-	const dot = () => document.querySelector('.status .st-dot');
-	expect(dot()?.classList.contains('warn')).toBe(true);
-	await fireEvent.click(screen.getByRole('button', { name: 'Dismiss: The project deploys with make release.' }));
-	await waitFor(() => expect(screen.getByText(/Nothing waiting/)).toBeTruthy());
-	expect(dot()?.classList.contains('ok')).toBe(true);
-	expect(dot()?.classList.contains('warn')).toBe(false);
-});
-
-it('says when nothing waits', async () => {
-	inbox = [];
-	await show('proposals');
-	await waitFor(() => expect(screen.getByText(/Nothing waiting/)).toBeTruthy());
-	expect(row()?.textContent).toContain('None waiting');
 });

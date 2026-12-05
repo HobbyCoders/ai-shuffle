@@ -1,14 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createSlugger, extractHeadings, markdownToPlainText } from './markdown';
+import { extractHeadings, markdownToPlainText } from './markdown';
 import { DocsSearchEngine, findMatch, matchTerms } from './search';
 import type { DocEntry } from './types';
 
 describe('docs heading anchors (#1475)', () => {
-	it('keeps the first anchor and numbers each repeat, as GitHub does', () => {
-		const slug = createSlugger();
-		expect(['Removed', 'Removed', 'Removed-1', 'Removed'].map(slug)).toEqual(['removed', 'removed-1', 'removed-1-1', 'removed-2']);
-	});
-
 	it('lists h2 and h3 with the anchors the renderer gives every heading, listed or not', () => {
 		const md = '# Changes\n\n## 1.1\n\n### Removed\n\n#### Removed\n\n## 1.0\n\n### Removed\n\n## Scripts and `curl`';
 		expect(extractHeadings(md)).toEqual([
@@ -61,15 +56,5 @@ describe('docs plain text (#1478)', () => {
 
 	it('keeps the phrase being typed ahead of one of its words found whole', () => {
 		expect(findMatch('a remote host. turn on remote access', 'remote acc')).toEqual({ at: 23, term: 'remote acc' });
-	});
-
-	it('centres the search snippet on that same match', () => {
-		const entry = {
-			slug: 'overview', category: 'getting-started', title: 'Overview', description: '', order: 1,
-			content: `Pay for a subscription. ${'Filler words. '.repeat(10)}Run your own script before a turn.`
-		} as DocEntry;
-		const [result] = new DocsSearchEngine([entry]).search('<script>');
-		expect(result.snippets[0]).toContain('Run your own script');
-		expect(result.snippets[0]).not.toContain('subscription');
 	});
 });

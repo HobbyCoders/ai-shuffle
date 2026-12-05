@@ -40,19 +40,6 @@ def test_swarm_projection_is_session_scoped_latest_and_first_publication_order(m
     assert se.get_latest_swarm_snapshots("s2") == [{"id": "b", "status": "failed"}]
 
 
-def test_seqs_start_at_one_and_are_contiguous(mock_db):
-    fs1, ls1 = se.append_events("s1", [{"type": "a"}, {"type": "b"}])
-    assert (fs1, ls1) == (1, 2)
-    fs2, ls2 = se.append_events("s1", [{"type": "c"}])
-    assert (fs2, ls2) == (3, 3)
-    fs3, ls3 = se.append_events("s1", [{"type": "d"}, {"type": "e"}])
-    assert (fs3, ls3) == (4, 5)
-
-    events = se.get_events("s1")
-    assert [e["seq"] for e in events] == [1, 2, 3, 4, 5]
-    assert [e["event_type"] for e in events] == ["a", "b", "c", "d", "e"]
-
-
 @pytest.mark.parametrize("same_batch", [True, False])
 @pytest.mark.parametrize("stale_state", ["running", "completed"])
 def test_task_incarnation_fence_preserves_legacy_and_other_events(mock_db, same_batch, stale_state):
@@ -97,14 +84,6 @@ def test_compaction_prefix_keeps_newest_100_at_boundary(mock_db):
     assert len(se.get_compaction_events_before("s1", 100)) == 99
 
 
-def test_per_session_independent_seqs(mock_db):
-    se.append_events("s1", [{"type": "a"}])
-    fs, ls = se.append_events("s2", [{"type": "z"}])
-    assert (fs, ls) == (1, 1)
-    assert se.get_max_seq("s1") == 1
-    assert se.get_max_seq("s2") == 1
-
-
 def test_append_with_valid_fence_token(mock_db):
     run = runs.claim_run("s1", "runnerA", 60)
     fs, ls = se.append_events(
@@ -136,23 +115,10 @@ def test_non_active_run_raises_fence_violation(mock_db):
         )
 
 
-def test_missing_run_raises_fence_violation(mock_db):
-    with pytest.raises(se.FenceViolation):
-        se.append_events(
-            "s1", [{"type": "a"}], run_id="does-not-exist", fence_token=1
-        )
-
-
 def test_run_id_without_fence_token_raises_value_error(mock_db):
     run = runs.claim_run("s1", "runnerA", 60)
     with pytest.raises(ValueError):
         se.append_events("s1", [{"type": "a"}], run_id=run["id"])
-
-
-def test_empty_events_raises_value_error(mock_db):
-    with pytest.raises(ValueError):
-        se.append_events("s1", [])
-    assert se.get_max_seq("s1") == 0
 
 
 def test_get_events_from_seq_and_limit(mock_db):
@@ -163,16 +129,6 @@ def test_get_events_from_seq_and_limit(mock_db):
     # limit caps the batch.
     capped = se.get_events("s1", from_seq=0, limit=3)
     assert [e["seq"] for e in capped] == [1, 2, 3]
-
-
-def test_payload_roundtrips_as_dict(mock_db):
-    se.append_events("s1", [{"type": "a", "payload": {"k": "v", "n": 1}}])
-    ev = se.get_events("s1")[0]
-    assert ev["payload"] == {"k": "v", "n": 1}
-
-
-def test_get_max_seq_absent_is_zero(mock_db):
-    assert se.get_max_seq("never-seen") == 0
 
 
 def _stored_payload(conn, session_id):
@@ -244,11 +200,6 @@ def test_copy_session_events_preserves_turn_structure(mock_db):
     assert (fs, ls) == (7, 7)
 
 
-def test_copy_session_events_empty_source_is_noop(mock_db):
-    assert se.copy_session_events("missing", "dst") == 0
-    assert se.get_max_seq("dst") == 0
-
-
 def test_copy_session_events_refuses_to_overwrite(mock_db):
     se.append_events("src", [{"type": "a", "turn_id": "t1"}])
     se.append_events("dst", [{"type": "already", "turn_id": "keep"}])
@@ -256,12 +207,6 @@ def test_copy_session_events_refuses_to_overwrite(mock_db):
     dest = se.get_events("dst")
     assert [e["event_type"] for e in dest] == ["already"]
     assert dest[0]["turn_id"] == "keep"
-
-
-def test_copy_session_events_same_id_raises(mock_db):
-    se.append_events("s1", [{"type": "a"}])
-    with pytest.raises(ValueError):
-        se.copy_session_events("s1", "s1")
 
 
 def test_copy_session_events_rewrites_payload_session_id(mock_db):

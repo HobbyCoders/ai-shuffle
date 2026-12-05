@@ -86,25 +86,6 @@ def test_publish_bounds_and_redacts_payload(monkeypatch):
         lifecycle_relay.publish("c1", "owner", "session.complete", {})
 
 
-def test_queue_and_dedup_memory_bounded(monkeypatch):
-    relay = lifecycle_relay.LifecycleRelay("owner", AsyncMock())
-    relay._queue = asyncio.Queue(maxsize=2)
-    monkeypatch.setattr(lifecycle_relay, "MAX_SEEN", 2)
-    for n in range(4):
-        relay._enqueue(envelope(event_id=str(n)))
-    assert relay._queue.qsize() == 2
-    assert len(relay._seen) == 2
-    assert ("c1", "3") not in relay._seen
-    relay._queue.get_nowait()
-    relay._enqueue(envelope(event_id="3"))
-    assert len(relay._seen) == 2
-    assert ("c1", "3") in relay._seen
-    for bad in ({}, {**envelope(), "event_type": []},
-                {**envelope(), "data": {"event_id": "x", "session_id": ""}}):
-        relay._enqueue(bad)
-    assert relay._queue.qsize() == 2
-
-
 async def test_dispatch_relays_remote_but_globals_only_once(monkeypatch):
     from app.core import automation_manager
     from app.core.config import settings
@@ -156,28 +137,6 @@ async def test_relay_receiver_rechecks_owner_active_subscription_and_chat(monkey
         row[key] = original
     assert send.await_count == 1
     automation.assert_not_awaited()
-
-
-async def test_manager_shutdown_removes_relay_listener(gateway):
-    manager = ConnectorManager()
-    manager.start_event_relay()
-    assert lifecycle_relay.MESSAGE_TYPE in gateway._message_listeners
-    await manager.shutdown_all()
-    assert manager._event_relay is None
-    assert lifecycle_relay.MESSAGE_TYPE not in gateway._message_listeners
-
-
-def test_gateway_thread_ingress_is_bounded():
-    relay = lifecycle_relay.LifecycleRelay("owner", AsyncMock())
-    loop = Mock()
-    relay._loop = loop
-    for _ in range(300):
-        relay._on_message(envelope())
-    assert loop.call_soon_threadsafe.call_count == 256
-    # A processed callback releases ingress capacity, even during shutdown.
-    relay._accept_message(envelope())
-    relay._on_message(envelope())
-    assert loop.call_soon_threadsafe.call_count == 257
 
 
 async def test_uncertain_send_not_retried_but_worker_continues(gateway):

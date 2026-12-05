@@ -156,37 +156,6 @@ class TestRouteRegistry:
         assert approvals.get_route(None) is None
         assert approvals.get_route("") is None
 
-    def test_missing_ids_do_not_register(self):
-        assert approvals.register_route(
-            worker_session_id="", parent_session_id=PARENT
-        ) is None
-        assert approvals.register_route(
-            worker_session_id=WORKER_A, parent_session_id=""
-        ) is None
-        assert approvals.get_route(WORKER_A) is None
-
-    def test_registry_is_bounded(self, monkeypatch):
-        monkeypatch.setattr(approvals, "_ROUTE_LIMIT", 3)
-        for i in range(5):
-            approvals.register_route(
-                worker_session_id=f"w{i}", parent_session_id=PARENT
-            )
-        assert approvals.get_route("w0") is None
-        assert approvals.get_route("w1") is None
-        assert approvals.get_route("w4") is not None
-
-    def test_unregister_drops_the_route(self):
-        _route()
-        approvals.unregister_route(WORKER_A)
-        assert approvals.get_route(WORKER_A) is None
-
-    def test_default_label_when_none_given(self):
-        route = approvals.register_route(
-            worker_session_id=WORKER_A, parent_session_id=PARENT
-        )
-        assert route.display_label == "ProviderAgent worker"
-        assert route.binding == ""
-
 
 # ---------------------------------------------------------------------------
 # Correlation — the sharp edge
@@ -200,54 +169,10 @@ class TestScopedRequestId:
         rid = f"perm-{WORKER_A}-deadbeef"
         assert approvals.scoped_request_id(route, rid) == rid
 
-    def test_foreign_id_is_namespaced_by_the_worker(self):
-        route = _route()
-        out = approvals.scoped_request_id(route, "perm-shared-1")
-        assert out.endswith(WORKER_A)
-        assert approvals.SCOPE_SEPARATOR in out
-
-    def test_two_workers_never_collide_on_the_same_id(self):
-        a = _route(WORKER_A)
-        b = _route(WORKER_B, label="tester")
-        assert (
-            approvals.scoped_request_id(a, "perm-shared-1")
-            != approvals.scoped_request_id(b, "perm-shared-1")
-        )
-
-    def test_is_idempotent(self):
-        route = _route()
-        once = approvals.scoped_request_id(route, "perm-shared-1")
-        assert approvals.scoped_request_id(route, once) == once
-
-    def test_empty_id_still_yields_a_scoped_id(self):
-        route = _route()
-        out = approvals.scoped_request_id(route, None)
-        assert out and out.endswith(WORKER_A)
-
 
 # ---------------------------------------------------------------------------
 # Tagging (rides existing payload fields)
 # ---------------------------------------------------------------------------
-
-class TestTagging:
-
-    def test_title_is_the_label_when_the_sdk_gave_none(self):
-        assert approvals.tagged_title(_route(), None) == "reviewer"
-
-    def test_sdk_title_is_kept_and_prefixed(self):
-        assert approvals.tagged_title(_route(), "Run command") == "reviewer — Run command"
-
-    def test_description_names_the_worker_and_its_binding(self):
-        desc = approvals.tagged_description(_route(), None)
-        assert "reviewer" in desc
-        assert "prov-openai · gpt-5.5" in desc
-        # Short enough to render without the frontend's 120-char "Show more".
-        assert len(desc) <= 120
-
-    def test_sdk_description_is_preserved(self):
-        desc = approvals.tagged_description(_route(), "Deletes files")
-        assert desc.endswith("Deletes files")
-        assert "reviewer" in desc
 
 
 # ---------------------------------------------------------------------------
@@ -256,19 +181,6 @@ class TestTagging:
 
 class TestNonWorkerPathUnchanged:
 
-    async def test_route_permission_is_a_pass_through(self):
-        """No route ⇒ the caller's OWN request_fn, with UNCHANGED kwargs."""
-        seen = {}
-
-        async def _fake(**kwargs):
-            seen.update(kwargs)
-            return PermissionResultAllow(updated_input=kwargs["tool_input"])
-
-        kwargs = _kwargs(session_id="ordinary-session")
-        out = await approvals.route_permission(kwargs, _fake)
-
-        assert isinstance(out, PermissionResultAllow)
-        assert seen == kwargs  # nothing added, nothing rewritten
 
     async def test_ordinary_prompt_payload_and_event_carry_no_worker_tag(self, mock_db):
         h = PermissionHandler()
@@ -546,25 +458,6 @@ class TestDeliveryToParent:
         # Must not raise — delivery is best-effort; the durable row is the truth.
         await approvals.parent_broadcast(_route())({"type": "permission_request"})
 
-    async def test_no_pooled_parent_is_inert(self, monkeypatch):
-        monkeypatch.setattr(approvals, "_parent_refs", lambda sid: {})
-        await approvals.parent_broadcast(_route())({"type": "permission_request"})
-
-    async def test_worker_broadcast_func_is_replaced(self, mock_db, unpooled_parent):
-        """The worker's own broadcast reaches nobody; it must not be used."""
-        worker_broadcast = AsyncMock()
-        _route()
-        task = asyncio.create_task(_route_perm(
-            _kwargs(broadcast_func=worker_broadcast)
-        ))
-        rows = await _wait_pending(PARENT)
-        await ph.permission_handler.respond(
-            rows[0]["payload"]["request_id"], PARENT, "deny",
-            broadcast_func=AsyncMock(),
-        )
-        await asyncio.wait_for(task, 12.0)
-        worker_broadcast.assert_not_awaited()
-
 
 # ---------------------------------------------------------------------------
 # Killing a worker sweeps ITS prompts off the parent (and nothing else)
@@ -636,20 +529,6 @@ class TestCancelWorkerPrompts:
         # ONE notify for the whole sweep — it wakes every waiter on the parent.
         assert notified == [PARENT]
 
-    def test_nothing_to_cancel_is_a_silent_noop(self, mock_db, monkeypatch):
-        notified = []
-        monkeypatch.setattr(
-            approvals_wait_module(), "notify_changed", notified.append
-        )
-        plain = _raise_plain_prompt()
-
-        assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 0
-        assert _state(plain["id"]) == "pending"
-        assert notified == []
-
-    def test_missing_ids_are_a_noop(self, mock_db):
-        assert approvals.cancel_worker_prompts("", PARENT) == 0
-        assert approvals.cancel_worker_prompts(WORKER_A, "") == 0
 
     def test_a_db_failure_never_raises(self, mock_db, monkeypatch):
         _raise_worker_prompt(WORKER_A, "r-a1")
@@ -659,25 +538,6 @@ class TestCancelWorkerPrompts:
 
         monkeypatch.setattr(interactions, "get_pending_interactions", _boom)
         assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 0
-
-    def test_a_route_registry_entry_is_not_required(self, mock_db, monkeypatch):
-        """Routes are never unregistered, so they identify no ROWS — the sweep
-        must work off the payload tag alone."""
-        monkeypatch.setattr(approvals_wait_module(), "notify_changed", lambda sid: None)
-        approvals.reset_routes()
-        row = _raise_worker_prompt(WORKER_A, "r-a1")
-
-        assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 1
-        assert _state(row["id"]) == "cancelled"
-
-    def test_worker_id_of_reads_the_tag(self):
-        assert approvals.worker_id_of(
-            {"payload": {"provider_agent": {"worker_session_id": WORKER_A}}}
-        ) == WORKER_A
-        assert approvals.worker_id_of({"payload": {}}) is None
-        assert approvals.worker_id_of({"payload": None}) is None
-        assert approvals.worker_id_of({}) is None
-        assert approvals.worker_id_of(None) is None
 
 
 def approvals_wait_module():

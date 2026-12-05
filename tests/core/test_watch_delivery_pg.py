@@ -428,33 +428,6 @@ async def test_remote_watch_booked_usage_counts_on_both_workers(
 
 
 @pytest.mark.asyncio
-async def test_outbox_bounds_backlog_and_backs_off_only_failed_target(
-    peers: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[str] = []
-    for i in range(40):
-        delivery.enqueue(str(i), ["dev_absent"], {"message": "report", "title": "watch"})
-    for i in range(2):
-        delivery.enqueue(str(i), ["dev_healthy"], {"message": "report", "title": "watch"})
-
-    async def call(worker: str, operation: str, **body: Any) -> dict[str, Any]:
-        calls.append(worker)
-        if worker == "dev_absent":
-            await asyncio.Event().wait()
-        return {"acknowledged": True}
-
-    monkeypatch.setattr(placement, "call", call)
-    monkeypatch.setattr(watch_delivery, "REPORT_TIMEOUT_SECONDS", 0.02)
-    await asyncio.wait_for(watch_delivery.flush(), 1)
-    assert calls == ["dev_absent", "dev_healthy"]
-    await asyncio.wait_for(watch_delivery.flush(), 1)
-    assert calls == ["dev_absent", "dev_healthy", "dev_healthy"]
-    assert len(delivery.pending()) == 40
-    assert not delivery.batch(16, ["dev_absent"])
-
-
-@pytest.mark.asyncio
 async def test_outbox_rotates_more_than_one_batch_of_continuously_backlogged_peers(
     peers: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,

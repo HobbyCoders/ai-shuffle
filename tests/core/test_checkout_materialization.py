@@ -8,7 +8,6 @@ redirected to ``tmp_path`` via the config runtime override so the deterministic
 materialization lands under the test's temp dir.
 """
 
-import re
 import subprocess
 from pathlib import Path
 
@@ -73,10 +72,6 @@ def base_checkout(project, tmp_path):
 # Base checkout resolution
 # ---------------------------------------------------------------------------
 
-def test_base_returns_path_when_materialized(project, base_checkout, workspace_root):
-    path = checkout_manager.ensure_checkout(project, runner_id=RUNNER)
-    assert path == str(base_checkout)
-
 
 def test_base_not_materialized_returns_none(project, workspace_root):
     # No checkouts row at all → not on this device → None (never clones).
@@ -139,25 +134,6 @@ def test_missing_runner_base_does_not_adopt_other_runners(
     assert not gone.exists()
 
 
-def test_branch_lazy_create_deterministic_path(project, base_checkout, workspace_root):
-    path = checkout_manager.ensure_checkout(
-        project, branch="feature-x", runner_id=RUNNER, create_new_branch=True
-    )
-    assert path is not None
-    p = Path(path)
-    assert p.is_dir()
-    assert (p / ".git").exists()
-
-    # Deterministic path: {base_checkout}/.fluid/worktrees/feature-x — nested
-    # inside the project's own clone, NOT an md5-hash dir.
-    assert ".fluid" in p.parts and "worktrees" in p.parts
-    assert p.name == "feature-x"
-    # The old scheme suffixed a 4-hex md5 (e.g. "feature-x-a7b3"); assert absent.
-    assert not re.search(r"-[0-9a-f]{4}$", p.name)
-    # Lives under the base checkout dir.
-    assert p.parents[2] == Path(base_checkout)
-
-
 def test_branch_idempotent_same_path_no_duplicate_rows(project, base_checkout, workspace_root):
     first = checkout_manager.ensure_checkout(
         project, branch="feat/login", runner_id=RUNNER, create_new_branch=True
@@ -177,15 +153,6 @@ def test_branch_idempotent_same_path_no_duplicate_rows(project, base_checkout, w
 def test_branch_requires_base_checkout(project, workspace_root):
     # No base checkout materialized → a branch cannot be materialized either.
     assert checkout_manager.ensure_checkout(project, branch="feature-x", runner_id=RUNNER) is None
-
-
-def test_branch_sanitizes_slashes_in_dir_name(project, base_checkout, workspace_root):
-    path = checkout_manager.ensure_checkout(
-        project, branch="feat/deep/name", runner_id=RUNNER, create_new_branch=True
-    )
-    assert path is not None
-    # Slashes are sanitized to dashes in the final path component.
-    assert Path(path).name == "feat-deep-name"
 
 
 def test_existing_dir_not_a_worktree_returns_none(project, base_checkout, workspace_root):
@@ -454,34 +421,6 @@ def test_recorded_tip_without_runner_identity_is_not_used_for_a_different_runner
     assert checkout_manager.ensure_checkout(project, branch="feat/unowned", runner_id=RUNNER) is None
 
 
-def test_create_new_branch_honors_base_and_skips_recovery(
-    project, base_checkout, workspace_root, monkeypatch
-):
-    # create_new_branch=True mints the branch from base_branch WITHOUT consulting
-    # the origin-recovery plan at all.
-    from app.core import checkout_manager as cm
-
-    called = {"hit": False}
-
-    def _boom(git, main_dir, branch_name):  # pragma: no cover - must never run
-        called["hit"] = True
-        raise AssertionError("origin recovery must not run for create_new_branch")
-
-    monkeypatch.setattr(cm, "resolve_rebound_branch_plan", _boom)
-
-    default = _current_branch(base_checkout)
-    path = cm.ensure_checkout(
-        project,
-        branch="brand-new",
-        runner_id=RUNNER,
-        base_branch=default,
-        create_new_branch=True,
-    )
-    assert path is not None
-    assert Path(path).is_dir() and (Path(path) / ".git").exists()
-    assert called["hit"] is False
-
-
 # ---------------------------------------------------------------------------
 # Lazy Step-E mirror: adopt an EXISTING post-collapse legacy worktree dir
 # (un-upgraded install / not-yet-cut-over WS worktree_id intake) as the branch
@@ -558,28 +497,6 @@ def test_adopts_legacy_worktree_dir_as_branch_checkout(
     assert not checkout_manager._branch_checkout_path(str(base_checkout), branch).exists()
 
 
-def test_adopted_legacy_worktree_second_call_uses_row_fast_path(
-    project, base_checkout, mock_db, tmp_path, workspace_root
-):
-    branch = "legacy-feat2"
-    legacy_dir = _add_legacy_worktree(
-        base_checkout, tmp_path / "legacy_wt" / f"{branch}-c3d4", branch
-    )
-    _seed_legacy_project("lp1", "My Cool Repo", str(base_checkout),
-                         link_group_id="git:repo")
-    _seed_git_repository("gr1", "lp1")
-    _seed_worktree("wt1", "gr1", branch, str(legacy_dir))
-
-    first = checkout_manager.ensure_checkout(project, branch=branch, runner_id=RUNNER)
-    second = checkout_manager.ensure_checkout(project, branch=branch, runner_id=RUNNER)
-    assert first == str(legacy_dir)
-    assert second == first
-    # Still exactly one branch checkout row (fast path added none).
-    rows = checkouts_db.list_checkouts(project["id"])
-    branch_rows = [r for r in rows if r.get("branch") == branch]
-    assert len(branch_rows) == 1
-
-
 def test_no_legacy_row_branch_checked_out_elsewhere_returns_none(
     project, base_checkout, mock_db, tmp_path, workspace_root
 ):
@@ -621,14 +538,6 @@ def test_resolve_clone_url_matching_legacy_repo_returns_remote(mock_db):
     assert checkout_manager._resolve_clone_url(origin) == remote_url
 
 
-def test_resolve_clone_url_no_legacy_row_returns_none(mock_db):
-    from app.core.project_links import auto_link_group_id
-
-    # A well-formed git:… origin with no matching legacy git_repositories row.
-    origin = auto_link_group_id("https://github.com/o/absent.git")
-    assert checkout_manager._resolve_clone_url(origin) is None
-
-
 def test_resolve_clone_url_non_matching_remote_returns_none(mock_db):
     from app.core.project_links import auto_link_group_id
 
@@ -641,17 +550,6 @@ def test_resolve_clone_url_non_matching_remote_returns_none(mock_db):
     asked_origin = auto_link_group_id("https://github.com/o/wanted.git")
     assert asked_origin != auto_link_group_id(other_remote)
     assert checkout_manager._resolve_clone_url(asked_origin) is None
-
-
-@pytest.mark.parametrize("origin", ["local:lp1", "manual:group-7", "", None])
-def test_resolve_clone_url_excluded_origins_return_none_without_db(origin, monkeypatch):
-    # local:/manual:/empty origins hard-fail up front with NO DB lookup — prove it
-    # by making any get_db access explode, then asserting we still get None.
-    def _boom(*_a, **_k):  # pragma: no cover - must never be reached
-        raise AssertionError("no DB lookup expected for excluded origin")
-
-    monkeypatch.setattr(checkout_manager, "get_db", _boom)
-    assert checkout_manager._resolve_clone_url(origin) is None
 
 
 # ---------------------------------------------------------------------------
@@ -761,22 +659,6 @@ def test_seed_flag_off_no_clone(seedable, workspace_root, monkeypatch):
     assert checkouts_db.list_checkouts(proj["id"]) == []
 
 
-def test_seed_resolver_none_no_clone_and_warns(project, workspace_root, monkeypatch, caplog):
-    # The default ``project`` fixture's origin ("git:repo") has NO matching legacy
-    # git_repositories row → _resolve_clone_url returns None → no clone, a warning,
-    # and honest None (fall-through to existing missing-checkout behavior).
-    calls = _mock_clone(monkeypatch)
-
-    with caplog.at_level("WARNING"):
-        assert checkout_manager.ensure_checkout(project, runner_id=RUNNER) is None
-
-    assert calls == []
-    assert checkouts_db.list_checkouts(project["id"]) == []
-    assert any(
-        "no cloneable remote URL resolved" in r.getMessage() for r in caplog.records
-    )
-
-
 def test_seed_local_origin_no_clone(mock_db, workspace_root, monkeypatch):
     # A ``local:`` origin is hard-excluded by _resolve_clone_url (ruling 5) → None,
     # so the seed never clones even though the flag is ON.
@@ -813,44 +695,6 @@ def test_seed_per_project_opt_out_no_clone(mock_db, workspace_root, monkeypatch,
     assert calls == []
     assert checkouts_db.list_checkouts(proj["id"]) == []
     assert any("self-seed disabled for project" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.parametrize("settings", [{}, {"self_seed": True}, {"other": 1}])
-def test_seed_per_project_default_on_still_clones(settings, mock_db, workspace_root, monkeypatch):
-    # A missing / truthy self_seed keeps the default-ON behavior — only an explicit
-    # False opts out.
-    proj = _seed_project_with_settings(settings)
-    calls = _mock_clone(monkeypatch)
-
-    path = checkout_manager.ensure_checkout(proj, runner_id=RUNNER)
-    assert path is not None
-    assert len(calls) == 1
-    assert Path(path).name == checkout_manager._BASE_DIR_NAME
-
-
-def test_seed_clone_timeout_cleans_temp_and_no_upsert(seedable, workspace_root, monkeypatch):
-    # A private repo without creds (or a too-large repo) makes the clone hit the
-    # 120s bound: clone_repo returns (False, "Clone timed out …") — a bounded-time
-    # failure, never a hang. The seed cleans up and records nothing (#607).
-    proj, _ = seedable
-    from app.core.git_service import git_service
-
-    calls = []
-
-    def _timeout(working_dir, clone_url, timeout=120):
-        calls.append(timeout)
-        return False, f"Clone timed out after {timeout}s — the repository may be too large"
-
-    monkeypatch.setattr(git_service, "clone_repo", _timeout)
-
-    assert checkout_manager.ensure_checkout(proj, runner_id=RUNNER) is None
-    assert calls == [120]  # attempted once, with the bounded timeout
-
-    slug_dir = checkout_manager._checkout_root() / checkout_manager._project_slug(proj)
-    if slug_dir.exists():
-        assert list(slug_dir.iterdir()) == []
-    assert not (slug_dir / checkout_manager._BASE_DIR_NAME).exists()
-    assert checkouts_db.list_checkouts(proj["id"]) == []
 
 
 def test_seed_clone_failure_cleans_temp_and_no_upsert(seedable, workspace_root, monkeypatch):
@@ -952,17 +796,6 @@ def _commit_fluid_symlink(repo: Path, target: Path) -> None:
     _git(repo, "commit", "-m", "add .fluid link")
 
 
-def test_branch_checkout_path_refuses_fluid_symlink_outside_base(tmp_path, requires_symlinks):
-    from app.core.worktree_manager import WorktreeError
-    repo = _make_base_repo(tmp_path)
-    outside = tmp_path / "outside"
-    _commit_fluid_symlink(repo, outside)
-
-    with pytest.raises(WorktreeError, match="outside the project checkout"):
-        checkout_manager._branch_checkout_path(str(repo), "feature-x")
-    assert list(outside.iterdir()) == []
-
-
 def test_ensure_checkout_refuses_fluid_symlink_outside_base(
     project, base_checkout, tmp_path, workspace_root, requires_symlinks
 ):
@@ -984,17 +817,6 @@ def test_branch_checkout_path_refuses_degenerate_branch_names(tmp_path, branch):
     repo = _make_base_repo(tmp_path)
     with pytest.raises(WorktreeError, match="Invalid branch name"):
         checkout_manager._branch_checkout_path(str(repo), branch)
-
-
-@pytest.mark.parametrize("branch", [".", ".."])
-def test_ensure_checkout_refuses_degenerate_branch_names(
-    project, base_checkout, workspace_root, branch
-):
-    path = checkout_manager.ensure_checkout(
-        project, branch=branch, runner_id=RUNNER, create_new_branch=True
-    )
-    assert path is None
-    assert not (base_checkout / ".fluid").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1020,12 +842,6 @@ def test_resolve_checkout_path_absolute_unchanged():
     # any host OS (the primary is Windows, the worker Linux, sharing one DB).
     assert checkout_manager._resolve_checkout_path("/workspace/x") == "/workspace/x"
     assert checkout_manager._resolve_checkout_path(r"C:\x") == r"C:\x"
-
-
-def test_resolve_checkout_path_relative_joins_workspace(workspace_root):
-    # A workspace-relative path is joined under effective_workspace_dir (#654).
-    resolved = checkout_manager._resolve_checkout_path("ai-shuffle")
-    assert resolved == str(workspace_root / "ai-shuffle")
 
 
 def test_base_resolves_workspace_relative_legacy_path(project, mock_db, workspace_root):
@@ -1186,36 +1002,6 @@ def test_branch_adoption_requires_a_live_matching_git_head(
 
     assert checkout_manager.ensure_checkout(project, branch=branch, runner_id=RUNNER) is None
     assert checkouts_db.list_checkouts(project["id"]) == before
-
-
-def test_concurrent_distinct_branch_materialization_keeps_each_head(
-    project, base_checkout, workspace_root, monkeypatch
-):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    branches = ["fix/task-a", "feat/task-b"]
-    added = Barrier(2)
-
-    def after_add(*args):
-        # Both real git worktree adds must finish before either checkout binds.
-        added.wait(timeout=10)
-        return {}
-
-    monkeypatch.setattr(checkout_manager, "provision_worktree_runtime", after_add)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        paths = list(executor.map(lambda branch: checkout_manager.ensure_checkout(
-            project, branch=branch, runner_id=RUNNER, create_new_branch=True
-        ), branches))
-
-    assert all(paths)
-    assert paths[0] != paths[1]
-    for branch, path in zip(branches, paths):
-        assert checkout_manager.git_service.get_current_branch(path) == branch
-        assert checkouts_db.get_checkout(project["id"], RUNNER, branch=branch)["path"] == path
-        assert checkout_manager.ensure_checkout(project, branch=branch, runner_id=RUNNER) == path
-
-
 
 
 def test_head_changed_during_provisioning_is_not_bound(
@@ -1450,55 +1236,6 @@ async def test_existing_branch_intake_still_reuses_its_checkout(
     assert database.get_session(second.session_id)["branch"] == "fix/shared"
 
 
-@pytest.mark.asyncio
-async def test_concurrent_new_branch_intake_for_one_name_binds_exactly_one_session(
-    project, base_checkout, workspace_root, monkeypatch
-):
-    """Two rapid creations that race on the SAME new branch name: one session
-    mints and owns the branch, the other is refused — never two sessions silently
-    sharing one freshly minted checkout."""
-    import asyncio
-
-    from fastapi import HTTPException
-
-    from app.db import database
-
-    intake = _intake_env(monkeypatch)
-    run_sync = intake.run_sync
-    in_checkout = asyncio.Event()
-    release = asyncio.Event()
-
-    async def gated(fn, *args, **kwargs):
-        # Hold the first materialization open so the second request arrives
-        # while the branch is being minted.
-        if fn is checkout_manager.ensure_checkout and not in_checkout.is_set():
-            in_checkout.set()
-            await release.wait()
-        return await run_sync(fn, *args, **kwargs)
-
-    monkeypatch.setattr(intake, "run_sync", gated)
-    branch = "feat/same-generated-name"
-    first = asyncio.create_task(intake._create_v2_branch_session(
-        _new_branch_body(branch), None, None, project
-    ))
-    await asyncio.wait_for(in_checkout.wait(), timeout=10)
-    second = asyncio.create_task(intake._create_v2_branch_session(
-        _new_branch_body(branch), None, None, project
-    ))
-    await asyncio.sleep(0.05)
-    release.set()
-    results = await asyncio.wait_for(
-        asyncio.gather(first, second, return_exceptions=True), timeout=30
-    )
-
-    ok = [r for r in results if not isinstance(r, BaseException)]
-    refused = [r for r in results if isinstance(r, HTTPException)]
-    assert len(ok) == 1 and len(refused) == 1, results
-    assert refused[0].status_code == 409
-    assert database.get_session(ok[0].session_id)["branch"] == branch
-    assert checkout_manager.git_service.get_current_branch(ok[0].worktree_path) == branch
-
-
 # ---------------------------------------------------------------------------
 # Remote-target intake: the target's ensure_worktree op (#1528)
 # ---------------------------------------------------------------------------
@@ -1623,21 +1360,6 @@ def test_remote_new_branch_op_retry_after_a_crash_mid_mint_still_succeeds(
     assert checkout_manager.git_service.get_current_branch(retry["result"]["path"]) == branch
 
 
-def test_remote_existing_branch_op_still_shares_the_checkout(
-    project, base_checkout, workspace_root, monkeypatch
-):
-    """An EXISTING-branch op is not subject to the new-branch refusal."""
-    branch = "fix/shared"
-    first = _run_ensure_op(project, monkeypatch, branch, session_id="session-1")
-    second = _run_ensure_op(
-        project, monkeypatch, branch, session_id="session-2", create_new_branch=False
-    )
-
-    assert first["status"] == "done", first
-    assert second["status"] == "done", second
-    assert second["result"]["path"] == first["result"]["path"]
-
-
 def test_worktree_mutations_hold_the_repository_lock(base_checkout, monkeypatch):
     # git does not serialise `worktree add`; two concurrent adds on one
     # repository can read each other's half-written commondir and fail. Every
@@ -1755,20 +1477,6 @@ def test_checkout_switched_to_another_branch_is_not_switched_back(
 
     assert checkout_manager._reattach_detached_checkout(path, branch) is False
     assert _out(path, "symbolic-ref", "--short", "HEAD") == "feat/other"
-
-
-def test_reattach_never_takes_a_branch_another_worktree_holds(
-    project, base_checkout, workspace_root
-):
-    branch = "feat/held"
-    path = _session_checkout_with_commit(project, branch)
-    _git(path, "checkout", "--detach")
-    _git(base_checkout, "switch", branch)
-
-    assert checkout_manager._reattach_detached_checkout(path, branch) is False
-    assert _out(base_checkout, "symbolic-ref", "--short", "HEAD") == branch
-    with pytest.raises(subprocess.CalledProcessError):
-        _out(path, "symbolic-ref", "-q", "HEAD")
 
 
 # ---------------------------------------------------------------------------

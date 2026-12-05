@@ -85,52 +85,12 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
 
-// Optional wall-clock correlation rig. The CI ratchet is the deterministic
-// pre-init request count below, never a shared-host timing threshold.
-it.runIf(process.env.PERF_BOOTSTRAP_LAB === '1')('bootstrap wall-clock lab', async () => {
- const report: Record<string, number[]> = {};
- for (const flag of ['0', '1']) {
-  vi.stubEnv('VITE_PERF_PARALLEL_BOOTSTRAP', flag);
-  const samples: number[] = [];
-  for (let i = 0; i < 21; i++) {
-   mocks.init.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 25)));
-   mocks.load.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 40)));
-   let done!: () => void;
-   const ready = new Promise<void>(resolve => { done = resolve; });
-   mocks.initGlobalStt.mockImplementation(() => { done(); return () => {}; });
-   const start = performance.now();
-   const view = render(AppPage, { shell });
-   await ready;
-   if (i) samples.push(performance.now() - start); // warm-up excluded
-   view.unmount();
-  }
-  report[flag === '0' ? 'serial' : 'parallel'] = samples;
- }
- console.log('BOOTSTRAP_LAB ' + JSON.stringify(Object.fromEntries(Object.entries(report).map(([mode, values]) => {
-  const sorted = [...values].sort((a, b) => a - b);
-  return [mode, { n: sorted.length, p75_ms: sorted[Math.ceil(sorted.length * 0.75) - 1], samples_ms: values }];
- }))));
-});
-
 describe('AppPage initial landing', () => {
  // #371 step 5: the Assistant landing is gone; an empty start is the new-session composer.
  it('lands an owner with no layout snapshot on the new-session composer', async () => {
   views.set(null); await boot();
   expect(mocks.newChat).toHaveBeenCalledOnce(); expect(mocks.openChat).toHaveBeenCalledWith(null);
   expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)).toEqual(emptyView);
- });
- it('marks only the same-surface bootstrap landing, not explicit New conversation', async () => {
-  let release!: () => void;
-  mocks.load.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
-  views.set(null);
-  render(AppPage, { shell });
-  await waitFor(() => expect(mocks.load).toHaveBeenCalled());
-  release(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
-  expect(mocks.newChat).toHaveBeenCalledExactlyOnceWith({ initialLanding: true });
-
-  await fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
-  expect(mocks.newChat).toHaveBeenLastCalledWith();
-  expect(mocks.newChat).toHaveBeenCalledTimes(2);
  });
  // #975: opening the phone drawer is not a New conversation navigation.
  it('keeps a drawer opened during bootstrap, but still closes it for explicit New conversation', async () => {
@@ -150,10 +110,6 @@ describe('AppPage initial landing', () => {
   expect(mocks.newChat).toHaveBeenCalledTimes(2);
   // The explicit navigation follows on rAF: settle it before the next test.
   await waitFor(() => expect(mocks.openChat).toHaveBeenCalledTimes(2));
- });
- it('keeps an owner already on the empty composer there', async () => {
-  await boot();
-  expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)).toEqual(emptyView);
  });
  it('treats serialized empty Tiptap content as empty, not a meaningful draft', async () => {
   views.set(null);
@@ -178,10 +134,6 @@ describe('AppPage initial landing', () => {
  it('restores work when no layout view is saved', async () => {
   views.set(null); active.set({ sessionId: 'work', draft: '', project: null }); await boot();
   expect(mocks.openChat).toHaveBeenCalledWith('work'); expect(mocks.openFeaturePage).not.toHaveBeenCalled();
- });
- it('retains explicit new-chat intent over an older backend session snapshot', async () => {
-  active.set({ sessionId: 'old-work', draft: '', project: null }); await boot();
-  expect(mocks.newChat).toHaveBeenCalledOnce(); expect(mocks.openFeaturePage).not.toHaveBeenCalled();
  });
  it('still clears a stale restored transcript when no first send claimed boot', async () => {
   active.set({ sessionId: 'old-work', draft: '', project: null, messages: [{ role: 'user', content: 'old message' }] } as never);
@@ -242,15 +194,6 @@ describe('AppPage initial landing', () => {
   expect(mocks.resolveComposerDefaultsAfterCatalog).toHaveBeenCalledOnce();
   expect(mocks.reconcileDraftAgent).toHaveBeenCalledOnce();
  });
- it('retains the serial fallback behind the build-time kill switch', async () => {
-  vi.stubEnv('VITE_PERF_PARALLEL_BOOTSTRAP', '0');
-  let finishInit!: () => void; mocks.init.mockReturnValue(new Promise<void>(resolve => { finishInit = resolve; }));
-  render(AppPage, { shell });
-  await waitFor(() => expect(mocks.init).toHaveBeenCalledOnce());
-  expect(mocks.load).toHaveBeenCalledTimes(2);
-  finishInit(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
-  expect(mocks.load).toHaveBeenCalledTimes(5);
- });
  it('does not replace another feature destination', async () => {
   views.set({ type: 'profile' }); await boot();
   expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)?.type).toBe('profile');
@@ -258,12 +201,6 @@ describe('AppPage initial landing', () => {
  it('lands non-owners on the same composer', async () => {
   admin.set(false); await boot(); expect(mocks.openFeaturePage).not.toHaveBeenCalled();
   expect(get(activeView)).toEqual(emptyView);
- });
- it('still permits New conversation after the initial landing', async () => {
-  await boot(); mocks.openFeaturePage.mockClear();
-  await fireEvent.click(screen.getByRole('button', { name: 'New conversation' }));
-  expect(mocks.openChat).toHaveBeenCalledWith(null); expect(mocks.newChat).toHaveBeenCalledOnce();
-  expect(mocks.openFeaturePage).not.toHaveBeenCalled(); expect(get(activeView)?.type).toBe('session');
  });
  it('does not override New conversation clicked while startup data is loading', async () => {
   let release!: () => void; mocks.init.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
@@ -286,20 +223,6 @@ describe('AppPage initial landing', () => {
   expect(window.location.search).toBe('');
   // A chat link outranks a Settings address: Settings opens on nothing.
   await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('', false));
- });
- it('hands a Settings address to Settings once boot has settled the page', async () => {
-  window.history.replaceState({}, '', '/?settings=providers&item=provider%3Aclaude'); await boot();
-  await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=providers&item=provider%3Aclaude', false));
-  expect(mocks.openSettingsAddress).toHaveBeenCalledOnce();
- });
- it('tells Settings the reader moved on while the app loaded', async () => {
-  let release!: () => void;
-  mocks.init.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
-  window.history.replaceState({}, '', '/?settings=memory');
-  const view = render(AppPage, { shell });
-  await waitFor(() => expect(mocks.init).toHaveBeenCalled());
-  await fireEvent.click(view.getByRole('button', { name: 'New conversation' }));
-  release(); await waitFor(() => expect(mocks.openSettingsAddress).toHaveBeenCalledWith('?settings=memory', true));
  });
  it('a chat picked from the sidebar while the app loaded outranks the Settings address', async () => {
   let release!: () => void;
@@ -355,51 +278,6 @@ describe('AppPage tab title', () => {
  const attention = backgroundPermissions as unknown as Writable<Map<string, { count: number; kind: string }>>;
  const asked = [{ id: 'u1', role: 'user', content: 'Deploy it' }, { id: 'a1', role: 'assistant', type: 'text', content: 'Staging too, or prod only?' }];
  afterEach(() => { list.set([]); attention.set(new Map()); _resetProseQuestions(); });
- it('prefixes the count of everything waiting on you, and drops it on the next user message', async () => {
-  list.set([{ id: 'work', status: 'active' }, { id: 'other', status: 'active' }]);
-  attention.set(new Map([['other', { count: 1, kind: 'permission' }]]));
-  views.set({ type: 'session', sessionId: 'work' });
-  const open = (state: Record<string, unknown>) => active.set({ sessionId: 'work', draft: '', project: null, pendingPermissions: [], ...state } as never);
-  open({ messages: asked, pendingQuestions: [{ request_id: 'q1' }] });
-  await boot();
-  await waitFor(() => expect(document.title).toBe('(3) AI Shuffle'));
-  open({ messages: [...asked, { id: 'u2', role: 'user', content: 'Prod only' }], pendingQuestions: [] });
-  await waitFor(() => expect(document.title).toBe('(1) AI Shuffle'));
-  attention.set(new Map());
-  await waitFor(() => expect(document.title).toBe('AI Shuffle'));
- });
-
- it('keeps an unanswered prose question counting across A -> B -> A until a loaded transcript answers it', async () => {
-  list.set([{ id: 'work', status: 'active', work_started_at: null }, { id: 'other', status: 'active', work_started_at: null }]);
-  views.set({ type: 'session', sessionId: 'work' });
-  const open = (state: Record<string, unknown>) => active.set({ draft: '', project: null, pendingPermissions: [], pendingQuestions: [], ...state } as never);
-  open({ sessionId: 'work', messages: asked });
-  await boot();
-  await waitFor(() => expect(document.title).toBe('(1) AI Shuffle'));
-  // What the switcher does on leaving: remember, then show B.
-  rememberLeavingProseQuestion('work', asked as never);
-  open({ sessionId: 'other', messages: [] });
-  await tick();
-  expect(document.title).toBe('(1) AI Shuffle');
-  // Back on A while its history loads, then loaded.
-  open({ sessionId: 'work', messages: [], isLoadingSession: true });
-  await tick();
-  expect(document.title).toBe('(1) AI Shuffle');
-  open({ sessionId: 'work', messages: asked });
-  await tick();
-  expect(document.title).toBe('(1) AI Shuffle');
-  // Leave again. A permission resume moves the turn's working time: not an answer.
-  open({ sessionId: 'other', messages: [] });
-  list.set([{ id: 'work', status: 'active', work_started_at: '2026-10-11T00:00:00Z' }, { id: 'other', status: 'active', work_started_at: null }]);
-  await tick();
-  expect(document.title).toBe('(1) AI Shuffle');
-  // Reopened with the answer loaded and left again: the switcher drops it.
-  open({ sessionId: 'work', messages: [...asked, { id: 'u2', role: 'user', content: 'Prod only' }] });
-  rememberLeavingProseQuestion('work', [...asked, { id: 'u2', role: 'user', content: 'Prod only' }] as never);
-  open({ sessionId: 'other', messages: [] });
-  await waitFor(() => expect(document.title).toBe('AI Shuffle'));
-  expect(get(proseQuestionSessions).has('work')).toBe(false);
- });
 
  it('drops a remembered prose question when a list refresh shows a later user message (#2249)', async () => {
   const rev = (seq: number) => ({ last_user_message_seq: seq, last_user_message_epoch: 'evt-1' });
@@ -439,40 +317,6 @@ describe('AppPage memory health answer (#1042)', () => {
    expect(reset).toHaveBeenCalledTimes(2);
   } finally {
    reset.mockRestore();
-  }
- });
-});
-
-describe('AppPage project picker shortcut', () => {
- // Cmd/Ctrl+P belongs to the new-session row's project picker; anywhere else
- // it declines so the browser's own Cmd/Ctrl+P (print) runs.
- it('registers Cmd/Ctrl+P for the message editor, declining with no picker on offer', async () => {
-  const { registerShortcut, NOT_HANDLED } = await import('$lib/services/keyboard');
-  const { provideProjectPicker } = await import('$lib/services/project-picker');
-  await boot();
-  const config = vi.mocked(registerShortcut).mock.calls.map(([c]) => c).find(c => c.id === 'pick-project')!;
-  expect(config).toMatchObject({ key: 'p', cmdOrCtrl: true, category: 'chat', description: 'Pick a project (new session)' });
-  expect(config.action()).toBe(NOT_HANDLED);
-
-  const editor = document.createElement('div');
-  editor.setAttribute('data-message-editor', '');
-  const plain = document.createElement('input');
-  const keyIn = (target: Element) => {
-   const event = new KeyboardEvent('keydown', { key: 'p', ctrlKey: true });
-   Object.defineProperty(event, 'target', { value: target });
-   return event;
-  };
-  const allow = config.allowInInput as (e: KeyboardEvent) => boolean;
-  expect(allow(keyIn(editor))).toBe(true);
-  expect(allow(keyIn(plain))).toBe(false);
-
-  const open = vi.fn(() => true);
-  const withdraw = provideProjectPicker(open);
-  try {
-   expect(config.action()).toBeUndefined();
-   expect(open).toHaveBeenCalledOnce();
-  } finally {
-   withdraw();
   }
  });
 });

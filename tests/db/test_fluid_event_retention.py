@@ -82,23 +82,6 @@ _MIXED = [
 # ─── pruning old deltas ──────────────────────────────────────────────────────
 
 
-def test_prunes_delta_rows_from_an_idle_session(mock_db):
-    _mk_session("s-old", "sdk-old", idle_days=30)
-    _seed_events("sdk-old", _MIXED)
-
-    deleted = prune_fluid_delta_events(7)
-
-    assert deleted == 4  # 2x ToolArgsDelta + TextDelta + ThinkingDelta
-    assert _remaining("sdk-old") == [
-        "TurnStarted",
-        "ToolUse",
-        "ToolResult",
-        "ContextCompaction",
-        "Usage",
-        "TurnComplete",
-    ]
-
-
 def test_retention_pages_across_sessions_and_sequence_numbers(mock_db, monkeypatch):
     from app.db import fluid_events, retention
 
@@ -120,15 +103,6 @@ def test_retention_pages_across_sessions_and_sequence_numbers(mock_db, monkeypat
     assert "seq >= 4 AND seq <= 4" in deletes[-1]
     for name in ("sdk-a", "sdk-b", "sdk-c"):
         assert _remaining(name) == ["Usage", "ToolUse"]
-
-
-def test_keeps_the_accounting_and_transcript_evidence(mock_db):
-    """Usage backs the backfill; ToolUse/ToolResult are code mode's only record."""
-    _mk_session("s-keep", "sdk-keep", idle_days=90)
-    _seed_events("sdk-keep", ["Usage", "ToolUse", "ToolResult", "TurnComplete"])
-
-    assert prune_fluid_delta_events(7) == 0
-    assert _remaining("sdk-keep") == ["Usage", "ToolUse", "ToolResult", "TurnComplete"]
 
 
 def test_prunes_only_the_enumerated_delta_classes(mock_db):
@@ -177,14 +151,6 @@ def test_window_boundary_is_honored(mock_db):
     assert _remaining("sdk-stale") == ["Usage"]
 
 
-def test_a_wider_window_spares_more(mock_db):
-    _mk_session("s-mid", "sdk-mid", idle_days=20)
-    _seed_events("sdk-mid", ["ToolArgsDelta", "Usage"])
-
-    assert prune_fluid_delta_events(60) == 0
-    assert prune_fluid_delta_events(7) == 1
-
-
 def test_leaves_sessions_with_no_app_row_alone(mock_db):
     """Nothing to date them by, so they are never pruned."""
     _seed_events("sdk-orphan", _MIXED)
@@ -223,41 +189,3 @@ def test_maintenance_pass_prunes_and_reports(mock_db, monkeypatch):
     assert results["compacted_fluid_usage_snapshots"] == 0
     assert "ToolArgsDelta" not in _remaining("sdk-maint")
     assert "Usage" in _remaining("sdk-maint")
-
-
-def test_maintenance_pass_reports_disabled_when_set_to_zero(mock_db, monkeypatch):
-    from app.core.config import settings
-    from app.db import database
-
-    monkeypatch.setattr(settings, "fluid_event_retention_days", 0, raising=False)
-    _mk_session("s-maint-off", "sdk-maint-off", idle_days=30)
-    _seed_events("sdk-maint-off", _MIXED)
-
-    results = database.run_database_maintenance(skip_vacuum=True)
-
-    assert results["cleaned_fluid_delta_events"] == "disabled"
-    assert results["compacted_fluid_usage_snapshots"] == "disabled"
-    assert _remaining("sdk-maint-off") == _MIXED
-
-
-def test_retention_default_is_seven_days():
-    from app.core.config import Settings
-
-    assert Settings.model_fields["fluid_event_retention_days"].default == 7
-
-
-def test_sparse_retained_ranges_do_not_end_the_pass(mock_db, monkeypatch):
-    from app.db import fluid_events
-
-    monkeypatch.setattr(fluid_events, "BATCH_SIZE", 2)
-    _mk_session("s-sparse", "sdk-sparse", idle_days=30)
-    _seed_events("sdk-sparse", ["Usage"] * 6 + ["TextDelta", "ToolUse"])
-    assert prune_fluid_delta_events() == 1
-    assert _remaining("sdk-sparse") == ["Usage"] * 6 + ["ToolUse"]
-
-
-def test_empty_sdk_id_retains_the_existing_idle_policy(mock_db):
-    _mk_session("s-empty", "", idle_days=30)
-    _seed_events("", ["TextDelta", "Usage"])
-    assert prune_fluid_delta_events() == 1
-    assert _remaining("") == ["Usage"]

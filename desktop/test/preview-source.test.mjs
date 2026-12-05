@@ -4,16 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { previewOptions, previewUrl, reservePreviewRoot, stopPreview } from '../scripts/preview-source.mjs';
+import { previewOptions, reservePreviewRoot, stopPreview } from '../scripts/preview-source.mjs';
 const require = createRequire(import.meta.url);
 const { buildWorkerEnv } = require('../dist/main/worker.js');
 const repo = path.join(tmpdir(), 'checkout');
-test('preview opens the frontend root, not the retired chat route', () => {
-  for (const base of ['http://127.0.0.1:18100', 'http://127.0.0.1:18100/']) {
-    assert.equal(previewUrl(base), 'http://127.0.0.1:18100/');
-  }
-});
 
 for (const workerFails of [false, true]) {
   test(`preview shutdown handles void stop and cleans up (workerFails=${workerFails})`, async () => {
@@ -69,30 +63,6 @@ test('preview rejects missing, relative, shared or invalid settings', () => {
     { SHUFFLE_PREVIEW_PROTECTED_PORT: '65536' }, { SHUFFLE_PREVIEW_PORT: '18001' }]) {
     assert.throws(() => previewOptions({ ...base, ...override }, repo));
   }
-});
-
-test('preview Git overrides repository fsmonitor without changing it or leaving a daemon', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'shuffle-preview-git-'));
-  const checkout = path.join(root, 'workspace');
-  try {
-    await mkdir(checkout);
-    const options = previewOptions({ ...process.env, ...base, SHUFFLE_PREVIEW_ROOT: root }, repo);
-    const env = buildWorkerEnv(options);
-    await mkdir(env.HOME, { recursive: true });
-    const git = (...args) => execFileSync('git', args, { cwd: checkout, env, windowsHide: true, encoding: 'utf8' }).trim();
-    git('init', '-q');
-    git('config', '--local', 'core.fsmonitor', 'true');
-    assert.equal(git('config', '--get', 'core.fsmonitor'), 'false');
-    assert.equal(git('config', '--local', '--get', 'core.fsmonitor'), 'true');
-    git('status', '--porcelain');
-    if (process.platform === 'win32') {
-      const status = spawnSync('git', ['fsmonitor--daemon', 'status'], { cwd: checkout, env, windowsHide: true });
-      assert.equal(status.status, 1, 'preview status must not start a detached fsmonitor');
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-  await assert.rejects(lstat(root), { code: 'ENOENT' });
 });
 
 test('failed protection explains recovery, preserves its cause and removes only the empty root', async () => {
@@ -157,19 +127,6 @@ test('reservation refuses existing files and directory links without protecting 
   } finally {
     // Remove the junction itself, never recurse through its target on Windows.
     await rm(link, { force: true });
-    await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-});
-
-test('reserving a profile refuses an existing directory without changing it', async () => {
-  const parent = await mkdtemp(path.join(tmpdir(), 'shuffle-source-preview-'));
-  const root = path.join(parent, 'fresh');
-  try {
-    await reservePreviewRoot(root);
-    await writeFile(path.join(root, 'sentinel'), 'preserve');
-    await assert.rejects(reservePreviewRoot(root), { code: 'EEXIST' });
-    assert.equal(await readFile(path.join(root, 'sentinel'), 'utf8'), 'preserve');
-  } finally {
     await rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

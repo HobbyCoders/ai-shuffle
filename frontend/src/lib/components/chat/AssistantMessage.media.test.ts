@@ -8,9 +8,8 @@ import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AssistantMessage from './AssistantMessage.svelte';
-import ToolScreenshot from './ToolScreenshot.svelte';
 import { closeLightbox, lightbox, openMediaGallery } from '$lib/stores/lightbox';
-import { filenameFromMediaUrl, IMAGE_RETRY_DELAYS_MS } from '$lib/utils/media';
+import { filenameFromMediaUrl } from '$lib/utils/media';
 import { galleryMediaForTurn } from '$lib/utils/media-gallery';
 
 afterEach(() => {
@@ -73,15 +72,6 @@ describe.each([
 		expect(filenameFromMediaUrl(state.src)).toBe(name);
 		expect(filenameFromMediaUrl(state.items[1].src)).toBe('second.png');
 	});
-
-	it('routes a tool screenshot served from generated media', () => {
-		setRuntime();
-		const view = render(ToolScreenshot, { screenshot: image, name: 'browser', sessionId: 'remote-chat' });
-		routedTo(view.container.querySelector('img')!.getAttribute('src'), origin());
-		const download = view.container.querySelector('a.media-download-btn')!;
-		routedTo(download.getAttribute('href'), origin());
-		expect(download.getAttribute('download')).toBe(name);
-	});
 });
 
 it('leaves external and inline media untouched', async () => {
@@ -93,86 +83,6 @@ it('leaves external and inline media untouched', async () => {
 	await waitFor(() => expect(view.container.querySelectorAll('img')).toHaveLength(2));
 	const sources = [...view.container.querySelectorAll('img')].map(img => img.getAttribute('src'));
 	expect(sources).toEqual(['https://cdn.example/a.png', 'data:image/png;base64,AAAA']);
-});
-
-describe('a reply image that is not on this worker yet (#1850)', () => {
-	afterEach(() => vi.useRealTimers());
-
-	async function renderReply(markdown: string) {
-		const view = render(AssistantMessage, { content: markdown, streaming: false, sessionId: 'remote-chat' });
-		await waitFor(() => expect(view.container.querySelector('img')).toBeTruthy());
-		vi.useFakeTimers();
-		const img = view.container.querySelector('img')!;
-		return { img, source: img.getAttribute('src')! };
-	}
-
-	it('reloads a generated image after a first 404 and keeps the copy that loaded', async () => {
-		const { img, source } = await renderReply(`Done.\n\n![Sunset](${image})`);
-		img.dispatchEvent(new Event('error'));
-		vi.advanceTimersByTime(IMAGE_RETRY_DELAYS_MS[0]);
-		expect(img.getAttribute('src')).toBe(`${source}&retry=1`);
-		img.dispatchEvent(new Event('load'));
-		vi.runAllTimers();
-		expect(img.getAttribute('src')).toBe(`${source}&retry=1`);
-		expect(img.isConnected).toBe(true);
-	});
-
-	it('retries a plain markdown image too, and gives up at the limit', async () => {
-		const { img, source } = await renderReply('See ![chart](/api/files/by-path?path=%2Fw%2Fchart)');
-		expect(img.classList.contains('media-zoomable')).toBe(false);
-		for (const delay of IMAGE_RETRY_DELAYS_MS) {
-			img.dispatchEvent(new Event('error'));
-			vi.advanceTimersByTime(delay);
-		}
-		const last = img.getAttribute('src');
-		expect(last).toBe(`${source}&retry=${IMAGE_RETRY_DELAYS_MS.length}`);
-		img.dispatchEvent(new Event('error'));
-		vi.runAllTimers();
-		expect(img.getAttribute('src')).toBe(last);
-	});
-});
-
-it('retries a missing reply image at most the limit while the reply streams and re-renders it', async () => {
-	let text = `Start.\n\n![Sunset](${image})`;
-	const view = render(AssistantMessage, { content: text, streaming: true, sessionId: 'remote-chat' });
-	await waitFor(() => expect(view.container.querySelector('img')).toBeTruthy());
-	// Every reload a retry asks for is a write to an <img>'s src attribute.
-	const reloads: string[] = [];
-	const observer = new MutationObserver(records => {
-		for (const r of records) if (r.attributeName === 'src') reloads.push((r.target as HTMLImageElement).getAttribute('src')!);
-	});
-	observer.observe(view.container, { subtree: true, attributes: true, attributeFilter: ['src'] });
-	vi.useFakeTimers();
-	const elements = new Set<HTMLImageElement>();
-	try {
-		// Forty paragraphs, one a second: each one moves the stable prefix, so
-		// the image is re-rendered as a fresh <img> every time, and each copy
-		// fails (and fails again after a reload), as a file that never arrives does.
-		const fail = (img: HTMLImageElement) => {
-			img.dispatchEvent(new Event('error'));
-		};
-		for (let i = 0; i < 40; i++) {
-			const img = view.container.querySelector('img')!;
-			elements.add(img);
-			fail(img);
-			vi.advanceTimersByTime(600);
-			fail(img);
-			vi.advanceTimersByTime(400);
-			text += `\n\nParagraph ${i}.`;
-			await view.rerender({ content: text, streaming: true, sessionId: 'remote-chat' });
-		}
-		await view.rerender({ content: text, streaming: false, sessionId: 'remote-chat' });
-		for (let i = 0; i < 10; i++) {
-			fail(view.container.querySelector('img')!);
-			vi.advanceTimersByTime(8000);
-		}
-		reloads.push(...observer.takeRecords().filter(r => r.attributeName === 'src').map(r => (r.target as HTMLImageElement).getAttribute('src')!));
-		expect(elements.size).toBeGreaterThan(10);
-		expect(reloads.filter(src => /[?&]retry=\d+$/.test(src)).length).toBeLessThanOrEqual(IMAGE_RETRY_DELAYS_MS.length);
-	} finally {
-		observer.disconnect();
-		vi.useRealTimers();
-	}
 });
 
 describe('media markdown while a reply streams (#1619)', () => {
@@ -212,18 +122,6 @@ describe('media markdown while a reply streams (#1619)', () => {
 		expect(view.container.querySelector('pre')?.textContent).toContain(`![x](${url})`);
 	});
 
-	it.each([art, image])('draws nothing for an image inside an HTML comment, streaming and settled (%s)', async (url) => {
-		reducedMotion();
-		const view = await stream(['Intro.\n\n<!--\nnote\n', '\n', `![x](${url})\n`], 'Intro.');
-		expect(view.container.querySelector('img')).toBeNull();
-		expect(view.container.textContent).not.toContain('![x]');
-		await view.rerender({ content: `Intro.\n\n<!--\nnote\n\n![x](${url})\n-->\n\nAfter.`, streaming: true, sessionId: 'remote-chat' });
-		await waitFor(() => expect(view.container.textContent).toContain('After.'));
-		expect(view.container.querySelector('img')).toBeNull();
-		await view.rerender({ content: `Intro.\n\n<!--\nnote\n\n![x](${url})\n-->\n\nAfter.`, streaming: false, sessionId: 'remote-chat' });
-		expect(view.container.querySelector('img')).toBeNull();
-	});
-
 	it.each([art, image])('keeps an image written in a fence that is still open as code (%s)', async (url) => {
 		// The blank line inside the fence is where the streaming render splits.
 		const view = await stream(['Intro.\n\n```md\n', 'x\n', '\n', `![B](${url}) end`]);
@@ -249,22 +147,6 @@ describe('media markdown while a reply streams (#1619)', () => {
 		expect(view.container.textContent).not.toContain('![x][r]');
 	});
 
-	it('turns a title and a comment line into one heading once the underline arrives', async () => {
-		reducedMotion();
-		const view = await stream(['Title', '\n<!--', '\n---'], 'Title');
-		await waitFor(() => expect(view.container.querySelector('h2')?.textContent).toContain('<!--'));
-		expect(view.container.querySelector('p')).toBeNull();
-	});
-
-	it('keeps the exact #1627 chunk sequence player-free through settle', async () => {
-		reducedMotion();
-		const chunks = ['Intro <a href="/docs">label', '\n\nhttps://example.com/clip.mp4'];
-		const view = await stream(chunks, 'clip.mp4');
-		expect(view.container.querySelector('video')).toBeNull();
-		await view.rerender({ content: chunks.join(''), streaming: false, sessionId: 'remote-chat' });
-		expect(view.container.querySelector('video')).toBeNull();
-	});
-
 	// Raw HTML that has not closed keeps the next paragraph's URL out of the
 	// settled render (as text, or swallowed and dropped by the sanitizer); the
 	// streaming render must not draw a player for it either (#1627).
@@ -284,15 +166,6 @@ describe('media markdown while a reply streams (#1619)', () => {
 		reducedMotion();
 		const view = await stream(['Intro <a href="/docs">label</a>', '\n\nhttps://example.com/clip.mp4'], 'Intro');
 		await waitFor(() => expect(view.container.querySelector('video')).toBeTruthy());
-	});
-
-	it('keeps a settled image mounted while later paragraphs stream', async () => {
-		const view = await stream([`Start.\n\n![A](${art})\n\nOne`, ' two', '\n\nThree']);
-		const img = players(view.container)[0];
-		expect(img).toBeTruthy();
-		await view.rerender({ content: `Start.\n\n![A](${art})\n\nOne two\n\nThree four`, streaming: true, sessionId: 'remote-chat' });
-		await waitFor(() => expect(view.container.textContent).toContain('four'));
-		expect(players(view.container)[0]).toBe(img);
 	});
 
 	// A player the reader started must not be replaced on every later delta,

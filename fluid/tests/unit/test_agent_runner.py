@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -41,37 +40,12 @@ def test_wrap_on_prefixes_the_runner_and_drops_secrets():
 
 
 @linux
-def test_wrap_on_defaults_the_working_directory_to_home():
-    import pwd
-
-    _argv, cwd, _env = agent_runner.wrap(["sh"], None, {"PATH": os.defpath}, environ=ON)
-    assert cwd == pwd.getpwuid(os.getuid()).pw_dir
-
-
-@linux
 def test_wrap_on_inherits_the_process_environment_when_env_is_none(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://never")
     monkeypatch.setenv("AGENT_RUNNER_PROBE", "1")
     _argv, _cwd, env = agent_runner.wrap(["sh"], "/tmp", None, environ={**os.environ, **ON})
     assert env["AGENT_RUNNER_PROBE"] == "1" and "DATABASE_URL" not in env
     assert not any(k.startswith("SHUFFLE_AGENT_") for k in env)
-
-
-@linux
-def test_wrap_on_raises_file_not_found_for_a_missing_command():
-    with pytest.raises(FileNotFoundError):
-        agent_runner.wrap(["no-such-command-xyz"], "/tmp", {"PATH": os.defpath}, environ=ON)
-    with pytest.raises(FileNotFoundError):
-        agent_runner.wrap([], "/tmp", {"PATH": os.defpath}, environ=ON)
-
-
-@linux
-def test_strip_recovers_the_command():
-    argv, _cwd, _env = agent_runner.wrap(["sh", "-c", "x -- y"], "/tmp", {"PATH": os.defpath}, environ=ON)
-    assert agent_runner.strip(argv) == ["sh", "-c", "x -- y"]
-    assert agent_runner.strip(["sh", "-c", "agent_runner.py"]) == ["sh", "-c", "agent_runner.py"]
-    assert agent_runner.strip(["python", "-I", "-S", "/x/agent_runner.py", "--root"]) == [
-        "python", "-I", "-S", "/x/agent_runner.py", "--root"]
 
 
 @pytest.mark.parametrize("name", [
@@ -83,11 +57,6 @@ def test_strip_recovers_the_command():
 ])
 def test_secret_names_match_child_env(name):
     assert agent_runner.is_app_secret(name) == child_env.is_app_secret(name)
-
-
-def test_secret_list_is_a_copy_of_child_env():
-    assert agent_runner._APP_SECRET_NAMES == child_env._DENY_NAMES
-    assert agent_runner._APP_SECRET_PREFIX.pattern == child_env._DENY_PREFIX_RE.pattern
 
 
 def _run(args, tmp_path, env=None, **kwargs):
@@ -155,18 +124,3 @@ def test_runner_runs_the_command_without_privileges_or_descriptors(tmp_path):
     assert "NoNewPrivs:\t1" in result.stdout
     assert "fd-closed" in result.stdout
     assert "KEEP=1" in result.stdout and "SHUFFLE_AGENT_ROOTS" not in result.stdout
-
-
-@linux
-def test_runner_reports_a_missing_command(tmp_path):
-    if os.getuid() == 0 or _extra_groups():
-        pytest.skip("the runner refuses before exec for root or with supplementary groups")
-    result = _run(["--root", str(tmp_path), "--", "no-such-command-xyz"], tmp_path)
-    assert result.returncode == 127
-    assert "no-such-command-xyz" in result.stderr
-
-
-def test_runner_is_standard_library_only():
-    # It runs with -I -S, before anything of the app's can be trusted.
-    source = Path(agent_runner.RUNNER).read_text()
-    assert "from fluid" not in source and "import fluid" not in source

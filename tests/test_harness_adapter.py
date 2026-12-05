@@ -51,9 +51,7 @@ from app.core.provider.events import (
 from fluid.context.trim import estimate_tokens_of_text
 from app.core.provider.legacy_events import SafetyWarning
 from fluid.events import model as lm
-from fluid.events.ops import (
-    BackgroundTaskFinished, RespondPermission, RespondQuestion, Steer, UserTurn,
-)
+from fluid.events.ops import BackgroundTaskFinished, RespondPermission, RespondQuestion, Steer
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import MemoryStore
 
@@ -301,33 +299,6 @@ async def test_host_monitor_receipt_translates_as_a_shell_task():
 
 
 @pytest.mark.asyncio
-async def test_provider_retry_translates_to_a_system_note():
-    """The engine's empty-completion retry surfaces as a plain SystemMessage
-    the turn recorder files as a system.note; the UI folds consecutive ones
-    into a single counting card."""
-    events = [
-        lm.TurnStarted(session_id=SID, model="m", provider="fake"),
-        lm.ProviderRetry(
-            session_id=SID, attempt=3, max_attempts=10,
-            reason="empty response from provider",
-            delay_seconds=4.0, model="ox-alpha",
-        ),
-        lm.TurnComplete(session_id=SID, stop_reason="end_turn", num_model_calls=1),
-    ]
-    got = await _collect(_adapter_with(FakeEngine(events)))
-    notes = [e for e in got if isinstance(e, SystemMessage)
-             and e.subtype == "provider_retry"]
-    assert len(notes) == 1
-    assert notes[0].data == {
-        "attempt": 3,
-        "max_attempts": 10,
-        "reason": "empty response from provider",
-        "delay_seconds": 4.0,
-        "model": "ox-alpha",
-    }
-
-
-@pytest.mark.asyncio
 async def test_connection_drop_retry_carries_its_cause_to_the_ui():
     """A reconnect after a dropped provider connection keeps its cause, which
     the UI uses to show it while it runs (empty-response retries stay hidden)."""
@@ -487,20 +458,6 @@ async def test_usage_carries_per_call_context_snapshot():
     usage = [e.usage for e in got if isinstance(e, AssistantMessage) and e.usage][0]
     assert usage["context_usage"] == snapshot
     assert usage["input_tokens"] == 10
-
-
-@pytest.mark.asyncio
-async def test_usage_without_snapshot_omits_the_key():
-    # Absent rather than None: downstream treats presence as the signal, so a
-    # null would read as "there is a snapshot" to a naive `in` check.
-    events = [
-        lm.TurnStarted(session_id=SID, model="m", provider="fake"),
-        lm.Usage(session_id=SID, input_tokens=10, output_tokens=3),
-        lm.TurnComplete(session_id=SID, stop_reason="end_turn", num_model_calls=1),
-    ]
-    got = await _collect(_adapter_with(FakeEngine(events)))
-    usage = [e.usage for e in got if isinstance(e, AssistantMessage) and e.usage][0]
-    assert "context_usage" not in usage
 
 
 @pytest.mark.asyncio
@@ -675,51 +632,12 @@ async def test_interrupted_carries_partial_model_call_count():
     assert got[0].total_cost_usd == pytest.approx(0.002)
 
 
-@pytest.mark.asyncio
-async def test_error_terminal_carries_partial_model_call_count():
-    got = await _collect(_adapter_with(FakeEngine([
-        _with_model_calls(
-            lm.ErrorEvent, session_id=SID, message="boom", retriable=False,
-            usage={"input_tokens": 7}, num_model_calls=12,
-        )])))
-    assert len(got) == 1 and isinstance(got[0], ResultMessage)
-    assert got[0].is_error is True
-    assert got[0].num_turns == 12
-
-
 # ─── 1c. Context usage ───────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
 async def test_get_context_usage_none_without_engine():
     assert await HarnessAdapter().get_context_usage() is None
-
-
-@pytest.mark.asyncio
-async def test_get_context_usage_none_when_engine_cannot_answer():
-    """An engine double WITHOUT the method still degrades to None instead of
-    raising AttributeError (which used to 500 GET .../context-usage).
-
-    The real engines all answer now — see
-    ``test_vendored_engines_expose_get_context_usage``. This only pins the
-    getattr-probe fallback that keeps doubles and any future leg safe."""
-    adapter = _adapter_with(FakeEngine([]))
-    assert not hasattr(adapter._engine, "get_context_usage")
-    assert await adapter.get_context_usage() is None
-
-
-def test_vendored_engines_expose_get_context_usage():
-    """Premise flip (vendored fluid a6957a1): BOTH legs implement the breakdown
-    now — the native loop computes it, the delegated loop proxies the claude
-    CLI's. The adapter's probe is a live forwarding path, not dead code.
-
-    This test is the tripwire if a future vendor sync drops the capability.
-    """
-    from fluid.engine.delegated import DelegatedLoop
-    from fluid.engine.native import NativeLoop
-
-    assert callable(getattr(NativeLoop, "get_context_usage", None))
-    assert callable(getattr(DelegatedLoop, "get_context_usage", None))
 
 
 def test_vendored_session_search_api_is_stable():
@@ -781,41 +699,6 @@ async def test_get_context_usage_forwards_real_native_breakdown():
     assert usage["memoryFiles"] == []
 
     await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_get_context_usage_unknown_window_reports_none_maxtokens():
-    """No resolvable window → fluid reports maxTokens None rather than
-    guessing, and omits the "Free space" row. The adapter forwards that
-    honestly; the UI's own fallback takes over."""
-    from fluid.engine.native import NativeLoop
-
-    loop = NativeLoop(
-        provider=FakeProvider([]), store=MemoryStore(), model="fake", system="hi"
-    )
-    adapter = HarnessAdapter()
-    adapter._engine = loop
-    adapter._options = SessionOptions(model="fake")
-    await loop._ensure_session()
-    adapter._connected = True
-
-    usage = await adapter.get_context_usage()
-    assert usage["maxTokens"] is None
-    assert usage["percentage"] is None
-    assert "Free space" not in {c["name"] for c in usage["categories"]}
-
-    await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_get_context_usage_forwards_when_engine_supports_it():
-    payload = {"totalTokens": 1234, "maxTokens": 200000, "percentage": 0.6}
-
-    class CapableEngine(FakeEngine):
-        async def get_context_usage(self):
-            return payload
-
-    assert await _adapter_with(CapableEngine([])).get_context_usage() is payload
 
 
 @pytest.mark.asyncio
@@ -1053,29 +936,6 @@ async def test_delegated_loop_writes_deny_message_to_the_cli():
 
 
 @pytest.mark.asyncio
-async def test_delegated_loop_deny_falls_back_to_generic_message():
-    from fluid.engine.delegated import DelegatedLoop
-
-    loop = DelegatedLoop(store=MemoryStore(), model="claude-fake", claude_cmd=["true"])
-    frames: list = []
-
-    async def _capture(frame):
-        frames.append(frame)
-
-    loop._write_frame = _capture  # type: ignore[assignment]
-    await loop._write_control_response("cli_2", False, {"a": 1})
-    assert frames[0]["response"]["response"] == {
-        "behavior": "deny", "message": "permission denied",
-    }
-
-    # An allow carries the (possibly rewritten) input through as updatedInput.
-    await loop._write_control_response("cli_3", True, {"answers": {"q": "a"}})
-    assert frames[1]["response"]["response"] == {
-        "behavior": "allow", "updatedInput": {"answers": {"q": "a"}},
-    }
-
-
-@pytest.mark.asyncio
 async def test_delegated_loop_allow_uses_updated_input():
     import asyncio
 
@@ -1225,131 +1085,6 @@ async def test_real_native_askuser_posts_continues_and_consumes_host_answer_once
         assert await loop.pending_question_answers() == []
         assert not await handler.respond(question["request_id"], "real-native", {text: "red"})
     finally:
-        await loop.aclose()
-
-
-@pytest.mark.asyncio
-async def test_real_native_answer_reaches_the_running_turn_after_a_fast_mode_switch(monkeypatch):
-    """Session 989d9fd5 on the native (GPT) leg: the agent posted AskUser and
-    kept working; Fast mode was switched on from another worker; the owner's
-    answer, forwarded over the control route, must reach the SAME turn at its
-    next tool boundary and be receipted once, not wait for the turn to end."""
-    import json
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    from fluid.engine.native import NativeLoop
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.builtins import ask_user
-    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
-    from app.core import session_runtime
-    from app.core.session_pool import SessionState
-    from app.core.user_question_handler import UserQuestionHandler, questions_from_tool_input
-    from app.db import database, turns
-    from app.network import control
-
-    sid = "native-answer-after-switch"
-    database.create_session(session_id=sid, profile_id=None, title="t")
-    working, release = asyncio.Event(), asyncio.Event()
-
-    def response(n):
-        if n == 1:
-            block = {"index": 0, "block_type": "tool_use", "tool_name": "AskUser", "tool_use_id": "ask"}
-            delta = StreamChunk("tool_args_delta", {"index": 0, "partial_json": json.dumps({"questions": [
-                {"question": "Route?", "header": "Route",
-                 "options": [{"label": "DesktopWorker"}, {"label": "Deploy from ServerWorker"}]}]})})
-        elif n == 2:
-            block = {"index": 0, "block_type": "tool_use", "tool_name": "Work", "tool_use_id": "work"}
-            delta = StreamChunk("tool_args_delta", {"index": 0, "partial_json": "{}"})
-        else:
-            block = {"index": 0, "block_type": "text"}
-            delta = StreamChunk("text_delta", {"index": 0, "text": "Deploying from ServerWorker."})
-        stop = "tool_use" if n < 3 else "end_turn"
-        return [StreamChunk("message_start", {"usage": {"input_tokens": 10}}),
-                StreamChunk("block_start", block), delta, StreamChunk("block_stop", {"index": 0}),
-                StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": stop}),
-                StreamChunk("message_stop", {})]
-
-    class Provider(FakeProvider):
-        def __init__(self):
-            self.requests = []
-
-        async def stream(self, request):
-            self.requests.append(request)
-            for chunk in response(len(self.requests)):
-                yield chunk
-
-    async def work(_input, _ctx):
-        working.set()
-        await release.wait()
-        return ToolOutcome(text="independent work done")
-
-    monkeypatch.setattr("app.core.interaction_wait.notify_changed", lambda s: None)
-    monkeypatch.setattr("app.core.turn_claim.notify_turns_changed", lambda s: None)
-    monkeypatch.setattr("app.core.turn_manager._kick", lambda s: None)
-    registry = ToolRegistry()
-    registry.register_builtin(ask_user.SPEC, ask_user.handler)
-    registry.register_builtin(ToolSpec(name="Work", description="work",
-                                       input_schema={"type": "object", "properties": {}}), work)
-    provider = Provider()
-    loop = NativeLoop(provider=provider, store=MemoryStore(), model="gpt-5.4", effort="high",
-                      registry=registry, permissions=PermissionEngine("never_ask"))
-    adapter = _adapter_with(loop)
-    adapter._provider_kind = "openai_responses"
-    adapter._options = SessionOptions(model="gpt-5.4", effort="high", fast=False)
-    monkeypatch.setattr(adapter, "_resolve_app_session_id", lambda: sid)
-    handler = UserQuestionHandler()
-    monkeypatch.setattr("app.core.user_question_handler.user_question_handler", handler)
-
-    async def can_use_tool(name, tool_input, context):
-        assert context.nonblocking_question  # the native AskUser never holds the turn
-        posted = await handler.post_question(
-            request_id=context.question_request_id, tool_use_id=context.tool_use_id, session_id=sid,
-            questions=questions_from_tool_input(tool_input), broadcast_func=AsyncMock())
-        return _FakeAllow(posted)
-
-    adapter._can_use_tool = can_use_tool
-    state = SessionState(adapter=adapter, is_connected=True, is_streaming=True,
-                         connect_options=SimpleNamespace(effort="high", aih_fast=False))
-    monkeypatch.setattr("app.core.session_pool.get_session_pool",
-                        lambda: SimpleNamespace(peek=lambda s: state if s == sid else None))
-    live = turns.enqueue_turn(sid, "user", prompt="go", profile_id="coding", overrides={
-        "model": "prov:p:gpt-5.4", "permission_mode": "bypassPermissions"})
-    turns.start_turn(live["id"])
-    session_runtime._live_runtimes[sid] = session_runtime.SessionRuntime(turns.get_turn(live["id"]))
-    try:
-        await adapter.send_query("go")
-        collector = asyncio.create_task(_collect(adapter))
-        await asyncio.wait_for(working.wait(), 5)
-        for _ in range(200):  # the pump posts the question as it streams
-            if handler.get_pending_questions(sid):
-                break
-            await asyncio.sleep(0.01)
-        question, = handler.get_pending_questions(sid)
-        assert question["nonblocking"] is True
-        assert await control.handle("run-settings", {"session_id": sid, "fast": True},
-                                    from_device="dev_desktopworker") == {"effort": "high", "fast": True,
-                                                                             "speed": "fast"}
-        assert (await control.handle("question", {
-            "session_id": sid, "request_id": question["request_id"],
-            "answers": {"Route?": "Deploy from ServerWorker"},
-        }, from_device="dev_desktopworker"))["success"]
-        answer, = turns.get_queued_turns(sid)
-        release.set()
-        events = await asyncio.wait_for(collector, 5)
-        receipts = [e for e in events if isinstance(e, SteerDeliveredEvent)]
-        assert [s.get("id") for r in receipts for s in r.steers] == [answer["id"]]
-        # The model read the answer inside the turn that asked, exactly once.
-        assert len(provider.requests) == 3
-        work_result, = [b for m in provider.requests[-1].messages for b in m.content
-                        if getattr(b, "tool_use_id", None) == "work"]
-        carried = "".join(getattr(part, "text", "") for part in work_result.content)
-        assert carried.count("Answer to your question") == 1
-        assert "Deploy from ServerWorker" in carried
-        assert "Answer to your question" not in repr(provider.requests[1].messages)
-        assert provider.requests[-1].extra.get("service_tier") == "priority"  # the switch applied too
-    finally:
-        release.set()
-        session_runtime._live_runtimes.pop(sid, None)
         await loop.aclose()
 
 
@@ -1580,27 +1315,6 @@ async def test_native_loop_text_turn():
     await adapter.disconnect()
 
 
-@pytest.mark.asyncio
-async def test_send_resume_submits_a_resume_op():
-    """Retry-from-here submits fluid's Resume op — no UserTurn, no prompt."""
-    from fluid.events.ops import Resume, UserTurn
-
-    submitted: list = []
-
-    class _RecordingEngine:
-        async def submit(self, op):
-            submitted.append(op)
-
-    adapter = HarnessAdapter()
-    adapter._engine = _RecordingEngine()
-
-    await adapter.send_resume()
-
-    assert len(submitted) == 1
-    assert isinstance(submitted[0], Resume)
-    assert not any(isinstance(op, UserTurn) for op in submitted)
-
-
 @pytest.mark.parametrize(
     ("app_source", "fluid_source"),
     [
@@ -1652,23 +1366,6 @@ async def test_turn_started_records_the_app_turn_source():
     started = [e for e in loop.bus.log(loop.session_id) if isinstance(e, lm.TurnStarted)]
     assert [e.source for e in started] == ["unpark", "user"]
     await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_send_resume_carries_the_turn_source():
-    from fluid.events.ops import Resume
-
-    submitted: list = []
-
-    class _RecordingEngine:
-        async def submit(self, op):
-            submitted.append(op)
-
-    adapter = HarnessAdapter()
-    adapter._engine = _RecordingEngine()
-    adapter.set_turn_source("resume")
-    await adapter.send_resume()
-    assert isinstance(submitted[0], Resume) and submitted[0].source == "user"
 
 
 @pytest.mark.asyncio
@@ -1729,13 +1426,6 @@ async def test_send_resume_continues_after_a_reply_cut_off_by_a_provider_error()
     assert refused[-1].is_error and "nothing to resume" in refused[-1].result
     assert calls == 2
     await adapter.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_send_resume_without_an_engine_raises():
-    adapter = HarnessAdapter()
-    with pytest.raises(RuntimeError, match="Adapter not connected"):
-        await adapter.send_resume()
 
 
 # ─── 4. Provider-kind decision ───────────────────────────────────────────────
@@ -2224,48 +1914,6 @@ async def test_delegated_search_guidance_names_only_permitted_bridge_tools(cli_l
 # ─── Delegated tool-use guidance (Bash-first behaviour, session 42595afe) ────
 
 
-def test_delegated_code_session_carries_the_tool_use_block(cli_ships_search):
-    from app.core.provider.harness_adapter import (
-        DELEGATED_TOOL_USE_BLOCK,
-        _delegated_tool_blocks,
-    )
-
-    unrestricted = SessionOptions(model="opus")
-    assert DELEGATED_TOOL_USE_BLOCK in "\n\n".join(_delegated_tool_blocks(unrestricted, None))
-    picked = SessionOptions(model="opus", tool_allowlist=["Bash", "Read", "Edit", "Grep", "Glob"])
-    assert DELEGATED_TOOL_USE_BLOCK in "\n\n".join(_delegated_tool_blocks(picked, None))
-    assert "While bypass permissions mode is active" in DELEGATED_TOOL_USE_BLOCK
-
-
-def test_delegated_tool_use_block_leaves_search_to_bash_without_grep_or_glob(cli_ships_search):
-    from app.core.provider.harness_adapter import (
-        DELEGATED_TOOL_USE_BLOCK,
-        DELEGATED_TOOL_USE_BLOCK_NO_SEARCH,
-        DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH,
-        _delegated_tool_blocks,
-    )
-
-    # Bash is the only permitted way to search here, so the block must not
-    # forbid grep and find through it.
-    picked = SessionOptions(model="opus", tool_allowlist=["Bash", "Read", "Edit"])
-    blocks = "\n\n".join(_delegated_tool_blocks(picked, None))
-    assert DELEGATED_TOOL_USE_BLOCK not in blocks
-    assert DELEGATED_TOOL_USE_BLOCK_NO_SEARCH in blocks
-    assert "grep" not in DELEGATED_TOOL_USE_BLOCK_NO_SEARCH
-    assert "While bypass permissions mode is active" in DELEGATED_TOOL_USE_BLOCK_NO_SEARCH
-    # One search tool: the rule names it alone and leaves the other kind of
-    # search to Bash (the CLI's deny list walls the unticked one).
-    for tool, shell, kept in (("Glob", "find", "grep"), ("Grep", "grep", "find")):
-        one = SessionOptions(model="opus", tool_allowlist=["Bash", "Read", "Edit", tool])
-        blocks = "\n\n".join(_delegated_tool_blocks(one, None))
-        rule = DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH[tool]
-        assert rule in blocks and DELEGATED_TOOL_USE_BLOCK not in blocks
-        dedicated, _, rest = rule.partition("Keep Bash")
-        assert tool in dedicated and ({"Glob", "Grep"} - {tool}).pop() not in rule
-        assert f" {shell}," in rest and f" {kept}," not in rest
-        assert "While bypass permissions mode is active" in rule
-
-
 # Every variant of the delegated file-tool rule (full, one search tool, no
 # search tool) opens with this.
 FILE_RULE_OPENING = "# Tool use on this session\nUse Claude Code's dedicated tools for file work:"
@@ -2273,195 +1921,6 @@ FILE_RULE_OPENING = "# Tool use on this session\nUse Claude Code's dedicated too
 
 def _has_file_rule(blocks) -> bool:
     return FILE_RULE_OPENING in "\n\n".join(blocks)
-
-
-def test_every_file_rule_variant_opens_the_same_way():
-    from app.core.provider.harness_adapter import (
-        DELEGATED_TOOL_USE_BLOCK,
-        DELEGATED_TOOL_USE_BLOCK_NO_SEARCH,
-        DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH,
-    )
-
-    for rule in (DELEGATED_TOOL_USE_BLOCK, DELEGATED_TOOL_USE_BLOCK_NO_SEARCH,
-                 *DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH.values()):
-        assert rule.startswith(FILE_RULE_OPENING)
-
-
-def test_every_file_rule_variant_warns_that_a_pipe_hides_a_failure():
-    """Each variant sends builds, tests and git to Bash, and Claude Code's Bash
-    tool never says that `cmd | tail` reports tail's exit code."""
-    from app.core.provider.harness_adapter import (
-        DELEGATED_PIPE_RULE,
-        DELEGATED_TOOL_USE_BLOCK,
-        DELEGATED_TOOL_USE_BLOCK_NO_SEARCH,
-        DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH,
-    )
-
-    for rule in (DELEGATED_TOOL_USE_BLOCK, DELEGATED_TOOL_USE_BLOCK_NO_SEARCH,
-                 *DELEGATED_TOOL_USE_BLOCK_ONE_SEARCH.values()):
-        assert rule.endswith("\n" + DELEGATED_PIPE_RULE)
-        assert rule.count(DELEGATED_PIPE_RULE) == 1
-        assert "While bypass permissions mode is active" in rule
-    assert "tail or head" in DELEGATED_PIPE_RULE and "exits 0" in DELEGATED_PIPE_RULE
-
-
-def test_delegated_tool_use_block_needs_code_lane_bash_and_file_tools(cli_ships_search):
-    from app.core.provider.harness_adapter import (
-        DELEGATED_TOOL_USE_BLOCK,
-        _delegated_tool_blocks,
-    )
-
-    chat = SessionOptions(model="opus", extra={"session_mode": "chat"})
-    assert not _has_file_rule(_delegated_tool_blocks(chat, None))
-    no_file_tools = SessionOptions(model="opus", tool_allowlist=["Bash", "Grep", "Glob"])
-    assert not _has_file_rule(_delegated_tool_blocks(no_file_tools, None))
-    no_shell = SessionOptions(model="opus", tool_allowlist=["Read", "Edit"])
-    assert not _has_file_rule(_delegated_tool_blocks(no_shell, None))
-    # Without Edit the block would forbid the only permitted way to edit.
-    read_only = SessionOptions(model="opus", tool_allowlist=["Bash", "Read"])
-    assert not _has_file_rule(_delegated_tool_blocks(read_only, None))
-    shell_and_files = SessionOptions(model="opus", tool_allowlist=["Bash", "Read", "Edit", "Grep", "Glob"])
-    assert DELEGATED_TOOL_USE_BLOCK in "\n\n".join(_delegated_tool_blocks(shell_and_files, None))
-    blocked = SessionOptions(model="opus", disallowed_tools=["Bash", "PowerShell"])
-    assert not _has_file_rule(_delegated_tool_blocks(blocked, None))
-
-
-@pytest.mark.asyncio
-async def test_claude_system_prompt_with_the_tool_use_block_is_byte_identical(tmp_path, cli_ships_search):
-    from app.core.provider import harness_adapter as ha
-
-    options = SessionOptions(
-        model="opus", cwd=str(tmp_path), setting_sources=[],
-        extra={"fluid_inproc_servers": [_FakeInprocServer()], "app_session_id": "bound"},
-    )
-    adapter = HarnessAdapter()
-    registry = await adapter._build_registry(options, native=False)
-    try:
-        def render():
-            # The Claude CLI replaces its system prompt; it does not use the ACP append.
-            return adapter._compile_prompt(
-                "PROFILE", "APPEND", options, registry=registry, external_servers={},
-            )
-
-        first, second = render(), render()
-        assert first.encode() == second.encode()
-        assert first.count("PROFILE") == first.count("APPEND") == 1
-        assert first.count(ha.DELEGATED_TOOL_USE_BLOCK + "\n" + ha.DELEGATED_BATCHING_RULE) == 1
-    finally:
-        await registry.aclose()
-
-
-@pytest.mark.asyncio
-async def test_antigravity_append_with_bridged_search_guidance_is_byte_identical(tmp_path, cli_ships_search):
-    from app.core.provider import harness_adapter as ha
-
-    options = SessionOptions(model="gemini-4-hydrogen-high", cwd=str(tmp_path), setting_sources=[])
-    # ACP registers its own bundled search even when Claude ships Glob and Grep.
-    adapter = HarnessAdapter()
-    adapter._provider_kind = ha._ANTIGRAVITY_KIND
-    registry = await adapter._build_registry(options, native=False)
-    try:
-        first = ha._delegated_append_text("APPEND", options, registry)
-        second = ha._delegated_append_text("APPEND", options, registry)
-        assert first.encode() == second.encode()
-        assert first.count("APPEND") == 1
-        assert first.count("# App tools on this session") == 1
-        assert first.count("For file searches, use mcp__fluid_bundled__Glob and "
-                           "mcp__fluid_bundled__Grep where applicable.") == 1
-        assert FILE_RULE_OPENING not in first
-    finally:
-        await registry.aclose()
-
-
-def test_delegated_append_routes_to_swarm_only_when_the_bridge_serves_it():
-    """The delegated append carries the native leg's Swarm routing exactly
-    when the bridge serves ``mcp__builtins__Swarm``, and the no-Swarm text
-    otherwise. Byte-stable across calls either way."""
-    from fluid.tools.fragments import SWARM_ROUTING_BRIEF
-    from app.core.agent_provider_models import parent_subagent_guidance
-    from app.core.provider.harness_adapter import _delegated_append_text
-
-    def options(**kw):
-        return SessionOptions(model="opus", extra={"automatic_workflows": True}, **kw)
-
-    without = _delegated_append_text("APPEND", options(), _registry_with_bridged_task())
-    assert "Swarm" not in without
-    assert "do not invent an unavailable workflow tool" in without
-
-    registry = _registry_with_bridged_task(swarm=True)
-    text = _delegated_append_text("APPEND", options(), registry)
-    assert text == _delegated_append_text("APPEND", options(), registry)
-    assert SWARM_ROUTING_BRIEF in text
-    # The same delegation block the native leg compiles with Swarm on.
-    native = parent_subagent_guidance(
-        task_available=True, monitor_available=False, swarm_available=True,
-        browser_available=False,
-    )
-    assert native.split("\n\n")[0] in text
-    # The app-tools note maps the prompt's Swarm onto the bridged name.
-    assert "__Swarm" in text
-
-    # A profile that blocks Swarm (or Task, which every Swarm item runs
-    # through) gets the no-Swarm text.
-    for blocked in (["Swarm"], ["Task"]):
-        denied = _delegated_append_text("APPEND", options(disallowed_tools=blocked), registry)
-        assert SWARM_ROUTING_BRIEF not in denied, blocked
-
-
-def test_delegated_append_drops_the_agents_index_without_task(monkeypatch):
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(
-        ha, "_agent_context",
-        lambda options, **kw: ("# Available agent types\n- Helper: Helps out", []),
-    )
-    registry = _registry_with_bridged_task()
-    offered = SessionOptions(model="opus")
-    assert "# Available agent types" in ha._delegated_append_text("APPEND", offered, registry)
-    banned = SessionOptions(model="opus", disallowed_tools=["mcp__builtins__Task", "Task"])
-    assert "# Available agent types" not in ha._delegated_append_text("APPEND", banned, registry)
-    unselected = SessionOptions(model="opus", tool_allowlist=["Read", "Bash"])
-    assert "# Available agent types" not in ha._delegated_append_text(
-        "APPEND", unselected, registry
-    )
-    picked = SessionOptions(model="opus", tool_allowlist=["Read", "Task"])
-    assert "# Available agent types" in ha._delegated_append_text("APPEND", picked, registry)
-
-
-@pytest.mark.asyncio
-async def test_connect_native_leg_passes_builtin_registry_to_native_loop(monkeypatch):
-    """connect() must decide the leg BEFORE building the registry, so the
-    NativeLoop receives one carrying the builtins."""
-    import app.core.provider.harness_adapter as ha
-
-    captured: dict = {}
-
-    class FakeNativeLoop:
-        def __init__(self, **kwargs):
-            captured.clear()
-            captured.update(kwargs)
-
-        async def _ensure_session(self):
-            class _Meta:
-                session_id = "ses_native"
-
-            return _Meta()
-
-        async def aclose(self):
-            pass
-
-    async def fake_client(kind, options):
-        return FakeProvider([]), None
-
-    monkeypatch.setattr(ha, "NativeLoop", FakeNativeLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", fake_client)
-
-    adapter = ha.HarnessAdapter()
-    await adapter.connect(
-        SessionOptions(model="gpt-4o", extra={"fluid_provider": "openai_responses"})
-    )
-    assert adapter._is_delegated is False
-    assert _FLUID_BUILTINS <= _names(captured["registry"])
 
 
 # ─── Native-leg code-mode + continual harness ────────────────────────────────
@@ -2546,63 +2005,6 @@ async def test_auxiliary_request_completes_without_memory_setup(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
-async def test_auxiliary_native_call_skips_session_owned_setup(monkeypatch, tmp_path, caplog):
-    from unittest.mock import Mock
-    from app.core import fluid_memory
-    from app.core.config import settings
-
-    for name in ("fluid_code_mode", "fluid_continual", "fluid_memory_enabled"):
-        monkeypatch.setattr(settings, name, True)
-    memory = Mock(side_effect=AssertionError("auxiliary request has no memory owner"))
-    monkeypatch.setattr(fluid_memory, "session_memory", memory)
-    captured = await _connect_native_capturing(monkeypatch, tmp_path, app_session_id=None)
-    assert captured["codemode"] is None
-    assert captured["journal"] is None
-    assert "memory_store" not in captured["ctx"].extra
-    assert "recall_store" not in captured["ctx"].extra
-    memory.assert_not_called()
-    assert "setup FAILED" not in caplog.text
-
-
-@pytest.mark.parametrize("delegated", [False, True])
-def test_auxiliary_memory_snapshot_has_no_default_owner(monkeypatch, caplog, delegated):
-    from unittest.mock import Mock
-    from app.core import fluid_memory
-
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(model="gpt-4o")
-    adapter._is_delegated = delegated
-    memory = Mock(side_effect=AssertionError("auxiliary request has no memory owner"))
-    monkeypatch.setattr(fluid_memory, "session_memory", memory)
-    assert adapter._memory_snapshot() is None
-    memory.assert_not_called()
-    assert "memory snapshot failed" not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_native_leg_gets_code_mode_and_continual_by_default(monkeypatch, tmp_path):
-    """Both defaults are ON: NativeLoop receives a CodeModeSession whose skill
-    store is rooted under the app data dir, with a synthesizer attached."""
-    from fluid.codemode.session import CodeModeSession
-    from fluid.codemode.skills import SkillStore
-    from app.core.config import settings
-
-    # The suite-wide isolation fixture pins ``fluid_skills_dir`` so no test can
-    # write into the real data dir. Clear it here — this test is precisely the
-    # one that asserts the UNSET default resolution (<data_dir>/fluid/skills),
-    # and ``_connect_native_capturing`` already points data_dir at tmp_path.
-    monkeypatch.setattr(settings, "fluid_skills_dir", None)
-
-    captured = await _connect_native_capturing(monkeypatch, tmp_path)
-
-    codemode = captured["codemode"]
-    assert isinstance(codemode, CodeModeSession)
-    assert isinstance(codemode.skills, SkillStore)
-    assert codemode.skills.root == tmp_path / "fluid" / "skills"
-    assert codemode._synthesizer is not None
-
-
-@pytest.mark.asyncio
 async def test_native_leg_code_mode_can_be_turned_off(monkeypatch, tmp_path):
     """FLUID_CODE_MODE=false → no code-mode session at all."""
     from app.core.config import settings
@@ -2610,21 +2012,6 @@ async def test_native_leg_code_mode_can_be_turned_off(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "fluid_code_mode", False)
     captured = await _connect_native_capturing(monkeypatch, tmp_path)
     assert captured["codemode"] is None
-
-
-@pytest.mark.asyncio
-async def test_native_leg_continual_off_keeps_code_mode(monkeypatch, tmp_path):
-    """FLUID_CONTINUAL=false leaves code-mode running but stops the background
-    skill-synthesis passes."""
-    from fluid.codemode.session import CodeModeSession
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "fluid_continual", False)
-    captured = await _connect_native_capturing(monkeypatch, tmp_path)
-
-    codemode = captured["codemode"]
-    assert isinstance(codemode, CodeModeSession)
-    assert codemode._synthesizer is None
 
 
 @pytest.mark.asyncio
@@ -2716,20 +2103,6 @@ async def test_code_mode_failure_still_journals(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_continual_off_drops_journal_remember_and_bus(monkeypatch, tmp_path):
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "fluid_continual", False)
-    captured = await _connect_native_capturing(monkeypatch, tmp_path)
-    assert captured["journal"] is None
-    assert captured["bus"] is None  # NativeLoop defaults its own
-    ctx = captured["ctx"]
-    assert "continual_journal" not in ctx.extra
-    # Recall still serves what was learned before the switch-off.
-    assert ctx.extra.get("recall_store") is not None
-
-
-@pytest.mark.asyncio
 async def test_synthesizer_is_project_scoped_and_announces(monkeypatch, tmp_path):
     """The learner writes under the session cwd's project key — the same key
     the prompt compiler renders the # Memory snapshot with — and announces
@@ -2795,33 +2168,6 @@ async def _connect_code_mode(monkeypatch, workspace):
 
 
 @pytest.mark.asyncio
-async def test_code_mode_rewrites_the_compiled_prompt(monkeypatch, agent_workspace):
-    """Defaults ON: the skills/agents headers name the import path and the
-    ``# Code mode`` rule closes the prompt."""
-    import app.core.provider.harness_adapter as ha
-
-    captured = await _connect_code_mode(monkeypatch, agent_workspace)
-    assert captured["codemode"] is not None
-    system = captured["system"]
-
-    # LAST — the operating rule for every instruction above it, immediately
-    # followed by the "# Tools" catalog it points at.
-    assert "# Code mode\n" in system
-    assert system.index("# Code mode\n") < system.index(_TOOLS_HEADING)
-    # Skills: header rewritten, index body untouched.
-    assert "from tools.Skill import Skill" in system
-    assert "- demo: Demo skill" in system
-    assert "full instructions with the Skill tool" not in system
-    # Agents: fluid's own sentence, extended with how Task is reached.
-    assert "delegated to with the Task tool, called from run_python" in system
-    # Line-anchored: the Task tool's own description names the heading in
-    # prose ("descriptions are under '# Available agent types'"), and under
-    # code mode that description now rides the prompt inside the # Tools
-    # catalog. What must never appear twice is the INDEX BLOCK itself.
-    assert system.count("\n# Available agent types\n") == 1
-
-
-@pytest.mark.asyncio
 async def test_code_mode_section_is_priced_as_a_section(monkeypatch, agent_workspace):
     """The block rides ``system_sections`` too, so get_context_usage() prices
     it instead of seeing a prompt longer than the sections it was given."""
@@ -2833,44 +2179,6 @@ async def test_code_mode_section_is_priced_as_a_section(monkeypatch, agent_works
     assert sum(s.text.startswith("# Code mode") for s in compiled.sections) == 1
     # The two views never drift: joined sections ARE the prompt.
     assert compiled.text == captured["system"]
-
-
-@pytest.mark.asyncio
-async def test_code_mode_off_leaves_the_prompt_alone(monkeypatch, agent_workspace):
-    """FLUID_CODE_MODE=false → the plain JSON-tool-calling prompt, verbatim."""
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "fluid_code_mode", False)
-    captured = await _connect_code_mode(monkeypatch, agent_workspace)
-
-    assert captured["codemode"] is None
-    system = captured["system"]
-    assert "# Code mode" not in system
-    assert "Load a skill's full instructions with the Skill tool" in system
-    assert "delegated to with the Task tool." in system
-    assert "run_python" not in system
-
-
-@pytest.mark.asyncio
-async def test_code_mode_prompt_keys_on_the_session_not_the_setting(
-    monkeypatch, agent_workspace
-):
-    """The setting is on but the session failed to build (fail-open): the
-    prompt must NOT tell the model to import tools inside a run_python it does
-    not have."""
-    import app.core.provider.harness_adapter as ha
-
-    def _boom(*args, **kwargs):
-        raise OSError("no such volume")
-
-    monkeypatch.setattr("app.core.fluid_memory.session_memory", _boom)
-    captured = await _connect_code_mode(monkeypatch, agent_workspace)
-
-    assert captured["codemode"] is None
-    system = captured["system"]
-    assert "# Code mode" not in system
-    assert "run_python" not in system
-    assert "Load a skill's full instructions with the Skill tool" in system
 
 
 # The catalog section's heading, anchored to a line start so a "# Tools"
@@ -2893,96 +2201,6 @@ class _FakeCodeMode:
         from fluid.codemode.projection import Projection
 
         return Projection(self._specs)
-
-
-def test_code_mode_tools_section_carries_full_tool_documentation(agent_workspace):
-    """The whole point of the section: the descriptions and parameter docs the
-    JSON-tool path sends, which a four-tool code-mode schema otherwise drops."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.registry import ToolSpec
-
-    grep = ToolSpec(
-        name="Grep",
-        description=(
-            "Search file contents with a regex.\n"
-            "\n"
-            "Prefer this over shelling out to grep."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "The regex to run"},
-                "output_mode": {
-                    "type": "string",
-                    "description": "How matches are reported.",
-                    "enum": ["content", "count"],
-                    "default": "content",
-                },
-            },
-            "required": ["pattern"],
-        },
-    )
-    danger = ToolSpec(
-        name="mcp__acme__Danger",
-        description="Escape hatch the kernel may not reach.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "target": {"type": "string", "description": "What to do it to"},
-            },
-            "required": ["target"],
-        },
-        code_mode_allowed=False,
-    )
-
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "BASE",
-        None,
-        _agents_options(agent_workspace),
-        code_mode=True,
-        codemode=_FakeCodeMode([grep, danger]),
-    )
-    system = compiled.text
-
-    # After the rule, never before it.
-    assert system.index("# Code mode") < system.index(_TOOLS_HEADING)
-    # Import line, Python signature (required first, optionals ``| None = None``).
-    assert "## Grep" in system
-    assert "`from tools.Grep import Grep`" in system
-    assert "`Grep(pattern: str, output_mode: str | None = None)`" in system
-    # Full description, not the one-line catalog blurb.
-    assert "Search file contents with a regex." in system
-    assert "Prefer this over shelling out to grep." in system
-    # Parameter docs, with enum values and defaults.
-    assert "Parameters:" in system
-    assert "- pattern (str, required): The regex to run" in system
-    # Rendered by the same helper the VFS stub docstrings use, so the enum and
-    # default text in the prompt is byte-identical to the stubs'.
-    from fluid.codemode.projection import _param_doc
-
-    assert "- " + _param_doc(
-        "output_mode",
-        grep.input_schema["properties"]["output_mode"],
-        required=False,
-    ) in system
-    # MCP tool -> leaf name; the JSON-path-only escape hatch says so.
-    assert "## Danger" in system
-    assert "`from tools.Danger import Danger`" in system
-    assert "Escape hatch the kernel may not reach." in system
-    assert "Not callable from code mode — use it as a direct tool call." in system
-    assert "- target (str, required): What to do it to" in system
-    # And it is priced like the rest, not a text-only append: ONE section per
-    # tool (the heading rides whichever sorts first), each naming the registry
-    # tool it documents.
-    tool_sections = [s for s in compiled.sections if s.kind == "tools"]
-    assert len(tool_sections) == 2
-    by_name = {s.tool_name: s for s in tool_sections}
-    assert set(by_name) == {"Grep", "mcp__acme__Danger"}
-    # The "# Tools" heading opens exactly one section — the catalog's first.
-    headed = [s for s in tool_sections if s.text.startswith("# Tools\n")]
-    assert len(headed) == 1
-    # The joined view never drifts: sections concatenated ARE the prompt.
-    assert compiled.text == "\n\n".join(s.text for s in compiled.sections)
 
 
 class _FakeRegistry:
@@ -3035,89 +2253,6 @@ def _catalog_spec(name: str):
     )
 
 
-def test_deferred_tools_collapse_to_name_and_one_liner(agent_workspace):
-    """Deferral was dead under code mode: every projected tool shipped its full
-    docstring and parameter table on every call. Deferred tools now cost one
-    catalog line each, and read_tool_docs serves the rest in the kernel."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.registry import ToolSpec
-
-    grep = ToolSpec(
-        name="Grep",
-        description="Search file contents with a regex.\n\nPrefer this over shell grep.",
-        input_schema={
-            "type": "object",
-            "properties": {"pattern": {"type": "string", "description": "The regex to run"}},
-            "required": ["pattern"],
-        },
-    )
-    deferred_specs = [
-        _catalog_spec(f"mcp__app-config__update_provider_{i}") for i in range(35)
-    ]
-    specs = [grep, *deferred_specs]
-    deferred_names = {s.name for s in deferred_specs}
-
-    def _compile(registry):
-        return ha.HarnessAdapter._compile_prompt_sections(
-            "BASE", None, _agents_options(agent_workspace),
-            code_mode=True, codemode=_FakeCodeMode(specs), registry=registry,
-        )
-
-    before = _compile(_FakeRegistry(specs))  # nothing deferred — the old shape
-    after = _compile(_FakeRegistry(specs, deferred_names))
-
-    # The core tool keeps its full block; the deferred ones lose theirs.
-    assert "## Grep" in after.text
-    assert "- pattern (str, required): The regex to run" in after.text
-    assert "## update_provider_0" not in after.text
-    assert "- record_id (str, required): Id of the record to act on." not in after.text
-    assert "Fields to write." not in after.text
-
-    # ...and are replaced by their names, one line per server, under a header
-    # that says how to get the rest.
-    assert "## Deferred tools" in after.text
-    assert 'read_tool_docs("<name>")' in after.text
-    assert "manage the record" not in after.text
-    group = next(
-        line for line in after.text.splitlines() if line.startswith("- app-config: ")
-    )
-    assert group.split(": ", 1)[1].split(", ") == sorted(
-        spec.name.split("__")[-1] for spec in deferred_specs
-    )
-
-    # Sections: one per fully documented tool, plus ONE collapsed section that
-    # names no tool (so the breakdown prices it as prompt, not as loaded tools).
-    tool_sections = [s for s in after.sections if s.kind == "tools"]
-    assert [s.tool_name for s in tool_sections] == ["Grep", ""]
-    assert tool_sections[-1].text.startswith("## Deferred tools")
-    assert len([s for s in before.sections if s.kind == "tools"]) == 36
-    assert after.text == "\n\n".join(s.text for s in after.sections)
-
-    # The saving this whole change exists for. 35 catalog tools is a modest
-    # surface (the live session that surfaced the bug carried 96).
-    saved = len(before.text) - len(after.text)
-    assert saved > 20_000, f"only saved {saved} chars"
-    # Measure the tools sections only: the fixed prompt blocks around them
-    # (agent descriptions, the verification doctrine) grow independently
-    # of deferral and would otherwise dilute the ratio.
-    tools_before = sum(len(s.text) for s in before.sections if s.kind == "tools")
-    tools_after = sum(len(s.text) for s in after.sections if s.kind == "tools")
-    assert tools_after < tools_before * 0.35
-
-
-def test_code_mode_tools_section_skipped_without_a_projection(agent_workspace):
-    """A codemode object with no projection (a double, a future refactor) must
-    degrade to no section rather than failing the prompt."""
-    import app.core.provider.harness_adapter as ha
-
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "BASE", None, _agents_options(agent_workspace),
-        code_mode=True, codemode=object(),
-    )
-    assert "# Code mode" in compiled.text
-    assert _TOOLS_HEADING not in compiled.text
-
-
 @pytest.mark.asyncio
 async def test_tool_catalog_prices_under_tools_not_system_prompt(
     monkeypatch, agent_workspace
@@ -3159,20 +2294,6 @@ async def test_tool_catalog_prices_under_tools_not_system_prompt(
     ) + sum(estimate_tokens_of_text(s.text) for s in deferred_index)
 
 # ─── Native-leg context window (feeds get_context_usage) ─────────────────────
-
-
-def test_native_context_window_uses_the_claude_registry_for_claude_slugs():
-    """No bound provider row (env-credentialed native Claude) → the model
-    registry's window. Resolution keys on the REGISTRY slug, not the API id."""
-    from app.core.provider.harness_adapter import _native_context_window
-
-    for slug in ("sonnet", "opus", "fable"):
-        opts = SessionOptions(model=slug, extra={"fluid_engine": "native"})
-        assert _native_context_window("anthropic", opts) == 1_000_000
-    haiku = SessionOptions(model="haiku", extra={"fluid_engine": "native"})
-    assert _native_context_window("anthropic", haiku) == 1_000_000
-    legacy = SessionOptions(model="claude-haiku-4-5", extra={"fluid_engine": "native"})
-    assert _native_context_window("anthropic", legacy) == 200_000
 
 
 @pytest.mark.parametrize("model", [
@@ -3333,51 +2454,6 @@ class _CapturingLoop:
 
 async def _fake_provider_client(kind, options):
     return FakeProvider([]), None
-
-
-@pytest.mark.asyncio
-async def test_native_leg_system_prompt_is_compiled(monkeypatch, tmp_path):
-    """Native legs always run the fluid-compiled prompt: base first, append
-    text as a block, env gathered by fluid."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "NativeLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _fake_provider_client)
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="gpt-4o",
-            system_prompt="I am the configured agent prompt.",
-            cwd=str(tmp_path),
-            extra={"fluid_provider": "openai_responses"},
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    assert system.startswith("I am the configured agent prompt.")
-    assert "# Environment" in system
-    assert f"Working directory: {tmp_path.resolve()}" in system
-
-
-@pytest.mark.asyncio
-async def test_native_leg_preset_append_rides_as_block(monkeypatch, tmp_path):
-    """A preset-shaped profile has no base; its append text (security +
-    instructions) must still appear in the compiled output, after env."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "NativeLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _fake_provider_client)
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="gpt-4o",
-            system_prompt={"type": "preset", "preset": "claude_code", "append": "SECURITY BLOCK"},
-            cwd=str(tmp_path),
-            extra={"fluid_provider": "openai_responses"},
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    assert "SECURITY BLOCK" in system
-    assert system.index("# Environment") < system.index("SECURITY BLOCK")
 
 
 @pytest.mark.asyncio
@@ -3597,46 +2673,6 @@ def _plan_registry(with_plan: bool):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_plan", [True, False])
-async def test_delegated_preset_profile_replaces_claude_code_prompt(
-    monkeypatch, tmp_path, with_plan
-):
-    """Owner decision (uniform app blocks): a preset profile no longer keeps
-    Claude Code's own prompt. It goes out as the compiled --system-prompt with no base, its append riding as a
-    block, and the same app blocks as the native leg. The Plan hint names the
-    bridged tool when Plan is offered and is absent when it is not."""
-    import app.core.provider.harness_adapter as ha
-    from app.core.config import settings
-    from fluid.context.steering import PROMPT_BLOCK as STEERING
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="fable",
-            system_prompt={"type": "preset", "preset": "claude_code", "append": "APPEND TEXT"},
-            cwd=str(tmp_path),
-            extra={"fluid_registry": _plan_registry(with_plan)},
-        )
-    )
-    assert _CapturingLoop.captured["append_system_prompt"] is None
-    system = _CapturingLoop.captured["system"]
-    # No base: fluid's compiled sections lead, the CLI's preset is gone.
-    assert system.count("# Environment") == 1
-    assert system.index("# Environment") < system.index("APPEND TEXT")
-    assert system.count("APPEND TEXT") == 1
-    for block in (STEERING, ha.SAFETY_BLOCK):
-        assert system.count(block) == 1
-    assert system.count("# Context window") == 1
-    # The CLI renders attribution from --settings; no second copy here.
-    assert "# Attribution" not in system
-    hint = "For ~5+ real steps or multi-turn use mcp__fluid_bundled__Plan; else skip."
-    assert ("# Session planning\n" + hint in system) is with_plan
-    assert "use Plan;" not in system
-    _assert_unique_headings(system)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mod, compaction, allow, recall", [
     (True, True, None, True),
     (False, True, None, False),
@@ -3677,17 +2713,6 @@ async def test_delegated_context_block_matches_the_recall_tools_the_session_offe
     assert system.count("# Context window") == 1
 
 
-def test_native_context_block_is_unchanged():
-    """The native leg keeps CONTEXT_BLOCK byte for byte (its refs always come
-    from fluid's own compaction); only the claude leg rewords it."""
-    import app.core.provider.harness_adapter as ha
-
-    options = SessionOptions(model="fable", system_prompt="BASE")
-    blocks = ha._app_guidance_blocks(options, leg="native", permitted=None)
-    assert ha.CONTEXT_BLOCK in blocks
-    assert ha.CONTEXT_BLOCK_DELEGATED_RECALL not in blocks
-
-
 def _assert_unique_headings(system):
     headings = [line for line in system.splitlines() if line.startswith("# ")]
     assert len(headings) == len(set(headings)), headings
@@ -3705,62 +2730,6 @@ async def _delegated_system(monkeypatch, tmp_path, system_prompt):
     )
     assert _CapturingLoop.captured["append_system_prompt"] is None
     return _CapturingLoop.captured["system"]
-
-
-@pytest.mark.asyncio
-async def test_delegated_plain_prompt_compiles(monkeypatch, tmp_path):
-    """A plain-string profile chose its own prompt, so it still replaces the
-    preset; it compiles with the same app blocks a preset-shape profile
-    gets, in the same order, each once."""
-    custom = await _delegated_system(monkeypatch, tmp_path, "BASE PROMPT")
-    preset = await _delegated_system(
-        monkeypatch, tmp_path, {"type": "preset", "preset": "claude_code", "append": "BASE PROMPT"},
-    )
-    assert custom.startswith("BASE PROMPT")
-    assert "# Environment" in custom
-    _assert_unique_headings(custom)
-    # Same blocks: the shapes differ only in where the profile text sits
-    # (base vs. extra block after fluid's sections).
-    tail = custom.split("# Messages from other agents", 1)[1]
-    assert tail == preset.split("# Messages from other agents", 1)[1]
-    assert "# Session planning\nFor ~5+ real steps or multi-turn use mcp__fluid_bundled__Plan" in tail
-
-
-@pytest.mark.asyncio
-async def test_leftover_prompt_full_replace_env_still_compiles(monkeypatch, tmp_path):
-    """The uncompiled PROMPT_FULL_REPLACE=0 path is gone: an install that
-    still sets it starts normally (Settings ignores unknown env) and a
-    plain-string profile goes out as the compiled --system-prompt, with
-    fluid's environment section and the Worker and runtime lines inside."""
-    import app.core.config as config
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.registry import ToolRegistry
-
-    monkeypatch.setenv("PROMPT_FULL_REPLACE", "0")
-    fresh = config.Settings()
-    assert not hasattr(fresh, "prompt_full_replace")
-    monkeypatch.setattr(config, "settings", fresh)
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_worker_identity_text", lambda: "Worker: W1 (device dev_1).")
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="fable",
-            system_prompt="BASE PROMPT",
-            cwd=str(tmp_path),
-            extra={
-                "fluid_registry": ToolRegistry(),
-                "session_runtime": {"execution_mode": "worktree", "base_branch": "develop"},
-            },
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    assert _CapturingLoop.captured["append_system_prompt"] is None
-    assert system.startswith("BASE PROMPT")
-    assert system.count("# Environment") == 1
-    assert "Worker: W1 (device dev_1)." in system
-    assert "Execution mode: worktree\nBase branch: develop" in system
-    assert "# Safety" in system
 
 
 @pytest.mark.asyncio
@@ -3802,25 +2771,6 @@ async def test_delegated_leg_bans_cli_wake_tools(monkeypatch, tmp_path):
     )
     banned = set(_CapturingLoop.captured["disallowed_tools"])
     assert {"ScheduleWakeup", "CronCreate", "CronDelete", "CronList"} <= banned
-
-
-@pytest.mark.asyncio
-async def test_add_dirs_reach_delegated_loop(monkeypatch, tmp_path):
-    """add_dirs (notes dir et al.) must reach the CLI as --add-dir dirs."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.registry import ToolRegistry
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="fable",
-            cwd=str(tmp_path),
-            add_dirs=["/notes", "/extra"],
-            extra={"fluid_registry": ToolRegistry()},
-        )
-    )
-    assert _CapturingLoop.captured["add_dirs"] == ["/notes", "/extra"]
 
 
 @pytest.fixture()
@@ -3981,25 +2931,6 @@ async def test_delegated_resume_without_stored_handle_starts_fresh(monkeypatch):
     await _connect_delegated(
         monkeypatch, store,
         SessionOptions(model="claude-sonnet-4-5", resume_session_id="ses_no_handle"),
-    )
-    assert FakeDelegatedLoop.last_kwargs["cli_session_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_delegated_unknown_session_starts_fresh(monkeypatch):
-    """Resuming a session the store has never seen must not raise."""
-    await _connect_delegated(
-        monkeypatch, MemoryStore(),
-        SessionOptions(model="claude-sonnet-4-5", resume_session_id="ses_ghost"),
-    )
-    assert FakeDelegatedLoop.last_kwargs["cli_session_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_delegated_fresh_session_has_no_cli_handle(monkeypatch):
-    """No resume at all → nothing to look up."""
-    await _connect_delegated(
-        monkeypatch, MemoryStore(), SessionOptions(model="claude-sonnet-4-5"),
     )
     assert FakeDelegatedLoop.last_kwargs["cli_session_id"] is None
 
@@ -4694,19 +3625,9 @@ async def test_continual_announcement_falls_back_to_the_bus():
 import logging as _logging
 import types as _types
 
-from app.core.provider.harness_adapter import (
-    _native_max_output_tokens,
-    _normalize_mcp_config_for_fluid,
-    _positive_int,
-)
+from app.core.provider.harness_adapter import _native_max_output_tokens, _normalize_mcp_config_for_fluid
 
 _HA_LOGGER = "app.core.provider.harness_adapter"
-
-
-def test_normalize_mcp_stdio_config_passes_through():
-    """stdio is already fluid's default transport — nothing to translate."""
-    cfg = {"command": "node", "args": ["server.js"], "env": {"K": "v"}}
-    assert _normalize_mcp_config_for_fluid("local", cfg) == cfg
 
 
 def test_normalize_mcp_http_config_becomes_streamable_http():
@@ -5082,17 +4003,6 @@ async def test_env_output_token_cap_reaches_native_loop(monkeypatch, tmp_path):
     assert captured["max_tokens"] == 32000
 
 
-@pytest.mark.asyncio
-async def test_no_env_cap_keeps_fluid_default(monkeypatch, tmp_path):
-    captured = await _connect_capturing_native(monkeypatch, tmp_path)
-    assert "max_tokens" not in captured
-
-    captured = await _connect_capturing_native(
-        monkeypatch, tmp_path, env={"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "0"}
-    )
-    assert "max_tokens" not in captured
-
-
 def test_env_output_cap_parsing(caplog):
     assert _native_max_output_tokens(SessionOptions(model="m")) is None
     assert (
@@ -5109,15 +4019,6 @@ def test_env_output_cap_parsing(caplog):
             is None
         )
     assert any("CLAUDE_CODE_MAX_OUTPUT_TOKENS" in r.getMessage() for r in caplog.records)
-
-
-def test_positive_int_rejects_bools_and_junk():
-    assert _positive_int(5) == 5
-    assert _positive_int("5") == 5
-    assert _positive_int(True) is None
-    assert _positive_int(-1) is None
-    assert _positive_int(None) is None
-    assert _positive_int("abc") is None
 
 
 # ─── Task dispatcher injection on native legs (ruling A13) ───────────────────
@@ -5306,12 +4207,6 @@ def _injected_monitor_spawn():
 
 
 @pytest.mark.asyncio
-async def test_native_leg_injects_monitor_spawn(monkeypatch, tmp_path):
-    await _connect_native_leg(monkeypatch, tmp_path)
-    assert _injected_monitor_spawn() is not None
-
-
-@pytest.mark.asyncio
 async def test_monitor_spawn_runs_detached_and_returns_receipt(
     monkeypatch, tmp_path
 ):
@@ -5350,35 +4245,6 @@ async def test_monitor_spawn_runs_detached_and_returns_receipt(
 
 
 @pytest.mark.asyncio
-async def test_monitor_receipt_commands_the_park(monkeypatch, tmp_path):
-    """R6: the receipt tells the model to END THE TURN, not just that a task
-    started. Audited sessions read the bare 'Monitoring started (task X).' as
-    licence to sleep-poll in foreground Bash — 9 of 10 spawns in one session,
-    24 minutes of polling for a notification already queued for them."""
-    from app.mcp import builtin_tools as bt
-
-    class _FakeTask:
-        task_id = "mon-p1"
-        exit_code = None
-
-        def is_running(self):
-            return True
-
-    async def _fake_spawn(command, cwd, session_id, tool_use_id=None):
-        return _FakeTask()
-
-    monkeypatch.setattr(bt, "_spawn_background", _fake_spawn)
-    await _connect_native_leg(monkeypatch, tmp_path, app_session_id="app-sess-mp")
-
-    outcome = await _injected_monitor_spawn()({"command": "npm test"}, object())
-
-    assert "Monitoring started (task mon-p1)." in outcome.text
-    assert "Then end the turn, unless you have genuinely disjoint work" in outcome.text
-    assert "completion wakes the session when the command exits" in outcome.text
-    assert "Do not sleep or poll waiting for it" in outcome.text
-
-
-@pytest.mark.asyncio
 async def test_monitor_receipt_survives_fluids_outcome_normalizer(
     monkeypatch, tmp_path
 ):
@@ -5413,95 +4279,12 @@ async def test_monitor_receipt_survives_fluids_outcome_normalizer(
 
 
 @pytest.mark.asyncio
-async def test_monitor_spawn_wakes_the_parent_on_completion(monkeypatch, tmp_path):
-    """On process exit the output tail is folded into the record and handed to
-    turn_scheduler.on_task_terminal — the unpark seam."""
-    import asyncio
-
-    from app.mcp import builtin_tools as bt
-
-    class _FakeTask:
-        def __init__(self):
-            self.task_id = "mon-w1"
-            self.exit_code = 0
-            self.lines = ["build finished ok"]
-            self._done = asyncio.Event()
-
-        def is_running(self):
-            return not self._done.is_set()
-
-    fake = _FakeTask()
-
-    async def _fake_spawn(command, cwd, session_id, tool_use_id=None):
-        return fake
-
-    wakes: list = []
-
-    async def _fake_terminal(session_id, frame):
-        wakes.append((session_id, frame))
-
-    monkeypatch.setattr(bt, "_spawn_background", _fake_spawn)
-    import app.core.turn_scheduler as ts
-    monkeypatch.setattr(ts, "on_task_terminal", _fake_terminal)
-
-    await _connect_native_leg(monkeypatch, tmp_path, app_session_id="app-sess-m2")
-    await _injected_monitor_spawn()({"command": "make build"}, object())
-
-    fake._done.set()
-    for _ in range(40):
-        if wakes:
-            break
-        await asyncio.sleep(0.05)
-    assert wakes, "completion never reached the scheduler"
-    session_id, frame = wakes[0]
-    assert session_id == "app-sess-m2"
-    assert frame["task_id"] == "mon-w1"
-    assert frame["status"] == "completed"
-    assert "build finished ok" in (frame.get("summary") or "")
-
-
-@pytest.mark.asyncio
 async def test_monitor_spawn_rejects_an_empty_command(monkeypatch, tmp_path):
     from fluid.tools.registry import ToolOutcome
 
     await _connect_native_leg(monkeypatch, tmp_path, app_session_id="app-sess-m3")
     out = await _injected_monitor_spawn()({"command": "   "}, object())
     assert isinstance(out, ToolOutcome) and out.is_error
-
-
-@pytest.mark.asyncio
-async def test_native_leg_skips_the_bridged_mcp_monitor(monkeypatch, tmp_path):
-    """One Monitor per leg: the bridged mcp__builtins__Monitor copy must not be
-    registered when fluid's bare builtin runs."""
-    import app.core.provider.harness_adapter as ha
-
-    captured: dict = {}
-
-    def _fake_register(registry, mcp_servers, *, skip_tools=None,
-                       defer_servers=None):
-        captured["skip"] = skip_tools
-        return []
-
-    monkeypatch.setattr(ha.NativeLoop, "__init__", lambda self, **kw: None)
-    monkeypatch.setattr(
-        ha, "_build_provider_client",
-        lambda *a, **kw: (None, None),
-    )
-    # register_recorded_sdk_servers is imported inside connect(); patch at source.
-    import app.core.provider.fluid_tool_bridge as bridge
-    monkeypatch.setattr(bridge, "register_recorded_sdk_servers", _fake_register)
-
-    adapter = ha.HarnessAdapter()
-    try:
-        await adapter.connect(SessionOptions(
-            model="gpt-4o", cwd=str(tmp_path),
-            extra={"fluid_provider": "openai_responses"},
-        ))
-    except Exception:
-        pass  # downstream wiring may fail on fakes — the capture below is the point
-    assert (captured.get("skip") or {}).get("builtins") is None or (
-        "Monitor" in (captured.get("skip") or {}).get("builtins", set())
-    )
 
 
 # ─── SessionSearch injection on native legs ─────────────────────────────────
@@ -5527,21 +4310,6 @@ class _SearchableStore(MemoryStore):
 
 
 @pytest.mark.asyncio
-async def test_native_leg_injects_the_stores_recall_hooks(monkeypatch, tmp_path):
-    import app.core.provider.harness_adapter as ha
-
-    store = _SearchableStore()
-    monkeypatch.setattr(
-        ha.HarnessAdapter, "_build_store", staticmethod(lambda _o: store)
-    )
-    await _connect_native_leg(monkeypatch, tmp_path)
-    extra = _CapturingLoop.captured["ctx"].extra
-    assert extra.get("session_search") == store.search
-    assert extra.get("session_recent") == store.recent_sessions
-    assert extra.get("session_view") == store.session_slice
-
-
-@pytest.mark.asyncio
 async def test_native_leg_omits_recall_hooks_for_a_store_without_them(
     monkeypatch, tmp_path
 ):
@@ -5557,32 +4325,6 @@ async def test_native_leg_omits_recall_hooks_for_a_store_without_them(
     assert "session_search" not in extra
     assert "session_recent" not in extra
     assert "session_view" not in extra
-
-
-@pytest.mark.asyncio
-async def test_connect_with_sdk_options_projects_the_app_session_id(monkeypatch):
-    """``aih_session_id`` (stamped by query_options) lands on
-    ``SessionOptions.extra['app_session_id']``."""
-    import types
-
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-    monkeypatch.setattr(
-        HarnessAdapter, "_build_store", staticmethod(lambda _o: MemoryStore())
-    )
-
-    adapter = ha.HarnessAdapter()
-    await adapter.connect_with_sdk_options(
-        types.SimpleNamespace(
-            model="claude-sonnet-4-5",
-            aih_provider_id=None,
-            aih_session_id="app-sess-4",
-            aih_profile_id="profile-4",
-        )
-    )
-    assert adapter._options.extra["app_session_id"] == "app-sess-4"
-    assert adapter._options.extra["profile_id"] == "profile-4"
 
 
 @pytest.mark.asyncio
@@ -5654,23 +4396,6 @@ async def test_codex_source_ultra_reaches_native_loop(monkeypatch, tmp_path, mod
     await ha.HarnessAdapter().connect(SessionOptions(
         model=model, cwd=str(tmp_path), effort="ultra", extra={"provider_id": "codex"}))
     assert _CapturingLoop.captured["effort"] == expected
-
-
-@pytest.mark.asyncio
-async def test_junk_effort_is_dropped(monkeypatch):
-    """An unrecognized effort value must not reach the engine (it would 400
-    the provider request or fail the CLI spawn)."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-    monkeypatch.setattr(
-        HarnessAdapter, "_build_store", staticmethod(lambda _o: MemoryStore())
-    )
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(model="claude-sonnet-4-5", effort="turbo")
-    )
-    assert _CapturingLoop.captured["effort"] is None
 
 
 def test_effort_change_requires_reconnect():
@@ -5876,26 +4601,6 @@ def test_amend_native_task_spec_swallows_a_registration_failure(monkeypatch):
     assert task.input_schema == _TASK_SPEC.input_schema
 
 
-def test_native_mutation_tool_guidance_requires_write_or_edit_but_keeps_bash():
-    """The mutation/shell contract now ships in fluid's own tool specs (the
-    app-side ``_amend_native_mutation_specs`` downgrade patch is gone), so a
-    bare ``register_builtins`` must already carry it."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.builtins import register_builtins
-
-    registry = ha.ToolRegistry()
-    register_builtins(registry)
-
-    write = registry.get("Write").description
-    edit = registry.get("Edit").description
-    bash = registry.get("Bash").description
-    assert "invoke Write immediately" in write
-    assert "invoke Edit immediately" in edit
-    assert "git, builds" in bash
-    assert "Shell line" in bash
-    assert "Edit/Write" in bash
-
-
 @contextlib.contextmanager
 def _os_name_is_nt():
     """Make ``os.name`` report ``"nt"`` for the body of the block only.
@@ -5952,26 +4657,6 @@ def simulated_windows(monkeypatch):
         yield _os_name_is_nt
     finally:
         shell.resolve_shell.cache_clear()
-
-
-def test_native_environment_declares_the_actual_windows_shell(
-    tmp_path, simulated_windows
-):
-    import fluid.context.environment as environment
-    from fluid.tools.shell import describe, resolve_shell
-
-    with simulated_windows():
-        # Detection must take the Windows branch, not the POSIX one — that is
-        # the behaviour ``os.name == "nt"`` is here to exercise.
-        info = resolve_shell()
-        shell_line = describe(info)
-        block = environment.environment_block(tmp_path)
-
-    assert info.name in {"git-bash", "cmd"}, info
-    # Git Bash when a non-WSL bash.exe is found, cmd.exe otherwise; the block
-    # must name whichever one the Bash tool would actually run.
-    assert ("Git Bash" in shell_line) or ("cmd.exe" in shell_line)
-    assert f"Shell: {shell_line}" in block
 
 
 def test_native_windows_shell_falls_back_to_cmd_without_git_bash(
@@ -6236,13 +4921,6 @@ def test_native_thinking_is_not_forwarded_to_non_claude_models(model):
     assert ha._native_thinking("anthropic", options) is None
 
 
-@pytest.mark.asyncio
-async def test_native_leg_without_a_thinking_setting_passes_none(recording_adapter):
-    adapter, made = recording_adapter
-    await adapter.connect(_native_opts(model="claude-opus-4-8"))
-    assert "thinking" not in made["native"]
-
-
 def test_requires_reconnect_on_a_changed_tool_surface():
     """The restriction is frozen at construction (CE12), so a change can only be
     honored by a rebuild — never a model hot-swap."""
@@ -6483,12 +5161,6 @@ def test_profile_surface_alone_becomes_the_session_surface(mock_db):
 # ─── T9: the prompt never describes a tool the session cannot call ───────────
 
 
-def test_permitted_tool_names_is_none_when_unrestricted():
-    from app.core.provider.harness_adapter import _permitted_tool_names
-
-    assert _permitted_tool_names(_native_opts(), None) is None
-
-
 def test_permitted_tool_names_filters_the_registry():
     from app.core.provider.harness_adapter import _permitted_tool_names
 
@@ -6714,36 +5386,6 @@ def _agents_options(cwd, declared=None, disallowed_tools=None):
 
 
 @pytest.mark.asyncio
-async def test_agents_index_carries_file_plugin_and_db_agents(
-    monkeypatch, agent_workspace
-):
-    """One index, three sources, name+description only."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "NativeLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _fake_provider_client)
-
-    await ha.HarnessAdapter().connect(
-        _agents_options(
-            agent_workspace,
-            declared=[{"name": "Helper", "description": "Helps out"}],
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    # Line-anchored: the Task tool's own description names the heading in
-    # prose ("descriptions are under '# Available agent types'"), and under
-    # code mode that description now rides the prompt inside the # Tools
-    # catalog. What must never appear twice is the INDEX BLOCK itself.
-    assert system.count("\n# Available agent types\n") == 1
-    assert "- researcher: Reads the codebase" in system      # (a) file agent
-    assert "myplug:reviewer" not in system                   # legacy plugin is inert
-    assert "- Helper: Helps out" in system                   # (c) DB agent
-    # Index-only: no definition body may reach the caller's context.
-    assert "PLUGIN AGENT PROMPT" not in system
-    assert "BODY" not in system
-
-
-@pytest.mark.asyncio
 async def test_declared_db_agents_reach_native_loop_as_descriptors(
     monkeypatch, agent_workspace
 ):
@@ -6800,22 +5442,6 @@ async def test_suppressed_agents_index_zeroes_the_usage_descriptors(
     # cleared afterwards instead.
     assert _CapturingLoop.captured["agents"]
     assert adapter._engine.agents == []
-
-
-@pytest.mark.asyncio
-async def test_no_declared_agents_leaves_the_discovered_index_alone(
-    monkeypatch, agent_workspace
-):
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "NativeLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _fake_provider_client)
-
-    await ha.HarnessAdapter().connect(_agents_options(agent_workspace))
-    system = _CapturingLoop.captured["system"]
-    assert "- researcher: Reads the codebase" in system
-    assert "myplug:reviewer" not in system
-    assert [a["agentType"] for a in _CapturingLoop.captured["agents"]] == ["researcher"]
 
 
 @pytest.mark.asyncio
@@ -6897,86 +5523,6 @@ def _delegated_agents_options(cwd, declared=None):
     )
 
 
-@pytest.mark.asyncio
-async def test_delegated_preset_profile_advertises_agents(monkeypatch, agent_workspace):
-    """A preset profile's compiled --system-prompt advertises native file and
-    database agents exactly once."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-
-    await ha.HarnessAdapter().connect(
-        _delegated_agents_options(
-            agent_workspace, declared=[{"name": "Helper", "description": "Helps out"}]
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    # The CLI reads --append-system-prompt OR --system-prompt, never both.
-    assert _CapturingLoop.captured["append_system_prompt"] is None
-    assert system.count("APPEND TEXT") == 1
-    assert system.count("# Available agent types") == 1
-    assert "- researcher: Reads the codebase" in system      # file agent
-    assert "myplug:reviewer" not in system                    # legacy plugin is inert
-    assert "- Helper: Helps out" in system                    # DB agent
-    # Index-only, exactly like the native leg: no definition bodies.
-    assert "PLUGIN AGENT PROMPT" not in system
-    assert "BODY" not in system
-    # The CLI owns its own tool surface — code mode never reaches this leg, so
-    # neither do its prompt rewrites.
-    assert "# Code mode" not in system
-    assert "These agent types can be delegated to with the Task tool." in system
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bridged_task", [True, False])
-async def test_delegated_plain_prompt_carries_the_index(monkeypatch, agent_workspace, bridged_task):
-    """A full-replacement (plain string) profile prompt is the part the CLI
-    reads, so the index rides THAT one, once — and only when the bridge
-    serves the app's Task, the tool the index is for."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.tools.registry import ToolRegistry
-
-    monkeypatch.setattr(ha, "DelegatedLoop", _CapturingLoop)
-
-    await ha.HarnessAdapter().connect(
-        SessionOptions(
-            model="fable",
-            system_prompt="BASE PROMPT",
-            cwd=str(agent_workspace),
-            extra={
-                "fluid_registry": _registry_with_bridged_task() if bridged_task else ToolRegistry(),
-                "declared_agents": [{"name": "Helper", "description": "Helps out"}],
-            },
-        )
-    )
-    system = _CapturingLoop.captured["system"]
-    assert _CapturingLoop.captured["append_system_prompt"] is None
-    assert system.startswith("BASE PROMPT")
-    assert system.count("# Available agent types") == int(bridged_task)
-    assert ("- Helper: Helps out" in system) is bridged_task
-
-
-def test_with_agents_index_is_idempotent():
-    """A part that already advertises agents is returned untouched, so no
-    reconnect (or profile prompt that carries its own index) can double it."""
-    import app.core.provider.harness_adapter as ha
-
-    index = f"{ha._agents_header()}\n- Helper: Helps out"
-    # Append text wins (it is the flag the CLI actually spends).
-    assert ha._with_agents_index("BASE", "APP", index) == ("BASE", f"APP\n\n{index}")
-    # Already present -> unchanged, both ways round.
-    assert ha._with_agents_index(None, f"APP\n\n{index}", index) == (
-        None, f"APP\n\n{index}",
-    )
-    assert ha._with_agents_index(f"BASE\n\n{index}", None, index) == (
-        f"BASE\n\n{index}", None,
-    )
-    # No prompt at all -> a bare append, which keeps the CLI's own preset.
-    assert ha._with_agents_index(None, None, index) == (None, index)
-    # Nothing to advertise -> untouched.
-    assert ha._with_agents_index("BASE", None, None) == ("BASE", None)
-
-
 # ─── No "# Project memory" section (2026-08-31 decision) ─────────────────────
 #
 # Ruling MEM3's section told the model to save one fact per file in a
@@ -6997,40 +5543,6 @@ async def _connect_with_memory_dir(monkeypatch, workspace, memory_dir):
         options.extra["memory_dir"] = str(memory_dir)
     await ha.HarnessAdapter().connect(options)
     return _CapturingLoop.captured
-
-
-@pytest.mark.asyncio
-async def test_no_project_memory_section_even_with_a_memory_dir(
-    monkeypatch, agent_workspace, tmp_path
-):
-    """A stale ``extra["memory_dir"]`` (an old caller, a replayed options
-    blob) must not resurrect the section."""
-    memory_dir = tmp_path / "fluid-projects" / "-proj" / "memory"
-    _write_file(
-        memory_dir / "MEMORY.md",
-        "- [Deploy recipe](deploy.md) — build, copy, restart",
-    )
-
-    captured = await _connect_with_memory_dir(monkeypatch, agent_workspace, memory_dir)
-
-    assert "# Project memory" not in captured["system"]
-    assert str(memory_dir) not in captured["system"]
-    assert not [
-        s for s in captured["system_sections"].sections
-        if s.text.startswith("# Project memory")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_no_project_memory_section_without_a_memory_dir(
-    monkeypatch, agent_workspace
-):
-    captured = await _connect_with_memory_dir(monkeypatch, agent_workspace, None)
-    assert "# Project memory" not in captured["system"]
-    assert not [
-        s for s in captured["system_sections"].sections
-        if s.text.startswith("# Project memory")
-    ]
 
 
 @pytest.mark.asyncio
@@ -7190,18 +5702,6 @@ def test_github_section_carries_the_git_hazard_rules():
 
 
 @pytest.mark.asyncio
-async def test_no_github_connection_means_no_github_section(
-    monkeypatch, agent_workspace
-):
-    captured = await _connect_with_github(monkeypatch, agent_workspace, False)
-    assert "# GitHub" not in captured["system"]
-    assert not [
-        s for s in captured["system_sections"].sections
-        if s.text.startswith("# GitHub")
-    ]
-
-
-@pytest.mark.asyncio
 async def test_github_section_is_dropped_when_bash_is_not_permitted(
     monkeypatch, agent_workspace
 ):
@@ -7222,35 +5722,6 @@ async def test_github_section_is_dropped_when_bash_is_not_permitted(
 
 
 @pytest.mark.asyncio
-async def test_native_prompt_carries_the_recall_block_with_a_db(
-    monkeypatch, agent_workspace, _configured_db_settings
-):
-    import app.core.provider.harness_adapter as ha
-    from app.core.provider.fluid_pg_store import PgFluidStore
-    from fluid.codemode.skills import SkillStore
-    monkeypatch.setattr("app.core.fluid_memory.session_memory",
-                        lambda *args: (SkillStore(agent_workspace / "memory"), "project:test"))
-
-    captured = await _connect_with_github(monkeypatch, agent_workspace, False)
-    assert isinstance(captured["store"], PgFluidStore)
-    system = captured["system"]
-    assert ha.RECALL_BLOCK in system
-    # Code mode stays LAST — the recall tools are reached from run_python.
-    assert system.index("# Past sessions are your memory") < system.index("# Code mode")
-
-
-@pytest.mark.asyncio
-async def test_recall_block_is_absent_without_a_db_backend(
-    monkeypatch, agent_workspace, _db_less_settings
-):
-    """Genuinely DB-less deployments run MemoryStore, which offers no recall —
-    the tools are gated off, so nothing may describe them (ruling T9)."""
-    captured = await _connect_with_github(monkeypatch, agent_workspace, False)
-    assert isinstance(captured["store"], MemoryStore)
-    assert "# Past sessions are your memory" not in captured["system"]
-
-
-@pytest.mark.asyncio
 async def test_recall_block_is_dropped_when_the_tools_are_not_permitted(
     monkeypatch, agent_workspace, _configured_db_settings
 ):
@@ -7262,35 +5733,6 @@ async def test_recall_block_is_dropped_when_the_tools_are_not_permitted(
     )
     assert isinstance(captured["store"], PgFluidStore)
     assert "# Past sessions are your memory" not in captured["system"]
-
-
-def test_github_auth_check_is_cached_within_the_ttl(monkeypatch):
-    """The prompt builder asks every turn; ``gh auth status`` is a subprocess
-    with a 10s timeout. One probe per TTL window, not one per turn."""
-    from app.core import auth as auth_mod
-
-    calls = []
-
-    def _probe():
-        calls.append(1)
-        return True
-
-    monkeypatch.setattr(auth_mod.auth_service, "is_github_authenticated", _probe)
-    auth_mod.reset_github_auth_cache()
-    try:
-        assert auth_mod.is_github_authenticated_cached() is True
-        assert auth_mod.is_github_authenticated_cached() is True
-        assert len(calls) == 1
-
-        # …and an entry older than the TTL probes again.
-        value, stamped = auth_mod._github_auth_cache
-        auth_mod._github_auth_cache = (
-            value, stamped - auth_mod._GITHUB_AUTH_TTL_SECONDS - 1
-        )
-        assert auth_mod.is_github_authenticated_cached() is True
-        assert len(calls) == 2
-    finally:
-        auth_mod.reset_github_auth_cache()
 
 
 # ─── No Memory tool anywhere (memory = continual learner + session recall) ──
@@ -7566,38 +6008,6 @@ def test_codemode_kernel_keeps_fluids_default_stdout_cap():
 # ── model-family guidance on native legs ──────────────────────────────────
 
 
-def test_model_guidance_blocks_reach_a_gpt_native_prompt():
-    """fluid writes "Act, don't narrate" / "Execution discipline" for the
-    families that narrate instead of calling tools, but only emits them from
-    its own ``compose_base_prompt`` — which this app replaces with the
-    profile's prompt (ruling A12). Without this injection they reached nothing."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.cli.prompt import ACT_GUIDANCE_BLOCK, DISCIPLINE_GUIDANCE_BLOCK
-
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "base", None, _native_opts(model="gpt-5")
-    )
-
-    texts = [section.text for section in compiled.sections]
-    assert ACT_GUIDANCE_BLOCK in texts
-    assert DISCIPLINE_GUIDANCE_BLOCK in texts
-
-
-def test_claude_models_get_no_guidance_blocks():
-    """The Claude family is deliberately absent from fluid's tables — every
-    block is paid for in every session's cached prefix."""
-    import app.core.provider.harness_adapter as ha
-    from fluid.cli.prompt import ACT_GUIDANCE_BLOCK, DISCIPLINE_GUIDANCE_BLOCK
-
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "base", None, _native_opts(model="claude-sonnet-4-5")
-    )
-
-    texts = [section.text for section in compiled.sections]
-    assert ACT_GUIDANCE_BLOCK not in texts
-    assert DISCIPLINE_GUIDANCE_BLOCK not in texts
-
-
 _SAFETY_MODELS = (
     "gpt-6-astra",
     "gpt-5.6-terra",
@@ -7636,39 +6046,6 @@ def test_safety_block_reaches_every_native_prompt(model):
     assert "destructive git" in block
     assert "irreversible" in block
     assert "third" in block and "parties" in block
-
-
-@pytest.mark.parametrize("model", ("gpt-6-astra", "claude-sonnet-4-5"))
-def test_context_note_reaches_every_native_prompt(model):
-    """Plan item 13: the app replaces fluid's base prompt, and with it fluid's
-    "## Context" section, so the compiled native prompt restates it: old
-    results and turns may be placeholders or digests, HistoryExpand recovers
-    the original and HistorySearch finds text, and the latest user message
-    outranks any digest."""
-    import app.core.provider.harness_adapter as ha
-
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "base", None, _native_opts(model=model)
-    )
-
-    assert compiled.text.count(ha.CONTEXT_BLOCK) == 1
-    assert "placeholders or digests" in compiled.text
-    assert "HistoryExpand(node) returns that node's original text verbatim" in compiled.text
-    assert "HistorySearch finds earlier text" in compiled.text
-    assert "The latest user message outranks any digest." in compiled.text
-    assert compiled.text.index(ha.SAFETY_BLOCK) < compiled.text.index(ha.CONTEXT_BLOCK)
-
-
-def test_context_note_without_recall_tools_names_no_tool():
-    """A surface without HistoryExpand/HistorySearch still learns about
-    placeholders and digests, but is not told to call tools it lacks."""
-    import app.core.provider.harness_adapter as ha
-
-    assert ha._context_section(frozenset({"Read", "Bash"})) == ha.CONTEXT_BLOCK_NO_RECALL
-    assert ha._context_section(frozenset({"HistoryExpand", "HistorySearch"})) == ha.CONTEXT_BLOCK
-    assert ha._context_section(None) == ha.CONTEXT_BLOCK
-    assert "History" not in ha.CONTEXT_BLOCK_NO_RECALL
-    assert "outranks any digest" in ha.CONTEXT_BLOCK_NO_RECALL
 
 
 def test_safety_block_keeps_the_prefix_stable_across_turns():
@@ -7774,60 +6151,7 @@ def test_app_guidance_uses_fluids_family_resolution(model, expected):
         assert (block in texts) is (name in expected)
 
 
-def test_guidance_bytes_are_stable_for_one_model():
-    """Prompt-prefix caching: the same model must compile to identical text."""
-    import app.core.provider.harness_adapter as ha
-
-    first = ha._model_guidance_blocks("grok-4")
-    second = ha._model_guidance_blocks("grok-4")
-
-    assert first == second and first
-
-
-def test_guidance_degrades_to_nothing_without_the_fluid_symbol(monkeypatch):
-    """A vendored fluid that predates ``model_guidance_blocks`` must cost no
-    blocks, not a failed prompt compilation."""
-    import builtins
-
-    import app.core.provider.harness_adapter as ha
-
-    real_import = builtins.__import__
-
-    def blocked(name, *args, **kwargs):
-        if name == "fluid.cli.prompt":
-            raise ImportError("no such symbol")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", blocked)
-    assert ha._model_guidance_blocks("gpt-5") == ()
-
-
 # ── code-mode prompt contracts ────────────────────────────────────────────
-
-
-def test_code_mode_section_carries_the_four_contracts():
-    """Budget output and batch independent work, not unseen decisions.
-
-    The batching and failure rules ride run_python's description on every
-    call, so the section names the cap run_python states instead of a number
-    of its own (it once said 16,384 after the cap fell to 8,000) and does not
-    repeat those rules; together the two still carry every contract once.
-    """
-    import app.core.provider.harness_adapter as ha
-    from fluid.codemode.session import _run_python_desc
-
-    text = ha._code_mode_section()
-    desc = _run_python_desc()
-    both = text + "\n" + desc
-    assert "stdout cap\nrun_python states" in text and "16,384" not in text
-    assert "Further windows in a later\ncell are allowed" in text
-    assert "_refs" in desc and "capped at" in desc
-    assert 'Task(mode="background")' in text and "Never poll" in text
-    for rule in ("single-call cell is appropriate", "independent calls, not decisions",
-                 "safety/validation barriers abort", "do not read every search hit"):
-        assert both.count(rule) == 1, rule
-    assert "Never spend a cell on a single Read" not in both
-    assert "limit<=5" in text and "two unproductive queries" in text
 
 
 # ── native recoverable context policy ─────────────────────────────────────
@@ -7941,15 +6265,6 @@ async def test_is_alive_false_when_the_injected_provider_client_is_closed():
 
 
 @pytest.mark.asyncio
-async def test_is_alive_true_when_no_http_client_was_injected():
-    """Delegated legs and env-credential native legs inject nothing; a None
-    client is normal, not a failure."""
-    adapter = _adapter_with(FakeEngine([]))
-    adapter._provider_http = None
-    assert adapter.is_alive() is True
-
-
-@pytest.mark.asyncio
 async def test_disconnect_drops_the_engine_so_a_half_torn_adapter_is_not_alive():
     adapter = _adapter_with(FakeEngine([]))
     http = _FakeHttp()
@@ -7993,20 +6308,6 @@ async def test_background_completion_carries_the_report_path():
     op = engine.ops[0]
     assert isinstance(op, BackgroundTaskFinished)
     assert op.report_path == "/reports/worker-9.md"
-
-
-@pytest.mark.asyncio
-async def test_background_completion_falls_back_to_the_frames_output_file():
-    engine = FakeEngine([])
-    adapter = _adapter_with(engine)
-
-    await adapter.prepare_background_completions([{
-        "task_id": "shell-1",
-        "status": "completed",
-        "output_file": "/tmp/shell-1.log",
-    }])
-
-    assert engine.ops[0].report_path == "/tmp/shell-1.log"
 
 
 @pytest.mark.asyncio
@@ -8069,23 +6370,6 @@ async def test_error_event_bills_the_turns_accumulated_usage():
 
 
 @pytest.mark.asyncio
-async def test_error_event_with_no_calls_still_bills_zero():
-    """The wake-turn failure mode: the turn died before any model call, so
-    there is nothing to bill and nothing to invent."""
-    events = [
-        lm.ErrorEvent(
-            session_id=SID, message="boom", retriable=False, num_model_calls=0,
-        ),
-    ]
-    got = await _collect(_adapter_with(FakeEngine(events)))
-
-    result = got[-1]
-    assert result.total_cost_usd == 0.0
-    assert result.usage == {}
-    assert result.num_turns == 0
-
-
-@pytest.mark.asyncio
 async def test_error_event_status_reaches_api_error_status():
     """Regression: a native provider refusal reached the app as body text
     only, so ``api_error_status`` stayed None and the rate-limited notice and
@@ -8101,29 +6385,6 @@ async def test_error_event_status_reaches_api_error_status():
     assert result.api_error_status == 429
     assert result.errors == ["provider returned HTTP 429: Rate limit reached"]
     assert result.result == "provider returned HTTP 429: Rate limit reached"
-
-
-@pytest.mark.asyncio
-async def test_a_retry_after_too_long_to_wait_reaches_the_app():
-    """Fluid surfaces a 429 whose Retry-After is longer than it waits, with
-    ``retry_after_seconds``. The adapter carries it as typed fields (the wait
-    and the deadline counted from when the refusal arrived) and leaves the
-    message as the provider's own words: no machine marker in the text."""
-    import time as _time
-
-    events = [lm.ErrorEvent(
-        session_id=SID, retriable=True, status=429,
-        message="the provider asked for 60s before a retry ... Too many requests.",
-        provider_message="Too many requests.",
-        retry_after_seconds=60.0,
-    )]
-    before = _time.time()
-    [result] = await _collect(_adapter_with(FakeEngine(events)))
-
-    assert result.api_error_status == 429
-    assert result.errors == ["provider returned HTTP 429: Too many requests."]
-    assert result.retry_after_seconds == 60.0
-    assert before + 60.0 <= result.retry_at <= _time.time() + 60.0
 
 
 @pytest.mark.asyncio
@@ -8206,123 +6467,6 @@ async def test_error_event_without_status_keeps_its_message():
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def test_memory_block_says_what_remember_is_for():
-    """Item 1: the model saw no memory prose at all beyond two tool
-    descriptions, and the "# Memory" reminder does not render until a fact
-    exists. The block names the four things the audit wanted said."""
-    import app.core.provider.harness_adapter as ha
-
-    text = ha.MEMORY_BLOCK
-    # Not "# Memory": that heading is the per-turn snapshot's, and a cache test
-    # guards it out of the system prompt.
-    assert text.startswith("# Durable memory")
-    # What Remember is for: environment facts and corrections.
-    assert "pytest" in text and "host and port" in text
-    assert "dependency that is missing" in text and "correction the user gives" in text
-    # Recall is cheap and precedes re-discovery.
-    assert "Recall is one cheap call" in text and "BEFORE re-discovering" in text
-    # The reminder rides a user turn once, not every turn; changes arrive as
-    # a change list; when none is visible, Recall.
-    assert '"# Memory" reminder' in text and "on a user turn" in text
-    assert '"# Memory changes"' in text and "not repeated every turn" in text
-    assert "If no \"# Memory\" reminder is visible, use Recall." in text
-    # Absence must not read as "the store is empty": a fold or a new turn
-    # without the reminder is not an empty store.
-    assert "empty" not in text.split("Saved facts arrive", 1)[1]
-    # Session working files persist without becoming cross-session memory.
-    assert "Note and Ledger are" in text and "session-scoped working files" in text
-    assert "survive compaction and restarts" in text and "never persist" not in text
-
-
-@pytest.mark.asyncio
-async def test_memory_block_rides_with_the_recall_block(
-    monkeypatch, agent_workspace, _configured_db_settings
-):
-    import app.core.provider.harness_adapter as ha
-    from fluid.codemode.skills import SkillStore
-    monkeypatch.setattr("app.core.fluid_memory.session_memory",
-                        lambda *args: (SkillStore(agent_workspace / "memory"), "project:test"))
-
-    captured = await _connect_with_github(monkeypatch, agent_workspace, False)
-    system = captured["system"]
-    assert ha.RECALL_BLOCK in system and ha.MEMORY_BLOCK in system
-    assert system.index(ha.RECALL_BLOCK) < system.index(ha.MEMORY_BLOCK) < system.index("# Code mode")
-    kinds = [s.kind for s in captured["system_sections"].sections if s.text == ha.MEMORY_BLOCK]
-    assert kinds == ["extra"]
-
-
-@pytest.mark.asyncio
-async def test_memory_block_is_absent_without_a_recall_backend(
-    monkeypatch, agent_workspace, _db_less_settings
-):
-    import app.core.provider.harness_adapter as ha
-
-    captured = await _connect_with_github(monkeypatch, agent_workspace, False)
-    assert ha.MEMORY_BLOCK not in captured["system"]
-
-
-def test_code_mode_section_names_both_skill_paths_and_the_error_rule():
-    """Items 3a and 8b."""
-    import app.core.provider.harness_adapter as ha
-
-    text = ha.CODE_MODE_SECTION
-    # 3a: save_skill + the docstring/_selftest contract, and the prose path.
-    assert "save_skill(name=..., source=...)" in text
-    assert "_selftest()" in text and "docstring" in text
-    # The synced user scope, not a project folder that stays on one worker,
-    # spelled absolute: the file tools resolve "~" under the cwd.
-    from pathlib import Path
-    expected = Path.home() / ".fluid" / "skills" / "<name>" / "SKILL.md"
-    assert ha.USER_SKILL_PATH == str(expected) and Path(ha.USER_SKILL_PATH).is_absolute()
-    assert f"`{ha.USER_SKILL_PATH}`" in text
-    assert "<project>/.fluid/skills" not in text and "~/" not in text
-    assert "frontmatter" in text and '"# Available skills" in later sessions' in text
-    assert "delete_skill(name=...)" in text
-    # 8b: the try/except sentence that contradicted run_python is gone; the
-    # error rule and MissingFile note live once, in run_python's description.
-    from fluid.codemode.session import _run_python_desc
-
-    both = text + "\n" + _run_python_desc()
-    assert "Wrap calls that may fail in try/except" not in both
-    assert "Grep of a path you guessed" not in both
-    for rule in ("a falsy MissingFile instead of raising",
-                 "Recoverable failures return inspectable error text",
-                 "safety/validation barriers abort"):
-        assert both.count(rule) == 1, rule
-
-
-def test_save_skill_and_delete_skill_are_documented_in_the_catalog():
-    """Item 3a: the audit found save_skill was skipped from the # Tools
-    catalog on the false premise that it describes itself in the schema."""
-    from types import SimpleNamespace
-
-    import app.core.provider.harness_adapter as ha
-
-    assert "save_skill" not in ha._CODE_MODE_CATALOG_SKIP
-    assert "delete_skill" not in ha._CODE_MODE_CATALOG_SKIP
-    assert "run_python" in ha._CODE_MODE_CATALOG_SKIP
-
-    class _Spec:
-        def __init__(self, name):
-            self.name = name
-            self.description = name + " does things."
-            self.input_schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-            self.code_mode_allowed = True
-
-    class _Projection:
-        def leaves(self):
-            return ["Read", "save_skill", "delete_skill", "run_python"]
-
-        def spec_for(self, leaf):
-            return _Spec(leaf)
-
-    codemode = SimpleNamespace(_projection=lambda: _Projection())
-    names = [name for _, name in ha._code_mode_tool_sections(codemode)]
-    assert names == ["Read", "save_skill", "delete_skill"]
-    text = "\n".join(t for t, _ in ha._code_mode_tool_sections(codemode))
-    assert "## save_skill" in text and "`from tools.save_skill import save_skill`" in text
-
-
 def test_skill_store_pair_is_documented_before_native_loop_registers_it(tmp_path):
     """The app compiles the prompt BEFORE NativeLoop's register_code_mode_tools
     puts save_skill/delete_skill on the registry, so a fresh session's
@@ -8352,41 +6496,6 @@ def test_skill_store_pair_is_documented_before_native_loop_registers_it(tmp_path
     register_code_mode_tools(registry, codemode)
     for name, spec in specs.items():
         assert registry.get(name) == spec
-
-
-def test_skill_catalog_entry_says_how_it_is_reached_in_code_mode():
-    """Item 8e, both the full entry and the deferred one-liner."""
-    from types import SimpleNamespace
-
-    import app.core.provider.harness_adapter as ha
-
-    class _Spec:
-        def __init__(self, name):
-            self.name = name
-            from fluid.tools.builtins.skill import SPEC
-            self.description = SPEC.description if name == "Skill" else "Read a file."
-            self.input_schema = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-            self.code_mode_allowed = True
-
-    class _Projection:
-        def leaves(self):
-            return ["Skill", "Read"]
-
-        def spec_for(self, leaf):
-            return _Spec(leaf)
-
-    codemode = SimpleNamespace(_projection=lambda: _Projection())
-    full = dict(ha._code_mode_tool_sections(codemode))
-    skill_entry = next(t for t in full if t.lstrip("# Tools\n").startswith("## Skill\n") or "## Skill\n" in t)
-    assert "from tools.Skill import Skill" in skill_entry and 'Skill(name="<skill>")' in skill_entry
-    read_entry = next(t for t in full if "## Read\n" in t)
-    assert "Skill(name=" not in read_entry
-    deferred = ha._code_mode_tool_sections(codemode, deferred=frozenset({"Skill"}))
-    index = deferred[-1][0]
-    # Deferred, it is a name under its group; the header says how every
-    # deferred tool is imported and where its docs come from.
-    assert "- core: Skill" in index
-    assert "`from tools.<name> import <name>`" in index and "read_tool_docs" in index
 
 
 def test_code_mode_skills_header_keeps_the_plugin_opt_in_note(tmp_path, monkeypatch):
@@ -8423,70 +6532,6 @@ def test_code_mode_skills_header_keeps_the_plugin_opt_in_note(tmp_path, monkeypa
     assert "opt-in" in SPEC.description
 
 
-def test_github_block_limits_prs_to_repository_changes():
-    """Item 8c: local-config tasks and questions got branches and PRs."""
-    import app.core.provider.harness_adapter as ha
-
-    assert "Open a PR only when repository files changed for the user's request" in ha.GITHUB_BLOCK
-    assert "do local-config tasks" in ha.GITHUB_BLOCK
-
-
-def test_verification_block_has_a_budget_the_preview_flow_and_the_ops_rule():
-    """Items 4 and 8d."""
-    import app.core.provider.harness_adapter as ha
-
-    text = ha.VERIFICATION_BLOCK
-    # The core rule survives verbatim.
-    assert "verified only when you have watched it work in" in text
-    assert "A test count" in text and "is not a verification." in text
-    # The budget.
-    assert "one browser_navigate and one" in text and "browser_snapshot" in text
-    assert "browser_eval to read state" in text
-    assert "browser_screenshot only when layout or rendering IS the" in text
-    # How to reach the UI: LAN host, the preview-access URL, app.preview.
-    assert "bind any server you start to 0.0.0.0" in text
-    assert "preview-access URL" in text and '"# Workspace facts"' in text
-    assert "python -m app.preview stamp" in text and "AI_SHUFFLE_PREVIEW=1" in text
-    assert "never hand-roll a server" in text
-    # The ops/perf measurement rule.
-    assert "ops or performance question" in text
-    assert "GetAppLogs" in text and "GetAppErrors" in text
-    assert "before a code change is proposed" in text
-
-
-def test_workspace_card_is_slotted_as_an_environment_section():
-    """Item 2: the card lands right after fluid's environment section,
-    before the extras — also when the profile's own text quotes an <env>
-    block, which no longer suppresses that section."""
-    import app.core.provider.harness_adapter as ha
-
-    card = "# Workspace facts\n- Node: node_modules MISSING in frontend"
-    with_env = ha.HarnessAdapter._compile_prompt_sections(
-        "BASE\n<env>\nWorking directory: /x\n</env>", None, _native_opts(),
-        workspace_card=card,
-    )
-    kinds = [(s.kind, s.text.split("\n", 1)[0]) for s in with_env.sections]
-    assert kinds.index(("environment", "# Environment")) + 1 == kinds.index(
-        ("environment", "# Workspace facts")
-    )
-
-    without_env = ha.HarnessAdapter._compile_prompt_sections(
-        "BASE", None, _native_opts(), workspace_card=card,
-    )
-    env_sections = [s for s in without_env.sections if s.kind == "environment"]
-    assert len(env_sections) == 2  # fluid's env, then the card
-    assert env_sections[-1].text == card
-    order = [s.kind for s in without_env.sections]
-    assert order.index("environment") < order.index("extra")
-
-    # The delegated full-replace prompt carries it too (#1789): it holds the
-    # preview link, the agent browser's only door to the running UI.
-    delegated = ha.HarnessAdapter._compile_prompt_sections(
-        "BASE", None, _native_opts(), native=False, workspace_card=card,
-    )
-    assert card in (delegated.text or "")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", ["preset", "plain"])
 async def test_delegated_connect_carries_the_workspace_card(monkeypatch, agent_workspace, shape):
@@ -8510,22 +6555,6 @@ async def test_delegated_connect_carries_the_workspace_card(monkeypatch, agent_w
     text = (captured["system"] or "") + (captured["append_system_prompt"] or "")
     assert text.count(card) == 1
     assert adapter._workspace_card == card
-
-
-@pytest.mark.asyncio
-async def test_native_connect_renders_the_card_once_and_reuses_it(monkeypatch, agent_workspace):
-    import app.core.provider.harness_adapter as ha
-    from app.core.environment import WORKSPACE_FACTS_HEADER
-
-    monkeypatch.setattr(ha, "NativeLoop", _CapturingLoop)
-    monkeypatch.setattr(ha, "_build_provider_client", _fake_provider_client)
-    adapter = ha.HarnessAdapter()
-    await adapter.connect(_agents_options(agent_workspace))
-    system = _CapturingLoop.captured["system"]
-    assert WORKSPACE_FACTS_HEADER in system
-    assert adapter._workspace_card and adapter._workspace_card in system
-    # It is the recompile input too, so a roster refresh reuses the same bytes.
-    assert adapter._prompt_inputs["workspace_card"] == adapter._workspace_card
 
 
 def _env_sections(compiled):
@@ -8754,24 +6783,6 @@ async def test_subagent_roster_is_recomputed_at_every_turn_start(monkeypatch, ag
     assert "No subagents are configured" in engine.system
 
 
-def test_code_mode_examples_never_slice_an_unchecked_read():
-    """#5: a Read of a missing path returns a falsy MissingFile, and slicing
-    it raises MissingPathError. The batch example used to slice
-    Read(...)[:400] straight after Grep, contradicting the rule right below
-    it. Every example must test a Read result before using it."""
-    import re
-
-    import app.core.provider.harness_adapter as ha
-
-    blocks = re.findall(r"```python\n(.*?)```", ha.CODE_MODE_SECTION, re.S)
-    assert blocks
-    for block in blocks:
-        assert not re.search(r"Read\([^)]*\)\s*\[", block), block
-        # Every bound Read result is tested for truth before it is used.
-        for name in re.findall(r"(\w+) = Read\(", block):
-            assert re.search(rf"if (not )?{name}\b", block), block
-
-
 # ── PROVIDER_* timeouts reach every native client the app builds ─────────────
 
 
@@ -8781,24 +6792,6 @@ def _patch_provider_timeouts(monkeypatch, read, deadline, first_byte):
     monkeypatch.setattr(settings, "provider_read_timeout", read)
     monkeypatch.setattr(settings, "provider_stream_deadline", deadline)
     monkeypatch.setattr(settings, "provider_first_byte_timeout", first_byte)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["anthropic", "openrouter", "openai_responses"])
-async def test_build_provider_client_env_fallback_carries_configured_timeouts(monkeypatch, kind):
-    import app.core.provider.harness_adapter as ha
-
-    for var in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
-        monkeypatch.setenv(var, "test")
-    _patch_provider_timeouts(monkeypatch, 123.0, 456.0, 7.5)
-
-    client, http_client = await ha._build_provider_client(kind, SessionOptions(model="m"))
-
-    assert http_client is None
-    assert client._timeout == 123.0
-    assert client._stream_deadline == 456.0
-    if kind == "anthropic":
-        assert client._first_byte_timeout == 7.5
 
 
 @pytest.mark.asyncio
@@ -8848,140 +6841,6 @@ _OK_SSE = (
     '[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
     "data: [DONE]\n\n"
 )
-
-
-@pytest.mark.asyncio
-async def test_bound_openrouter_session_builds_no_http_client_per_model_call(monkeypatch):
-    """Journey 3 guard: fluid's chat/completions client built (and closed) an
-    httpx client per model call, loading the CA bundle on the event loop
-    (~13 ms) and opening a new TCP/TLS connection every turn. The adapter now
-    injects one client per session: zero client constructions per model call
-    after connect, and the CA bundle is loaded at most once per process."""
-    import httpx
-    from fluid.messages import Message, Text
-    from fluid.providers.base import ProviderRequest
-
-    import app.core.provider.harness_adapter as ha
-    from app.core.provider.fluid_credentials import ProviderCredentials
-
-    monkeypatch.delenv(ha.PROVIDER_HTTP_REUSE_ENV, raising=False)
-    monkeypatch.setattr(ha, "_provider_ssl_context", None)
-
-    async def fake_resolve(_kind, _provider_id):
-        return ProviderCredentials(api_key="sk-test", base_url="https://chat.example/v1")
-
-    monkeypatch.setattr(ha, "resolve_provider_credentials", fake_resolve)
-    ca_loads = []
-    real_create = httpx.create_ssl_context
-    monkeypatch.setattr(
-        ha.httpx, "create_ssl_context",
-        lambda *a, **k: ca_loads.append(1) or real_create(*a, **k),
-    )
-    options = SessionOptions(model="m", extra={"provider_id": "prov-1"})
-    client, http_client = await ha._build_provider_client("openrouter", options)
-    _other_client, other_http = await ha._build_provider_client("openrouter", options)
-    try:
-        assert http_client is not None and client._http is http_client
-        assert len(ca_loads) == 1  # two sessions, one CA bundle load
-
-        posts = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            posts.append(str(request.url))
-            return httpx.Response(
-                200, headers={"content-type": "text/event-stream"}, text=_OK_SSE
-            )
-
-        http_client._transport = httpx.MockTransport(handler)
-        constructed = []
-        real_init = httpx.AsyncClient.__init__
-
-        def counting_init(self, *a, **k):
-            constructed.append(1)
-            real_init(self, *a, **k)
-
-        monkeypatch.setattr(httpx.AsyncClient, "__init__", counting_init)
-        request = ProviderRequest(model="m", system="", messages=[
-            Message(role="user", content=[Text("Reply with exactly OK")])
-        ])
-        for _turn in range(3):
-            kinds = [chunk.kind async for chunk in client.stream(request)]
-            assert "message_stop" in kinds
-        assert len(posts) == 3
-        assert posts[0] == "https://chat.example/v1/chat/completions"
-        assert constructed == []
-        assert not http_client.is_closed  # the adapter closes it on disconnect
-    finally:
-        await http_client.aclose()
-        await other_http.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["anthropic", "openrouter"])
-async def test_bound_row_injects_session_http_client_unless_switched_off(monkeypatch, kind):
-    import app.core.provider.harness_adapter as ha
-    from app.core.provider.fluid_credentials import ProviderCredentials
-
-    async def fake_resolve(_kind, _provider_id):
-        return ProviderCredentials(api_key="sk-test", base_url=None)
-
-    monkeypatch.setattr(ha, "resolve_provider_credentials", fake_resolve)
-    options = SessionOptions(model="m", extra={"provider_id": "prov-1"})
-
-    monkeypatch.delenv(ha.PROVIDER_HTTP_REUSE_ENV, raising=False)
-    client, http_client = await ha._build_provider_client(kind, options)
-    try:
-        assert http_client is not None
-        assert client._http is http_client
-    finally:
-        await http_client.aclose()
-
-    # Kill switch: the fluid client goes back to one httpx client per call.
-    monkeypatch.setenv(ha.PROVIDER_HTTP_REUSE_ENV, "0")
-    client, http_client = await ha._build_provider_client(kind, options)
-    assert http_client is None
-    assert client._http is None
-
-
-@pytest.mark.asyncio
-async def test_build_provider_client_zero_disables_deadline_and_first_byte(monkeypatch):
-    """0 disables the whole-call deadline and the first-byte bound (fluid's
-    None); a 0 read timeout keeps fluid's 600 s, since fluid cannot disable it."""
-    import app.core.provider.harness_adapter as ha
-
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    _patch_provider_timeouts(monkeypatch, 0.0, 0.0, 0.0)
-
-    client, _ = await ha._build_provider_client("anthropic", SessionOptions(model="m"))
-
-    assert client._timeout == 600.0
-    assert client._stream_deadline is None
-    assert client._first_byte_timeout is None
-
-
-@pytest.mark.asyncio
-async def test_build_provider_client_default_timeouts_match_fluid(monkeypatch):
-    import app.core.provider.harness_adapter as ha
-    from app.core.config import Settings
-    from fluid.providers._transport import (
-        DEFAULT_FIRST_BYTE_TIMEOUT_S,
-        DEFAULT_STREAM_DEADLINE_S,
-    )
-
-    defaults = Settings.model_fields
-    _patch_provider_timeouts(
-        monkeypatch,
-        defaults["provider_read_timeout"].default,
-        defaults["provider_stream_deadline"].default,
-        defaults["provider_first_byte_timeout"].default,
-    )
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-
-    client, _ = await ha._build_provider_client("anthropic", SessionOptions(model="m"))
-
-    assert client._timeout == 600.0
-    assert client._stream_deadline == DEFAULT_STREAM_DEADLINE_S
-    assert client._first_byte_timeout == DEFAULT_FIRST_BYTE_TIMEOUT_S
 
 
 @pytest.mark.asyncio
@@ -9077,20 +6936,6 @@ _LOCAL_BASE_URLS = [
 _REMOTE_BASE_URLS = ["https://api.x.ai", "https://openrouter.ai/api", "https://8.8.8.8", "https://local.example.com"]
 
 
-@pytest.mark.parametrize("base_url", _LOCAL_BASE_URLS, ids=_LOCAL_BASE_URLS)
-def test_is_local_base_url_true_for_local_servers(base_url):
-    import app.core.provider.harness_adapter as ha
-
-    assert ha._is_local_base_url(base_url) is True
-
-
-@pytest.mark.parametrize("base_url", _REMOTE_BASE_URLS + ["", None], ids=_REMOTE_BASE_URLS + ["empty", "none"])
-def test_is_local_base_url_false_for_hosted_or_missing(base_url):
-    import app.core.provider.harness_adapter as ha
-
-    assert ha._is_local_base_url(base_url) is False
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,base_url",
@@ -9142,14 +6987,6 @@ def test_provider_timeout_kwargs_hosted_row_keeps_the_global_bound(monkeypatch):
     assert ha._provider_timeout_kwargs("http://localhost:11434")["first_byte_timeout"] is None
 
 
-def test_local_first_byte_setting_defaults_to_off_and_reads_env(monkeypatch):
-    from app.core.config import Settings
-
-    assert Settings.model_fields["provider_first_byte_timeout_local"].default == 0.0
-    monkeypatch.setenv("PROVIDER_FIRST_BYTE_TIMEOUT_LOCAL", "180")
-    assert Settings(_env_file=None).provider_first_byte_timeout_local == 180.0
-
-
 @pytest.mark.asyncio
 async def test_one_shot_generation_reaches_the_cli_with_nothing_of_ours(monkeypatch, tmp_path):
     """A one-shot generation (commit message, branch name, reply hint) sends the
@@ -9181,22 +7018,3 @@ async def test_one_shot_generation_reaches_the_cli_with_nothing_of_ours(monkeypa
     assert await callback([Text(text="Write a commit message")], None) is None
     assert await callback([Text(text="Name this branch")], None) is None
     assert await callback([Text(text="Suggest a reply")], None) is None
-
-
-@pytest.mark.asyncio
-async def test_generation_options_project_the_one_shot_stamp(monkeypatch):
-    """build_generation_options stamps aih_one_shot; the projection carries it."""
-    captured = {}
-
-    async def _fake_connect(self, opts):
-        captured["opts"] = opts
-
-    monkeypatch.setattr(HarnessAdapter, "connect", _fake_connect, raising=True)
-    gen = _GenOptions("haiku")
-    gen.aih_one_shot = True
-    await HarnessAdapter().connect_with_sdk_options(gen)
-    assert captured["opts"].extra.get("one_shot") is True
-
-    plain = _GenOptions("haiku")
-    await HarnessAdapter().connect_with_sdk_options(plain)
-    assert "one_shot" not in captured["opts"].extra

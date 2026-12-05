@@ -161,16 +161,6 @@ async def test_replay_skips_failed_reads(tmp_path) -> None:
     assert await _rehydrated(store, sid, tmp_path) == set()
 
 
-async def test_replay_tolerates_old_and_malformed_records(tmp_path) -> None:
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    await _seed(store, sid, {})  # a Read logged without its path
-    await _seed(store, sid, {"file_path": ""})
-    await _seed(store, sid, {"file_path": 17})
-    await _seed(store, sid, {"pattern": "x"}, name="Grep")  # not a ledger tool
-    assert await _rehydrated(store, sid, tmp_path) == set()
-
-
 async def test_replay_runs_once_per_engine(tmp_path) -> None:
     store = MemoryStore()
     sid = (await store.create_session()).session_id

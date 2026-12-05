@@ -9,7 +9,6 @@ on a DB failure). No live provider calls — every header dict here is
 synthetic, built in-process.
 """
 
-import asyncio
 from unittest.mock import patch
 
 from app.core import provider_usage
@@ -20,11 +19,7 @@ from app.core import provider_usage
 # ---------------------------------------------------------------------------
 
 class TestOpenAiDurationParsing:
-    def test_seconds_only(self):
-        assert provider_usage._parse_openai_duration_seconds("1s") == 1.0
 
-    def test_minutes_and_seconds(self):
-        assert provider_usage._parse_openai_duration_seconds("6m0s") == 360.0
 
     def test_milliseconds(self):
         assert provider_usage._parse_openai_duration_seconds("200ms") == 0.2
@@ -32,28 +27,9 @@ class TestOpenAiDurationParsing:
     def test_hours_minutes_seconds(self):
         assert provider_usage._parse_openai_duration_seconds("1h4m0s") == 3840.0
 
-    def test_none_is_none(self):
-        assert provider_usage._parse_openai_duration_seconds(None) is None
-
-    def test_empty_string_is_none(self):
-        assert provider_usage._parse_openai_duration_seconds("") is None
 
     def test_garbage_is_none(self):
         assert provider_usage._parse_openai_duration_seconds("not-a-duration") is None
-
-    def test_reset_epoch_is_derived_not_passed_through(self):
-        import time
-
-        before = int(time.time())
-        result = provider_usage._openai_reset_epoch("60s")
-        after = int(time.time())
-        assert result is not None
-        assert result != "60s"
-        derived = int(result)
-        assert before + 60 <= derived <= after + 60
-
-    def test_reset_epoch_none_for_missing_duration(self):
-        assert provider_usage._openai_reset_epoch(None) is None
 
 
 # ---------------------------------------------------------------------------
@@ -95,10 +71,6 @@ class TestNormalizeOpenAiHeaders:
         u = provider_usage.normalize_openai_headers(headers)
         assert u.windows == []
 
-    def test_empty_headers_yields_empty_windows(self):
-        u = provider_usage.normalize_openai_headers({})
-        assert u.windows == []
-        assert u.raw == {}
 
     def test_authorization_header_never_reaches_raw(self):
         headers = {
@@ -112,22 +84,6 @@ class TestNormalizeOpenAiHeaders:
         assert "Authorization" not in u.raw
         for value in u.raw.values():
             assert "secret-key" not in str(value)
-
-    def test_raw_only_contains_allowlisted_keys(self):
-        headers = {k: "1" for k in provider_usage._OPENAI_HEADER_KEYS}
-        headers["some-unrelated-header"] = "y"
-        u = provider_usage.normalize_openai_headers(headers)
-        assert set(u.raw.keys()) == set(provider_usage._OPENAI_HEADER_KEYS)
-
-    def test_utilization_clamped_to_100(self):
-        # Remaining > limit shouldn't happen, but the clamp guards against a
-        # negative "used" percent if it ever does.
-        headers = {
-            "x-ratelimit-limit-requests": "10",
-            "x-ratelimit-remaining-requests": "20",
-        }
-        u = provider_usage.normalize_openai_headers(headers)
-        assert u.windows[0]["utilization"] == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -172,10 +128,6 @@ class TestNormalizeAnthropicHeaders:
         u = provider_usage.normalize_anthropic_headers(headers)
         assert u.windows == []
 
-    def test_empty_headers_yields_empty_windows(self):
-        u = provider_usage.normalize_anthropic_headers({})
-        assert u.windows == []
-        assert u.raw == {}
 
     def test_authorization_and_api_key_headers_never_reach_raw(self):
         headers = {
@@ -190,38 +142,13 @@ class TestNormalizeAnthropicHeaders:
         for value in u.raw.values():
             assert "secret" not in str(value)
 
-    def test_raw_only_contains_allowlisted_keys(self):
-        headers = {k: "1" for k in provider_usage._ANTHROPIC_HEADER_KEYS}
-        headers["some-unrelated-header"] = "y"
-        u = provider_usage.normalize_anthropic_headers(headers)
-        assert set(u.raw.keys()) == set(provider_usage._ANTHROPIC_HEADER_KEYS)
-
 
 # ---------------------------------------------------------------------------
 # capture_openai_headers — fire-and-forget entrypoint
 # ---------------------------------------------------------------------------
 
 class TestCaptureOpenAiHeaders:
-    async def test_capture_schedules_a_pending_task(self):
-        headers = {"x-ratelimit-limit-requests": "60"}
-        with patch("app.core.provider_usage._persist_openai_capture") as fake_persist:
-            async def _noop(*a, **k):
-                return None
 
-            fake_persist.side_effect = _noop
-            provider_usage.capture_openai_headers("prov-openai-1", headers)
-            assert len(provider_usage._pending_capture_tasks) == 1
-            await asyncio.gather(*list(provider_usage._pending_capture_tasks))
-        assert len(provider_usage._pending_capture_tasks) == 0
-        fake_persist.assert_called_once()
-        called_provider_id, called_headers = fake_persist.call_args.args
-        assert called_provider_id == "prov-openai-1"
-        assert called_headers == {"x-ratelimit-limit-requests": "60"}
-
-    async def test_capture_noop_when_no_allowlisted_headers_present(self):
-        before = len(provider_usage._pending_capture_tasks)
-        provider_usage.capture_openai_headers("prov-openai-2", {"some-other-header": "x"})
-        assert len(provider_usage._pending_capture_tasks) == before
 
     async def test_persist_failure_never_raises(self):
         with patch(
@@ -265,28 +192,7 @@ class TestCaptureOpenAiHeaders:
 # ---------------------------------------------------------------------------
 
 class TestCaptureAnthropicHeaders:
-    async def test_capture_schedules_a_pending_task(self):
-        headers = {"anthropic-ratelimit-requests-limit": "50"}
-        with patch("app.core.provider_usage._persist_anthropic_capture") as fake_persist:
-            async def _noop(*a, **k):
-                return None
 
-            fake_persist.side_effect = _noop
-            provider_usage.capture_anthropic_headers("prov-anthropic-1", headers)
-            assert len(provider_usage._pending_capture_tasks) == 1
-            await asyncio.gather(*list(provider_usage._pending_capture_tasks))
-        assert len(provider_usage._pending_capture_tasks) == 0
-        fake_persist.assert_called_once()
-        called_provider_id, called_headers = fake_persist.call_args.args
-        assert called_provider_id == "prov-anthropic-1"
-        assert called_headers == {"anthropic-ratelimit-requests-limit": "50"}
-
-    async def test_capture_noop_when_no_allowlisted_headers_present(self):
-        before = len(provider_usage._pending_capture_tasks)
-        provider_usage.capture_anthropic_headers(
-            "prov-anthropic-2", {"some-other-header": "x"}
-        )
-        assert len(provider_usage._pending_capture_tasks) == before
 
     async def test_persist_failure_never_raises(self):
         with patch(

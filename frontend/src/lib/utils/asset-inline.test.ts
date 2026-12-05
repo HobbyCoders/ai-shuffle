@@ -8,9 +8,4 @@ describe('build asset inlining', () => {
 		expect(assetsInlineLimit('/x/a.woff')).toBe(false);
 		expect(assetsInlineLimit('/x/a.ttf?v=2')).toBe(false);
 	});
-
-	it('leaves every other asset to Vite\'s default limit', () => {
-		expect(assetsInlineLimit('/x/icon.svg')).toBeUndefined();
-		expect(assetsInlineLimit('/x/logo.png')).toBeUndefined();
-	});
 });

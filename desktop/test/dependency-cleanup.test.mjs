@@ -287,12 +287,6 @@ async function assertAsarSetRemoved(f, result) {
   assert.equal(await exists(path.join(f.root, 'update.lock')), false);
 }
 
-test('an unused desktop npm set holding default_app.asar is removed and the lock is released', async t => {
-  const f = await fixture(t);
-  await file(f.d(UNUSED_DESKTOP, DEFAULT_APP), 'not an archive');
-  await assertAsarSetRemoved(f, await pruneDependencies(f.root, R, quiet));
-});
-
 const electron = installedElectron();
 // The real archive the installed Electron ships (dist/resources on Windows and Linux, Resources in the macOS bundle).
 const realDefaultApp = electron && [path.join(path.dirname(electron), 'resources', 'default_app.asar'), path.join(path.dirname(electron), '..', 'Resources', 'default_app.asar')].find(existsSync);

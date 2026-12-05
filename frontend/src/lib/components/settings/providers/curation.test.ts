@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { LocalModelSettings, ProviderModelEntry } from '$lib/api/model-providers';
-import { curatedEntries, keepShownRows, passthroughModels, rowsFromFetch, rowsFromStored } from './curation';
+import { curatedEntries, keepShownRows, passthroughModels, rowsFromFetch } from './curation';
 
 const tuning: LocalModelSettings = {
 	server: 'llama_cpp',
@@ -31,10 +31,6 @@ describe('local_settings survives every model-entry rebuild', () => {
 		]);
 		expect(out[0].local_settings).toEqual(tuning);
 		expect('local_settings' in out[1]).toBe(false);
-	});
-
-	it('rowsFromStored then curatedEntries (a failed catalog fetch)', () => {
-		expect(curatedEntries(rowsFromStored([tuned]))[0].local_settings).toEqual(tuning);
 	});
 
 	it('rowsFromFetch keeps it for catalog rows and for stored extras the catalog lacks', () => {

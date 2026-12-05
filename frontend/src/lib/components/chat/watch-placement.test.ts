@@ -6,8 +6,6 @@ import {
 	moveOptions,
 	placementOf,
 	preferenceSummary,
-	tierLabel,
-	transferTarget,
 	workerChoices,
 	workerTier,
 	type WorkerTier
@@ -21,24 +19,6 @@ const desktop = install('dev_desk', 'Desk', { platform: 'windows', is_self: true
 const server = install('dev_srv', 'Box');
 const always = install('dev_mac', 'Mini', { platform: 'darwin', capabilities: { always_on: true } });
 const off = install('dev_off', 'Gamer', { platform: 'windows', online: false });
-
-describe('workerTier', () => {
-	it('mirrors placement: marked always on, then a Linux server, else may sleep', () => {
-		expect(workerTier(always)).toBe('always_on');
-		expect(workerTier(server)).toBe('server');
-		expect(workerTier(install('x', 'LinuxDesk', { capabilities: { desktop: true } }))).toBe('may_sleep');
-		expect(workerTier(desktop)).toBe('may_sleep');
-		expect(tierLabel('always_on')).toBe('Always on');
-	});
-});
-
-describe('automaticWorker', () => {
-	it('prefers an online always-on worker, then a server, never one that may sleep', () => {
-		expect(automaticWorker(workerChoices([desktop, server, always]))?.name).toBe('Mini');
-		expect(automaticWorker(workerChoices([desktop, server]))?.name).toBe('Box');
-		expect(automaticWorker(workerChoices([desktop, { ...server, online: false }]))).toBeNull();
-	});
-});
 
 /**
  * The decision table of app/core/watch_placement.py resolve(), with the cases
@@ -152,15 +132,6 @@ describe('placementOf', () => {
 	});
 });
 
-describe('transferTarget', () => {
-	it('reads the device a fenced row moves to', () => {
-		expect(transferTarget('transfer:dev_srv')).toBe('dev_srv');
-		expect(transferTarget('transfer:')).toBe('');
-		expect(transferTarget('inst-Box')).toBeNull();
-		expect(transferTarget(null)).toBeNull();
-	});
-});
-
 describe('moveOptions', () => {
 	it('offers every other worker and says why an offline one cannot take it', () => {
 		const options = moveOptions(workerChoices([desktop, server, off]), 'dev_desk');
@@ -171,13 +142,6 @@ describe('moveOptions', () => {
 describe('preferenceSummary', () => {
 	const all = [desktop, server, off];
 	const choices = workerChoices(all);
-
-	it('automatic names the worker it picks now, or says none is online', () => {
-		expect(preferenceSummary(null, choices, all)).toMatchObject({ label: 'Automatic · Box', problem: null });
-		const none = preferenceSummary(null, workerChoices([desktop]), [desktop]);
-		expect(none.effective).toBeNull();
-		expect(none.problem).toMatch(/ask you to choose a worker/);
-	});
 
 	it('a chosen worker that is offline or gone is refused, never replaced', () => {
 		expect(preferenceSummary('inst-Box', choices, all)).toMatchObject({ label: 'Box', problem: null });

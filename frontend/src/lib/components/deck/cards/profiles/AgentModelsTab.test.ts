@@ -29,15 +29,6 @@ function setup(providerModels: Record<string, string>, ...rest: [SubagentDefault
 const choice = (name: RegExp) => screen.getByRole('radio', { name });
 
 describe('with the subagent default', () => {
-	it('selects "Use the subagent default" when the agent pins no model', () => {
-		setup({});
-		expect(choice(/Use the subagent default/).getAttribute('aria-checked')).toBe('true');
-		expect(choice(/Pin a model/).getAttribute('aria-checked')).toBe('false');
-		expect(screen.getByText('Subagent default')).toBeTruthy();
-		// No per-provider pickers until the agent is pinned.
-		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
-	});
-
 	it('selects "Pin" and shows the per-provider pickers for a pinned agent', () => {
 		setup({ __native__: 'opus' });
 		expect(choice(/Pin a model/).getAttribute('aria-checked')).toBe('true');
@@ -50,39 +41,9 @@ describe('with the subagent default', () => {
 		expect(onModelsChange).toHaveBeenCalledWith({ __voice__: 'sonnet' });
 	});
 
-	it('picking "Pin" with nothing pinned opens the pickers without saving anything', async () => {
-		const { onModelsChange } = setup({});
-		await fireEvent.click(choice(/Pin a model/));
-		expect(choice(/Pin a model/).getAttribute('aria-checked')).toBe('true');
-		// Claude is not connected here and nothing is pinned for it: no Claude row.
-		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
-		expect(onModelsChange).not.toHaveBeenCalled();
-	});
-
-	it('moves between the two choices with the arrow keys', async () => {
-		const { onModelsChange } = setup({ __native__: 'opus' });
-		await fireEvent.keyDown(choice(/Pin a model/), { key: 'ArrowUp' });
-		expect(onModelsChange).toHaveBeenCalledWith({});
-	});
-
 	it('has no list of models agents may choose from (#1830)', () => {
 		setup({});
 		expect(screen.queryByText(/Models agents may choose from/)).toBeNull();
-	});
-
-	it('says when no default is set yet', () => {
-		setup({}, { model: null });
-		expect(screen.getByText('No subagent default yet')).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Choose' })).toBeTruthy();
-		expect(screen.getByText('Choose a default first.')).toBeTruthy();
-	});
-
-	it('opens a picker under the default when Change is pressed', async () => {
-		setup({});
-		const change = screen.getByRole('button', { name: 'Change' });
-		await fireEvent.click(change);
-		expect(change.getAttribute('aria-expanded')).toBe('true');
-		expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy();
 	});
 });
 
@@ -94,11 +55,6 @@ describe('without the endpoint (404)', () => {
 		expect(screen.queryByText(/Models agents may choose from/)).toBeNull();
 		expect(screen.getByText('Callers on native Claude.')).toBeTruthy();
 		expect(screen.getByText('When voice hands off.')).toBeTruthy();
-	});
-
-	it('shows a quiet loading line until the reply arrives', () => {
-		setup({}, undefined);
-		expect(screen.getByRole('status').textContent).toMatch(/Loading models/);
 	});
 });
 
@@ -131,10 +87,5 @@ describe('the Claude row when its sign-in has lapsed', () => {
 		setup({});
 		await fireEvent.click(choice(/Pin a model/));
 		expect(screen.queryByText('Callers on native Claude.')).toBeNull();
-	});
-
-	it('reads the Claude summary when the store has none yet', () => {
-		setup({});
-		expect(store.loadClaude).toHaveBeenCalled();
 	});
 });

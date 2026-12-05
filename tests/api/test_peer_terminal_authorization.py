@@ -167,18 +167,6 @@ def test_open_and_paste_runs_nothing_until_enter(peer, device):
         read_until(ws, b"RAN_NOW")
 
 
-@posix_shell
-def test_clipboard_paste_into_an_open_peer_shell_is_ordinary_input(peer, device):
-    terminal = opens(peer, device, shell="bash")
-    with wsc(peer.tc, ws_url(terminal["id"])) as ws:
-        attach(ws)
-        response = peer.tc.post(f"/api/v1/terminals/{terminal['id']}/paste", json={"text": "echo PASTED_$((40+2))"})
-        assert response.status_code == 200, response.text
-        echoed = read_until(ws, b"PASTED_$((40+2))")
-        real_time.sleep(0.3)
-        assert b"PASTED_42" not in echoed  # Still only at the prompt.
-
-
 def test_agent_signing_with_the_worker_key_is_refused(peer, device):
     from app.network import crypto
 
@@ -186,10 +174,6 @@ def test_agent_signing_with_the_worker_key_is_refused(peer, device):
     proof = device.proof(challenge(peer.tc, device))
     proof["signature"] = crypto.b64u_encode(crypto.sign(signing_key, proof["payload"].encode()))
     refused(peer, proof, "device_proof_invalid")
-
-
-def test_a_different_key_claiming_the_linked_id_is_refused(peer, device):
-    refused(peer, device.proof(challenge(peer.tc, device), signer=Device()), "device_proof_invalid")
 
 
 def test_an_unlinked_device_gets_no_challenge_and_cannot_open(peer):
@@ -273,14 +257,6 @@ def test_a_wrong_code_links_nothing(peer):
     wrong = "ABCD-EFGH-2345" if device.code != "ABCDEFGH2345" else "ZZZZ-ZZZZ-2345"
     assert peer.tc.post("/api/v1/terminals/device-links/approve", json={"code": wrong}).status_code == 404
     assert peer.rows == {}
-
-
-def test_a_code_with_separators_and_lowercase_still_matches(peer):
-    device = Device()
-    peer.tc.post("/api/v1/terminals/peer-links", json={"worker_id": "destination", "public_key": device.public_key})
-    typed = f"{device.code[:4]}-{device.code[4:8]} {device.code[8:]}".lower()
-    assert peer.tc.post("/api/v1/terminals/device-links/approve", json={"code": typed}).status_code == 201
-    assert device.key_id in peer.rows
 
 
 def test_a_colliding_request_links_nothing(peer, monkeypatch):

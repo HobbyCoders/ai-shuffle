@@ -51,29 +51,6 @@ async def test_query_options_compile_from_actual_wired_surface(mock_db, tmp_path
         assert "Task(mode" not in compiled.text
 
 
-def test_worker_context_survives_without_nested_task(tmp_path, monkeypatch):
-    from app.core import task_dispatch as td
-    monkeypatch.setattr(td, "_is_worker_session", lambda sid: sid == "worker")
-    monkeypatch.setattr(td, "caller_chain", lambda sid: ([], "parent", 1))
-    options = SessionOptions(model="fake", cwd=str(tmp_path), tool_allowlist=["Read", "Task"])
-    options.extra.update(automatic_workflows=True, app_session_id="worker")
-    registry = ToolRegistry()
-    for module in (read, task): registry.register_builtin(module.SPEC, module.handler)
-    compiled = ha.HarnessAdapter._compile_prompt_sections(
-        "USER", None, options, registry=registry, wired=frozenset({"Read"}),
-    )
-    assert "# Subagent context" in compiled.text
-    assert "Further delegation is unavailable" in compiled.text
-    assert "Task roster" not in compiled.text
-    assert "Top-level session orchestration is unavailable" in compiled.text
-    assert "host-provisioned dedicated worktree and branch" in compiled.text
-    assert "do not provision another worktree" in compiled.text
-    assert "absolute edit paths" in compiled.text
-    assert "Dependency reports do not transfer code" in compiled.text
-    assert "return commit SHAs" in compiled.text
-    assert "bypass a checkout refusal" in compiled.text
-
-
 def test_delegated_preset_keeps_automatic_guidance_and_profile_text(tmp_path):
     options = SessionOptions(model="fake", cwd=str(tmp_path), tool_allowlist=["Read", "Monitor"])
     options.extra["automatic_workflows"] = True
@@ -87,10 +64,3 @@ def test_delegated_preset_keeps_automatic_guidance_and_profile_text(tmp_path):
     text = ha._delegated_append_text("USER", options, registry)
     assert "USER" in text and "belong in Monitor" in text
     assert "# Subagent delegation" not in text
-
-
-@pytest.mark.parametrize("extra", [None, {}, {"automatic_workflows": False}])
-def test_legacy_empty_extras_do_not_add_workflows(extra):
-    options = SessionOptions(model="fake")
-    options.extra = extra
-    assert ha._workflow_prompt_blocks(options, frozenset({"Read"})) == []

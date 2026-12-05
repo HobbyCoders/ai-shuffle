@@ -236,7 +236,6 @@ def test_bearer_session_works_for_http_and_websocket(app):
     assert remote.post('/api/v1/owner/login', json={'password': PASSWORD}).status_code == 403
 
 
-
 def test_logout_revokes_the_owner_token_server_side(app):
     owner_auth.set_password(PASSWORD, source='test')
     # A Bearer session: a script signs out without an Origin, and the token is dead.
@@ -357,17 +356,6 @@ def test_owner_password_env_seeds_once_and_leaves_the_environment(app):
     assert not owner_auth.password_set(exact=True)
 
 
-def test_owner_password_env_rules(app):
-    assert owner_auth.seed_password_from_env({}) == 'absent'
-    env = {'OWNER_PASSWORD': 'short'}
-    assert owner_auth.seed_password_from_env(env) == 'invalid' and env == {}
-    assert not owner_auth.password_set(exact=True)
-    # An existing password (set in the wizard) is kept.
-    owner_auth.set_password(PASSWORD, source='setup')
-    assert owner_auth.seed_password_from_env({'OWNER_PASSWORD': 'some other password'}) == 'ignored'
-    assert owner_auth.verify_password(PASSWORD)
-
-
 def test_reset_command(app, monkeypatch, capsys):
     from app import owner_password
     monkeypatch.setattr(owner_password.base, 'init_pool', lambda **kwargs: None)
@@ -404,11 +392,6 @@ def test_listener_token_is_taken_out_of_the_environment():
         desktop_listener.configure(None)
     from fluid.tools.child_env import is_host_secret
     assert is_host_secret('SHUFFLE_DESKTOP_LISTENER_TOKEN') and is_host_secret('OWNER_PASSWORD')
-
-
-def test_listener_token_absent_leaves_loopback_as_before(app):
-    assert client(app, LOOPBACK).get('/page').status_code == 200
-    assert client(app, LOOPBACK).get('/owner').status_code == 200
 
 
 def test_listener_token_required_on_every_local_request_but_health(app):

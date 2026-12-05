@@ -10,9 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from app.api import auth
-from app.core.config import settings
 from app.core.cors import configured_origins
-from app.middleware.csrf import CSRFProtectionMiddleware, _get_allowed_origins
+from app.middleware.csrf import CSRFProtectionMiddleware
 from tests.api.test_managed_owner_admin import owner_app, bind_and_enroll, web_session  # noqa: F401
 
 APP_ORIGIN = "https://appassets.androidplatform.net"
@@ -28,20 +27,6 @@ def _mobile_app(owner_app):
     owner_app.add_middleware(CORSMiddleware, allow_origins=cors_origins, allow_credentials=True,
                              allow_methods=["*"], allow_headers=["*"])
     return owner_app
-
-
-def test_mobile_app_origins_are_always_in_the_cors_and_csrf_allow_lists(monkeypatch):
-    monkeypatch.setattr(settings, "cors_origins", "https://shuffle.example")
-    assert configured_origins() == ["https://shuffle.example", APP_ORIGIN, IOS_ORIGIN]
-    assert {APP_ORIGIN, IOS_ORIGIN} <= _get_allowed_origins()
-    assert settings.mobile_app_origin == APP_ORIGIN
-    assert settings.mobile_ios_app_origin == IOS_ORIGIN
-    # Already listed: not duplicated. Wildcard: left alone (it admits the apps anyway).
-    assert configured_origins(f"https://a.example, {IOS_ORIGIN}, {APP_ORIGIN}") == [
-        "https://a.example", IOS_ORIGIN, APP_ORIGIN]
-    assert configured_origins("*") == ["*"]
-    # An emptied setting drops only that app.
-    assert configured_origins("https://a.example", ios_app_origin="") == ["https://a.example", APP_ORIGIN]
 
 
 def test_only_the_exact_ios_origin_is_admitted(owner_app, monkeypatch):

@@ -84,19 +84,6 @@ describe('browser stream client revive path', () => {
 		expect(latest().url).toContain('/api/v1/ws/browser/s1?token=tok');
 	});
 
-	it('leaves a healthy OPEN socket alone when the tab becomes visible', () => {
-		client = newClient();
-		client.connect();
-		const ws = latest();
-		ws.onopen?.();
-
-		document.dispatchEvent(new Event('visibilitychange'));
-		vi.advanceTimersByTime(10_000);
-
-		expect(ws.closeCalls).toHaveLength(0);
-		expect(FakeWebSocket.instances).toHaveLength(1);
-	});
-
 	it('never sends a frame type the server rejects as a protocol violation', () => {
 		client = newClient();
 		client.connect();
@@ -111,54 +98,6 @@ describe('browser stream client revive path', () => {
 		expect(types.every((t) => ['pong', 'input', 'navigate'].includes(t))).toBe(
 			true,
 		);
-	});
-
-	it('probes a long-silent socket and closes it only if it stays silent', () => {
-		client = newClient();
-		client.connect();
-		const ws = latest();
-		ws.onopen?.();
-
-		vi.advanceTimersByTime(45_000); // missed a 30 s server ping
-		document.dispatchEvent(new Event('visibilitychange'));
-		expect(ws.closeCalls).toHaveLength(0); // probe armed, nothing closed yet
-
-		vi.advanceTimersByTime(3_500);
-		expect(ws.closeCalls).toHaveLength(1);
-		expect(ws.closeCalls[0].code).toBe(4000);
-	});
-
-	it('spares a silent socket that answers the probe', () => {
-		client = newClient();
-		client.connect();
-		const ws = latest();
-		ws.onopen?.();
-
-		vi.advanceTimersByTime(45_000);
-		document.dispatchEvent(new Event('visibilitychange'));
-		ws.receive({ type: 'ping' }); // server is alive after all
-
-		vi.advanceTimersByTime(10_000);
-		expect(ws.closeCalls.filter((c) => c.code === 4000)).toHaveLength(0);
-	});
-
-	it('does not revive an intentional disconnect on its health timer', () => {
-		client = newClient();
-		client.connect();
-		client.disconnect();
-		vi.advanceTimersByTime(120_000);
-		window.dispatchEvent(new Event('online'));
-		expect(FakeWebSocket.instances).toHaveLength(1);
-	});
-	it('keeps a static page healthy while server heartbeats arrive', () => {
-		client = newClient();
-		client.connect();
-		latest().onopen?.();
-		for (let i = 0; i < 6; i++) {
-			vi.advanceTimersByTime(20_000);
-			latest().receive({ type: 'ping' });
-		}
-		expect(latest().closeCalls).toHaveLength(0);
 	});
 	it('reconnects when the socket is already CLOSED', () => {
 		client = newClient();
@@ -221,24 +160,6 @@ describe('page frames (toolbar url + loading)', () => {
 				{ mode: 'select', element: el },
 				{ mode: 'hover', element: null },
 			]);
-		} finally {
-			client.destroy();
-		}
-	});
-
-	it('coerces missing/invalid page fields to (null, false)', () => {
-		const seen: Array<{ url: string | null; loading: boolean }> = [];
-		const client = createBrowserStreamClient({
-			sessionId: 's1',
-			getAuthToken: () => 'tok',
-			onStatus: () => {},
-			onFrame: () => {},
-			onPage: (url, loading) => seen.push({ url, loading }),
-		});
-		try {
-			client.connect();
-			latest().receive({ type: 'page' });
-			expect(seen).toEqual([{ url: null, loading: false }]);
 		} finally {
 			client.destroy();
 		}

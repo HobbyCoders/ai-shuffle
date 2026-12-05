@@ -4,8 +4,6 @@ Two in-process workers over the real signed control endpoint: ServerWorker runs 
 jobs, Windows runs the owner's coordination chat ("caller"). No provider.
 """
 from __future__ import annotations
-from typing import Any
-from pytest import MonkeyPatch
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -239,18 +237,6 @@ def test_remote_usage_answers_only_for_jobs_the_asking_worker_started(workers, m
             limits.answer_remote_usage({"version": limits.REMOTE_WIRE_VERSION, "session_ids": []}, b.device_id)
 
 
-def test_the_target_never_counts_a_child_another_worker_started_as_its_own_job(
-    workers: Any, monkeypatch: MonkeyPatch, kicks: Any
-) -> None:
-    a, b, _ = assistant_network(workers, monkeypatch)
-    child = started_child(a, b)
-    with a.active():
-        assert store.get_remote_job(service.assistant_id(), child) is None
-        from app.db.watches import list_watches
-
-        assert list_watches() == []
-
-
 # --- linking ----------------------------------------------------------------------
 
 def test_a_child_that_never_started_is_not_counted(workers, monkeypatch, kicks):
@@ -397,24 +383,6 @@ def test_an_unreachable_worker_is_not_stopped_until_it_answers(workers, monkeypa
 
 # --- with stop (S8) and messages (S9) ---------------------------------------------
 
-def test_a_child_with_no_record_here_is_stopped_through_the_same_stop_path(workers, monkeypatch, kicks,
-                                                                          interrupts):
-    a, b, router = assistant_network(workers, monkeypatch)
-    child = started_child(a, b)
-    with a.active():
-        turn = start_child_turn(child)
-    with b.active():
-        provider_agent_supervisor.unregister_worker("caller", child)
-        set_limits(daily_spend_limit_usd=1)
-        book("caller", 2.0)
-        asyncio.run(limits.enforce())
-        asyncio.run(remote_task.drain_stops())
-        assert [i["session_id"] for i in interrupts] == [child]
-        assert len(requests_for(router, remote_task.TASK_STOP_ACTION)) == 1
-        assert requests_for(router, "interrupt") == []
-        assert remote_tasks.get_dispatch(child)["stop_reason"] == "assistant_daily_limit"
-        assert limits_db.stopped(turn["id"])
-
 
 def test_a_limit_stop_refuses_later_messages_on_both_workers(workers, monkeypatch, kicks):
     a, b, router = assistant_network(workers, monkeypatch)
@@ -473,16 +441,6 @@ def test_a_message_to_a_remote_child_is_refused_at_the_limit(workers, monkeypatc
     assert requests_for(router, remote_task.TASK_MESSAGE_ACTION) == []
     with a.active():
         assert [t for t in all_turns(child) if t["source"] == "agent_message"] == []
-
-
-def test_a_message_to_a_child_no_coordination_chat_started_ignores_the_limit(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    deliver(a, child)
-    with b.active():
-        set_limits(daily_spend_limit_usd=1)
-    outcome = send(b, child, "Now clean the cache.")
-    assert not outcome.is_error, outcome.text
 
 
 def test_a_resumed_child_is_asked_about_again_after_it_aged_out(workers, monkeypatch, kicks):

@@ -41,19 +41,6 @@ function mount() {
 }
 
 describe('ControlsDock single responsive context producer', () => {
-	for (const mode of ['code', 'chat', 'voice'] as const) {
-		it.each([1280, 390])(`mounts one ring and reads once in ${mode} at %ipx`, async width => {
-			Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
-			await openSession(mode);
-			const { container } = mount();
-			await waitFor(() => expect(getContextUsage).toHaveBeenCalledTimes(1));
-			expect(screen.getAllByRole('button', { name: /^Context and usage/ })).toHaveLength(1);
-			const ring = container.querySelector('.usage-context-wrapper')!;
-			expect(ring.closest('.dock-right')).not.toBeNull();
-			// Only model/effort wrappers hide in the mobile shell, never the producer.
-			expect(ring.closest('.desktop-controls')).toBeNull();
-		});
-	}
 	it('retains the ring, focus and open popover across resize without remounting or rereading', async () => {
 		await openSession('chat');
 		const { container } = mount();

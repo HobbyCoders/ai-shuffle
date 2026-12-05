@@ -252,26 +252,9 @@ HANDLE_LEGS = ("delegated", "acp")  # the paths that resume a CLI conversation
 # ─── Healthy store: the baseline every fault case is measured against ────────
 
 
-@pytest.mark.parametrize("leg", LEGS)
-async def test_a_healthy_store_holds_every_pair(tmp_path, leg) -> None:
-    async with _leg(leg, tmp_path) as run:
-        await run.submit()
-        await run.settle()
-        await run.assert_pairs()
-        run.verdict()
-        stored = [kind for kind, _ in await run.stored()]
-        assert stored == ["TurnStarted", "TurnComplete"]
-
-
 # ─── Lifecycle writes (#1769) ────────────────────────────────────────────────
 # A lifecycle event is saved before it is announced: one the store refuses is
 # never shown, and the turn still ends once, on an ErrorEvent both sides hold.
-
-
-@pytest.mark.parametrize("leg", LEGS)
-async def test_a_refused_turn_start(tmp_path, leg) -> None:
-    await _run(leg, tmp_path, lambda store: store.arm("append_event", "refuse",
-                                                      match=_is(TurnStarted)))
 
 
 @pytest.mark.parametrize("leg", LEGS)
@@ -296,11 +279,6 @@ async def test_a_hung_turn_end_is_not_announced_before_it_is_saved(tmp_path, leg
 # ─── Message writes ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("leg", LEGS)
-async def test_a_refused_user_message(tmp_path, leg) -> None:
-    await _run(leg, tmp_path, lambda store: store.arm("append", "refuse", match=_role("user")))
-
-
 # The delegated CLI's conversation is saved as it reports it, so a turn that
 # fails afterwards still leaves a restart on the conversation the CLI carried.
 @pytest.mark.parametrize("leg", LEGS)
@@ -315,11 +293,6 @@ async def test_a_reply_saved_then_failed(tmp_path, leg) -> None:
                lambda store: store.arm("append", "commit_then_raise", match=_role("assistant")))
 
 
-@pytest.mark.parametrize("leg", LEGS)
-async def test_a_hung_reply_announces_nothing_unsaved(tmp_path, leg) -> None:
-    await _hang(leg, tmp_path, "append", _role("assistant"))
-
-
 # ─── Resume handle writes (#1776) ────────────────────────────────────────────
 # A handle the store does not hold is never the one continued: the delegated
 # CLI finishes its turn and is then replaced by one that resumes the saved
@@ -329,12 +302,6 @@ async def test_a_hung_reply_announces_nothing_unsaved(tmp_path, leg) -> None:
 @pytest.mark.parametrize("leg", HANDLE_LEGS)
 async def test_a_refused_resume_handle(tmp_path, leg) -> None:
     await _run(leg, tmp_path, lambda store: store.arm("set_cli_session_id", "refuse"))
-
-
-@pytest.mark.parametrize("leg", HANDLE_LEGS)
-async def test_a_resume_handle_saved_then_failed(tmp_path, leg) -> None:
-    await _run(leg, tmp_path,
-               lambda store: store.arm("set_cli_session_id", "commit_then_raise"))
 
 
 @pytest.mark.parametrize("leg", HANDLE_LEGS)

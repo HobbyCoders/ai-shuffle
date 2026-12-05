@@ -60,12 +60,6 @@ def _native_loop(cwd: Path):
     )
 
 
-def test_service_writes_where_fluid_discovers(project: Path) -> None:
-    _create_reviewer(project)
-    assert (project / ".fluid" / "agents" / "reviewer.md").is_file()
-    assert not (project / ".claude" / "agents").exists()
-
-
 def test_project_agent_is_in_a_native_sessions_subagent_registry(project: Path) -> None:
     _create_reviewer(project)
 

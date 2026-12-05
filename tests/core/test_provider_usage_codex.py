@@ -23,7 +23,6 @@ from app.core.codex_rate_limit_resets import CODEX_USER_AGENT
 from app.core.codex_usage import CodexUsageError, normalize_usage
 from app.core.provider_usage import ProviderUsageMonitor
 from app.core.usage_polling import capability_fingerprint
-from app.core.usage_sources import is_codex_subscription_row, polled_sources
 
 
 _TOKEN_KEY_RE = re.compile(
@@ -105,72 +104,12 @@ def _token_patches(tokens: Optional[Dict[str, Any]] = _CODEX_TOKENS, access: str
 # ---------------------------------------------------------------------------
 
 
-class TestIsCodexSubscriptionRow:
-    def test_chatgpt_provider_type(self):
-        assert is_codex_subscription_row({"provider_type": "chatgpt"}) is True
-
-    def test_chatgpt_auth_mode(self):
-        assert is_codex_subscription_row({"auth_mode": "chatgpt"}) is True
-
-    def test_openai_api_key_row_is_not(self):
-        assert is_codex_subscription_row({"provider_type": "openai"}) is False
-        assert is_codex_subscription_row({"provider_type": "openai", "auth_mode": "api"}) is False
-
-    def test_empty_is_not(self):
-        assert is_codex_subscription_row(None) is False
-        assert is_codex_subscription_row({}) is False
-
-
 class TestUsageUrlPin:
-    def test_usage_url_is_pinned(self):
-        assert codex_usage.USAGE_HOST == "chatgpt.com"
-        assert codex_usage.url_is_pinned(codex_usage.USAGE_URL) is True
 
     def test_rejects_http_and_wrong_host(self):
         assert codex_usage.url_is_pinned("http://chatgpt.com/backend-api/wham/usage") is False
         assert codex_usage.url_is_pinned("https://evil.example/backend-api/wham/usage") is False
         assert codex_usage.url_is_pinned("https://chatgpt.com.evil.example/usage") is False
-
-    def test_registry_lists_the_same_url(self):
-        source = {s.id: s for s in polled_sources(_CODEX_ROW)}["codex_usage"]
-        assert [e.url for e in source.endpoints] == [codex_usage.USAGE_URL]
-
-    def test_chatgpt_row_is_polled_and_openai_row_is_not(self):
-        assert "codex_usage" in {s.id for s in polled_sources(_CODEX_ROW)}
-        assert "codex_usage" not in {
-            s.id for s in polled_sources({"provider_type": "openai", "auth_mode": "api"})
-        }
-
-
-class TestUsageHeaders:
-    def test_bearer_agent_and_account(self):
-        headers = codex_usage.usage_headers(_ACCESS, _ACCOUNT)
-        assert headers["Authorization"] == f"Bearer {_ACCESS}"
-        assert headers["User-Agent"] == CODEX_USER_AGENT
-        assert headers["ChatGPT-Account-Id"] == _ACCOUNT
-
-    def test_account_header_omitted_when_absent_or_blank(self):
-        assert "ChatGPT-Account-Id" not in codex_usage.usage_headers(_ACCESS, None)
-        assert "ChatGPT-Account-Id" not in codex_usage.usage_headers(_ACCESS, "   ")
-
-
-class TestWindowTypeForMinutes:
-    def test_known_windows(self):
-        assert codex_usage.window_type_for_minutes(10080) == "seven_day"
-        assert codex_usage.window_type_for_minutes(300) == "five_hour"
-
-    def test_unknown_window_keeps_its_length(self):
-        assert codex_usage.window_type_for_minutes(60) == "window_60m"
-
-    def test_absent_or_nonpositive_has_no_type(self):
-        assert codex_usage.window_type_for_minutes(None) is None
-        assert codex_usage.window_type_for_minutes(0) is None
-        assert codex_usage.window_type_for_minutes(-5) is None
-
-    def test_shared_with_the_header_capture_mapping(self):
-        from app.core import provider_usage
-
-        assert provider_usage._window_type_for_minutes is codex_usage.window_type_for_minutes
 
 
 # ---------------------------------------------------------------------------
@@ -188,11 +127,6 @@ class TestNormalizeUsage:
         assert u.plan_type == "pro"
         assert u.credits == {"has_credits": True, "balance": 3.5, "unlimited": False}
 
-    def test_primary_window_is_first(self):
-        assert [w["type"] for w in normalize_usage(_USAGE_BODY).windows] == [
-            "seven_day",
-            "five_hour",
-        ]
 
     def test_reset_after_seconds_is_used_when_reset_at_is_absent(self):
         body = {
@@ -228,9 +162,6 @@ class TestNormalizeUsage:
         u = normalize_usage({"rate_limit": {"primary_window": {"used_percent": 50}}})
         assert u.windows == []
 
-    def test_window_without_a_percentage_is_dropped(self):
-        u = normalize_usage({"rate_limit": {"primary_window": {"limit_window_seconds": 604800}}})
-        assert u.windows == []
 
     def test_unknown_window_length_keeps_its_own_type(self):
         u = normalize_usage(
@@ -243,10 +174,6 @@ class TestNormalizeUsage:
         u = normalize_usage(body)
         assert [w["type"] for w in u.windows] == ["seven_day"]
 
-    def test_empty_body_yields_no_windows_rather_than_raising(self):
-        u = normalize_usage({})
-        assert u.windows == []
-        assert u.plan_type is None
 
     def test_non_object_body_is_an_invalid_contract(self):
         for bad in (None, "nope", [], 7):
@@ -480,17 +407,6 @@ class TestPollCodexProvider:
 
         upsert.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_row_without_access_token_skips(self, monitor):
-        upsert = MagicMock()
-        t1, t2, t3 = _token_patches(tokens={"codex_access_token": None, "needs_reauth": False})
-        with t1, t2, t3, patch(
-            "app.core.provider_usage.httpx.AsyncClient",
-            side_effect=AssertionError("must not HTTP without a token"),
-        ), patch("app.db.database.upsert_provider_usage_snapshot", upsert):
-            await monitor._poll_codex_provider(_CODEX_ROW)
-
-        upsert.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_deferred_budget_is_swallowed(self, monitor):

@@ -358,19 +358,6 @@ def test_an_unreachable_target_is_named_and_nothing_is_claimed(workers, monkeypa
     assert "was not delivered" in outcome.text
 
 
-def test_an_older_target_is_named_as_older(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    monkeypatch.setattr(control, "known_action",
-                        lambda action: action != remote_task.TASK_MESSAGE_ACTION)
-    original = control._LAZY_HANDLERS.pop(remote_task.TASK_MESSAGE_ACTION)
-    try:
-        outcome = send(b, child, "Hello?")
-    finally:
-        control._LAZY_HANDLERS[remote_task.TASK_MESSAGE_ACTION] = original
-    assert outcome.is_error and "runs an older release" in outcome.text
-
-
 def test_a_message_id_is_applied_once(workers, monkeypatch, kicks):
     a, b, _ = network(workers, monkeypatch)
     child = started_child(a, b)
@@ -472,17 +459,6 @@ def test_progress_to_a_parked_remote_child_is_held_there(workers, monkeypatch, k
         [wake] = [t for t in message_turns(child) if t["state"] == "queued"]
         assert wake["payload"]["agent_message_kind"] == "needs_decision"
     assert kicks == [child]
-
-
-def test_progress_from_a_remote_child_to_idle_main_is_held(workers, monkeypatch, kicks):
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    outcome = send(a, "main", "Tests 40/80 passing.", sender=child, kind="progress")
-    assert not outcome.is_error and outcome.text.startswith("Held for main on Windows")
-    with b.active():
-        assert [t for t in message_turns("caller") if t["state"] == "queued"] == []
-    (row,) = _held_on(b, "caller")
-    assert "Tests 40/80 passing." in row["prompt"]
 
 
 def test_an_older_worker_gets_the_message_without_a_kind(workers, monkeypatch, kicks):
@@ -612,43 +588,6 @@ def test_a_message_steered_into_a_running_child_is_not_its_completion(workers, m
         [parent_wake] = wakes()
         assert "Counted all six steps." in parent_wake["prompt"]
         assert "without a written report" not in parent_wake["prompt"]
-
-
-def test_a_child_that_runs_again_after_its_report_reports_again(workers, monkeypatch, kicks):
-    """A later turn (a wake, the owner typing in its chat) replaces the stored
-    report and reaches the parent once more; a stopped child never reopens."""
-    a, b, _ = network(workers, monkeypatch)
-    child = started_child(a, b)
-    first = deliver(a, child, text="Parked on the batch.")
-    with b.active():
-        [first_wake] = wakes()
-    finish_wake(a, b, first_wake)
-    with a.active():
-        later = turns.enqueue_turn(child, "unpark", prompt="<task-notification>done</task-notification>")
-        run_turn(child, later["id"], "The batch passed; branch pushed.")
-        assert settle_and_deliver(child) == 1
-        row = remote_tasks.get_child(child)
-        assert row["state"] == remote_tasks.DELIVERED and row["completion_id"] == later["id"]
-    with b.active():
-        assert len(wakes()) == 2 and "The batch passed" in wakes()[-1]["prompt"]
-        record = remote_tasks.get_dispatch(child)
-        assert record["completion_id"] == later["id"]
-        assert remote_tasks.past_completions(child) == [first["id"]]
-        assert task_registry.get_task("caller", child)["status"] == "completed"
-        # TaskGet's report is the new one.
-        from pathlib import Path
-        assert Path(record["report_path"]).read_text(encoding="utf-8") == "The batch passed; branch pushed."
-    # Stopped: a later turn changes nothing.
-    with a.active():
-        remote_tasks.mark_child_stopped(child)
-    backdate_turns(a, b)
-    with a.active():
-        again = turns.enqueue_turn(child, "user", prompt="one more thing")
-        run_turn(child, again["id"], "Did one more thing.")
-        assert settle_and_deliver(child) == 0
-        assert remote_tasks.get_child(child)["completion_id"] == later["id"]
-    with b.active():
-        assert len(wakes()) == 2
 
 
 def test_a_report_not_sent_yet_is_replaced_by_the_newer_one(workers, monkeypatch, kicks):

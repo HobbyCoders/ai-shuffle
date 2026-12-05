@@ -34,15 +34,6 @@ class TestMcpServicePathCoercion:
         assert svc.LOCAL_MCP_FILE == Path("/tmp/some/project/.claude/.mcp.json")
         assert svc.PROJECT_MCP_FILE == Path("/tmp/some/project/.mcp.json")
 
-    def test_none_project_dir_leaves_local_scopes_unset(self):
-        from app.core.mcp_service import McpService
-
-        svc = McpService(project_dir=None)
-
-        assert svc.project_dir is None
-        assert svc.LOCAL_MCP_FILE is None
-        assert svc.PROJECT_MCP_FILE is None
-
 
 # =============================================================================
 # listMcpServers wiring

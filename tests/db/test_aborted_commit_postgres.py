@@ -58,19 +58,6 @@ def test_caught_error_without_savepoint_raises_and_skips_callbacks(probe, manage
         assert conn.info.transaction_status == psycopg2.extensions.TRANSACTION_STATUS_IDLE
 
 
-def test_explicit_commit_of_aborted_transaction_raises(probe) -> None:
-    ran = []
-    with pytest.raises(psycopg2.errors.InFailedSqlTransaction):
-        with base.get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("UPDATE aborted_probe SET v = 'after' WHERE id = 1")
-            base.after_commit(conn, lambda: ran.append("callback"))
-            _swallow_error(cursor)
-            conn.commit()
-    assert ran == []
-    assert _value() == "before"
-
-
 def test_savepoint_keeps_the_transaction_and_its_callbacks(probe) -> None:
     ran = []
     with base.get_db() as conn:

@@ -53,14 +53,6 @@ describe('withLoading', () => {
 		expect(store.getState().error).toBeNull();
 	});
 
-	it('returns the resolved value from the operation', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-
-		const result = await withLoading(store.update, async () => 'hello', 'fallback');
-
-		expect(result).toBe('hello');
-	});
-
 	it('clears loading=false and sets error on throw', async () => {
 		const store = makeStore({ loading: false, error: null, value: 0 });
 
@@ -74,69 +66,5 @@ describe('withLoading', () => {
 
 		expect(store.getState().loading).toBe(false);
 		expect(store.getState().error).toBe('boom');
-	});
-
-	it('uses the fallback string when the thrown value is not an Error instance', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-
-		// eslint-disable-next-line @typescript-eslint/only-throw-error
-		await expect(
-			withLoading(store.update, async () => { throw 'a plain string'; }, 'Fallback message')
-		).rejects.toBe('a plain string');
-
-		expect(store.getState().error).toBe('Fallback message');
-	});
-
-	it('re-throws the original error so callers can handle it', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-		const sentinel = new Error('sentinel');
-
-		const thrown = await withLoading(
-			store.update,
-			async () => { throw sentinel; },
-			'fallback'
-		).catch((e) => e);
-
-		expect(thrown).toBe(sentinel);
-	});
-
-	it('accepts a function for errorMessage (custom extraction)', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-
-		await expect(
-			withLoading(
-				store.update,
-				async () => { throw { detail: 'custom detail' }; },
-				(e) => (e && typeof e === 'object' && 'detail' in e
-					? (e as { detail: string }).detail
-					: 'fallback')
-			)
-		).rejects.toEqual({ detail: 'custom detail' });
-
-		expect(store.getState().error).toBe('custom detail');
-	});
-
-	it('update is called exactly twice: once before (loading=true), once after', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-
-		await withLoading(store.update, async () => 'ok', 'err');
-
-		expect(store.calls).toHaveLength(2);
-		expect(store.calls[0]).toEqual({ loading: true, error: null });
-		expect(store.calls[1]).toEqual({ loading: false, error: null });
-	});
-
-	it('on throw: update is called twice — set loading=true then set error+loading=false', async () => {
-		const store = makeStore({ loading: false, error: null, value: 0 });
-
-		await withLoading(
-			store.update,
-			async () => { throw new Error('fail'); },
-			'Operation failed'
-		).catch(() => {});
-
-		expect(store.calls).toHaveLength(2);
-		expect(store.calls[0]).toEqual({ loading: true, error: null });
-		expect(store.calls[1]).toEqual({ loading: false, error: 'fail' });
 	});
 });

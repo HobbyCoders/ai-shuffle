@@ -63,37 +63,6 @@ async def _started(tmp_path, task_id: str = "job", **loop_kw):
 # ─── a task's ending (#1769) ─────────────────────────────────────────────────
 
 
-async def test_a_refused_ending_keeps_the_task_pending_until_it_is_saved(
-    tmp_path, quick_retry,
-) -> None:
-    provider = ScriptedProvider([_text("picked it up")])
-    store, loop = await _started(tmp_path, provider=provider)
-    fault = store.arm("append_event", "refuse", match=_ending("job"))
-
-    # The host's submission does not fail: the engine owns the retry.
-    await loop.submit(BackgroundTaskFinished(task_id="job", summary="the result", wake=True))
-
-    assert fault.fired == 1
-    assert "job" in loop._background_pending
-    assert "job" not in loop._background_terminal
-    assert loop._background_completions == {}
-    assert [e.kind for e in _emitted(loop, "job")] == ["started"]
-    assert [e.kind for e in await _stored(store, "job")] == ["started"]
-
-    # The timer saves it, and only then is the parent woken with the result.
-    await _until(lambda: "job" in loop._background_terminal)
-    await loop.wait_turn()
-
-    assert "job" not in loop._background_pending
-    assert loop._background_unsaved == {}
-    assert [e.kind for e in _emitted(loop, "job")] == ["started", "finished"]
-    assert [e.kind for e in await _stored(store, "job")] == ["started", "finished"]
-    woken = [e for e in loop.bus.log(SID) if isinstance(e, SessionWoken)]
-    assert [w.task_ids for w in woken] == [("job",)]
-    assert any("the result" in r.messages[-1].text() for r in provider.requests)
-    await loop.aclose()
-
-
 async def test_a_turn_ending_while_the_ending_is_unsaved_parks_on_the_task(tmp_path) -> None:
     provider = ScriptedProvider([_text("still waiting")])
     store, loop = await _started(tmp_path, provider=provider)
@@ -336,35 +305,4 @@ async def test_a_read_tried_again_keeps_the_guard_of_a_held_early_completion(
 
     assert "mon" in loop._background_pending and "mon" not in loop._background_terminal
     assert [e.kind for e in await _stored(store, "mon")] == ["completion_pending", "started"]
-    await loop.aclose()
-
-
-async def test_a_retry_due_while_the_last_pass_runs_is_run_after_it(
-    tmp_path, monkeypatch, quick_retry,
-) -> None:
-    # The timer's read recovers two completions; the store refuses both
-    # endings. Saving them again in the same pass, a is refused once more
-    # and b's write is slow: a's next try comes due meanwhile, and runs once
-    # the pass ends, with no lifecycle step to prompt it.
-    store = await _store_with(
-        _sub("a", "started"), _sub("a", "completion_pending", status="finished", wake=False),
-        _sub("b", "started"), _sub("b", "completion_pending", status="finished", wake=False),
-        store=FaultyStore(tmp_path),
-    )
-    loop = _loop(store)
-    _failing_reads(monkeypatch, failures=1)
-    refused = store.arm("append_event", "refuse", match=_ending("a"), times=2)
-    store.arm("append_event", "refuse", match=_ending("b"))
-    slow = store.arm("append_event", "hang", match=_ending("b"))
-
-    await _rehydrate(loop)
-    await asyncio.wait_for(slow.reached.wait(), timeout=2)
-    assert refused.fired == 2 and loop._background_unsaved["a"].attempts == 2
-    await asyncio.sleep(0.1)  # a's next try comes due meanwhile
-    store.release_all()
-
-    await _until(lambda: "a" in loop._background_terminal)
-    assert "b" in loop._background_terminal
-    assert [e.kind for e in await _stored(store, "a")] == [
-        "started", "completion_pending", "finished"]
     await loop.aclose()

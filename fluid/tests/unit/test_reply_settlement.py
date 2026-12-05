@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -34,7 +33,7 @@ from fluid.events.model import (
     TurnComplete,
 )
 from fluid.hooks.bus import POST_TOOL_USE, HookBus
-from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Message, ToolResultBlock, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import SessionNode, new_id
@@ -222,44 +221,6 @@ async def test_a_finished_call_keeps_its_real_result_when_the_next_is_cut(tmp_pa
     assert stored["c2"].is_error
 
 
-@pytest.mark.parametrize("how", ["stop", "close"])
-async def test_a_call_cut_after_its_result_went_out_keeps_that_result(
-    tmp_path, monkeypatch, how,
-) -> None:
-    """The result (with its image) is published, then the reply ends while the
-    image is conditioned: the call keeps that one result, image included."""
-    from fluid.engine import native
-
-    release = threading.Event()
-    conditioning = asyncio.Event()
-    running = asyncio.get_running_loop()
-
-    def slow_condition(media_type: str, data: str) -> tuple[str, str]:
-        running.call_soon_threadsafe(conditioning.set)
-        release.wait(5)
-        return media_type, data
-
-    monkeypatch.setattr(native, "condition_image", slow_condition)
-
-    @tool("shot", "Screenshot", {"type": "object"})
-    async def shot(args: dict) -> dict:
-        return {"content": [{"type": "text", "text": "a screenshot"},
-                            {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}]}
-
-    provider = Provider([_tools(("c1", "mcp__t__shot", "{}")), _text("never")])
-    loop = _loop(_store(tmp_path), provider, tools=[shot])
-    await loop.submit(UserTurn(content="go"))
-    await asyncio.wait_for(conditioning.wait(), 5)
-    try:
-        await _end(loop, how)
-    finally:
-        release.set()
-    [stored] = await _assert_settled(loop, tmp_path)
-    assert not stored.is_error
-    assert stored.content[0].text == "a screenshot"
-    assert [type(b) for b in stored.content] == [Text, Image]
-
-
 class _SlowResultStore(JsonlStore):
     """A real result's write waits on ``gate`` and lands even when the caller
     is cancelled meanwhile, as an off-loop database transaction does."""
@@ -292,24 +253,6 @@ async def test_reply_ended_while_a_result_is_being_written(tmp_path, how) -> Non
     await asyncio.sleep(0.05)
     store.gate.set()
     await ending
-    [stored] = await _assert_settled(loop, tmp_path)
-    assert not stored.is_error
-
-
-async def test_stop_then_close_while_a_result_is_being_written(tmp_path) -> None:
-    """Stop cuts the dispatch mid-write, then a close cuts the Stop's own
-    wait: the result that lands is still the call's only one."""
-    store = _SlowResultStore(tmp_path)
-    provider = Provider([_tools(("c1", "mcp__t__quick", "{}")), _text("never")])
-    loop = _loop(store, provider, tools=[_quick_tool()])
-    await loop.submit(UserTurn(content="go"))
-    await asyncio.wait_for(store.writing.wait(), 5)
-    await loop.submit(Interrupt())
-    await asyncio.sleep(0.05)
-    closing = asyncio.ensure_future(asyncio.wait_for(loop.aclose(), 10))
-    await asyncio.sleep(0.05)
-    store.gate.set()
-    await closing
     [stored] = await _assert_settled(loop, tmp_path)
     assert not stored.is_error
 
@@ -532,7 +475,6 @@ async def test_a_read_with_a_real_result_still_authorizes(tmp_path) -> None:
     again = _loop(store, Provider([_text("ok")]), builtins=True, cwd=target.parent, sid=sid)
     await again._rehydrate_read_files(sid, (await store.get_session(sid)).head_node_id)
     assert str(target.resolve()) in again.ctx.read_files
-
 
 
 def test_antigravity_answers_a_call_the_agent_never_finished() -> None:

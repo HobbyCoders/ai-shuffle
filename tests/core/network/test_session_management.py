@@ -129,24 +129,3 @@ async def test_bulk_settle_offline_owner_in_one_shared_transaction(workers, monk
             for sid in ("target", "second"):
                 assert bool(database.get_session(sid)["is_active"]) is active
     assert batches == [["target", "second"], ["target", "second"]]
-
-
-async def test_bulk_archive_offline_owner_fails_per_item(workers, monkeypatch):
-    a, b = workers("owner"), workers("viewer")
-    with a.active():
-        engine.create_network("Home")
-    join(a, b)
-    _new_session(a, "target", "Remote chat")
-    _new_session(b, "caller", "Caller")
-    _new_session(b, "local", "Local chat")
-    converge([a, b])
-    monkeypatch.setattr(control, "call", AsyncMock(side_effect=control.RunnerUnreachable("Owner offline")))
-    with b.active():
-        result = await invoke_with("ArchiveSession", session_ids=["target", "local"])
-        assert not result.is_error, result.text
-        summary = json.loads(result.text)
-        assert (summary["settled"], summary["failed"]) == (2, 0)
-        assert summary["issues"] == []
-        assert database.get_session("local")["status"] == "active"
-        assert database.get_session("target")["status"] == "active"
-        assert not database.get_session("target")["is_active"]

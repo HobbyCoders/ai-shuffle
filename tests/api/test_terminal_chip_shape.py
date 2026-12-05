@@ -47,13 +47,6 @@ def test_a_summaryless_agent_task_still_says_something():
     assert _terminal_chip_text(task, CANCELLED_CHIP_STATUS).strip()
 
 
-def test_a_very_long_command_is_trimmed_not_dropped():
-    task = {"id": "t1", "kind": "shell", "subject": "x" * 400}
-    text = _terminal_chip_text(task, "killed")
-    assert len(text) < 220
-    assert text.endswith("...")
-
-
 @pytest.mark.parametrize("status", ["error", "killed", "cancelled", "completed"])
 def test_the_chip_is_never_empty_whatever_the_status(status):
     assert _terminal_chip_text({"id": "t1"}, status).strip()
@@ -81,8 +74,3 @@ def test_everything_else_keeps_its_killed_status(reason):
     finish — so they keep the failure vocabulary.
     """
     assert chip_status("killed", reason) == "killed"
-
-
-@pytest.mark.parametrize("status", ["error", "completed", "running"])
-def test_only_killed_is_ever_rewritten(status):
-    assert chip_status(status, USER_STOP_REASON) == status

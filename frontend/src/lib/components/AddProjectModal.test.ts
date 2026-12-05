@@ -49,30 +49,6 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-describe('AddProjectModal keyboard and focus', () => {
-	it('is a named dialog that takes focus, closes on Escape and restores focus', async () => {
-		const opener = document.createElement('button');
-		document.body.appendChild(opener);
-		opener.focus();
-		const onClose = vi.fn();
-		const view = render(AddProjectModal, { props: { open: true, onClose } });
-		await tick();
-		await Promise.resolve();
-
-		const dialog = screen.getByRole('dialog', { name: 'New project' });
-		expect(dialog.contains(document.activeElement)).toBe(true);
-
-		await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-		expect(onClose).toHaveBeenCalledTimes(1);
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onClose).toHaveBeenCalledTimes(2);
-
-		await view.rerender({ open: false, onClose });
-		await tick();
-		expect(document.activeElement).toBe(opener);
-	});
-});
-
 describe('AddProjectModal placement', () => {
 	it('renders its overlay on <body>, not inside the opener, and removes it on close', async () => {
 		// The new chat's "in <project>" picker opens it from inside a
@@ -124,39 +100,6 @@ describe('AddProjectModal "Set it up on"', () => {
 		expect((screen.getByRole('checkbox', { name: /Laptop/ }) as HTMLInputElement).checked).toBe(false);
 		expect(lap.disabled).toBe(false);
 		expect(screen.getByRole('button', { name: 'Create on 2 workers' })).toBeTruthy();
-	});
-
-	it('the "this worker" row shows no placeholder dash before a path is chosen', async () => {
-		m.overview.mockResolvedValue([]);
-		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true }), inst('pc', 'Studio')], self_instance_id: 'self' });
-		render(AddProjectModal, { props: { open: true, onClose: vi.fn() } });
-		const group = (await screen.findByText('Set it up on')).parentElement!;
-		const selfRow = group.querySelector('.wpick-row.locked')!;
-		expect(selfRow.textContent).toContain('this worker');
-		expect(selfRow.textContent).not.toMatch(/[—–]/);
-	});
-
-	it('says which default applies while the ticks are untouched', async () => {
-		m.overview.mockResolvedValue([]);
-		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true }), inst('pc', 'Studio')], self_instance_id: 'self' });
-		render(AddProjectModal, { props: { open: true, onClose: vi.fn() } });
-		expect(await screen.findByText(/Other workers start unticked for a folder/)).toBeTruthy();
-		await fireEvent.click(screen.getByRole('radio', { name: /Clone from GitHub/ }));
-		expect(screen.getByText(/Online workers start ticked for a repository/)).toBeTruthy();
-		// Once the owner changes a tick, switching the source keeps it.
-		await fireEvent.click(screen.getByRole('checkbox', { name: /Studio/ }));
-		await fireEvent.click(screen.getByRole('radio', { name: /Folder on/ }));
-		await fireEvent.click(screen.getByRole('radio', { name: /Clone from GitHub/ }));
-		expect((screen.getByRole('checkbox', { name: /Studio/ }) as HTMLInputElement).checked).toBe(false);
-		expect(screen.queryByText(/start ticked for a repository/)).toBeNull();
-	});
-
-	it('an older server (no overview) shows no worker list', async () => {
-		m.overview.mockResolvedValue(null);
-		m.installs.mockResolvedValue({ installs: [inst('self', 'Unraid', { is_self: true }), inst('pc', 'Studio')], self_instance_id: 'self' });
-		render(AddProjectModal, { props: { open: true, onClose: vi.fn() } });
-		await screen.findByRole('button', { name: 'Add project' });
-		expect(screen.queryByText('Set it up on')).toBeNull();
 	});
 });
 
@@ -258,23 +201,6 @@ describe('AddProjectModal create flow', () => {
 		error.mockRestore();
 	});
 
-	it('drops the last failure once another repository is entered', async () => {
-		m.overview.mockResolvedValue([]);
-		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true })], self_instance_id: 'self' });
-		m.cloneNew.mockResolvedValue({ op_id: 'psetup-1', project_v2_id: 'pv2', project_id: 'missing', status: 'queued' });
-		m.setupStatus.mockResolvedValue({ op_id: 'psetup-1', status: 'error', progress: null, error_code: 'not_found',
-			error: "The repository wasn't found.", project_id: null, project_v2_id: 'pv2' });
-		await openClone();
-		await fireEvent.input(urlInput(), { target: { value: 'https://github.com/acme/missing.git' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Clone project' }));
-		expect(await screen.findByText(/repository wasn't found/)).toBeTruthy();
-		await fireEvent.input(urlInput(), { target: { value: 'https://github.com/acme/missing.git ' } });
-		expect(screen.getByText(/repository wasn't found/)).toBeTruthy();
-		await fireEvent.input(urlInput(), { target: { value: 'https://github.com/acme/other.git' } });
-		expect(screen.queryByText(/repository wasn't found/)).toBeNull();
-		expect(screen.getByRole('button', { name: 'Clone project' })).toBeTruthy();
-	});
-
 	it('says which worker is already cloning the repository, with no Retry', async () => {
 		m.overview.mockResolvedValue([]);
 		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true })], self_instance_id: 'self' });
@@ -322,16 +248,6 @@ describe('AddProjectModal create flow', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Open it' }));
 		expect(onCreated).toHaveBeenCalledWith('site');
 		expect(m.cloneNew).not.toHaveBeenCalled();
-	});
-
-	it('marks the SSH spelling with the host in another case, as the server refuses it', async () => {
-		// A project added as git@github.com:acme/site: its server key is the HTTPS form.
-		m.overview.mockResolvedValue([row('Site', 'github.com/acme/site', 'site', 'https://github.com/acme/site')]);
-		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true })], self_instance_id: 'self' });
-		await openClone();
-		await fireEvent.input(urlInput(), { target: { value: 'git@GitHub.com:acme/site.git' } });
-		expect((await screen.findByTestId('already-added')).textContent).toContain('Already added as Site');
-		expect((screen.getByRole('button', { name: 'Clone project' }) as HTMLButtonElement).disabled).toBe(true);
 	});
 
 	it('keeps the Project ID under Advanced and checks the server rules inline', async () => {

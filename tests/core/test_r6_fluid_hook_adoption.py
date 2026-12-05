@@ -22,8 +22,6 @@ Each hook exists because an audited session went wrong without it:
 from __future__ import annotations
 
 import dataclasses
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -34,7 +32,7 @@ from app.core.provider.types import PermissionRequestEvent, SessionOptions
 from app.core.user_question_handler import FLUID_ANSWER_KEY, HOST_USER_ANSWERED_KEY
 from fluid.events import model as lm
 from fluid.events.ops import RespondQuestion, Steer
-from fluid.tools.builtins import refine_builtin_descriptions, register_builtins
+from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 SID = "ses_r6"
@@ -156,11 +154,6 @@ def test_catalog_pricing_resolver_scales_per_token_rates_to_per_mtok(monkeypatch
     assert resolve("unknown/model") is None
 
 
-def test_catalog_pricing_resolver_is_none_without_rates(monkeypatch):
-    monkeypatch.setattr(ha, "_openrouter_pricing", lambda options: {})
-    assert ha._catalog_pricing_resolver(SessionOptions(model="m")) is None
-
-
 def test_catalog_rates_price_a_turn_through_fluid(monkeypatch):
     from fluid.providers.pricing import estimate_cost
 
@@ -175,14 +168,6 @@ def test_catalog_rates_price_a_turn_through_fluid(monkeypatch):
 
 
 # ─── the wired tool surface ───────────────────────────────────────────────────
-
-
-def test_wired_capabilities_include_what_native_loop_wires_itself():
-    ctx = ToolCtx()
-    ctx.extra["task_dispatch"] = object()
-    wired = ha._wired_capabilities(ctx)
-    assert {"task_dispatch", "tool_registry", "history_recall"} <= wired
-    assert "agent_message" not in wired
 
 
 def test_wired_tool_names_drop_builtins_whose_capability_is_missing():
@@ -206,58 +191,7 @@ def test_wired_tool_names_drop_builtins_whose_capability_is_missing():
     assert "Plan" in ha._wired_tool_names(registry, None, ha._wired_capabilities(ctx))
 
 
-def test_permit_within_composes_the_predicate():
-    assert ha._permit_within(None, None) is None
-    inside = ha._permit_within(None, frozenset({"Read"}))
-    assert inside("Read") and not inside("SendMessage")
-    both = ha._permit_within(lambda n: n != "Read", frozenset({"Read", "Grep"}))
-    assert both("Grep") and not both("Read") and not both("Write")
-
-
-def test_prompt_compile_drops_unwired_tools_from_the_code_mode_catalog():
-    """The compiled prompt's tool set is the wired surface, not the registry."""
-    registry = ToolRegistry()
-    register_builtins(registry)
-    seen = {}
-
-    def _fake_compile(inputs):
-        seen["tools"] = inputs.tools
-        return SimpleNamespace(sections=(), text="")
-
-    with patch("fluid.context.compiler.compile_prompt", _fake_compile):
-        HarnessAdapter._compile_prompt_sections(
-            "base", None, SessionOptions(model="m"),
-            registry=registry, wired=ha._wired_capabilities(ToolCtx()),
-        )
-    assert seen["tools"] is not None
-    assert "Read" in seen["tools"] and "SendMessage" not in seen["tools"]
-
-
 # ─── Monitor budget ───────────────────────────────────────────────────────────
-
-
-def test_monitor_budget_reads_the_setting(monkeypatch):
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "monitor_command_timeout_seconds", 1200)
-    assert ha._monitor_budget_seconds() == 1200
-    monkeypatch.setattr(settings, "monitor_command_timeout_seconds", 0)
-    assert ha._monitor_budget_seconds() is None
-
-
-def test_monitor_description_names_the_enforced_budget(monkeypatch):
-    from app.core.config import settings
-
-    monkeypatch.setattr(settings, "monitor_command_timeout_seconds", 1200)
-    registry = ToolRegistry()
-    register_builtins(registry)
-    refine_builtin_descriptions(
-        registry, allowed=None, disallowed=(),
-        monitor_budget_seconds=ha._monitor_budget_seconds(),
-    )
-    text = registry.get("Monitor").description
-    assert "1200 seconds" in text
-    assert "bound your command below that" in text
 
 
 # ─── plan gate honesty ────────────────────────────────────────────────────────

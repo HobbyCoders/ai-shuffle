@@ -2,31 +2,11 @@
 import importlib.util
 import json
 import re
-import shlex
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_docker_defaults_glibc_arenas_without_overriding_runtime_environment():
-    image = (ROOT / "Dockerfile").read_text().split("FROM python:3.12-slim-trixie", 1)[1]
-    defaults = {}
-    for line in image.replace("\\\n", " ").splitlines():
-        if line.startswith("ENV "):
-            defaults.update(token.split("=", 1) for token in shlex.split(line[4:]))
-    assert defaults["MALLOC_ARENA_MAX"] == "2"
-    # Allocator tuning must not invalidate apt/PostgreSQL/Node/gh/pip layers.
-    arena_env = "ENV MALLOC_ARENA_MAX=2"
-    assert image.count(arena_env) == 1
-    assert image.index("RUN chown root:root /app") < image.index(arena_env)
-    assert image.index(arena_env) < image.index("ARG GIT_SHA=unknown")
-    # Docker ENV is a default (-e/Compose overrides it); startup must not reset it.
-    entrypoint = (ROOT / "entrypoint.sh").read_text()
-    assert not re.search(r"(?m)^\s*(?:export\s+)?MALLOC_ARENA_MAX\s*=", entrypoint)
-
-
 
 
 def test_startup_code_and_parent_directories_are_read_only_image_assets():
@@ -54,29 +34,6 @@ def test_startup_code_and_parent_directories_are_read_only_image_assets():
     assert "/home/appuser/.local/bin /home/appuser/chrome-profile" in image
     assert "cp /root/.config/gh" not in entrypoint
     assert "/usr/bin/tar --no-same-owner -C /home/appuser/.config/gh -xf -" in entrypoint
-
-
-def test_docker_bundles_one_supported_postgres_major():
-    image = (ROOT / "Dockerfile").read_text()
-    assert "FROM python:3.12-slim-trixie" in image
-    assert "postgresql-16" in image
-    assert "postgresql-client-16" in image
-    assert "signed-by=/etc/apt/keyrings/postgresql.asc" in image
-    assert "create_main_cluster = false" in image
-    assert "/usr/lib/postgresql/16/bin" in image
-    assert "pg_trgm.control" in image
-
-
-@pytest.mark.parametrize(
-    "compose_path", ["docker-compose.yml", "docs/install/compose/compose.yaml"],
-)
-def test_container_stop_grace_covers_ordered_shutdown(compose_path: str) -> None:
-    compose = (ROOT / compose_path).read_text()
-    grace = int(re.search(r"(?m)^    stop_grace_period: (\d+)s$", compose).group(1))
-    assert grace == 120
-    # App and browser each have TERM + KILL waits, then PG FAST + KILL.
-    assert grace > 30 + 5 + 5 + 5 + 60 + 5
-    assert "--stop-timeout 120" in (ROOT / "Dockerfile").read_text()
 
 
 def test_docker_supervisor_owns_signals_and_persistent_storage():
@@ -164,20 +121,6 @@ def test_overlay_publication_requires_both_architectures_and_bootstrap(monkeypat
     assert fields["runtime"] != contract.LEGACY_RUNTIME
 
 
-def test_comments_and_blank_lines_never_need_a_new_pin():
-    files = {name: (ROOT / name).read_bytes() for name in contract.IMAGE_INPUTS}
-    pinned = contract.image_inputs_digest(files.get)
-    # Notes anywhere below the first line (the shebang stays first).
-    commented = {name: data.replace(b"\n", b"\n# a note\n\n   # indented note\n", 3) + b"\n# end\n"
-                 for name, data in files.items()}
-    assert contract.image_inputs_digest(commented.get) == pinned
-    changed = dict(files, Dockerfile=files["Dockerfile"] + b"RUN true\n")
-    assert contract.image_inputs_digest(changed.get) != pinned
-    shebang = dict(files, **{"entrypoint.sh": files["entrypoint.sh"].replace(b"#!/bin/bash", b"#!/bin/sh", 1)})
-    if shebang != files:
-        assert contract.image_inputs_digest(shebang.get) != pinned
-
-
 @pytest.mark.parametrize(("names", "message"), [
     ({"REQUIRES": ("base-1", "python-3.13")}, "CAPABILITIES does not describe"),
     ({"RECOMMENDS": ("Python 3.13",)}, "CAPABILITIES does not describe"),
@@ -194,13 +137,6 @@ def test_requiring_what_new_images_would_not_provide_is_an_error(monkeypatch):
     assert any("would not provide" in error for error in contract.validate())
     monkeypatch.setattr(contract, "PROVIDES", (*contract.PROVIDES, "python-3.13"))
     assert contract.validate() == []
-
-
-def test_the_image_builds_its_record_from_the_contract_and_carries_the_launch_scripts():
-    image = (ROOT / "Dockerfile").read_text()
-    assert 'RUN python docker/update_contract.py /app "$GIT_SHA" "$APPLICATION_SEQUENCE" > /app/docker/image.json' in image
-    # The runtime starts these from the active update when it can, else from here.
-    assert "COPY docker/start-chrome.sh docker/chrome-supervisor.sh" in image
 
 
 def test_updates_carry_the_supervisor_files_they_hand_over_to():

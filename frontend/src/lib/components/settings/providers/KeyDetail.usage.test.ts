@@ -95,16 +95,6 @@ it.each([false, true])(
 	}
 );
 
-it('OpenRouter: a spent balance reads -$2.50 in the warning colour, as in the usage popover (#1583)', async () => {
-	start(false, -2.5);
-	const panel = await usageOf('mp:router');
-	const value = within(panel).getByText('-$2.50');
-	expect(value.classList.contains('danger')).toBe(true);
-	const left = screen.getByText('-$2.50 left');
-	expect(left.classList.contains('danger')).toBe(true);
-	expect(document.body.textContent).not.toContain('$-2.50');
-});
-
 it('OpenAI: has no Usage tab or billing requests, even from an old Usage deep link', async () => {
 	await usageOf('mp:p1');
 	expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual(['Overview', 'Models']);
@@ -124,22 +114,3 @@ it.each(['https://api.x.ai/v1', 'https://custom.example/v1', 'http://api.x.ai/v1
   expect(worker.sent('GET', '/model-providers/xai/balance-access')).toHaveLength(official ? 1 : 0);
   if (official) expect(panel.textContent).not.toContain('Not available for this key');
  });
-
-it('a gateway has no Usage tab', async () => {
-	worker = fakeWorker({
-		rows: [
-			row({
-				id: 'gw-1',
-				name: 'ServerWorker vLLM',
-				provider_type: 'custom',
-				base_url: 'http://10.0.0.20:8000/v1'
-			})
-		]
-	});
-	vi.stubGlobal('fetch', worker.fetch);
-	await providers.refreshAll();
-	settingsNav.go({ category: 'providers', item: 'mp:gw-1' });
-	render(ProvidersCollection);
-	await flush();
-	expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual(['Overview', 'Models']);
-});

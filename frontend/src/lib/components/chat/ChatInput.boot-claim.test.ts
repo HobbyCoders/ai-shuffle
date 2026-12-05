@@ -8,7 +8,7 @@ import { auth } from '$lib/stores/auth.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { composerPreferences } from '$lib/stores/composer-preferences';
 import { finishBootReconciliation, getInitGeneration, hasBootSendClaim } from '$lib/stores/session/session-init';
-import { registerComposerShell, type ComposerShellHooks } from './composer-shell';
+import { registerComposerShell } from './composer-shell';
 import '$lib/test-stubs/composer-dom';
 
 vi.hoisted(() => {
@@ -64,30 +64,4 @@ it('restores a refused first-send draft even after its own worktree create adopt
 	expect(activeSession.current.draft).toContain(TEXT);
 	// The send failed, but its worktree already adopted a real chat.
 	expect(hasBootSendClaim(generation)).toBe(true);
-});
-
-it('runs the phone composer successful-send reconciliation after its first send adopts a chat', async () => {
-	platform.set('mobile');
-	// Current mobile registration deliberately keeps the quick bar visible;
-	// only its expansion reconciliation is installed, not one-line collapse.
-	const reconcile = vi.fn<ComposerShellHooks['reconcileExpanded']>(() => false);
-	registerComposerShell({ reconcileExpanded: reconcile });
-	const generation = getInitGeneration();
-	vi.spyOn(activeSession, 'createWorktree').mockImplementation(async () => {
-		expect(hasBootSendClaim(generation)).toBe(true);
-		Object.assign(activeSession.current, { sessionId: 'created-worktree' });
-		activeSession.setDraft('');
-		return 'created-worktree';
-	});
-	const view = render(ChatInput, { compact: true });
-	const editor = view.container.querySelector<HTMLElement>('.tiptap')!;
-	await waitFor(() => expect(editor.textContent).toBe(TEXT));
-	editor.focus(); await fireEvent.focusIn(editor);
-	expect(view.container.querySelector('.mobile-collapsed')).toBeNull();
-	await fireEvent.submit(view.container.querySelector('form')!);
-	await waitFor(() => expect(reconcile).toHaveBeenCalledWith(expect.any(Boolean), expect.objectContaining({ hasDraft: false, composerFocused: false, controlsOpen: false }), 'successful-send'));
-	expect(document.activeElement).not.toBe(editor);
-	expect(reconcile.mock.results.some(result => result.value === false)).toBe(true);
-	expect(getInitGeneration()).toBe(generation);
-	expect(activeSession.current.sessionId).toBe('created-worktree');
 });

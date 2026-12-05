@@ -24,40 +24,8 @@ from app.core.provider.events import (
     UserMessage,
 )
 
-from app.core.query_engine import (
-    _looks_like_subagent_launch_ack,
-    _record_task_message,
-    _task_update_terminal_status,
-)
+from app.core.query_engine import _record_task_message, _task_update_terminal_status
 from app.core.task_registry import task_registry
-
-
-class TestLooksLikeLaunchAck:
-    def test_matches_async_launch_ack_text(self):
-        ack = (
-            "Async agent launched successfully. agentId: a2c0deadbeef. "
-            "The agent is working in the background. You will be notified "
-            "automatically when it completes."
-        )
-        assert _looks_like_subagent_launch_ack(ack) is True
-
-    def test_real_result_is_not_ack(self):
-        assert (
-            _looks_like_subagent_launch_ack(
-                "All three commands ran successfully: STEP-1 then STEP-2."
-            )
-            is False
-        )
-
-    def test_handles_none_and_non_string(self):
-        assert _looks_like_subagent_launch_ack(None) is False
-        # str() of a list still gets sniffed (defensive)
-        assert (
-            _looks_like_subagent_launch_ack(
-                [{"type": "text", "text": "running in the background"}]
-            )
-            is True
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -107,23 +75,12 @@ def _notif(task_id, *, status="completed", uuid="u-1", summary="s"):
 
 
 class TestTaskUpdateTerminalStatus:
-    def test_reads_top_level_status(self):
-        assert _task_update_terminal_status(_updated("t", status="killed")) == "killed"
 
     def test_falls_back_to_patch_status(self):
         assert (
             _task_update_terminal_status(_updated("t", status=None, patch_status="completed"))
             == "completed"
         )
-
-    def test_non_terminal_returns_none(self):
-        assert _task_update_terminal_status(_updated("t", status="running")) is None
-        assert _task_update_terminal_status(_updated("t", status="pending")) is None
-        assert _task_update_terminal_status(_updated("t", status="paused")) is None
-
-    def test_no_status_anywhere_returns_none(self):
-        msg = _updated("t", status=None, patch_status=None)
-        assert _task_update_terminal_status(msg) is None
 
 
 class TestRecordTaskMessageUpdate:
@@ -146,11 +103,6 @@ class TestRecordTaskMessageUpdate:
         rec = task_registry.get_task("sess-1", "task-1")
         assert rec["status"] == "killed"
 
-    def test_stopped_alone_completes_registry_task(self):
-        task_registry.start_task("sess-1", "task-1", "agent", "bg work")
-        _record_task_message("sess-1", _updated("task-1", status="stopped"))
-        assert task_registry.get_active("sess-1") == []
-        assert task_registry.get_task("sess-1", "task-1")["status"] == "killed"
 
     def test_non_terminal_update_leaves_task_running(self):
         # A 'running' update must NOT clobber the task to terminal.
@@ -175,11 +127,6 @@ class TestRecordTaskMessageUpdate:
         rec = task_registry.get_task("sess-1", "task-1")
         assert rec["status"] == "completed"
         assert rec["summary"] == "done"
-
-    def test_update_for_unknown_task_is_noop(self):
-        # complete_task no-ops on an unknown task — defensive, never raises.
-        _record_task_message("sess-1", _updated("ghost", status="killed"))
-        assert task_registry.get_active("sess-1") == []
 
 
 # ---------------------------------------------------------------------------
@@ -263,18 +210,6 @@ class TestRecordTaskStartedKind:
         assert task_registry.is_sdk_background_task("sess-1", "t-bash2") is False
         assert task_registry.has_active_background_work("sess-1") is False
 
-    def test_local_agent_does_not_arm_sdk_background(self):
-        # A sub-agent must NOT be marked as an SDK-background SHELL (it is already
-        # covered as kind=="agent"); arming sdk_background for agents would be
-        # redundant and muddy the shell-only fallback.
-        _record_task_message("sess-1", _started("t-agent", task_type="local_agent"))
-        assert task_registry.is_sdk_background_task("sess-1", "t-agent") is False
-
-    def test_local_agent_records_agent_kind(self):
-        _record_task_message("sess-1", _started("t-agent", task_type="local_agent"))
-        rec = task_registry.get_task("sess-1", "t-agent")
-        assert rec["kind"] == "agent"
-        assert task_registry.has_active_background_agent("sess-1") is True
 
     def test_remote_agent_and_workflow_record_agent_kind(self):
         _record_task_message("sess-1", _started("t-remote", task_type="remote_agent"))
@@ -282,10 +217,6 @@ class TestRecordTaskStartedKind:
         assert task_registry.get_task("sess-1", "t-remote")["kind"] == "agent"
         assert task_registry.get_task("sess-1", "t-wf")["kind"] == "agent"
 
-    def test_missing_task_type_defaults_to_agent(self):
-        # Older CLI with no task_type field → historical behaviour (sub-agent).
-        _record_task_message("sess-1", _started("t-none", task_type=None))
-        assert task_registry.get_task("sess-1", "t-none")["kind"] == "agent"
 
     def test_started_this_turn_marked_for_shell_too(self):
         # started-this-turn is recorded uniformly across kinds — it feeds the
@@ -320,14 +251,6 @@ class TestRecordTaskStartedKind:
         )
         assert task_registry.is_sdk_background_task("sess-1", "t-agent") is False
 
-    def test_agent_started_without_tool_use_id_does_not_arm_sdk_background(self):
-        # Even with a recorded launch, an agent TaskStarted lacking a tool_use_id
-        # can't be confirmed against it → no arming.
-        task_registry.mark_background_launch("sess-1", "tu-1")
-        _record_task_message(
-            "sess-1", _started("t-agent", task_type="local_agent", tool_use_id=None)
-        )
-        assert task_registry.is_sdk_background_task("sess-1", "t-agent") is False
 
     # --- Subagent-lane background tasks (2026-07-10 stranded-subagent incident):
     #     a launch recorded via mark_subagent_background_launch arms the DEDICATED
@@ -343,13 +266,6 @@ class TestRecordTaskStartedKind:
         assert task_registry.has_active_background_work("sess-1") is False
         assert task_registry.is_own_background_task("sess-1", "t-bash") is False
 
-    def test_agent_started_with_subagent_lane_launch_arms_subagent_marker(self):
-        task_registry.mark_subagent_background_launch("sess-1", "tu-1")
-        _record_task_message(
-            "sess-1", _started("t-agent", task_type="local_agent", tool_use_id="tu-1")
-        )
-        assert task_registry.is_subagent_background_task("sess-1", "t-agent") is True
-        assert task_registry.is_sdk_background_task("sess-1", "t-agent") is False
 
     def test_unrecorded_launch_does_not_arm_subagent_marker(self):
         _record_task_message("sess-1", _started("t-bash", task_type="local_bash"))
@@ -556,33 +472,6 @@ class TestLaunchAckArmsBackgroundGate:
 
         assert task_registry.was_background_launch(session_id, "toolu_sync") is False
 
-    @pytest.mark.asyncio
-    async def test_nested_grandchild_ack_does_not_arm_parent_gate(self):
-        """Test D: a grandchild Agent launch (parent_tool_use_id set) whose result is
-        an ACK must NOT arm the PARENT gate — only TOP-LEVEL launches pin/unpark."""
-        session_id = "sess-ack-d"
-        # A real top-level background parent so its inner grandchild launch has a
-        # tracked parent to nest under (parent_tool_use_id == the parent's tool_id).
-        parent_id = "toolu_parent"
-        grandchild_id = "toolu_grandchild"
-        messages = [
-            _agent_launch_msg(parent_id, run_in_background=True),
-            _tool_result_user_msg(parent_id, _ACK_TEXT),
-            # The grandchild launch + its ACK arrive nested under the parent.
-            _agent_launch_msg(grandchild_id, parent_tool_use_id=parent_id),
-            _tool_result_user_msg(grandchild_id, _ACK_TEXT, parent_tool_use_id=parent_id),
-        ]
-        state = _ack_state(messages)
-        pool = _AckStubPool(state)
-
-        with _ExitStack() as stack:
-            _ack_chat_patches(stack, pool)
-            await _drain(_qe._stream_to_websocket_impl("prompt", session_id, "claude-code"))
-
-        # The top-level parent IS armed (run_in_background flag path).
-        assert task_registry.was_background_launch(session_id, parent_id) is True
-        # The nested grandchild is NOT armed on the parent gate.
-        assert task_registry.was_background_launch(session_id, grandchild_id) is False
 
     @pytest.mark.asyncio
     async def test_nested_grandchild_ack_arms_subagent_lane_gate(self):

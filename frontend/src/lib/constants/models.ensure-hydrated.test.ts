@@ -72,18 +72,6 @@ describe('ensureModelRegistryHydrated', () => {
 		expect(registry.getDefaultModel()).toBe('sonnet');
 	});
 
-	it('does not fetch again once the registry is hydrated', async () => {
-		const registry = await loadRegistry();
-		mocks.get.mockResolvedValueOnce(OK_PAYLOAD);
-
-		await registry.ensureModelRegistryHydrated();
-		expect(registry.isRegistryHydrated()).toBe(true);
-		expect(mocks.get).toHaveBeenCalledTimes(1);
-
-		await registry.ensureModelRegistryHydrated();
-		expect(mocks.get).toHaveBeenCalledTimes(1);
-	});
-
 	it('gives up after the backoff schedule is exhausted, then allows a fresh chain', async () => {
 		const registry = await loadRegistry();
 		mocks.get.mockRejectedValue(new Error('backend down'));

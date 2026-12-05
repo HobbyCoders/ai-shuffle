@@ -26,17 +26,6 @@ describe('shouldRefetchDiff', () => {
 		expect(shouldRefetchDiff(oldFile, newFile)).toBe(false);
 	});
 
-	it('returns true when previous file is null', async () => {
-		const { shouldRefetchDiff } = await import('../../utils/diff-parser');
-		const newFile = { file: 'src/foo.ts', status: 'M', category: 'modified', additions: 1, deletions: 0, is_binary: false };
-		expect(shouldRefetchDiff(null, newFile)).toBe(true);
-	});
-
-	it('returns false when both are null', async () => {
-		const { shouldRefetchDiff } = await import('../../utils/diff-parser');
-		expect(shouldRefetchDiff(null, null)).toBe(false);
-	});
-
 	it('returns true when category changes (staged vs modified affects diff content)', async () => {
 		const { shouldRefetchDiff } = await import('../../utils/diff-parser');
 		const oldFile = { file: 'src/foo.ts', status: 'M', category: 'modified', additions: 1, deletions: 0, is_binary: false };

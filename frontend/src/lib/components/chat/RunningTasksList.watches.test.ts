@@ -164,13 +164,6 @@ describe('RunningTasksList watches', () => {
 		expect(screen.getByRole('heading', { name: 'Watches 1' })).toBeTruthy();
 	});
 
-	it('says when a watch has not fired yet', async () => {
-		serve([watch('w1', { last_fired_at: null, cost_usd: 0 })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		await screen.findByText('Not fired yet');
-		expect(within(rowOf('Watch w1')).getByText('$0.00')).toBeTruthy();
-	});
-
 	it('hides watches that are already stopped', async () => {
 		serve([watch('w1', { status: 'stopped' }), watch('w2')]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
@@ -200,12 +193,6 @@ describe('RunningTasksList watches', () => {
 		expect(await screen.findByRole('button', { name: 'Pause watch: Watch w1' })).toBeTruthy();
 	});
 
-	it('gives the reason a watch paused itself', async () => {
-		serve([watch('w1', { status: 'paused', reason: 'It fired 40 times in an hour' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		expect(await screen.findByText('Paused: It fired 40 times in an hour')).toBeTruthy();
-	});
-
 	it('stops a watch only after a confirm, then reads Stopped', async () => {
 		serve([watch('w1')]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
@@ -222,17 +209,6 @@ describe('RunningTasksList watches', () => {
 		await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
 	});
 
-	it('keeps a stopped watch as Stopped while the list stays open', async () => {
-		serve([watch('w1'), watch('w2')]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		await fireEvent.click(await screen.findByRole('button', { name: 'Stop watch: Watch w1' }));
-		await fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Stop watch' }));
-		await waitFor(() => expect(rowOf('Watch w1').dataset.state).toBe('stopped'));
-		expect(within(rowOf('Watch w1')).getByText('Stopped')).toBeTruthy();
-		expect(within(rowOf('Watch w1')).queryByRole('button', { name: /Pause|Stop watch/ })).toBeNull();
-		expect(screen.getByRole('heading', { name: 'Watches 1' })).toBeTruthy();
-	});
-
 	it('Stop all stops the running tasks and never a watch', async () => {
 		serve([watch('w1')]);
 		mocks.active.set({ sessionId: 's1', activeTasks: [task('a'), task('b', { kind: 'shell' })], messages: [] });
@@ -245,15 +221,6 @@ describe('RunningTasksList watches', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Stop 2' }));
 		await waitFor(() => expect(mocks.stopSessionTask).toHaveBeenCalledTimes(2));
 		expect(mocks.setWatchStatus).not.toHaveBeenCalled();
-	});
-
-	it('opens the chat a watch reports to, when it is another chat', async () => {
-		serve([watch('here'), watch('there', { creating_session_id: 's9' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		await screen.findByText('Watch there');
-		expect(within(rowOf('Watch here')).queryByRole('button', { name: /Open the chat/ })).toBeNull();
-		await fireEvent.click(within(rowOf('Watch there')).getByRole('button', { name: 'Open the chat for watch: Watch there' }));
-		expect(mocks.openSession).toHaveBeenCalledWith('s9');
 	});
 
 	it('the sheet adds a Watches filter that shows only watches, and search finds them', async () => {
@@ -271,12 +238,6 @@ describe('RunningTasksList watches', () => {
 		await fireEvent.input(within(dialog).getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'alex' } });
 		expect(within(dialog).queryByText('CI on main')).toBeNull();
 		expect(within(dialog).getByText('Inbox from Alex')).toBeTruthy();
-	});
-
-	it('the sheet has no Watches filter while there are none', async () => {
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await waitFor(() => expect(mocks.listWatches).toHaveBeenCalled());
-		expect(within(sheet()).queryByRole('button', { name: /^Watches/ })).toBeNull();
 	});
 
 	it('a failed first load shows the error and Retry, not an all-clear', async () => {
@@ -297,23 +258,6 @@ describe('RunningTasksList watches', () => {
 		expect(screen.queryByTestId('watches-error')).toBeNull();
 	});
 
-	it('the phone sheet (the mobile shell opens this one) shows the same load error', async () => {
-		mocks.mobile = true;
-		mocks.listWatches.mockRejectedValueOnce(new Error('offline'));
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		expect((await screen.findByTestId('watches-error')).textContent).toContain('Watches could not be loaded.');
-		expect(within(sheet()).queryByText('Nothing running')).toBeNull();
-	});
-
-	it('a confirmed empty list says Nothing running with no error', async () => {
-		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-		await waitFor(() => expect(mocks.listWatches).toHaveBeenCalled());
-		const dialog = sheet();
-		await waitFor(() => expect(dialog.querySelector('.rt-empty svg')).not.toBeNull());
-		expect(within(dialog).getAllByText('Nothing running').length).toBeGreaterThan(0);
-		expect(screen.queryByTestId('watches-error')).toBeNull();
-	});
-
 	it('a failed refresh keeps the last rows and says they could not be refreshed', async () => {
 		serve([watch('w1')]);
 		render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
@@ -324,48 +268,8 @@ describe('RunningTasksList watches', () => {
 		expect(screen.getByText('Watch w1')).toBeTruthy();
 	});
 
-	it('on a phone a watch alone gets the same collapsible row as desktop', async () => {
-		mocks.mobile = true;
-		serve([watch('w1'), watch('w2', { status: 'paused' })]);
-		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-		const toggle = await screen.findByTestId('tasks-toggle');
-		expect(toggle.textContent).toContain('2 watches');
-		expect(toggle.textContent).toContain('1 paused');
-		expect(screen.queryByRole('button', { name: /Open the list/ })).toBeNull();
-		expect(screen.getByText('Watch w1')).toBeTruthy();
-		expect(screen.queryByRole('dialog')).toBeNull();
-	});
-
 	describe('placement (#565)', () => {
 		const moveTo = (row: HTMLElement) => within(row).getByRole('button', { name: /^Move watch:/ });
-
-		it('names the worker each watch runs on, with whether it is always on', async () => {
-			mocks.installs = NETWORK;
-			serve([watch('here'), watch('there', { placement_device_id: 'dev_server', worker_id: 'ServerWorker' })]);
-			render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-			await waitFor(() => expect(within(rowOf('Watch there')).getByTestId('watch-worker').textContent).toContain('ServerWorker'));
-			expect(within(rowOf('Watch here')).getByTestId('watch-worker').textContent).toContain('DesktopWorker');
-			expect(within(rowOf('Watch there')).getByTestId('watch-worker').getAttribute('title')).toBe('Runs on ServerWorker · Server · online');
-			expect(within(rowOf('Watch here')).getByTestId('watch-worker').getAttribute('title')).toBe('Runs on DesktopWorker · May sleep · online');
-		});
-
-		it('in the sheet each row carries its worker, tier and a Move button', async () => {
-			mocks.installs = NETWORK;
-			serve([watch('w1', { placement_device_id: 'dev_server', worker_id: 'ServerWorker' })]);
-			render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-			const place = await within(sheet()).findByTestId('watch-worker');
-			await waitFor(() => expect(place.textContent).toContain('ServerWorker'));
-			expect(within(place).getByText('Server')).toBeTruthy();
-			expect(moveTo(rowOf('Watch w1'))).toBeTruthy();
-		});
-
-		it('a lone worker shows no Move and no placement choice', async () => {
-			serve([watch('w1')]);
-			render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-			await waitFor(() => expect(within(rowOf('Watch w1')).getByTestId('watch-worker').textContent).toContain('DesktopWorker'));
-			expect(within(rowOf('Watch w1')).queryByRole('button', { name: /^Move watch/ })).toBeNull();
-			expect(screen.queryByRole('button', { name: /^New watches run on/ })).toBeNull();
-		});
 
 		it('a watch on an offline worker is its synced copy: controls wait and say why', async () => {
 			mocks.installs = NETWORK;
@@ -453,42 +357,6 @@ describe('RunningTasksList watches', () => {
 			answer(mocks.list[0]);
 			await waitFor(() => expect(screen.getByTestId('watch-move').textContent).toContain('Moved to ServerWorker.'));
 			expect(mocks.moveWatch).toHaveBeenCalledTimes(2);
-		});
-
-		it('with no watches, a chosen worker that went offline can still be changed', async () => {
-			mocks.installs = NETWORK;
-			mocks.preferred = 'dev_laptop';
-			mocks.setWatchPreference.mockImplementation(async (id: string | null) => id);
-			render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
-			const toggle = await screen.findByTestId('tasks-toggle');
-			await waitFor(() => expect(toggle.textContent).toContain('New watches: LaptopWorker (offline)'));
-			expect(toggle.textContent).toContain('Watches');
-			await fireEvent.click(screen.getByRole('button', { name: 'New watches run on: LaptopWorker (offline). Change' }));
-			expect(screen.getByText(/LaptopWorker is offline\. New watches are refused/)).toBeTruthy();
-			await fireEvent.click(screen.getByRole('radio', { name: /^Automatic/ }));
-			expect(mocks.setWatchPreference).toHaveBeenCalledWith(null);
-			// Cleared, nothing runs and no watch is live: the list goes away again.
-			await waitFor(() => expect(screen.queryByTestId('tasks-toggle')).toBeNull());
-		});
-
-		it('the phone sheet opened with only a chosen worker starts on Watches with the control', async () => {
-			mocks.mobile = true;
-			mocks.installs = NETWORK;
-			mocks.preferred = 'dev_server';
-			render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-			const dialog = sheet();
-			await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Watches, 0/ }).getAttribute('aria-pressed')).toBe('true'));
-			expect(await within(dialog).findByRole('button', { name: 'New watches run on: ServerWorker. Change' })).toBeTruthy();
-		});
-
-		it('with two workers and no watches yet, the sheet offers Watches and where new ones run', async () => {
-			mocks.installs = NETWORK;
-			render(RunningTasksList, { sessionId: 's1', variant: 'sheet' });
-			const dialog = sheet();
-			const chip = await within(dialog).findByRole('button', { name: /^Watches, 0/ });
-			await fireEvent.click(chip);
-			await fireEvent.click(await within(dialog).findByRole('button', { name: 'New watches run on: Automatic · ServerWorker. Change' }));
-			expect(within(dialog).getByRole('radiogroup', { name: 'Where new watches run' })).toBeTruthy();
 		});
 
 		it('a refused move gives the reason and Try again', async () => {

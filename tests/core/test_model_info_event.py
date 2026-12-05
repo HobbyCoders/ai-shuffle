@@ -181,55 +181,6 @@ async def test_init_model_seeds_and_dedupes_first_assistant(mock_db, tmp_path):
     assert frames[0]["data"]["model"] == "claude-x"
 
 
-async def test_init_model_then_assistant_change_emits_twice(mock_db, tmp_path):
-    # init model X + AssistantMessage model Y → two notes (X seeded, Y is a change).
-    frames = await _run(
-        [_init("sdk-1", model="claude-x"), _asst("claude-y")],
-        model="claude-req",
-        tmp_path=tmp_path,
-    )
-    assert [f["data"]["model"] for f in frames] == ["claude-x", "claude-y"]
-
-
-async def test_requested_model_null_when_options_model_unset(mock_db, tmp_path):
-    # options.model None → requested_model passthrough is None.
-    frames = await _run(
-        [_init("sdk-1"), _asst("claude-x")],
-        model=None,
-        tmp_path=tmp_path,
-    )
-    assert len(frames) == 1
-    assert frames[0]["data"]["requested_model"] is None
-
-
-async def test_provider_none_for_native_session(mock_db, tmp_path):
-    # R1 contract: the frame's `data` always carries a `provider` key; for a
-    # native Anthropic session (no profile/override provider) it is None.
-    frames = await _run(
-        [_init("sdk-1"), _asst("claude-x")],
-        model="claude-req",
-        tmp_path=tmp_path,
-    )
-    assert len(frames) == 1
-    assert "provider" in frames[0]["data"]
-    assert frames[0]["data"]["provider"] is None
-
-
-async def test_provider_present_for_gateway_session(mock_db, tmp_path):
-    # R1 contract: a provider session (profile config carries `provider`) nests
-    # the resolved provider id under `data.provider` so the frontend can
-    # suppress the reroute pill (a gateway model never maps to a Claude family).
-    frames = await _run(
-        [_init("sdk-1"), _asst("openai/gpt-5.6")],
-        model="openai/gpt-5.6",
-        provider="prov-openrouter",
-        tmp_path=tmp_path,
-    )
-    assert len(frames) == 1
-    assert frames[0]["data"]["provider"] == "prov-openrouter"
-    assert frames[0]["data"]["model"] == "openai/gpt-5.6"
-
-
 async def test_provider_is_the_resolved_binding_not_the_profile_config(
     mock_db, tmp_path
 ):

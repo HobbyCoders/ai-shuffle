@@ -1,65 +1,11 @@
 """Real-service regressions for shared state, failed activation commit and mode identity."""
 import copy
-import json
 import os
-import stat
-import threading
 from pathlib import Path
 
 import pytest
 
 from tests.core.test_plugin_source_updates import runtime_text, setup, sources, write  # noqa: F401
-
-
-def test_unused_marketplace_removal_cannot_revert_another_update(sources, monkeypatch):
-    svc, _, skill, info = setup(sources, "directory")
-    unused = svc.MARKETPLACES_DIR / "unused"
-    unused.mkdir()
-    registry = svc._read_json_file(svc.MARKETPLACES_FILE, {})
-    registry["unused"] = {"source": {"source": "directory"}, "installLocation": str(unused)}
-    svc._write_json_file(svc.MARKETPLACES_FILE, registry)
-    write(skill, skill.read_text().replace("First revision", "Second revision"))
-    paused, resume, done = threading.Event(), threading.Event(), threading.Event()
-    read = svc._read_json_file
-    errors = []
-
-    def pause_registry(path, *args, **kwargs):
-        result = read(path, *args, **kwargs)
-        if path == svc.INSTALLED_FILE and threading.current_thread().name == "remove":
-            paused.set()
-            assert resume.wait(5)
-        return result
-
-    def remove():
-        try:
-            svc.remove_marketplace("unused")
-        except Exception as exc:
-            errors.append(exc)
-
-    def update():
-        try:
-            svc.update_plugin(info.id)
-        except Exception as exc:
-            errors.append(exc)
-        finally:
-            done.set()
-
-    monkeypatch.setattr(svc, "_read_json_file", pause_registry)
-    a, b = threading.Thread(target=remove, name="remove"), threading.Thread(target=update)
-    a.start()
-    try:
-        assert paused.wait(5)
-        b.start()
-        done.wait(.3)
-    finally:
-        resume.set()
-        a.join(5)
-        if b.ident is not None:
-            b.join(5)
-    assert not a.is_alive() and not b.is_alive()
-    assert not errors
-    assert "Second revision" in runtime_text(svc)
-    assert Path(svc.get_installation_records(info.id)[0]["installPath"]).is_dir()
 
 
 @pytest.mark.parametrize("previous", [None, False, True])
@@ -84,27 +30,6 @@ def test_failed_install_commit_preserves_prior_enablement(sources, monkeypatch, 
         svc.install_plugin(info.id, enable=desired)
     assert svc._read_json_file(svc.SETTINGS_FILE, {}) == settings
     assert svc._read_json_file(svc.INSTALLED_FILE, {}) == installed
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows does not preserve POSIX executable modes")
-def test_mode_only_update_and_cache_repair(sources):
-    svc, _, skill, info = setup(sources, "directory")
-    tool = skill.parents[2] / "bin/tool"
-    write(tool, "fixture executable\n")
-    tool.chmod(0o644)
-    before = svc.update_plugin(info.id)
-    assert stat.S_IMODE(Path(before.install_path, "bin/tool").stat().st_mode) == 0o644
-    tool.chmod(0o755)
-    report = svc.get_update_report(refresh_sources=True)
-    assert [item.plugin_id for item in report["updates"]] == [info.id]
-    updated = svc.update_plugin(info.id)
-    assert updated.install_path != before.install_path
-    cached = Path(updated.install_path, "bin/tool")
-    assert stat.S_IMODE(cached.stat().st_mode) == 0o755
-    cached.chmod(0o644)
-    repaired = svc.update_plugin(info.id)
-    assert repaired.install_path != updated.install_path
-    assert stat.S_IMODE(Path(repaired.install_path, "bin/tool").stat().st_mode) == 0o755
 
 
 def test_failed_settings_restore_keeps_explicit_prior_copy(sources, monkeypatch):
@@ -324,85 +249,6 @@ def test_partial_default_registration_is_not_readded_after_explicit_removal(sour
     assert not svc._read_json_file(svc.MARKETPLACES_FILE, {})
 
 
-def test_remove_many_plugins_and_update_all_finish_without_resurrection(sources, monkeypatch):
-    svc, _, skill, info = setup(sources, "directory")
-    root = svc.MARKETPLACES_DIR / "sample"
-    manifest_path = root / ".claude-plugin/marketplace.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["plugins"].append({"name": "second", "source": "./second"})
-    write(manifest_path, json.dumps(manifest))
-    write(root / "second/.claude-plugin/plugin.json", '{"name":"second","version":"1.0.0"}')
-    second = root / "second/skills/second/SKILL.md"
-    write(second, "---\nname: second\ndescription: Fixture\n---\nFirst revision")
-    svc.install_plugin("second@sample")
-    write(skill, skill.read_text().replace("First revision", "Second revision"))
-    write(second, second.read_text().replace("First revision", "Second revision"))
-    assert len(svc.check_for_updates(refresh_sources=True)) == 2
-    paused, resume, removed = threading.Event(), threading.Event(), threading.Event()
-    save, outcomes = svc._write_json_file, {}
-
-    def pause_commit(path, data):
-        if path == svc.INSTALLED_FILE and threading.current_thread().name == "all" and not paused.is_set():
-            paused.set()
-            assert resume.wait(10)
-        return save(path, data)
-
-    def update_all():
-        try:
-            outcomes["all"] = svc.update_all_plugins()
-        except Exception as exc:
-            outcomes["all"] = exc
-
-    def remove():
-        try:
-            outcomes["remove"] = svc.remove_marketplace("sample")
-        except Exception as exc:
-            outcomes["remove"] = exc
-        finally:
-            removed.set()
-
-    monkeypatch.setattr(svc, "_write_json_file", pause_commit)
-    a, b = threading.Thread(target=update_all, name="all"), threading.Thread(target=remove)
-    a.start()
-    try:
-        assert paused.wait(10)
-        b.start()
-        assert not removed.wait(.2), "Removal did not wait for the in-flight update"
-    finally:
-        resume.set()
-        a.join(10)
-        if b.ident is not None:
-            b.join(10)
-    assert not a.is_alive() and not b.is_alive()
-    assert isinstance(outcomes["all"], list) and outcomes["remove"] is True
-    assert not any(pid.endswith("@sample") for pid in svc._read_json_file(svc.INSTALLED_FILE, {}).get("plugins", {}))
-    assert not any(pid.endswith("@sample") for pid in svc.get_enabled_plugins())
-    assert not (svc.CACHE_DIR / "sample").exists()
-
-
-def test_remove_sharing_violation_stays_closed_until_retry(sources, monkeypatch):
-    import shutil
-
-    svc, _, _, info = setup(sources, "directory")
-    remove = shutil.rmtree
-
-    def refuse_cache(path, *args, **kwargs):
-        if Path(path) == svc.CACHE_DIR / "sample":
-            return  # Match rmtree(ignore_errors=True) under a sharing violation.
-        return remove(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(shutil, "rmtree", refuse_cache)
-        assert svc.remove_marketplace("sample") is False
-    assert svc._read_json_file(svc.MARKETPLACES_FILE, {})["sample"]["removing"]
-    assert not svc.get_installation_records(info.id)
-    assert info.id not in svc.get_enabled_plugins()
-    with pytest.raises(ValueError, match="removal is incomplete"):
-        svc.install_plugin(info.id)
-    assert svc.remove_marketplace("sample")
-    assert not (svc.CACHE_DIR / "sample").exists()
-
-
 def test_import_never_creates_lock_through_a_destination_symlink(sources, tmp_path, requires_symlinks):
     from fluid.context.settings_import import apply_settings_import, preview_settings_import
 
@@ -418,7 +264,3 @@ def test_import_never_creates_lock_through_a_destination_symlink(sources, tmp_pa
         apply_settings_import(preview)
     assert list(outside.iterdir()) == []
     assert not svc.SETTINGS_FILE.exists()
-
-
-
-

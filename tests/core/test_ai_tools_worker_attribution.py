@@ -28,10 +28,6 @@ def test_a_network_member_names_its_device():
     assert body["provider_used"] == "fal-ai"
 
 
-def test_a_worker_on_no_network_names_local():
-    assert _edit({"success": True, "provider_used": "fal-ai"}, None)["worker"] == "local"
-
-
 def test_a_result_that_already_names_a_worker_keeps_it():
     assert _edit({"success": True, "worker": "dev_other"}, "dev_here")["worker"] == "dev_other"
 

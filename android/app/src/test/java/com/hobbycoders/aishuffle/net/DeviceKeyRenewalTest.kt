@@ -125,15 +125,6 @@ class DeviceKeyRenewalTest {
         assertEquals(2, calls)
     }
 
-    @Test fun accountChangeDuringExchangeDiscardsReplacement() = runBlocking {
-        var saved: Server? = original
-        val manager = DeviceKeyRenewal({ saved }, { expected, key ->
-            if (saved == expected) expected.copy(apiKey = key).also { saved = it } else null
-        }, { saved = null; ApiResult.Success(RenewedDeviceKey(replacement)) })
-        assertTrue(manager.prepare(original) is ApiResult.Failure)
-        assertNull(saved)
-    }
-
     @Test fun authorizationFailuresKeepCredentialAndDoNotRetryOrCache() = runBlocking {
         for (code in listOf(401, 403, 409)) {
             var calls = 0

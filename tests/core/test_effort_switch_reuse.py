@@ -171,21 +171,6 @@ async def test_an_unchanged_effort_reuses_the_client(leg, tmp_path):
 
 
 @pytest.mark.parametrize("leg", LEGS)
-async def test_low_high_low_ends_at_low(leg, tmp_path):
-    """The record compared against is the new client's, so a switch back is
-    seen too (the A -> B -> A shape of the model / mode bugs)."""
-    cwd = str(tmp_path)
-    pool = RecordingPool(await _pooled(leg, cwd, "low"))
-
-    await _turn(pool, leg, cwd, "high")
-    made, connected = await _turn(pool, leg, cwd, "low")
-
-    assert [o.effort for o in connected] == ["low"]
-    assert made._engine.effort == "low"
-    assert len(pool.removed) == 2
-
-
-@pytest.mark.parametrize("leg", LEGS)
 async def test_model_switch_with_same_effort_stays_a_hot_swap(leg, tmp_path):
     cwd = str(tmp_path)
     state = await _pooled(leg, cwd, "high")

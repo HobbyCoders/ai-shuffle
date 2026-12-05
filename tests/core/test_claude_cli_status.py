@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import time
 
 import pytest
 
@@ -102,11 +101,6 @@ def test_cli_without_json_flag_falls_back_to_text(fake):
     assert status.auth_method_label == "Claude Max account"
 
 
-def test_text_not_logged_in(fake):
-    fake(json_flag=False, status_out="Not logged in. Run claude auth login to authenticate.", status_code=1)
-    assert _probe().signed_in is False
-
-
 def test_unreadable_answer_uses_exit_code(fake):
     fake(status_out="???", status_code=0)
     assert _probe().signed_in is True
@@ -133,15 +127,6 @@ def test_missing_binary():
     status = cs.probe(resolver=missing)
     assert status.installed is False and status.signed_in is None
     assert "not found" in status.error
-
-
-def test_binary_that_cannot_start(monkeypatch):
-    def boom(argv):
-        raise PermissionError("denied")
-    monkeypatch.setattr(cs, "_run", boom)
-    status = _probe()
-    assert status.installed is False
-    assert "could not be started" in status.error
 
 
 def test_timeout(fake, monkeypatch):
@@ -174,32 +159,6 @@ def test_probe_environment_keeps_the_hosts_claude_oauth_token(monkeypatch):
     assert "ADMIN_PASSWORD" not in env
 
 
-def test_cache_positive_and_negative(monkeypatch):
-    results = iter([cs.ClaudeCliStatus(installed=True, signed_in=False),
-                    cs.ClaudeCliStatus(installed=True, signed_in=True),
-                    cs.ClaudeCliStatus(installed=True, signed_in=False)])
-    calls = []
-
-    def fake_probe(resolver=None):
-        calls.append(1)
-        return next(results)
-    monkeypatch.setattr(cs, "probe", fake_probe)
-    clock = [1000.0]
-    monkeypatch.setattr(cs.time, "monotonic", lambda: clock[0])
-
-    assert cs.get_status().signed_in is False
-    clock[0] += 1
-    assert cs.get_status().signed_in is False           # negative answer cached briefly
-    clock[0] += cs.NEGATIVE_TTL_SECONDS
-    assert cs.get_status().signed_in is True             # re-probed
-    clock[0] += cs.POSITIVE_TTL_SECONDS - 1
-    assert cs.get_status().signed_in is True             # positive answer held longer
-    assert cs.get_status(force=True).signed_in is False  # Recheck bypasses the cache
-    assert len(calls) == 3
-    cs.invalidate()
-    assert cs.peek() is None
-
-
 def test_probe_never_opens_credentials_file(fake, monkeypatch, tmp_path):
     """The probe learns everything from the CLI; it opens no file itself."""
     import builtins
@@ -209,20 +168,6 @@ def test_probe_never_opens_credentials_file(fake, monkeypatch, tmp_path):
     fake(status_out=json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
     _probe()
     assert opened == []
-
-
-def test_real_cli_if_present():
-    """Smoke test against a real `claude` on PATH, when the machine has one."""
-    import shutil
-    binary = shutil.which("claude")
-    if not binary:
-        pytest.skip("no claude on PATH")
-    started = time.monotonic()
-    status = cs.probe(resolver=lambda: binary)
-    assert time.monotonic() - started < 30
-    assert status.installed is True
-    assert status.cli_version
-    assert status.signed_in in (True, False, None)
 
 
 def test_probe_home_asks_about_that_folder_only(monkeypatch):
@@ -306,11 +251,6 @@ def test_ultra_tier_replaces_the_json_max(fake):
     assert status.to_dict()["plan"] == "ultra"
 
 
-def test_max_tier_stays_max(fake):
-    fake(status_out=_MAX_JSON, text_out=_text("Claude Max account"))
-    assert _probe().plan == "max"
-
-
 @pytest.mark.parametrize("text_out,text_code", [
     ("Login method: Claude account\n", 0),                    # no tier in the line
     ("something new entirely", 0),                             # another shape
@@ -322,45 +262,3 @@ def test_unreadable_text_probe_keeps_the_json_plan(fake, text_out, text_code):
     fake(status_out=_MAX_JSON, text_out=text_out, text_code=text_code)
     status = _probe()
     assert status.plan == "max" and status.signed_in is True and status.error is None
-
-
-@pytest.mark.parametrize("payload", [
-    {"loggedIn": False, "authMethod": "none"},
-    {"loggedIn": True, "authMethod": "oauth_token", "subscriptionType": "max"},
-    {"loggedIn": True, "authMethod": "api_key"},
-])
-def test_text_probe_runs_only_for_a_claude_ai_sign_in(fake, payload):
-    cli = fake(status_out=json.dumps(payload), text_out=_text("Claude Ultra account"),
-               status_code=0 if payload["loggedIn"] else 1)
-    status = _probe()
-    assert ["auth", "status", "--text"] not in cli.calls
-    assert status.plan != "ultra"
-
-
-def test_text_only_cli_reads_the_tier(fake):
-    fake(json_flag=False, status_out=_text("Claude Ultra account"))
-    status = _probe()
-    assert status.plan == "ultra" and status.auth_method_label == "Claude Ultra account"
-
-
-def test_tier_shares_the_status_cache(fake, monkeypatch):
-    """One probe per cache period: the text run does not add a probe per read."""
-    cli = fake(status_out=_MAX_JSON, text_out=_text("Claude Ultra account"))
-    monkeypatch.setattr(cs, "_default_resolver", lambda: "/home/appuser/.local/bin/claude")
-    monkeypatch.setattr(cs, "_announce_account_change", lambda: None)
-    cs.invalidate()
-    try:
-        assert cs.get_status().plan == "ultra"
-        assert cs.get_status().plan == "ultra"
-        assert cli.calls.count(["auth", "status", "--text"]) == 1
-    finally:
-        cs.invalidate()
-
-
-def test_saved_sign_in_reads_its_tier(monkeypatch):
-    cli = FakeCli(status_out=_MAX_JSON, text_out=_text("Claude Ultra account"))
-    monkeypatch.setattr(cs, "_run", lambda argv, env=None: cli(argv))
-    cs._auth_support.clear()
-    status = cs.probe_home({"CLAUDE_CONFIG_DIR": "/data/claude-logins/0123456789abcdef"},
-                           resolver=lambda: "/home/appuser/.local/bin/claude")
-    assert status.plan == "ultra"

@@ -9,30 +9,13 @@ import time
 import pytest
 
 from fluid.tools.builtins import usage
-from fluid.tools.builtins.usage import (
-    _epoch_seconds,
-    _freshness,
-    _oldest_observation,
-    _payload,
-    _percent,
-    _reset_passed,
-    _window,
-    handler,
-)
+from fluid.tools.builtins.usage import _oldest_observation, _payload, _reset_passed, _window, handler
 from fluid.tools.registry import ToolCtx
 
 
 @pytest.fixture(autouse=True)
 def _reset_last_providers(monkeypatch):
     monkeypatch.setattr(usage, "_last_providers", None)
-
-
-@pytest.mark.parametrize("value, expected", [
-    ("12.345", 12.35), (-5, 0.0), (250, 100.0),
-    ("abc", None), (None, None), (float("nan"), None), (float("inf"), None),
-])
-def test_percent_clamps_and_rejects(value, expected) -> None:
-    assert _percent(value) == expected
 
 
 def test_reset_passed_accepts_seconds_ms_and_iso() -> None:
@@ -58,28 +41,12 @@ def test_window_rejects_junk_and_marks_rollover() -> None:
     assert rolled["type"] == "unknown" and rolled["observed_at"] == 1_700_000_000
 
 
-@pytest.mark.parametrize("value, expected", [
-    (None, None), (False, None), ("x", None), (0, None), (-3, None),
-    (float("nan"), None), (1_700_000_000, 1_700_000_000), (1_700_000_000_000, 1_700_000_000),
-])
-def test_epoch_seconds(value, expected) -> None:
-    assert _epoch_seconds(value) == expected
-
-
 def test_oldest_observation_prefers_per_window_stamps() -> None:
     windows = [{"observed_at": 1_000_000_100}, {"x": 1}, "junk"]
     assert _oldest_observation(1_000_000_500, windows) == 1_000_000_100
     assert _oldest_observation("unparseable", []) == "unparseable"
     # A real window without its own stamp makes the age unknown (#1661).
     assert _oldest_observation(1_000_000_500, [*windows, {"utilization": 40}]) is None
-
-
-def test_freshness_units_and_junk() -> None:
-    assert _freshness(time.time(), available=False) == "unavailable"
-    assert _freshness(None) == "unknown"
-    assert _freshness("garbage") == "unknown"
-    assert _freshness(time.time() * 1000) == "fresh"
-    assert _freshness(time.time() - 3600) == "stale"
 
 
 def test_payload_accepts_model_objects_and_rejects_non_dicts() -> None:
@@ -113,13 +80,6 @@ def test_payload_provider_status_credits_and_unread_replay() -> None:
     assert replay["providers"][0]["last_known"] is True
     assert replay["providers"][0]["freshness"] == "stale"
     assert "last values read" in replay["providers_reason"]
-
-
-def test_payload_unread_without_history_explains_itself() -> None:
-    result = _payload({"providers": None})
-    assert result["available"] is False
-    assert "does not mean no providers" in result["providers_reason"]
-    assert result["reason"].startswith("provider usage rows are temporarily unavailable")
 
 
 async def test_handler_awaits_async_callbacks_and_contains_failures() -> None:

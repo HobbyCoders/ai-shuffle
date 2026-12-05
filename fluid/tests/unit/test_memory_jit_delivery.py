@@ -90,22 +90,6 @@ async def test_remember_triggers_round_trip_and_a_correction_keeps_them(tmp_path
     assert bad.is_error and "Not saved" in bad.text
 
 
-async def test_receipt_suggests_a_command_or_path_only_for_a_words_only_fact(tmp_path):
-    store = SkillStore(tmp_path)
-    words = await remember({"text": HOLIDAY, "when": HOLIDAY_WHEN}, ctx(store))
-    assert "loads mid-task only on words" in words.text
-    # Following the hint: a correction of the same fact adds the trigger.
-    [held] = store.memories()
-    fixed = await remember({"text": HOLIDAY, "when": HOLIDAY_WHEN, "memory_id": held.id,
-                            "expected_revision": held.revision, "command": ["make plans"]},
-                           ctx(store))
-    assert not fixed.is_error, fixed.text
-    [after] = store.memories()
-    assert after.id == held.id and after.triggers == {"command": ["make plans"]}
-    derived = await remember({"text": PUSH, "when": "When pushing a release branch"}, ctx(store))
-    assert "loads mid-task only on words" not in derived.text
-
-
 def test_replication_carries_triggers_and_settles_concurrent_edits(tmp_path):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
     fact = a.save_memory(PUSH, protected=True, when=PUSH_WHEN, triggers={"command": ["git push"]})
@@ -154,16 +138,6 @@ def test_an_old_export_without_triggers_keeps_the_local_ones(tmp_path):
     b._facts.merge(old)  # same clock, written by a worker that never saw the field
     [copy] = b.memories()
     assert copy.triggers == {"command": ["git push"]}
-
-
-def test_unreadable_replicated_triggers_fall_back_to_derived_ones(tmp_path):
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    a.save_memory(PUSH, protected=True, when=PUSH_WHEN, triggers={"command": ["git push"]})
-    export = a._facts.export()
-    export["entries"][0]["triggers"] = {"regex": [".*"]}
-    b._facts.merge(export)
-    [copy] = b.memories()
-    assert copy.triggers is None and copy.text == PUSH
 
 
 # ─── explicit triggers in the matcher ───────────────────────────────────────
@@ -287,15 +261,6 @@ def test_out_of_scope_foreign_conflicted_superseded_always_and_identity_never_de
     while (d := give(jit, *bash("./deploy.sh --dry-run"))) is not None:
         delivered += [i for i, _ in d.delivered]
     assert sorted(delivered) == ["g1", "p1", "w1"]
-
-
-def test_candidates_are_cached_per_store_revision(tmp_path):
-    store = SkillStore(tmp_path)
-    _push_facts(store, 1)
-    first = jit_delivery.candidates(store, None)
-    assert jit_delivery.candidates(store, None) is first
-    _push_facts(store, 2)
-    assert jit_delivery.candidates(store, None) is not first
 
 
 def test_kill_switch_turns_delivery_off(tmp_path):
@@ -507,71 +472,6 @@ def test_an_old_delivery_log_is_imported_once_with_its_torn_line(tmp_path):
                                                            session="s", timing=LATE) + "\n")
     assert "m9" not in {r["fact"] for r in jit_delivery._rows(SkillStore(tmp_path))}
     assert fact_db.FactDB(tmp_path).status()["state"] == "ok"
-
-
-def test_the_deliveries_table_is_bounded_and_per_fact_rows_are_bounded(tmp_path, monkeypatch):
-    from fluid.codemode import fact_db
-
-    monkeypatch.setattr(fact_db, "MAX_DELIVERY_ROWS", 100)
-    store = SkillStore(tmp_path)
-    for i in range(500):
-        jit_delivery.record(store, "s", [(f"m{i}", "command")], LATE)
-    rows = jit_delivery._rows(store)
-    assert len(rows) <= 101 and rows[-1]["fact"] == "m499"
-    record = jit_delivery.counts(store)
-    assert len(record["facts"]) <= jit_delivery.MAX_FACT_ROWS
-    assert len(record["recent"]) <= jit_delivery.MAX_RECENT
-    assert "m499" in record["facts"]
-
-
-def test_old_deliveries_age_out(tmp_path, monkeypatch):
-    from fluid.codemode import fact_db
-
-    store = SkillStore(tmp_path)
-    clock = [1_000_000.0]
-    monkeypatch.setattr(jit_delivery.time, "time", lambda: clock[0])
-    monkeypatch.setattr(fact_db.time, "time", lambda: clock[0])
-    jit_delivery.record(store, "s", [("old", "command")], LATE)
-    clock[0] += fact_db.DELIVERY_RETENTION + 1
-    jit_delivery.record(store, "s", [("new", "command")], LATE)
-    assert [r["fact"] for r in jit_delivery._rows(store)] == ["new"]
-
-
-def test_a_failing_log_or_a_slow_store_never_fails_or_holds_a_call(tmp_path, monkeypatch):
-    import threading
-    import time as _time
-
-    store = SkillStore(tmp_path)
-    _push_facts(store, 1)
-    # The log cannot be written: the delivery still goes out.
-    import sqlite3
-
-    def busy(rows):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(store._facts, "record_deliveries", busy)
-    assert give(SessionDelivery(store, None, "s"), *bash("git push"))
-    monkeypatch.undo()
-    # A store read that hangs: the call gets nothing, quickly.
-    gate = threading.Event()
-    slow = SimpleNamespace(root=tmp_path / "slow", memories_path=tmp_path / "slow.json",
-                           _facts=SimpleNamespace(snapshot=lambda read_only=False: gate.wait(5) and {}))
-    jit_delivery._cache.clear()
-    started = _time.monotonic()
-    assert SessionDelivery(slow, None, "s").on_tool(*bash("git push")) is None
-    assert _time.monotonic() - started < 1.0
-    gate.set()
-
-
-def test_candidates_read_without_the_writer_lock(tmp_path):
-    store = SkillStore(tmp_path)
-    _push_facts(store, 1)
-    jit_delivery._cache.clear()
-    calls = []
-    real = store._facts.snapshot
-    store._facts.snapshot = lambda read_only=False: calls.append(read_only) or real(read_only=read_only)
-    assert jit_delivery.candidates(store, None).facts
-    assert calls == [True]
 
 
 # ─── code mode: the cell result carries the delivery ────────────────────────

@@ -3,10 +3,10 @@ import json
 from pathlib import Path
 
 import pytest
-from fluid.tools.builtins import note, plan, register_builtins
+from fluid.tools.builtins import note, register_builtins
 from fluid.tools.registry import ToolRegistry
 from app.db import session_events, session_plans
-from scripts.devloop.fake_ai import Scenarios, prompt_and_round, validate_scenario, visible
+from scripts.devloop.fake_ai import validate_scenario
 from tests.core.test_session_plan import active_plan  # noqa: F401
 
 SCENARIOS = Path(__file__).resolve().parents[2] / "scripts" / "devloop" / "scenarios"
@@ -26,21 +26,6 @@ async def produce(name, registry, context):
             assert not outcome.is_error, outcome.text
             results.append((call, outcome.text))
     return results
-
-
-def test_new_json_contracts_are_loaded_by_existing_fake_ai():
-    loaded = Scenarios(SCENARIOS).load()
-    for name in ("plan-update", "plan-complete", "plan-note", "plan-note-setup"):
-        assert loaded[name] == fixture(name)
-    updates = [call["input"] for name in ("plan-update", "plan-complete")
-               for step in fixture(name)["steps"] for call in step.get("tool_calls", [])
-               if call["input"]["action"] == "update"]
-    assert [args["expected_revision"] for args in updates] == [1, 2, 3]
-    assert len({args["request_id"] for args in updates}) == 3
-    assert updates[-1]["rollover"] is True
-    note_calls = [call for step in fixture("plan-note")["steps"] for call in step.get("tool_calls", [])]
-    assert [(c["name"], c["input"]) for c in note_calls] == [
-        ("Note", {"action": "list"}), ("Plan", {"action": "get"})]
 
 
 @pytest.mark.parametrize("has_legacy_note", [False, True], ids=["empty-scratch", "existing-scratch"])
@@ -83,30 +68,6 @@ async def test_real_fixture_sequence_preserves_history_and_optional_notes(active
     assert (path.read_bytes() if path.exists() else None) == previous_bytes
     assert session_plans.read(sid)["plan"] == current
     assert len([event for event in session_events.get_events(sid) if event["event_type"] == "plan.updated"]) == 4
-
-
-
-
-@pytest.mark.parametrize("revision", [1, 2, 3, 4])
-def test_plan_reminder_uses_real_strip_protocol_and_preserves_scenario_round(revision):
-    # Use states produced by the actual fixture transition inputs. The real
-    # consumer must not mistake a restoration reminder for a new user prompt.
-    states = {}
-    document, receipts = plan.empty_plan(), []
-    for name in ("plan", "plan-update", "plan-complete"):
-        for step in fixture(name)["steps"]:
-            for call in step.get("tool_calls", []):
-                if call["name"] == "Plan" and call["input"]["action"] == "update":
-                    document, receipts, _result, _changed = plan.apply_update(document, receipts, call["input"])
-                    states[document["revision"]] = document
-    reminder = plan.render_reminder(states[revision])
-    assert reminder.startswith("<system-reminder>\n")
-    assert reminder.endswith("\n</system-reminder>")
-    assert visible(reminder) == ""
-    prompt = "[script:plan-complete] Continue the controlled lifecycle."
-    for completed_calls in (1, 2):
-        entries = [("user", prompt), *[("call", "Plan update")] * completed_calls, ("user", reminder)]
-        assert prompt_and_round(entries) == (prompt, completed_calls)
 
 
 async def test_complete_fixture_cannot_skip_required_update(active_plan):

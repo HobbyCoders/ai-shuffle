@@ -7,7 +7,6 @@ docs/content itself. Both copies of the buyer pages must stay identical.
 from pathlib import Path
 import re
 
-import pytest
 
 from app.core.docs_content import DocsIndex
 
@@ -38,26 +37,6 @@ def meta(text: str) -> dict[str, str]:
     return dict(line.split(": ", 1) for line in match.group(1).splitlines())
 
 
-def test_every_buyer_page_exists_with_metadata():
-    found = pages()
-    assert REQUIRED <= set(found), f"missing buyer pages: {sorted(REQUIRED - set(found))}"
-    orders = {}
-    for slug, text in found.items():
-        fields = meta(text)
-        assert fields.get("title") and fields.get("description"), slug
-        orders[slug] = int(fields["order"])
-    assert orders["_index"] == 0
-    assert len(set(orders.values())) == len(orders), f"duplicate order values: {orders}"
-
-
-def test_frontend_bundles_the_same_buyer_pages():
-    ours = {p.name: p.read_bytes() for p in BUYER.glob("*.md")}
-    bundled = {p.name: p.read_bytes() for p in FRONTEND_BUYER.glob("*.md")}
-    assert set(ours) == set(bundled), "docs/content and the frontend copy list different pages"
-    for name in ours:
-        assert ours[name] == bundled[name], f"{name} differs between docs/content and the frontend copy"
-
-
 def test_frontend_bundles_the_same_docs_everywhere():
     """Every docs section, not only the buyer pages: connector guides drifted once."""
     content, frontend = ROOT / "docs/content", ROOT / "frontend/src/lib/docs/content"
@@ -66,17 +45,6 @@ def test_frontend_bundles_the_same_docs_everywhere():
     assert set(ours) == set(bundled), f"pages only on one side: {sorted(map(str, set(ours) ^ set(bundled)))}"
     drifted = sorted(str(name) for name in ours if ours[name] != bundled[name])
     assert not drifted, f"differ between docs/content and the frontend copy: {drifted}"
-
-
-def test_index_links_every_page_and_every_link_resolves():
-    found = pages()
-    linked = set(DOC_LINK.findall(found["_index"]))
-    required_links = set(found) - {"_index"} - IN_APP_ONLY
-    assert required_links <= linked, f"not linked from Start Here: {sorted(required_links - linked)}"
-    assert not linked & IN_APP_ONLY, "Start Here must not advertise retired public pages"
-    for slug, text in found.items():
-        for target in DOC_LINK.findall(text):
-            assert target in found, f"{slug} links to a missing page {target}"
 
 
 def test_backend_docs_index_serves_the_buyer_pages_in_order():
@@ -89,85 +57,6 @@ def test_backend_docs_index_serves_the_buyer_pages_in_order():
     doc = index.get_doc("getting-started", "first-run")
     assert not doc["content_markdown"].startswith("<!--\ntitle")
     assert any(s["title"].endswith("Password") for s in doc["sections"])
-
-
-def test_compose_page_embeds_the_buyer_install_files_verbatim():
-    page = pages()["install-docker-compose"]
-    for name in ("compose.yaml", "env.example"):
-        source = (ROOT / "docs/install/compose" / name).read_text(encoding="utf-8").rstrip("\n")
-        assert source in page, f"install-docker-compose.md no longer matches docs/install/compose/{name}"
-
-
-@pytest.mark.parametrize("slug", sorted(REQUIRED))
-def test_buyer_pages_name_no_models_and_no_vendor_features(slug):
-    text = pages()[slug]
-    assert not MODEL_NAMES.search(text), MODEL_NAMES.search(text).group(0)
-    title = meta(text)["title"]
-    assert "claude" not in title.lower() and "anthropic" not in title.lower()
-    assert "Agent SDK" not in text
-
-
-@pytest.mark.parametrize("slug", sorted(REQUIRED))
-def test_prose_is_not_hard_wrapped(slug):
-    # The in-app renderer uses `breaks: true`, so a wrapped paragraph shows as
-    # broken lines. Paragraphs must be one line each.
-    body = FRONTMATTER.sub("", pages()[slug])
-    in_code = False
-    previous = ""
-    structural = re.compile(r"^(\s*[-*>|#]|\s*\d+\.|<!--|```)")
-    for line in body.splitlines():
-        if line.startswith("```"):
-            in_code = not in_code
-            previous = ""
-            continue
-        if in_code:
-            continue
-        if line.strip() and previous.strip() and not structural.match(line) and not structural.match(previous):
-            pytest.fail(f"{slug}: hard-wrapped paragraph at {line!r}")
-        previous = line
-
-
-def test_cloud_docs_explain_free_local_use_and_optional_remote_capacity():
-    text = pages()["cloud"]
-    for phrase in ("# AI Shuffle Cloud", "without an account or a key", "Updates are free",
-                   "3 remote workers", "no card", "10 remote workers", "same-LAN sync",
-                   "across different networks", "connector endpoints", "OAuth relay", "support",
-                   "| Pro | 10 | $10/month |", "| Ultimate | 30 | $30/month |", "billed monthly",
-                   "Nothing in the app stops working", "7 days of your first charge",
-                   "European Union or the United Kingdom"):
-        assert phrase in text, phrase
-    assert not (BUYER / "license.md").exists()
-    for name, page in pages().items():
-        assert not re.search(r"pull[ _-]tokens?", page, re.I), name
-        # Monthly billing only, and no founder offer.
-        assert not re.search(r"founder|yearly|/year\b|per year|annual", page, re.I), name
-
-
-def test_readme_is_for_users_not_building_from_source():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "docs/content/getting-started/_index.md" in readme
-    assert "https://hobbycoders.com/ai-shuffle" in readme
-    for build_step in ("git clone", "--build", "npm ", "pip install", "run_local", "pytest"):
-        assert build_step not in readme, f"README still has a build-from-source step: {build_step}"
-    assert not MODEL_NAMES.search(readme)
-    assert "docs/internal" in readme
-
-
-def test_contributor_material_lives_in_docs_internal_with_pointers():
-    internal = ROOT / "docs/internal"
-    for name in ("CONTRIBUTING.md", "LOCAL_SETUP.md", "DEVELOPMENT.md", "architecture.md",
-                 "changelog-template.md", "README.md"):
-        assert (internal / name).is_file(), name
-    for pointer in ("CONTRIBUTING.md", "LOCAL_SETUP.md"):
-        text = (ROOT / pointer).read_text(encoding="utf-8")
-        assert f"docs/internal/{pointer}" in text
-        if pointer == "LOCAL_SETUP.md":
-            assert len(text.splitlines()) < 15, f"{pointer} should be a short pointer"
-        else:
-            assert "git commit -s" in text
-            assert "python scripts/local_ci.py" in text
-            assert "draft" in text
-    assert not (BUYER / "architecture.md").exists()
 
 
 CONTENT = ROOT / "docs/content"

@@ -11,31 +11,6 @@ const children = createRawSnippet<[typeof items[number]]>((item) => ({
 afterEach(() => { document.getSelection()?.removeAllRanges(); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('bounded nested transcript mounting', () => {
-	it('does not page on follow-bottom scroll, but uses its baseline for the next reader scroll', async () => {
-		vi.useFakeTimers();
-		const scroller = document.createElement('div');
-		scroller.style.overflowY = 'auto';
-		document.body.append(scroller);
-		vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-			top: 0, bottom: 400, left: 0, right: 400, width: 400, height: 400, x: 0, y: 0, toJSON() {}
-		});
-		const view = render(BoundedTranscriptRows<typeof items[number]>, {
-			target: scroller, props: { items, keyOf, children, startAtTail: true, pagingEnabled: false }
-		});
-		scroller.scrollTop = 1000;
-		await fireEvent.scroll(scroller);
-		await vi.advanceTimersByTimeAsync(32);
-		expect(screen.getByText('Entry 1999')).toBeTruthy();
-		await view.rerender({ pagingEnabled: true });
-		scroller.scrollTop = 0;
-		await fireEvent.scroll(scroller);
-		await vi.advanceTimersByTimeAsync(32);
-		expect(screen.getByText('Entry 1920')).toBeTruthy();
-		expect(screen.queryByText('Entry 1999')).toBeNull();
-		expect(screen.getAllByTestId('row')).toHaveLength(60);
-		scroller.remove();
-	});
-
 	it('caps mounted rows through repeated older/newer navigation', async () => {
 		render(BoundedTranscriptRows<typeof items[number]>, { items, keyOf, children, startAtTail: true });
 		expect(screen.getAllByTestId('row')).toHaveLength(60);

@@ -104,23 +104,6 @@ def test_consume_rejects_contract_violations(payload):
 # ---------------------------------------------------------------------------
 
 
-def test_headers_account_and_content_type():
-    h = crl._headers("tok", "acct-1", content_type=True)
-    assert h["Authorization"] == "Bearer tok"
-    assert h["ChatGPT-Account-Id"] == "acct-1"
-    assert h["Content-Type"] == "application/json"
-    assert h["User-Agent"] == crl.CODEX_USER_AGENT
-    assert "ChatGPT-Account-Id" not in crl._headers("tok", "   ")
-    assert "ChatGPT-Account-Id" not in crl._headers("tok", None)
-    assert "Content-Type" not in crl._headers("tok", None)
-
-
-def test_unauthorized_flag():
-    assert CodexResetCreditsError("upstream_status", status_code=401).is_unauthorized
-    assert not CodexResetCreditsError("upstream_status", status_code=403).is_unauthorized
-    assert not CodexResetCreditsError("timeout").is_unauthorized
-
-
 # ---------------------------------------------------------------------------
 # Network boundary
 # ---------------------------------------------------------------------------

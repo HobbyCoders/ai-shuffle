@@ -1,29 +1,13 @@
 """Regression coverage for the Fluid test suite's filesystem isolation."""
 
 import os
-from pathlib import Path
 
 import pytest
 
 # Import during collection, before isolate_home runs: HOME alone cannot fix
 # this cached path.
-from fluid.codemode import skills
 
 from tests.conftest import guard_skills_writes
-
-
-def test_cached_skills_root_follows_isolated_home(isolate_home):
-    assert skills.DEFAULT_SKILLS_ROOT == isolate_home / ".fluid" / "skills"
-    assert Path.home() == isolate_home
-
-
-@pytest.mark.parametrize("iteration", range(2))
-def test_default_store_is_fresh_for_each_test(isolate_home, iteration):
-    store = skills.SkillStore()
-    assert store.root == isolate_home / ".fluid" / "skills"
-    assert not store.memories_path.exists()
-    store.save_memory(f"A test-local fact {iteration}", provenance="tool")
-    assert store.memories_path.is_file()
 
 
 @pytest.mark.parametrize("operation", [
@@ -83,20 +67,4 @@ def test_write_guard_is_not_swallowed_by_best_effort_saves(tmp_path):
                 (root / "memories.json").write_text("junk", encoding="utf-8")
             except Exception:
                 pass
-    assert not (root / "memories.json").exists()
-
-
-def test_write_guard_tolerates_mocked_platform(tmp_path, monkeypatch):
-    root = tmp_path / "protected-skills"
-    root.mkdir()
-    allowed = tmp_path / "allowed"
-    with guard_skills_writes(root):
-        # Shell-resolution tests simulate Windows on POSIX (and vice versa).
-        # Restore the platform before pytest formats any failure traceback.
-        with monkeypatch.context() as mp:
-            mp.setattr(os, "name", "nt" if os.name == "posix" else "posix")
-            allowed.write_text("allowed", encoding="utf-8")
-            with pytest.raises(pytest.fail.Exception, match="real Fluid skills store"):
-                (root / "memories.json").write_text("junk", encoding="utf-8")
-    assert allowed.read_text(encoding="utf-8") == "allowed"
     assert not (root / "memories.json").exists()

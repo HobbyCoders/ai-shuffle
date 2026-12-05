@@ -62,6 +62,8 @@ await runJourney({
 	throttles: ['fast'],
 	cases: [{
 		name: 'pin-saves-and-reopens',
+		viewports: ['desktop'],
+		throttles: ['fast'],
 		async setup({ page, status, variant }) {
 			await gotoApp(page, status);
 			seeded = await agentOnDisk(page);

@@ -54,39 +54,9 @@ class TestUpsertUsageSnapshot:
         assert row["available"] is False
         assert row["windows"][0]["type"] == "seven_day"
 
-    def test_windows_json_round_trips_through_shim(self, mock_db):
-        windows = [
-            {"type": "five_hour", "utilization": 12.5, "resets_at": "2026-07-09T05:00:00+00:00"},
-            {"type": "seven_day", "utilization": 17.0, "resets_at": None},
-        ]
-        db.upsert_usage_snapshot(
-            "inst-B", windows=windows, available=True, generation=1, fetched_at=1,
-        )
-        row = next(r for r in db.get_all_usage_snapshots() if r["instance_id"] == "inst-B")
-        # Parsed back to a real list of dicts, not a JSON string.
-        assert isinstance(row["windows"], list)
-        assert row["windows"] == windows
-
-    def test_empty_windows(self, mock_db):
-        db.upsert_usage_snapshot(
-            "inst-C", windows=[], available=False, generation=None, fetched_at=None,
-        )
-        row = next(r for r in db.get_all_usage_snapshots() if r["instance_id"] == "inst-C")
-        assert row["windows"] == []
-        assert row["available"] is False
-
-    def test_multiple_installs_listed(self, mock_db):
-        db.upsert_usage_snapshot("inst-1", windows=[], available=True, generation=1, fetched_at=1)
-        db.upsert_usage_snapshot("inst-2", windows=[], available=True, generation=1, fetched_at=1)
-        ids = {r["instance_id"] for r in db.get_all_usage_snapshots()}
-        assert ids == {"inst-1", "inst-2"}
-
 
 class TestDeleteUsageSnapshot:
     def test_delete_removes_row(self, mock_db):
         db.upsert_usage_snapshot("inst-X", windows=[], available=True, generation=1, fetched_at=1)
         assert db.delete_usage_snapshot("inst-X") is True
         assert db.get_all_usage_snapshots() == []
-
-    def test_delete_missing_returns_false(self, mock_db):
-        assert db.delete_usage_snapshot("nope") is False

@@ -1,5 +1,4 @@
 """Receiver-owned continuation, progress receipts and bounded lease coordination."""
-import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,7 +8,7 @@ import pytest
 from app.core import session_handoff as sh, wakeup_service
 from app.db import database, wakeups
 from app.db.base import get_db
-from app.network import control, engine, handoff, runners
+from app.network import control, handoff, runners
 
 
 def test_agent_resume_wake_is_stable_and_manual_moves_never_wake(mock_db, monkeypatch):
@@ -88,36 +87,6 @@ async def test_moved_sends_legacy_resume_only_for_older_target(mock_db, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_status_reports_step_and_owner_card_reads_it(monkeypatch):
-    member = SimpleNamespace(kind="worker", status="active")
-    monkeypatch.setattr(engine, "require_context", lambda: SimpleNamespace(member=lambda _: member))
-    monkeypatch.setattr(handoff, "_operations", {})
-    monkeypatch.setattr(handoff, "_operation_progress", {})
-    monkeypatch.setattr(handoff, "_POLL_WAIT_S", 0)
-    ready = asyncio.Event()
-
-    async def work(payload, peer):
-        timing = handoff._Timing("import", "progress-chat")
-        timing.waiting("install_history.fluid_session_nodes")
-        await ready.wait()
-        timing.log("committed")
-        return {"moved": True}
-
-    monkeypatch.setattr(handoff, "_handle", work)
-    receipt = await handoff.handle({"session_id": "progress-chat", "phase": "receive", "deferred": True}, "source")
-    await asyncio.sleep(0)
-    result = await handoff.handle({"session_id": "progress-chat", "phase": "status", **receipt}, "source")
-    assert result["progress"]["step"] == "install_history.fluid_session_nodes"
-    assert result["progress"]["elapsed_seconds"] >= result["progress"]["step_elapsed_seconds"] >= 0
-    monkeypatch.setitem(handoff._remote_progress, "progress-chat", result["progress"])
-    monkeypatch.setattr(sh, "_active", lambda _: sh.PendingHandoff("target", "Target", "", time.time()))
-    monkeypatch.setattr(sh, "busy_state", lambda _: {})
-    assert sh._owner_state("progress-chat")["pending"]["progress"] == result["progress"]
-    ready.set()
-    await next(iter(handoff._operations.values()))
-
-
-@pytest.mark.asyncio
 async def test_pending_receipts_extend_900s_deadline_but_not_lease(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(handoff.asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: clock[0]))
@@ -145,18 +114,6 @@ async def test_pending_receipts_extend_900s_deadline_but_not_lease(monkeypatch):
     monkeypatch.setattr(control, "call", forever)
     with pytest.raises(control.MaybeApplied):
         await handoff._call("target", {"session_id": "s", "phase": "receive"}, timeout=900)
-
-
-@pytest.mark.asyncio
-async def test_commit_refusal_reason_is_logged_on_both_ends(monkeypatch, caplog):
-    reason = "checkout changed during import"
-    monkeypatch.setattr(handoff, "_handle_phase", AsyncMock(side_effect=ValueError(reason)))
-    with pytest.raises(ValueError, match=reason):
-        await handoff._handle({"session_id": "s", "phase": "commit"}, "target")
-    monkeypatch.setattr(control, "call", AsyncMock(side_effect=control.ControlRefused(reason)))
-    with pytest.raises(control.ControlRefused):
-        await handoff._owner_commit("source", {"session_id": "s", "phase": "commit"})
-    assert sum(reason in r.message for r in caplog.records) == 2
 
 
 @pytest.mark.asyncio

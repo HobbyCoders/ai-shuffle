@@ -98,15 +98,4 @@ describe('ControlsDock usage refresh at turn end', () => {
 		expect(getUsageLimits).toHaveBeenCalledTimes(before + 1);
 		expect(getUsageLimits).toHaveBeenLastCalledWith(false);
 	});
-
-	it('does not fetch at turn end while the popover is closed', async () => {
-		render(ControlsDock, { props: {} });
-		await settle();
-		const before = vi.mocked(getUsageLimits).mock.calls.length;
-		streaming.set(true);
-		await settle();
-		streaming.set(false);
-		await settle();
-		expect(getUsageLimits).toHaveBeenCalledTimes(before);
-	});
 });

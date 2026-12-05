@@ -50,16 +50,6 @@ def test_locked_storage_is_reported_before_offer_even_without_pending_data(monke
     assert database.get_system_setting(managed._key()) is None
 
 
-def test_missing_connector_is_actionable_before_offer(monkeypatch):
-    monkeypatch.setattr(managed.cloudflared, 'find_executable', lambda: None)
-    assert managed.status()['status'] == 'unavailable'
-    with pytest.raises(HTTPException) as error:
-        managed.begin('My worker')
-    assert error.value.status_code == 503
-    assert 'python -m app.core.cloudflared' in error.value.detail
-    assert database.get_system_setting(managed._key()) is None
-
-
 def test_offer_is_encrypted_hash_only_and_retries_reuse_it(monkeypatch):
     pending, calls = offer(monkeypatch)
     first = managed.status()

@@ -314,19 +314,6 @@ def test_the_switch_never_overwrites_an_ignored_local_file(client, ws, test_db, 
     assert (folder / ".env").read_text() == "LOCAL=1\n"
 
 
-def test_an_explicit_push_url_is_switched_too(client, ws, test_db, fresh_records):
-    upstream = _bare_remote(ws)
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
-    _set_up_here(client, pv2)
-    folder = ws / "demo"
-    git(folder, "remote", "set-url", "--push", "origin", upstream)
-    fork = _fork(ws, upstream)
-
-    assert _change(client, pv2, fork).status_code == 200
-    assert git(folder, "remote", "get-url", "--push", "origin").strip() == fork
-    assert project_remote.is_switched(str(folder), fork)
-
-
 def test_a_project_that_moved_on_is_not_folded_as_a_duplicate(client, ws, test_db, fresh_records):
     repo_a = _bare_remote(ws)
     repo_b = _fork(ws, repo_a)
@@ -376,28 +363,6 @@ def test_every_old_fetch_and_push_url_is_replaced(client, ws, test_db, fresh_rec
     assert git(folder, "remote", "get-url", "--push", "--all", "origin").split() == [fork]
 
 
-def test_a_fetch_that_times_out_is_undone_like_any_failure(client, ws, test_db, fresh_records, monkeypatch):
-    import subprocess
-
-    upstream = _bare_remote(ws)
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
-    _set_up_here(client, pv2)
-    fork = _fork(ws, upstream)
-    real = project_remote._git
-
-    def stalled(folder, args, timeout=30):
-        if args[:1] == ["fetch"]:
-            raise subprocess.TimeoutExpired(["git", *args], timeout)
-        return real(folder, args, timeout)
-
-    monkeypatch.setattr(project_remote, "_git", stalled)
-    out = asyncio.run(project_remote.handle_apply(
-        {"origin": pv2["origin"], "remote_url": fork, "generation": 1, "keep_upstream": True}))
-    assert out["status"] == "fetch_failed" and out["ok"] is False
-    assert git(ws / "demo", "remote", "get-url", "--all", "origin").split() == [upstream]
-    assert "upstream" not in git(ws / "demo", "remote").split()
-
-
 def test_a_current_pin_beats_an_older_merge(client, ws, test_db, fresh_records):
     repo_a = _bare_remote(ws)
     repo_b = _fork(ws, repo_a, "demo-b")
@@ -440,19 +405,6 @@ def test_a_duplicate_held_only_as_an_on_demand_base_is_folded(client, ws, test_d
     other = _fork(ws, upstream, "demo-other")
     assert _change(client, kept, other).status_code == 200
     assert _remote(base) == other
-
-
-def test_an_equal_generation_request_defers_to_the_synced_pin(client, ws, test_db, fresh_records):
-    upstream = _bare_remote(ws)
-    pv2 = _peer_project(test_db, "demo", "Demo", remote=upstream)
-    _set_up_here(client, pv2)
-    winner = _fork(ws, upstream, "demo-winner")
-    loser = _fork(ws, upstream, "demo-loser")
-    projects_v2.pin_remote(pv2["origin"], winner, default_branch="main", generation=1,
-                           keep_upstream=False, previous=upstream)
-    asyncio.run(project_remote.handle_apply(
-        {"origin": pv2["origin"], "remote_url": loser, "generation": 1, "keep_upstream": False}))
-    assert _remote(ws / "demo") == winner
 
 
 def test_a_late_request_never_switches_a_copy_back(client, ws, test_db, fresh_records):

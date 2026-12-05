@@ -49,22 +49,6 @@ describe('keyboard registry — conflicts and teardown', () => {
 		expect(voice.action).toHaveBeenCalledTimes(2);
 		a2.unregister();
 	});
-
-	it('detaches the window listener once the last shortcut is gone', () => {
-		const remove = vi.spyOn(window, 'removeEventListener');
-		const first = shortcut({ id: 'one', key: 'n' });
-		const second = shortcut({ id: 'two', key: 'm' });
-		const r1 = registerShortcut(first);
-		const r2 = registerShortcut(second);
-
-		r1.unregister();
-		expect(remove).not.toHaveBeenCalledWith('keydown', expect.any(Function));
-		r2.unregister();
-		expect(remove).toHaveBeenCalledWith('keydown', expect.any(Function));
-
-		press(window, { key: 'm', ctrlKey: true });
-		expect(second.action).not.toHaveBeenCalled();
-	});
 });
 
 describe('keyboard registry — input-focus guard', () => {

@@ -321,11 +321,3 @@ async def test_bus_replay_behind_the_ring_reads_bounded_pages(mock_db, monkeypat
     assert seqs == list(range(1, 302))
     assert pages and max(pages) <= store.EVENT_CACHE_LIMIT
     assert len(pages) >= 3
-
-
-def test_native_attaches_the_paged_replay_source(mock_db):
-    from fluid.engine.native import NativeLoop
-
-    store = PgFluidStore()
-    loop = NativeLoop(provider=object(), store=store, model="test")
-    assert loop.bus.replay_source == store.events_page

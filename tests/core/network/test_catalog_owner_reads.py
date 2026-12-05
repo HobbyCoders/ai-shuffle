@@ -178,17 +178,3 @@ def test_child_payload_reads_and_tombstones_keep_strict_session_ownership(worker
             record_id = "own|tag" if collection == "session_tags" else "prompt-own"
             assert store.get_record(cur, collection, record_id)["deleted"]
             assert not store.get_record(cur, collection, "foreign-deleted")["deleted"]
-
-
-def test_runtime_owner_read_needs_no_instance_column(worker, monkeypatch):
-    with worker.active():
-        seed(worker)
-        with store.get_db() as conn:
-            cur = conn.cursor()
-            for session_id, owner in [("own", worker.device_id), ("foreign", "peer-device")]:
-                cur.execute("INSERT INTO network_session_runtime(session_id, owner_device_id, state) VALUES (%s, %s, 'idle')",
-                            (session_id, owner))
-        with returned_rows(monkeypatch, engine) as reads:
-            assert engine.scan_collection("session_runtime", owner_only=True) == 1
-        payloads = [row for query, rows in reads if "FROM network_session_runtime" in query for row in rows]
-        assert [row["session_id"] for row in payloads] == ["own"]

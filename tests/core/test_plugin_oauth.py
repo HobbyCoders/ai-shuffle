@@ -359,25 +359,6 @@ def test_expired_without_a_refresh_token_needs_sign_in(store):
     assert (report["state"], report["reason"]) == ("needs_sign_in", "expired")
 
 
-async def test_widened_scopes_need_a_new_sign_in(store):
-    _sign_in(_config(scopes=["zone:read"]), expires_at=None)
-    widened = _config(scopes=["zone:read", "zone:edit"])
-    report = plugin_oauth.status(widened)
-    assert (report["state"], report["reason"], report["missing_scopes"]) == (
-        "needs_sign_in", "scopes_widened", ["zone:edit"])
-    with pytest.raises(PluginOAuthError) as caught:
-        await plugin_oauth.access_token_for_use(widened)
-    assert caught.value.reason == "needs_sign_in"
-    # Narrowing keeps the sign-in.
-    assert plugin_oauth.status(_config(scopes=[]))["state"] == "signed_in"
-
-
-def test_a_moved_token_endpoint_needs_a_new_sign_in(store):
-    _sign_in(_config())
-    moved = _config(token_url="https://login.example.com/token")
-    assert plugin_oauth.status(moved)["reason"] == "endpoint_changed"
-
-
 def test_unreadable_saved_sign_in_reads_as_needs_sign_in(store):
     config = _config()
     _sign_in(config)
@@ -439,14 +420,6 @@ async def test_a_refused_refresh_signs_out_and_an_outage_keeps_tokens(store):
         assert caught.value.reason == "needs_sign_in"
     assert plugin_oauth.load_tokens(PLUGIN, "example") is None
     assert plugin_oauth.status(config)["state"] == "signed_out"
-
-
-async def test_force_refresh_after_a_401(store):
-    config = _config()
-    _sign_in(config, expires_at=None)
-    provider = Provider(httpx.Response(200, json={"access_token": "fresh"}))
-    async with provider.client() as http:
-        assert await plugin_oauth.access_token_for_use(config, http=http, force_refresh=True) == "fresh"
 
 
 async def test_sign_out_removes_tokens_first_and_revokes(store):

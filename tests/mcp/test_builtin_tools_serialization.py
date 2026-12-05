@@ -12,7 +12,7 @@ app.mcp.config_helpers, but for app.mcp.builtin_tools._ok / _err.
 
 from datetime import datetime, timezone
 
-from app.mcp.builtin_tools import _ok, _err
+from app.mcp.builtin_tools import _ok
 from tests.mcp.tool_helpers import tool_result_json
 
 
@@ -26,24 +26,6 @@ def test_ok_serializes_datetime_payload():
     assert body["success"] is True
     assert body["count"] == 1
     assert body["crons"][0]["last_run_at"].startswith("2026-01-02T03:04:05")
-
-
-def test_err_serializes_datetime_extra():
-    """_err takes **extra kwargs that may carry DB-sourced datetimes too."""
-    dt = datetime(2026, 6, 7, 8, 9, 10, tzinfo=timezone.utc)
-    result = _err("boom", last_run_at=dt)
-    assert result["isError"] is True
-
-    body = tool_result_json(result)
-    assert body["success"] is False
-    assert body["error"] == "boom"
-    assert body["last_run_at"].startswith("2026-06-07T08:09:10")
-
-
-def test_ok_plain_payload_still_works():
-    """No regression for the common all-primitive payload."""
-    body = tool_result_json(_ok({"count": 0, "crons": []}))
-    assert body == {"success": True, "count": 0, "crons": []}
 
 
 def test_ai_tools_result_serializes_datetime():

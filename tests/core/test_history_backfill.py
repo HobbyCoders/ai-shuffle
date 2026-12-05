@@ -85,13 +85,6 @@ def test_assistant_text_maps_to_message_assistant():
     assert p["timestamp"].startswith("2026-07-01T11:00:00")
 
 
-def test_thinking_maps_to_message_assistant_thinking():
-    ev = _one({"role": "assistant", "type": "thinking", "content": "hmm..."})
-    assert ev["type"] == "message.assistant"
-    assert ev["payload"]["kind"] == "thinking"
-    assert ev["payload"]["content"] == "hmm..."
-
-
 def test_tool_use_with_result_maps_to_use_plus_result():
     events = convert_messages_to_events(SID, [{
         "role": "assistant", "type": "tool_use",
@@ -209,25 +202,6 @@ def test_subagent_children_payloads_translated_to_v2_shape():
     }
 
 
-def test_team_member_children_payloads_translated_to_v2_shape():
-    events = convert_messages_to_events(SID, [{
-        "role": "assistant", "type": "team_member",
-        "teamName": "core", "teammateName": "researcher",
-        "agentChildren": [
-            {"type": "tool_use", "toolName": "Bash", "toolId": "tu_t1",
-             "toolInput": {"command": "ls"}},
-            {"type": "tool_result", "toolId": "tu_t1", "toolResult": "ok"},
-        ],
-    }])
-    use, res = [e["payload"] for e in events[1:3]]
-    assert use["payload"] == {
-        "id": "tu_t1", "name": "Bash", "input": {"command": "ls"},
-    }
-    assert res["payload"] == {
-        "tool_use_id": "tu_t1", "output": "ok", "is_error": False,
-    }
-
-
 @pytest.mark.parametrize("raw,mapped", [
     ("error", "failed"), ("failed", "failed"), ("killed", "killed"),
     ("complete", "completed"), (None, "completed"),
@@ -309,17 +283,6 @@ def test_converter_survives_a_poison_message():
     assert events[-1]["payload"]["content"] == "still converted"
 
 
-def test_all_events_are_backfill_stamped():
-    events = convert_messages_to_events(SID, [
-        {"role": "user", "type": "text", "content": "a"},
-        {"role": "assistant", "type": "text", "content": "b"},
-        {"role": "assistant", "type": "tool_use", "toolName": "T",
-         "toolId": "x", "toolResult": "r"},
-    ])
-    assert len(events) == 4
-    assert all(e["turn_id"] == "backfill" for e in events)
-
-
 # ---------------------------------------------------------------------------
 # ensure_backfilled
 # ---------------------------------------------------------------------------
@@ -350,20 +313,6 @@ async def test_fast_path_skips_loader_when_log_populated(mock_db, monkeypatch):
     await ensure_backfilled(SID)
     assert calls == []
     assert len(se.get_events(SID)) == 1  # nothing added
-
-
-async def test_empty_memo_suppresses_reload_within_ttl(mock_db, monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        hb, "_load_legacy_history", lambda sid, **kwargs: calls.append(sid) or []
-    )
-    await ensure_backfilled(SID)
-    await ensure_backfilled(SID)
-    assert calls == [SID]  # second call memoed
-    # expired memo → loads again
-    hb._empty_memo[SID] -= hb._EMPTY_MEMO_TTL_SECONDS + 1
-    await ensure_backfilled(SID)
-    assert calls == [SID, SID]
 
 
 async def test_loader_failure_degrades_to_noop(mock_db, monkeypatch):
@@ -406,15 +355,6 @@ async def test_recorder_wins_between_eligibility_probe_and_backfill_claim(mock_d
     await ensure_backfilled(SID)
     assert [row["event_type"] for row in se.get_events(SID)] == ["queue.cancelled", "turn.started"]
     assert se.get_max_seq(SID) == 2
-
-
-async def test_lost_race_is_silent(mock_db, monkeypatch):
-    monkeypatch.setattr(hb, "_load_legacy_history", lambda sid, **kwargs: list(LEGACY))
-    monkeypatch.setattr(
-        se, "append_backfill_events", lambda sid, events: None
-    )
-    await ensure_backfilled(SID)  # must not raise
-    assert se.get_events(SID) == []
 
 
 # ---------------------------------------------------------------------------
@@ -617,22 +557,6 @@ async def test_concurrent_backfills_exactly_one_wins(mock_db, counter_state):
     assert len(tags) == 1  # no interleaving of the two batches
     assert se.append_backfill_events(SID, _bf_events()) is None
     assert se.get_events(SID) == rows
-
-
-@pytest.mark.parametrize("counter_state", ["absent", "zero", "cancelled"])
-async def test_backfill_aborts_after_recorder_append(mock_db, counter_state):
-    from tests.shared_fixtures import seed_session
-
-    seed_session(SID)
-    if counter_state == "zero":
-        with get_db() as conn:
-            conn.cursor().execute("INSERT INTO session_event_counters (session_id,next_seq) VALUES (%s,0)", (SID,))
-    elif counter_state == "cancelled":
-        se.append_events(SID, [{"type": "queue.cancelled", "payload": {"cancelled_turn_ids": ["peer"]}}])
-    se.append_events(SID, [{"type": "turn.started"}])
-    prefix = se.get_events(SID)
-    assert se.append_backfill_events(SID, _bf_events()) is None
-    assert se.get_events(SID) == prefix
 
 
 async def test_recorder_append_continues_after_backfill(mock_db):

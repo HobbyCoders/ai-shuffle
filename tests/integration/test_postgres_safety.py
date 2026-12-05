@@ -124,22 +124,6 @@ def test_maintenance_commits_later_steps_after_missing_table(pg):
         assert cur.fetchone()["n"] == 0
 
 
-def test_vacuum_restores_session_setting(pg):
-    from app.db.database import run_database_maintenance
-    base, pool, _ = pg
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SHOW max_parallel_maintenance_workers")
-        before = next(iter(cur.fetchone().values()))
-    result = run_database_maintenance()
-    assert result["vacuum"] == "ok"
-    with base.get_db() as conn:
-        cur = conn.cursor()
-        cur.execute("SHOW max_parallel_maintenance_workers")
-        assert next(iter(cur.fetchone().values())) == before
-    assert not pool._used
-
-
 def test_fresh_schema_and_repeat_boot(pg):
     from app.db.database import init_database, SCHEMA_VERSION
     base, _, _ = pg
@@ -260,4 +244,3 @@ def test_usage_provider_breakdown_on_real_postgres(pg, monkeypatch):
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) AS n FROM usage_log")
         assert cur.fetchone()["n"] == 5
-

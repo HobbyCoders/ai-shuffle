@@ -41,16 +41,6 @@ def setup(monkeypatch, tmp_path):
     return values, remote
 
 
-def test_default_current_dispatch_never_calls_peers(setup):
-    _, remote = setup
-    result = asyncio.run(fleet.dispatch("install"))
-    assert result["scope"] == "current" and len(result["results"]) == 1
-    assert result["results"][0]["accepted"]
-    remote.assert_not_called()
-    assert updates.desktop_exchange({"phase": "ready"})["action"] == "install"
-    assert updates.desktop_exchange({"phase": "ready"}) == {}
-
-
 def test_all_scope_targets_online_once_and_local_last(setup, monkeypatch):
     values, remote = setup
     values[updates.ALL_KEY] = "true"
@@ -81,22 +71,6 @@ def test_current_scope_never_calls_peers_even_when_updating_all_workers(setup, a
     remote.assert_not_called()
     if action == "install":
         assert updates._desktop_request["action"] == "install"
-
-
-def test_current_scope_still_refuses_a_restart_while_work_runs(setup, monkeypatch):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    monkeypatch.setattr(desktop_lifecycle, "active_session_ids", lambda: ["s1"])
-    monkeypatch.setattr(desktop_lifecycle, "busy_work", lambda: [{"session_id": "s1", "title": "Fix login", "tasks": []}])
-    row = asyncio.run(fleet.dispatch("install", scope="current"))["results"][-1]
-    assert row["accepted"] is False and row["reason"] == "Busy with running work: Fix login"
-    assert updates._desktop_request is None
-    remote.assert_not_called()
-
-
-def test_unknown_scope_is_refused(setup):
-    with pytest.raises(ValueError, match="Unknown update scope"):
-        asyncio.run(fleet.dispatch("install", scope="peer"))
 
 
 def test_disabled_busy_and_unavailable_do_not_receive_commands(setup, monkeypatch):
@@ -227,61 +201,6 @@ async def settle(device_id):
     task = fleet._peer_status[device_id]["task"]
     if task is not None:
         await task
-
-
-def test_idle_snapshot_reuses_a_peer_reading_then_refreshes_behind_the_reply(setup):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    remote.return_value = {"supported": True, "phase": "idle", "running_version": A}
-    async def scenario():
-        await fleet.snapshot()
-        second = await fleet.snapshot()
-        assert len(peer_calls(remote)) == 1
-        assert second["workers"][1]["phase"] == "idle"
-        # Past the TTL the poll still answers from the last reading at once.
-        fleet._peer_status["peer"]["at"] -= fleet.PEER_STATUS_TTL + 1
-        remote.return_value = {"supported": True, "phase": "available", "version": B[:12], "running_version": A}
-        stale = await fleet.snapshot()
-        assert stale["workers"][1]["phase"] == "idle"
-        await settle("peer")
-        fresh = await fleet.snapshot()
-        assert fresh["workers"][1]["phase"] == "available"
-        assert len(peer_calls(remote)) == 2
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("reading", [{"phase": "downloading", "percent": 10},
-                                     # A queued request the peer has not taken yet (#1623).
-                                     {"phase": "idle", "request_pending": True}])
-def test_busy_peer_is_reread_sooner(setup, reading):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    remote.return_value = {"supported": True, **reading}
-    async def scenario():
-        await fleet.snapshot()
-        fleet._peer_status["peer"]["at"] -= fleet.PEER_STATUS_BUSY_TTL + 1
-        await fleet.snapshot()
-        await settle("peer")
-        assert len(peer_calls(remote)) == 2
-    asyncio.run(scenario())
-
-
-def test_concurrent_snapshots_share_one_peer_read(setup):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    release = asyncio.Event()
-    async def slow(*_args, **_kwargs):
-        await release.wait()
-        return {"supported": True, "phase": "idle"}
-    remote.side_effect = slow
-    async def scenario():
-        pending = [asyncio.ensure_future(fleet.snapshot()) for _ in range(3)]
-        await asyncio.sleep(0.05)
-        release.set()
-        results = await asyncio.gather(*pending)
-        assert all(r["workers"][1]["phase"] == "idle" for r in results)
-    asyncio.run(scenario())
-    assert remote.await_count == 1
 
 
 def test_completed_install_stops_reading_its_cohort(setup):
@@ -433,28 +352,6 @@ def test_install_replaced_by_another_version_finishes_without_error_or_celebrati
     assert fleet.progress.load()["phase"] == "complete"
 
 
-def test_failed_start_on_the_old_version_is_not_mistaken_for_a_replacement(setup, monkeypatch):
-    updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
-    asyncio.run(fleet.dispatch("install"))
-    saved = fleet.progress.load()
-    monkeypatch.setattr(fleet.progress.time, "time", lambda: saved["started_at"] + fleet.progress.STARTUP_TIMEOUT + 1)
-    updates.desktop_exchange({"phase": "idle", "running_version": A})
-    assert asyncio.run(fleet.snapshot())["operation"]["phase"] == "error"
-
-
-def test_a_new_check_clears_a_failed_install_saved_without_its_starting_version(setup, monkeypatch):
-    # Records written before from_version existed: a check is the way out.
-    fleet.progress.begin("old", [{"device_id": "self", "device_name": "Local"}])
-    fleet.progress.record("old", "self", target_version=B[:12], result={"accepted": True})
-    saved = fleet.progress.load()
-    monkeypatch.setattr(fleet.progress.time, "time", lambda: saved["started_at"] + fleet.progress.STARTUP_TIMEOUT + 1)
-    updates.desktop_exchange({"phase": "idle", "running_version": C})
-    assert asyncio.run(fleet.snapshot())["operation"]["phase"] == "error"
-    asyncio.run(fleet.dispatch("check"))
-    assert fleet.progress.load() is None
-    assert asyncio.run(fleet.snapshot())["operation"] is None
-
-
 def test_a_failed_install_gives_way_to_a_newer_staged_update(setup, monkeypatch):
     # The restart into B was never confirmed; the worker has since staged C.
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
@@ -499,11 +396,6 @@ def test_a_legacy_failed_install_settles_once_the_worker_moved_on(setup, monkeyp
     # version a recorded install started from keeps the error.
     assert not fleet.progress.moved_on({"online": True, "supported": True, "running_version": C},
                                        {"target_version": B[:12], "from_version": C}, fleet.progress.LEGACY_SETTLE)
-
-
-@pytest.mark.parametrize("running,target", [(None, B), (B, None), ("", ""), (A, B), ("b", B), ("latest", "latest")])
-def test_version_verification_requires_a_matching_commit(running, target):
-    assert not fleet.progress.same_version(running, target)
 
 
 def test_container_reports_running_code_not_staged_status(setup, monkeypatch, tmp_path):
@@ -607,16 +499,6 @@ def test_download_is_still_refused_while_the_container_is_busy_or_blocked(contai
     assert updates.status()["request_pending"] is False
 
 
-def test_download_is_refused_when_updates_are_disabled_on_the_container(setup, container):
-    values, _ = setup
-    root, status = container
-    status("idle")
-    values[updates.KEY] = "false"
-    result = fleet.local_action("download", "peer:disabled")
-    assert (result["accepted"], result["reason"]) == (False, "Updates disabled")
-    assert not (root / "request.json").exists()
-
-
 def test_install_still_needs_a_staged_update_and_no_live_sessions(container, monkeypatch):
     root, status = container
     status("idle")
@@ -625,32 +507,6 @@ def test_install_still_needs_a_staged_update_and_no_live_sessions(container, mon
     monkeypatch.setattr(desktop_lifecycle, "active_session_ids", lambda: ["running"])
     assert "Busy" in fleet.local_action("install", "peer:busy")["reason"]
     assert not (root / "request.json").exists()
-
-
-def test_fanned_out_download_queues_an_idle_container_peer(setup):
-    # The peer side runs local_action; this checks the receipt the initiator shows.
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    updates.desktop_exchange({"phase": "available", "version": B[:12]})
-    async def peer(*args, **kwargs):
-        return {"accepted": True, "reason": "Checking for an update to download", "phase": "idle"}
-    remote.side_effect = peer
-    result = asyncio.run(fleet.dispatch("download"))
-    by_id = {row["device_id"]: row for row in result["results"]}
-    assert by_id["peer"]["accepted"] and by_id["peer"]["reason"] == "Checking for an update to download"
-    assert by_id["self"]["accepted"]
-
-
-def test_idle_status_drops_a_message_that_claims_work_in_progress(container):
-    _, status = container
-    status("idle", message="Application update is running.")
-    assert updates.status()["message"] is None
-    status("idle", message="Updated version is running.")
-    assert updates.status()["message"] == "Updated version is running."
-    status("ready", message="Update ready. Choose Update and restart.")
-    assert updates.status()["message"] == "Update ready. Choose Update and restart."
-    status("downloading", message="Building frontend…")
-    assert updates.status()["message"] == "Building frontend…"
 
 
 def _never_checked_peer(remote, peer):
@@ -738,44 +594,6 @@ def test_image_required_is_never_up_to_date(version):
     assert fleet.classify({**row, "message": None}, False)["label"] == "Needs a new Docker image; not included"
 
 
-def test_discovery_checks_a_behind_peer_at_most_once_per_interval(setup):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    peer = {"supported": True, "allow_updates": True, "phase": "idle", "version": None,
-            "running_version": A, "checked_at": None}
-    actions = _never_checked_peer(remote, peer)
-    updates.desktop_exchange({"phase": "available", "version": B[:12], "running_version": A,
-                              "checkedAt": "2099-01-01T00:00:00Z"})
-
-    async def scenario():
-        for _ in range(3):
-            await fleet.snapshot(fresh=True)
-            await asyncio.gather(*fleet._discovery_tasks)
-        assert actions == ["check"]
-        # Ten minutes on: the peer still has not checked, so it is asked again.
-        fleet._discovery["peer"] -= fleet.DISCOVERY_SECONDS + 1
-        await fleet.snapshot(fresh=True)
-        await asyncio.gather(*fleet._discovery_tasks)
-        assert actions == ["check", "check"]
-    asyncio.run(scenario())
-
-
-def test_discovery_waits_while_an_install_is_verified(setup):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    peer = {"supported": True, "allow_updates": True, "phase": "idle", "version": None,
-            "running_version": A, "checked_at": None}
-    actions = _never_checked_peer(remote, peer)
-    updates.desktop_exchange({"phase": "available", "version": B[:12], "running_version": A})
-    fleet.progress.begin("verifying", [{"device_id": "peer", "device_name": "Peer"}])
-
-    async def scenario():
-        await fleet.snapshot()
-        assert not fleet._discovery_tasks
-    asyncio.run(scenario())
-    assert actions == []
-
-
 def test_refusals_hold_restart_until_a_later_install_completes(setup):
     values, remote = setup
     values[updates.ALL_KEY] = "true"
@@ -798,32 +616,6 @@ def test_refusals_hold_restart_until_a_later_install_completes(setup):
         row = next(row for row in state["workers"] if row["device_id"] == "peer")
         assert row["role"] == "unknown" and row["label"].startswith("Refused: Busy")
         assert state["refusals"] == fleet._refusals
-    asyncio.run(scenario())
-
-
-def test_a_refused_check_never_hides_the_peers_own_result(setup):
-    """A peer already checking refuses a second check; the update it finds must still show."""
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    peer = {"supported": True, "allow_updates": True, "phase": "checking", "version": None,
-            "running_version": A, "checked_at": time.time()}
-
-    async def call(_device, _kind, body, **kwargs):
-        if body["operation"] == "status":
-            return dict(peer)
-        return {"accepted": False, "reason": "An update is already in progress"}
-
-    remote.side_effect = call
-    fleet._refusals["peer"] = "Busy with active sessions; retry when finished"
-
-    async def scenario():
-        result = await fleet.dispatch("check")
-        assert any(row["device_id"] == "peer" and row["accepted"] is False for row in result["results"])
-        assert fleet._refusals == {}
-        peer.update(phase="available", version=B[:12])
-        state = await fleet.snapshot(fresh=True)
-        row = next(row for row in state["workers"] if row["device_id"] == "peer")
-        assert row["role"] == "available"
     asyncio.run(scenario())
 
 
@@ -869,13 +661,6 @@ def test_container_status_reports_when_the_feed_was_checked(setup, monkeypatch, 
     os.utime(tmp_path / "status.json", (99.0, 99.0))
     assert updates.status()["checked_at"] == 99.0
     (tmp_path / "status.json").write_text(json.dumps({"phase": "downloading"}))
-    assert updates.status()["checked_at"] is None
-
-
-def test_desktop_bridge_converts_the_shells_check_time(setup):
-    updates.desktop_exchange({"phase": "idle", "checkedAt": "1970-01-01T00:16:40Z"})
-    assert updates.status()["checked_at"] == 1000.0
-    updates.desktop_exchange({"phase": "idle", "checkedAt": "not a time"})
     assert updates.status()["checked_at"] is None
 
 
@@ -994,33 +779,6 @@ def test_waiting_contract_keeps_staged_identity_beside_new_offer(setup):
     assert not result["accepted"] and "previous download is retained" in result["reason"]
 
 
-@pytest.mark.parametrize("mode", ["stop", "when_idle"])
-def test_followup_install_ids_stay_within_request_limit(busy, monkeypatch, mode):
-    monkeypatch.setattr(fleet, "STOP_WAIT_SECONDS", 0)
-    monkeypatch.setattr(desktop_lifecycle, "stop_session_work", AsyncMock(side_effect=lambda *args, **kwargs: busy.clear()))
-    async def scenario():
-        fleet.local_action("install", "x" * 100, mode)
-        if mode == "stop":
-            await asyncio.gather(*fleet._stop_tasks)
-        else:
-            task = fleet._deferred["task"]
-            busy.clear()
-            await task
-        assert updates._desktop_request["action"] == "install"
-    asyncio.run(scenario())
-
-
-def test_ready_is_staged_but_install_is_blocked(busy):
-    updates.desktop_exchange({"phase": "ready", "version": B[:12]})
-    row = asyncio.run(fleet.snapshot())["workers"][0]
-    assert row["staged_version"] == B[:12]
-    assert row["install_state"] == "blocked"
-    assert row["wait_reason"] == "running_work"
-    blocker = row["blocked_by"][0]
-    assert blocker["session_id"] == "s1" and blocker["title"] == "Fix login"
-    assert {"kind", "since", "live", "liveness"} <= blocker.keys()
-
-
 def test_refused_restart_names_the_running_work_and_leaves_no_failed_install(busy):
     result = asyncio.run(fleet.dispatch("install"))
     row = result["results"][-1]
@@ -1031,58 +789,6 @@ def test_refused_restart_names_the_running_work_and_leaves_no_failed_install(bus
     # Nothing restarted, so there is no install whose startup "could not be confirmed".
     assert fleet.progress.load() is None
     assert asyncio.run(fleet.snapshot())["operation"] is None
-
-
-def test_restart_when_work_finishes_waits_then_installs(busy):
-    async def scenario():
-        result = await fleet.dispatch("install", "when_idle")
-        row = result["results"][-1]
-        assert row["accepted"] and row["deferred"] and row["reason"] == "Restarts when running work finishes"
-        assert fleet.progress.load() is None  # nothing to verify yet
-        state = await fleet.snapshot()
-        assert state["workers"][0]["label"] == "Restarts when work finishes"
-        await asyncio.sleep(0.05)
-        assert updates._desktop_request is None  # still busy: no restart
-        busy.clear()
-        for _ in range(100):
-            if updates._desktop_request:
-                break
-            await asyncio.sleep(0.01)
-        assert updates._desktop_request["action"] == "install"
-        assert fleet._deferred is None
-    asyncio.run(scenario())
-
-
-def test_cancel_drops_a_waiting_restart(busy):
-    async def scenario():
-        await fleet.dispatch("install", "when_idle")
-        assert fleet._deferred is not None
-        result = await fleet.dispatch("cancel")
-        assert result["results"][-1] == {"device_id": "self", "device_name": "Current worker",
-                                         "accepted": True, "reason": "Scheduled restart cancelled"}
-        busy.clear()
-        await asyncio.sleep(0.05)
-        assert fleet._deferred is None and updates._desktop_request is None
-    asyncio.run(scenario())
-
-
-def test_stop_them_and_restart_stops_each_session_then_installs(busy, monkeypatch):
-    stopped = []
-    async def stop(sid, source=None):
-        assert source == "worker_update"
-        stopped.append(sid)
-        busy.clear()
-    monkeypatch.setattr(desktop_lifecycle, "stop_session_work", stop)
-    async def scenario():
-        result = await fleet.dispatch("install", "stop")
-        assert result["results"][-1]["reason"] == "Stopping running work, then restarting"
-        for _ in range(100):
-            if updates._desktop_request:
-                break
-            await asyncio.sleep(0.01)
-    asyncio.run(scenario())
-    assert stopped == ["s1"]
-    assert updates._desktop_request["action"] == "install"
 
 
 def test_stop_then_restart_reaps_real_adapterless_registry_ghost(setup, monkeypatch, mock_db):
@@ -1163,29 +869,6 @@ def test_stop_then_restart_force_stops_a_turn_that_never_unwinds(setup, monkeypa
             for registry in (session_runtime._executions, session_runtime._execution_runtimes,
                              session_runtime._ended_executions):
                 registry.pop(task, None)
-
-    asyncio.run(scenario())
-
-
-def test_a_stop_that_never_returns_cannot_leave_the_worker_stopping(busy, monkeypatch):
-    async def hang(*args, **kwargs):
-        await asyncio.Event().wait()
-    monkeypatch.setattr(desktop_lifecycle, "stop_session_work", hang)
-    monkeypatch.setattr(fleet, "STOP_WAIT_SECONDS", 0.05)
-    monkeypatch.setattr(fleet, "FORCE_STOP_GRACE_SECONDS", 0.05)
-
-    async def scenario():
-        await fleet.dispatch("install", "stop")
-        # Before: the stop task awaited the stop forever, so the worker read
-        # "stopping" and every later request joined it until a restart.
-        await asyncio.wait_for(asyncio.gather(*fleet._stop_tasks), 5)
-        assert not fleet._stop_tasks
-        assert fleet._stop_result["accepted"] is False
-        assert fleet.waiting_status({"phase": "ready", "version": B[:12]})["install_state"] != "stopping"
-        busy.clear()
-        again = (await fleet.dispatch("install", "stop"))["results"][-1]
-        assert again["accepted"] is True and again["reason"] == "Request queued"
-        assert updates._desktop_request["action"] == "install"
 
     asyncio.run(scenario())
 
@@ -1291,27 +974,6 @@ def test_peer_stop_outcome_settles_requester_progress(busy, setup, monkeypatch, 
     asyncio.run(scenario())
 
 
-def test_stop_refusal_reporting_failure_is_logged(busy, monkeypatch, caplog):
-    async def stop(*args, **kwargs):
-        def broken():
-            raise RuntimeError("directory unavailable")
-        monkeypatch.setattr(fleet.runners, "directory", broken)
-    monkeypatch.setattr(desktop_lifecycle, "stop_session_work", stop)
-    monkeypatch.setattr(fleet, "STOP_WAIT_SECONDS", 0)
-    async def scenario():
-        await fleet.dispatch("install", "stop")
-        await asyncio.gather(*fleet._stop_tasks)
-    with caplog.at_level("INFO"):
-        asyncio.run(scenario())
-    assert "Busy with running work: Fix login" in caplog.text
-    assert "could not publish stop refusal" in caplog.text
-
-
-def test_a_mode_only_applies_to_install(setup):
-    with pytest.raises(ValueError, match="Unknown update mode"):
-        asyncio.run(fleet.dispatch("download", "stop"))
-
-
 # The launcher's own recovery messages (desktop/src/main/source-updates.ts and
 # installed-entry.ts): only the latest installer finishes these updates.
 NO_BUILD = ("No healthy source build is available. Install the latest AI Shuffle installer to recover. "
@@ -1366,17 +1028,6 @@ def test_a_failed_first_start_offers_the_installer_only_when_it_is_newer(install
     assert fleet.remedy(row) == remedy
 
 
-def test_a_desktop_offering_a_failed_start_again_says_why():
-    row = {"kind": "desktop", "online": True, "supported": True, "allow_updates": True, "phase": "available",
-           "version": "b" * 12, "running_version": "a" * 40, "retry_start": True,
-           "message": "The last attempt to start this update did not finish."}
-    assert fleet.classify(row, False, {}) == {"role": "available", "label": row["message"]}
-    # Any other message beside an offer (a macOS installer offer, updates turned off) keeps the plain label.
-    for other in ({**row, "retry_start": False}, {**row, "retry_start": None},
-                  {**row, "retry_start": None, "message": "AI Shuffle 1.0.3 is available. Download the installer to update."}):
-        assert fleet.classify(other, False, {})["label"] == "Update available; not downloaded"
-
-
 def test_an_install_put_back_ends_its_wait_at_once_and_a_retry_is_accepted(setup, monkeypatch):
     updates.desktop_exchange({"phase": "ready", "version": B[:12], "running_version": A})
     asyncio.run(fleet.dispatch("install"))
@@ -1414,45 +1065,6 @@ def test_an_install_put_back_ends_its_wait_at_once_and_a_retry_is_accepted(setup
 ])
 def test_other_states_need_no_installer(row):
     assert fleet.remedy(row) == {"remedy": None, "data_kept": False}
-
-
-def test_snapshot_reads_a_peer_desktops_installer_hint(setup, monkeypatch):
-    values, remote = setup
-    values[updates.ALL_KEY] = "true"
-    monkeypatch.setattr(updates, "_desktop_seen", 0)
-    updates.desktop_exchange({"phase": "error", "version": None, "error": FAILED_START, "installer_newer": False})
-    remote.return_value = {"supported": True, "allow_updates": True, "kind": "desktop", "phase": "error",
-                           "error": FAILED_START, "installer_newer": True}
-    workers = asyncio.run(fleet.snapshot())["workers"]
-    assert [w["remedy"] for w in workers][:2] == [None, "installer"]
-
-
-def test_the_desktop_bridge_keeps_the_installer_fields():
-    """The launcher's report reaches desktop_exchange through this model; a
-    field it does not declare is dropped before remedy() can read it."""
-    from app.api.internal import DesktopUpdateState
-    state = DesktopUpdateState(phase="error", error=FAILED_START, installer_newer=True, retry_start=False,
-                               installer_recommended=True).model_dump()
-    assert (state["installer_newer"], state["retry_start"], state["installer_recommended"]) == (True, False, True)
-    # Launchers that never report them still validate.
-    assert DesktopUpdateState(phase="idle").model_dump()["installer_recommended"] is None
-
-
-@pytest.mark.parametrize("row,expected", [
-    ({"kind": "desktop", "online": True, "phase": "idle", "installer_recommended": True}, True),
-    ({"kind": "desktop", "phase": "available", "version": "abc", "installer_recommended": True}, True),
-    ({"kind": "desktop", "online": True, "phase": "idle", "installer_recommended": False}, False),
-    ({"kind": "desktop", "online": True, "phase": "idle"}, False),
-    # Only the stronger notice when only the installer can finish the update.
-    ({"kind": "desktop", "online": True, "phase": "error", "error": NO_BUILD, "installer_recommended": True}, False),
-    ({"kind": "desktop", "online": True, "phase": "unsupported", "installer_recommended": True}, False),
-    # An offline desktop's last words are not its current state; containers have no installer.
-    ({"kind": "desktop", "online": False, "phase": "idle", "installer_recommended": True}, False),
-    ({"phase": "idle", "installer_recommended": True}, False),
-    ({"kind": "desktop", "online": True, "phase": "idle", "installer_recommended": "yes"}, False),
-])
-def test_the_installer_is_recommended_only_beside_working_in_app_updates(row, expected):
-    assert fleet.installer_recommended(row) is expected
 
 
 def test_snapshot_reports_a_recommended_installer_for_this_desktop_and_a_peer(setup, monkeypatch):

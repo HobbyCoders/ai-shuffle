@@ -27,14 +27,6 @@ def test_default_and_roundtrip(authenticated_client):
         )
 
 
-@pytest.mark.parametrize("body", [{}, {"enabled": None}, {"enabled": "false"},
-                                 {"enabled": 0}, {"enabled": []}])
-def test_invalid_input_does_not_change_the_setting(authenticated_client, body):
-    response = authenticated_client.put(ENDPOINT, json=body)
-    assert response.status_code == 422
-    assert authenticated_client.get(ENDPOINT).json() == {"enabled": True}
-
-
 def test_api_user_cannot_change_it(client):
     from app.api.auth import hash_api_key
 

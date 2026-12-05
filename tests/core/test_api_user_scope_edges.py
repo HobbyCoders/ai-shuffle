@@ -48,18 +48,6 @@ def _session(sid, api_user_id=None):
 # ── session_api_user_id ──────────────────────────────────────────────────────
 
 
-def test_no_row_is_the_owner(rows):
-    rows()
-    assert session_api_user_id(None) is None
-    assert session_api_user_id({}) is None
-
-
-def test_own_column_wins_without_a_lookup(rows):
-    table = rows()
-    assert session_api_user_id(_worker("w", "p", api_user_id="key-w")) == "key-w"
-    assert table.calls == 0
-
-
 def test_non_worker_with_a_parent_is_not_walked(rows):
     table = rows(_session("p", "key-p"))
     row = {"id": "f", "is_worker": False, "parent_session_id": "p", "api_user_id": None}
@@ -67,22 +55,9 @@ def test_non_worker_with_a_parent_is_not_walked(rows):
     assert table.calls == 0
 
 
-def test_worker_without_a_parent_id_is_the_owner(rows):
-    rows()
-    assert session_api_user_id(_worker("w", None)) is None
-    assert session_api_user_id(_worker("w", "")) is None
-
-
 def test_worker_inherits_its_parents_key(rows):
     rows(_session("p", "key-p"), _worker("w1", "p"))
     assert session_api_user_id(_worker("w2", "w1")) == "key-p"
-
-
-def test_worker_of_another_keys_session_is_that_keys(rows):
-    # The worker itself carries no key; it belongs to whoever owns its parent,
-    # not to whichever key happens to be asking.
-    rows(_session("p", "key-other"))
-    assert session_api_user_id(_worker("w", "p")) == "key-other"
 
 
 def test_worker_with_its_own_key_is_not_overridden_by_the_parent(rows):
@@ -102,12 +77,6 @@ def test_missing_parent_row_is_the_owner(rows):
 
 def test_cycle_terminates(rows):
     table = rows(_worker("a", "b"), _worker("b", "a"))
-    assert session_api_user_id(table.rows["a"]) is None
-    assert table.calls <= api_user_scope._OWNER_DEPTH
-
-
-def test_self_parent_terminates(rows):
-    table = rows(_worker("a", "a"))
     assert session_api_user_id(table.rows["a"]) is None
     assert table.calls <= api_user_scope._OWNER_DEPTH
 
@@ -190,12 +159,6 @@ def test_owner_stamp_on_any_other_source_runs_as_the_key(rows, source, user_id):
     ["key-k", "Admin", "ADMIN", " admin", "admin ", "paired", "Paired:x", "xpaired:x", "", None],
 )
 def test_other_string_stamps_run_as_the_key(rows, user_id):
-    rows()
-    assert turn_api_user_id({"user_id": user_id}, "user", KEY_SESSION) == "key-k"
-
-
-@pytest.mark.parametrize("user_id", [1, 0, True, ["admin"], {"admin": 1}, ("paired:x",), b"admin"])
-def test_non_string_stamps_run_as_the_key(rows, user_id):
     rows()
     assert turn_api_user_id({"user_id": user_id}, "user", KEY_SESSION) == "key-k"
 

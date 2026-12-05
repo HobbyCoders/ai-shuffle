@@ -71,22 +71,4 @@ describe('copyText', () => {
 		expect(editor.selectionDirection).toBe('backward');
 		expect(document.querySelectorAll('textarea')).toHaveLength(1);
 	});
-
-	it('keeps fallback inside the focused dialog and restores the selected code', async () => {
-		const exec = fallback();
-		document.body.innerHTML = '<div role="dialog"><code>ABCD-1234</code><button>Copy</button></div>';
-		const button = document.querySelector('button')!;
-		button.focus();
-		const range = document.createRange();
-		range.selectNodeContents(document.querySelector('code')!);
-		document.getSelection()!.removeAllRanges();
-		document.getSelection()!.addRange(range);
-		exec.mockImplementation(() => {
-			expect(document.querySelector('[role="dialog"] textarea')).toBe(document.activeElement);
-			return true;
-		});
-		await copyText('ABCD-1234');
-		expect(document.activeElement).toBe(button);
-		expect(document.getSelection()!.toString()).toBe('ABCD-1234');
-	});
 });

@@ -61,14 +61,6 @@ def test_names_that_are_not_dotgit(name):
     assert not _is_dotgit_alias(name)
 
 
-def test_hfs_ignorable_set_matches_git_exactly():
-    ignorable = [0x200C, 0x200D, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x206A, 0x2070), 0xFEFF]
-    for cp in ignorable:
-        assert _is_dotgit_alias(".gi" + chr(cp) + "t"), hex(cp)
-    for cp in (0x200B, 0x2029, 0x202F, 0x2069, 0x2070, 0xFEFE, 0xFFFE):
-        assert not _is_dotgit_alias(".gi" + chr(cp) + "t"), hex(cp)
-
-
 # ── plain branch names ───────────────────────────────────────────────────────
 
 

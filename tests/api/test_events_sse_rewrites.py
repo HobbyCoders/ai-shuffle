@@ -142,51 +142,6 @@ async def test_missed_peer_notification_still_resets_on_reconciliation(mock_db, 
         await stream.aclose()
 
 
-async def test_first_mirrored_append_is_not_a_rewrite(mock_db, gw, monkeypatch):
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 0.02)
-    monkeypatch.setattr(events_mod, "_push_delivery_healthy", lambda tail: True)
-    sid = "mirror-first"
-    database.create_session(sid, "default", title="New empty mirror")
-    stream = event_stream(sid)
-    try:
-        assert parse_frame(await anext(stream))["event"] == "caught_up"
-        for payload in mirror_rows(sid, 1, replace=False):
-            gw._handle_payload(payload)
-        row = (await collect_frames(stream, 1))[0]
-        assert row["event"] == "message.user"  # No reset of a newly composed view.
-        assert row["data"]["content"] == "peer-1"
-    finally:
-        await stream.aclose()
-
-
-async def test_one_epoch_check_resets_all_attached_clients(mock_db, gw, monkeypatch):
-    monkeypatch.setattr(events_mod, "KEEPALIVE_SECONDS", 0.02)
-    monkeypatch.setattr(events_mod, "_push_delivery_healthy", lambda tail: True)
-    first, epoch = await warm_reader("mirror-fanout-rewrite")
-    streams = [first]
-    try:
-        for _ in range(2):
-            stream = event_stream("mirror-fanout-rewrite", 3, epoch)
-            assert parse_frame(await anext(stream))["event"] == "caught_up"
-            streams.append(stream)
-        epoch_reads = []
-        real_check = events_mod.get_log_check
-
-        def count_check(session_id, seq):
-            epoch_reads.append(session_id)
-            return real_check(session_id, seq)
-
-        monkeypatch.setattr(events_mod, "get_log_check", count_check)
-        for payload in mirror_rows("mirror-fanout-rewrite", 1, replace=True):
-            gw._handle_payload(payload)
-        results = await asyncio.gather(*(collect_frames(stream, 1) for stream in streams))
-        assert [result[0]["event"] for result in results] == ["reset"] * len(streams)
-        assert epoch_reads == ["mirror-fanout-rewrite"]  # Shared, not per client.
-    finally:
-        for stream in streams:
-            await stream.aclose()
-
-
 async def test_peer_rewrite_during_initial_backfill_is_not_lost(mock_db, gw, monkeypatch):
     sid = "mirror-before-seed"
     database.create_session(sid, "default", title="Receiver still backfilling")

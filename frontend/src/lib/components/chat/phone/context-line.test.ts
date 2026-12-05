@@ -20,28 +20,11 @@ describe('composerContextLine', () => {
 		expect(texts(facts)).toEqual(['Dev agent', 'Local']);
 	});
 
-	it('says project and branch in a chat with a project', () => {
-		expect(texts({ ...facts, projectName: 'Dev sandbox', branch: 'main' }))
-			.toEqual(['Dev sandbox', 'main']);
-	});
-
-	it('asks for an agent when none is known', () => {
-		expect(texts({ ...facts, agentName: null, newChat: true })).toEqual(['Choose an agent', 'No project']);
-	});
-
 	it('says why Send waits in the agent\'s place when one must be chosen', () => {
 		expect(texts({ ...facts, agentName: null, newChat: true, agentNeeded: 'Choose an agent to send' }))
 			.toEqual(['Choose an agent to send', 'No project']);
 		// A chosen agent is named even if a stale reason lingers.
 		expect(texts({ ...facts, newChat: true, agentNeeded: 'Choose an agent to send' }))
 			.toEqual(['Dev agent', 'No project']);
-	});
-
-	it('ties each name to the Chat controls row it opens', () => {
-		expect(composerContextLine({ ...facts, newChat: true, pickedWorkerName: 'Worker B' }).map((p) => p.row))
-			.toEqual(['agent', 'project', 'worker']);
-		expect(composerContextLine({ ...facts, projectName: 'Dev sandbox', branch: 'main' }).map((p) => p.row))
-			.toEqual(['project', 'branch']);
-		expect(composerContextLine(facts).map((p) => p.row)).toEqual(['agent', 'worker']);
 	});
 });

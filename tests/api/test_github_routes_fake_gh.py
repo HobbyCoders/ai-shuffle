@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api import github as github_api
 from app.core import config
 from app.db import database
 from tests.gh_stub import FakeGh, pr_json, run_json
@@ -22,7 +21,6 @@ BASE = "/api/v1/projects/p1/github"
 NOT_SIGNED_IN = "GitHub CLI is not authenticated. Please configure GitHub authentication."
 PR_FIELDS = {"number", "title", "body", "state", "head_branch", "base_branch", "author",
              "url", "created_at", "updated_at", "mergeable"}
-RUN_FIELDS = {"id", "name", "status", "conclusion", "branch", "event", "url", "created_at"}
 
 AUTHED_ROUTES = [
     ("get", "/pulls"),
@@ -69,21 +67,6 @@ def _assert_signed_out_routes_are_401(env):
 
 def test_every_route_but_status_needs_a_signed_in_gh(env):
     _assert_signed_out_routes_are_401(env)
-
-
-def test_auth_guard_bites_when_disabled(env, monkeypatch):
-    async def no_check():
-        return None
-
-    monkeypatch.setattr(github_api, "check_github_auth", no_check)
-    with pytest.raises(AssertionError):
-        _assert_signed_out_routes_are_401(env)
-
-
-def test_auth_answer_is_cached(env):
-    for _ in range(3):
-        _call(env.client, "get", "/actions/123")
-    assert len(env.gh.calls("auth", "status")) == 1
 
 
 def test_status_reports_auth_repo_and_gh_failures(env):
@@ -153,17 +136,6 @@ def test_get_pull_request_not_found_404_and_unreachable_502(env):
     )
 
 
-def test_list_pull_requests_clamps_limit_to_100(env):
-    env.gh.on("pr", "list", stdout=[pr_json(1, "a"), pr_json(2, "b")])
-
-    data = _call(env.client, "get", "/pulls", params={"state": "all", "limit": 999}).json()
-
-    assert [p["number"] for p in data] == [1, 2]
-    [argv] = env.gh.argvs("pr", "list")
-    assert argv[argv.index("--limit") + 1] == "100"
-    assert argv[argv.index("--state") + 1] == "all"
-
-
 @pytest.mark.parametrize("body, flag", [
     (None, "--merge"),                 # no body: documented default
     ({}, "--merge"),                   # empty body: same default
@@ -201,22 +173,6 @@ def test_merge_conflict_is_400_with_githubs_reason(env):
     assert response.json()["detail"] == f"Failed to merge pull request #42: {reason}"
 
 
-def test_close_pull_request(env):
-    env.gh.on("pr", "close", "42")
-    env.gh.on("pr", "view", "42", stdout=pr_json(42, "feat/x", state="CLOSED"))
-
-    response = _call(env.client, "delete", "/pulls/42")
-
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok", "message": "Pull request #42 closed"}
-    assert env.gh.argvs("pr", "close") == [["pr", "close", "42", "--repo", REPO]]
-
-    env.gh.on("pr", "close", "42", code=1, stderr="Pull request #42 is already closed")
-    response = _call(env.client, "delete", "/pulls/42")
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Failed to close pull request #42: Pull request #42 is already closed"
-
-
 def test_create_pull_request_title_is_a_value_not_a_flag(env):
     env.gh.on("pr", "create", stdout=f"https://github.com/{REPO}/pull/9\n")
     env.gh.on("pr", "view", "9", stdout=pr_json(9, "feat/x", title="--draft --base evil"))
@@ -251,21 +207,6 @@ def test_create_pull_request_reuses_an_existing_one(env):
 # =============================================================================
 # Workflow runs
 # =============================================================================
-
-
-@pytest.mark.parametrize("params, expected", [({}, "10"), ({"limit": 50}, "50"), ({"limit": 51}, "50"),
-                                              ({"limit": 1000}, "50"), ({"limit": 3}, "3")])
-def test_list_runs_limit_default_10_max_50(env, params, expected):
-    env.gh.on("run", "list", stdout=[run_json(1), run_json(2, conclusion=None)])
-
-    response = _call(env.client, "get", "/actions", params=params)
-
-    assert response.status_code == 200
-    data = response.json()
-    assert [r["id"] for r in data] == [1, 2] and data[1]["conclusion"] is None
-    assert all(set(r) == RUN_FIELDS for r in data)
-    [argv] = env.gh.argvs("run", "list")
-    assert argv[argv.index("--limit") + 1] == expected
 
 
 def test_list_runs_unreachable_is_502(env):

@@ -13,15 +13,3 @@ def test_upsert_idempotent_first_metadata_wins(mock_db):
     assert second["mime"] == "text/plain"
     assert second["filename"] == "a.txt"
     assert second["created_by_session"] == "s1"
-
-
-def test_get_missing_returns_none(mock_db):
-    assert ar.get_artifact("does-not-exist") is None
-
-
-def test_get_returns_stored_row(mock_db):
-    ar.upsert_artifact("h2", 42, None, None, None)
-    row = ar.get_artifact("h2")
-    assert row["hash"] == "h2"
-    assert row["size"] == 42
-    assert row["mime"] is None

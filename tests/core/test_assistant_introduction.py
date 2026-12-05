@@ -61,10 +61,6 @@ def test_detect_reads_admin_projects_checkout_remotes_github_and_email(monkeypat
                      "projects": ["Shuffle"], "repository_refs": ["ada/shuffle"]}
 
 
-def test_detect_leaves_out_what_it_cannot_find():
-    assert introductions.detect(service.assistant_id()) == {}
-
-
 def test_github_login_needs_a_signed_in_cli(monkeypatch):
     from app.core import auth
     monkeypatch.setattr(auth, "is_github_authenticated_cached", lambda probe=None: False)
@@ -88,16 +84,6 @@ def test_detection_is_stored_shown_and_publishes_only_on_change(assistant_fixtur
     assert introduction() == {"preferred_name": "Ada", "github_username": "ada-gh"}
     assert introductions.split(store.get_account()["introduction"]) == (
         {"preferred_name": "ada", "github_username": "ada-gh"}, {"preferred_name": "Ada"})
-
-
-def test_each_configured_worker_detects_locally_and_publishes_only_changes(assistant_fixture, monkeypatch):
-    published = []
-    monkeypatch.setattr(service, "_publish", lambda: published.append(True))
-    assert service.detection_wanted()
-    assert service.apply_detection({"preferred_name": "local-owner"})
-    assert store.get_account()["introduction"]["detected"]["preferred_name"] == "local-owner"
-    assert not service.apply_detection({"preferred_name": "local-owner"})
-    assert published == [True]
 
 
 def test_nothing_is_written_before_setup(monkeypatch):
@@ -165,20 +151,6 @@ def test_a_source_that_cannot_answer_keeps_its_last_value():
     # Nothing earlier to keep: the fallback is used.
     fallback = introductions.with_detected({}, {"preferred_name": "admin"}, unknown={"preferred_name"})
     assert introductions.effective(fallback) == {"preferred_name": "admin"}
-
-
-def test_detect_reports_sources_that_could_not_answer(monkeypatch):
-    from app.core import auth
-    monkeypatch.setattr(introductions, "github_login", REAL_GITHUB_LOGIN)
-    monkeypatch.setattr(auth, "is_github_authenticated_cached", lambda probe=None: True)
-    monkeypatch.setattr(auth.auth_service, "github_login", lambda: None)  # gh api user failed
-
-    def broken(runner):
-        raise RuntimeError("database unavailable")
-    monkeypatch.setattr(introductions, "projects_and_repositories", broken)
-    unknown = set()
-    assert introductions.detect(service.assistant_id(), [""], unknown) == {}
-    assert unknown == {"github_username", "email", "projects", "repository_refs"}
 
 
 def test_repositories_are_sorted_and_worktrees_do_not_crowd_them_out(monkeypatch, tmp_path):

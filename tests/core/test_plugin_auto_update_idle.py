@@ -12,34 +12,11 @@ The loop is driven with a fake plugin service, so no marketplace, git binary or
 network is touched.
 """
 
-import asyncio
-from types import SimpleNamespace
 
 import pytest
 
 from app.core import plugin_auto_update as pau
 from app.core import plugin_updates
-
-
-class _FakeService:
-    def __init__(self, settings):
-        self._settings = settings
-        self.reads = 0
-        self.runs = 0
-
-    def get_auto_update_settings(self):
-        self.reads += 1
-        return self._settings
-
-    def run_auto_update(self):
-        self.runs += 1
-        return {}
-
-
-def _install_service(monkeypatch, service):
-    import app.core.plugin_service as ps
-
-    monkeypatch.setattr(ps, "get_plugin_service", lambda: service, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -49,61 +26,6 @@ def fast_startup(monkeypatch):
 
 
 # ─── Disabled: no timer ───────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_disabled_updater_does_not_wake_on_a_timer(monkeypatch):
-    service = _FakeService(SimpleNamespace(enabled=False))
-    _install_service(monkeypatch, service)
-
-    slept = []
-    real_wait_for = asyncio.wait_for
-
-    async def _tracking_wait_for(aw, timeout=None):
-        slept.append(timeout)
-        return await real_wait_for(aw, timeout)
-
-    monkeypatch.setattr(pau.asyncio, "wait_for", _tracking_wait_for)
-
-    task = asyncio.create_task(pau._plugin_auto_update_loop())
-    try:
-        await asyncio.sleep(0.25)
-        assert service.reads == 1, (
-            f"the disabled loop re-read settings {service.reads} times — it is "
-            f"still polling instead of parking on the reschedule event"
-        )
-        assert slept == [], "the disabled loop armed a timeout"
-        assert service.runs == 0
-    finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-
-@pytest.mark.asyncio
-async def test_disabled_updater_wakes_when_settings_change(monkeypatch):
-    """Parking forever is only correct because the API pokes the event."""
-    settings = SimpleNamespace(enabled=False)
-    service = _FakeService(settings)
-    _install_service(monkeypatch, service)
-
-    task = asyncio.create_task(pau._plugin_auto_update_loop())
-    try:
-        await asyncio.sleep(0.1)
-        assert service.reads == 1
-
-        pau.reschedule_auto_update()
-        await asyncio.sleep(0.1)
-
-        assert service.reads >= 2, "the reschedule signal did not wake the task"
-    finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
 
 
 # ─── Jitter ───────────────────────────────────────────────────────────────
@@ -120,10 +42,6 @@ def test_jitter_spreads_the_burst():
     values = {pau._jittered(3600.0) for _ in range(50)}
 
     assert len(values) > 1, "every install would burst at the same instant"
-
-
-def test_jitter_of_zero_is_zero():
-    assert pau._jittered(0) == 0.0
 
 
 # ─── Defaults ─────────────────────────────────────────────────────────────

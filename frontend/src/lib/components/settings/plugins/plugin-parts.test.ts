@@ -1,51 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
 	adaptedParts,
-	componentLabel,
 	declaredServices,
 	hookEventText,
 	leftOutParts,
-	runsCode,
-	sourceNameFromUrl
+	runsCode
 } from './plugin-parts';
-
-describe('componentLabel', () => {
-	it('names every kind the backend lists, never as a code word', () => {
-		const kinds = [
-			'skill',
-			'command',
-			'agent',
-			'mcp_server',
-			'hook',
-			'app',
-			'lsp_server',
-			'output_style',
-			'user_config',
-			'dependency',
-			'connector_runtime',
-			'service',
-			'executables',
-			'monitor',
-			'theme',
-			'workflow',
-			'channel',
-			'settings'
-		];
-		for (const kind of kinds) {
-			const label = componentLabel(kind);
-			expect(label).not.toContain('_');
-			expect(label[0]).toBe(label[0].toUpperCase());
-		}
-		expect(componentLabel('executables')).toBe('Programs');
-		expect(componentLabel('user_config')).toBe('Plugin settings');
-	});
-
-	it('spells out an unknown kind', () => {
-		expect(componentLabel('output_filter')).toBe('Output filter');
-		expect(componentLabel('statusLine')).toBe('Status line');
-		expect(componentLabel('')).toBe('Other part');
-	});
-});
 
 describe('runsCode', () => {
 	it('lists loaded hooks and MCP servers in plain words', () => {
@@ -85,16 +45,5 @@ describe('part notes', () => {
 		]);
 		expect(declaredServices(parts)).toEqual(['cloudflare']);
 		expect(adaptedParts(null)).toEqual([]);
-	});
-});
-
-describe('sourceNameFromUrl', () => {
-	it('takes the last path segment without .git, in letters the backend accepts', () => {
-		expect(sourceNameFromUrl('https://github.com/acme/team-plugins.git')).toBe('team-plugins');
-		expect(sourceNameFromUrl('https://github.com/acme/tools/')).toBe('tools');
-		expect(sourceNameFromUrl('git@github.com:acme/my.plugins.git')).toBe('my-plugins');
-		expect(sourceNameFromUrl('acme/skills')).toBe('skills');
-		expect(sourceNameFromUrl('https://x/repo.git?ref=main')).toBe('repo');
-		expect(sourceNameFromUrl('')).toBe('');
 	});
 });

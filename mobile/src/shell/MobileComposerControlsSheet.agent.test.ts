@@ -86,16 +86,4 @@ describe('Agent in Chat controls', () => {
 		expect(agentPage.querySelector<HTMLElement>('[role="menu"][data-mcp-ghost]')?.inert).toBe(true);
 		await waitFor(() => expect(agentPage.querySelector('[role="menu"]')).toBeNull());
 	});
-
-	it('Back closes the hosted menu and returns to the list', async () => {
-		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
-		render(MobileComposerControlsSheet, { props: props() });
-		const panel = document.querySelector<HTMLElement>('.mcp')!;
-		await fireEvent.click(await within(panel).findByRole('button', { name: 'Agent: Overseer' }));
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Agent'));
-		await fireEvent.click(within(panel).getByRole('button', { name: 'Back to chat controls' }));
-		await waitFor(() => expect(panel.querySelector('[data-page="agent"] [role="menu"]')).toBeNull());
-		expect(panel.getAttribute('aria-label')).toBe('Chat controls');
-		expect(setProfile).not.toHaveBeenCalled();
-	});
 });

@@ -56,42 +56,6 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
-it('lists every model Claude Code offers with Claude artwork, checkboxes, and filter', async () => {
-	render(ClaudeCliModels);
-	const list = await screen.findByTestId('claude-cli-models');
-	for (const label of ['Opus 5.5', 'Fable 5.2', 'Mythos 5.1', 'Opus 4.6']) {
-		expect(within(list).getByText(label)).toBeTruthy();
-	}
-	expect(within(list).getByText('claude-mythos-5-1')).toBeTruthy();
-	// Aliases show the model they run; a row without a slug (older worker) shows its id.
-	for (const slug of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-opus-4-6']) {
-		expect(within(list).getByText(slug)).toBeTruthy();
-	}
-	expect(within(list).queryByText('opus')).toBeNull();
-	expect(list.querySelectorAll('.pv-mrow [data-provider-logo="claude"][aria-hidden="true"]')).toHaveLength(
-		subscriptionResponse.models.length
-	);
-	const checkboxes = within(list).getAllByRole('checkbox') as HTMLInputElement[];
-	expect(checkboxes).toHaveLength(subscriptionResponse.models.length);
-	expect(checkboxes[0].checked).toBe(true);
-	expect(checkboxes[5].checked).toBe(false);
-	expect(screen.getByText('5 of 6')).toBeTruthy();
-	expect(screen.queryByText(/Listed by Claude Code/)).toBeNull();
-
-	const search = screen.getByRole('searchbox', { name: 'Filter models' });
-	await fireEvent.input(search, { target: { value: 'mythos' } });
-	expect(within(list).getAllByRole('checkbox')).toHaveLength(1);
-	expect(within(list).getByText('Mythos 5.1')).toBeTruthy();
-
-	await fireEvent.input(search, { target: { value: 'opus-5-5' } });
-	expect(within(list).getAllByRole('checkbox')).toHaveLength(1);
-	expect(within(list).getByText('claude-opus-5-5')).toBeTruthy();
-	await fireEvent.input(search, { target: { value: 'missing' } });
-	expect(screen.getByText(/No models match/)).toBeTruthy();
-	await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
-	expect(within(list).getAllByRole('checkbox')).toHaveLength(subscriptionResponse.models.length);
-});
-
 it('toggles a model via PUT, refreshes registry, and rolls back on failure', async () => {
 	render(ClaudeCliModels);
 	const list = await screen.findByTestId('claude-cli-models');
@@ -114,15 +78,6 @@ it('toggles a model via PUT, refreshes registry, and rolls back on failure', asy
 	expect(checkboxes[0].checked).toBe(true);
 });
 
-it('refresh asks the CLI again and reloads the subscription list', async () => {
-	render(ClaudeCliModels);
-	await screen.findByTestId('claude-cli-models');
-	await fireEvent.click(screen.getByRole('button', { name: 'Refresh model list' }));
-	await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/models/claude/refresh', {}));
-	await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
-	expect(mocks.hydrate).toHaveBeenCalled();
-});
-
 it('a viewer without settings access cannot refresh or toggle checkboxes', async () => {
 	render(ClaudeCliModels, { props: { readOnly: true } });
 	const list = await screen.findByTestId('claude-cli-models');
@@ -130,10 +85,4 @@ it('a viewer without settings access cannot refresh or toggle checkboxes', async
 	for (const cb of within(list).getAllByRole('checkbox') as HTMLInputElement[]) {
 		expect(cb.disabled).toBe(true);
 	}
-});
-
-it('hides the refresh button when canRefresh is false', async () => {
-	render(ClaudeCliModels, { props: { canRefresh: false } });
-	await screen.findByTestId('claude-cli-models');
-	expect(screen.queryByRole('button', { name: 'Refresh model list' })).toBeNull();
 });

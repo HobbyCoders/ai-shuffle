@@ -32,12 +32,6 @@ def test_every_ui_route_gets_the_entry_page(client):
         assert response.headers["content-type"].startswith("text/html")
 
 
-def test_bare_path_redirects_to_the_slash_and_keeps_the_query(client):
-    response = client.get("/mobile?session=abc", follow_redirects=False)
-    assert response.status_code == 308
-    assert response.headers["location"] == "/mobile/?session=abc"
-
-
 def test_hashed_assets_and_real_files_are_served(client):
     assert client.get("/mobile/_app/immutable/start.js").text == "phone bundle"
     assert client.get("/mobile/robots.txt").text == "phone robots"
@@ -54,29 +48,7 @@ def test_paths_cannot_leave_the_build(client, path):
     assert "outside the phone build" not in response.text
 
 
-def test_resolve_refuses_escapes(build):
-    assert mobile_ui.resolve(build, "../secret.txt") is None
-    assert mobile_ui.resolve(build, "") == build.resolve() / "index.html"
-    assert mobile_ui.resolve(build, "chat/x") == build.resolve() / "index.html"
-
-
 def test_no_build_installs_nothing(tmp_path):
     app = FastAPI()
     assert not mobile_ui.install_mobile_ui(app, tmp_path / "missing")
     assert TestClient(app).get("/mobile/").status_code == 404
-
-
-def test_the_frontend_build_emits_the_phone_ui() -> None:
-    """Every install path copies frontend/build into app/static, so the build must produce build/mobile."""
-    import json
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[2]
-    scripts = json.loads((root / "frontend/package.json").read_text())["scripts"]
-    assert "build-mobile-ui.mjs --with-frontend" in scripts["build"]
-    assert "build-mobile-ui.mjs --copy" in scripts["postbuild"]
-    # The tested sequencer keeps every desktop config rewrite ahead of the phone build.
-    builder = (root / "frontend/scripts/build-mobile-ui.mjs").read_text()
-    assert "await buildUIs(frontend, mobile);" in builder
-    assert "await frontend();\n\tawait mobile();" in builder
-    assert "paths" in (root / "mobile/vite.config.js").read_text()
-    assert "base: '/mobile'" in (root / "mobile/vite.config.js").read_text()

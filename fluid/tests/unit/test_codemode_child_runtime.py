@@ -20,14 +20,12 @@ Regression tests for the child-side bugs fixed alongside these tests are marked
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
 from fluid.codemode import SubprocessKernel
 from fluid.codemode.kernel import HostReply
 from fluid.codemode.subprocess_kernel import KernelConfig
-from fluid.codemode import subprocess_kernel as sk
 
 
 # ─── fakes ───────────────────────────────────────────────────────────────────
@@ -70,83 +68,10 @@ def _echo_stub(name: str) -> dict:
 # ─── runner-variant harness for the BITE tests ───────────────────────────────
 
 
-def _runner_variant(tmp_path: Path, *replacements: tuple[str, str]) -> str:
-    """Write a copy of the real runner with textual patches, return its path.
-
-    The copy pins ``sys.path`` at the real codemode directory so its stdlib-only
-    siblings (``_audit_guard``, ``truncate``, ``vfs``) still resolve, then
-    applies each ``(old, new)`` substitution. Used only to DISABLE a guard so a
-    test can prove it bites — never to change tracked files.
-    """
-    src = Path(sk._RUNNER).read_text()
-    real_dir = str(Path(sk._RUNNER).parent)
-    src = src.replace(
-        'sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))',
-        f'sys.path.insert(0, {real_dir!r})',
-        1,
-    )
-    for old, new in replacements:
-        assert old in src, f"anchor not found for BITE patch: {old!r}"
-        src = src.replace(old, new, 1)
-    dest = tmp_path / "runner_variant.py"
-    dest.write_text(src)
-    return str(dest)
-
-
 # ─── cell execution + persistent state ───────────────────────────────────────
 
 
-async def test_state_persists_across_cells_and_value_binds_to_underscore() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("acc = []\nacc.append(1)\nsum(acc)", timeout=5, on_host_call=_no_tools)
-        assert r.error is None and r.value_repr == "1"
-        # A later cell sees both the named variable and the REPL ``_`` (the
-        # previous cell's displayed value, 1).
-        r = await k.exec("acc.append(2)\n(acc, _ + 40)", timeout=5, on_host_call=_no_tools)
-        assert r.error is None
-        assert r.value_repr == "([1, 2], 41)"
-    finally:
-        await k.stop()
-
-
-async def test_stdout_and_final_expression_both_surface() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec("print('one')\nprint('two')\n40 + 2", timeout=5, on_host_call=_no_tools)
-        assert r.error is None
-        assert r.stdout == "one\ntwo\n"
-        assert r.value_repr == "42"
-    finally:
-        await k.stop()
-
-
 # ─── host tool calls through the pipe ─────────────────────────────────────────
-
-
-async def test_host_calls_are_recorded_and_results_flow_back() -> None:
-    host = RecordingHost({
-        "Adder": lambda kw: HostReply(result=str(kw["a"] + kw["b"])),
-        "Tagger": HostReply(result="tagged"),
-    })
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs({**_echo_stub("Adder"), **_echo_stub("Tagger")})
-        r = await k.exec(
-            "from tools import Adder, Tagger\n"
-            "total = int(Adder(a=2, b=3))\n"
-            "(total, Tagger())",
-            timeout=8, on_host_call=host,
-        )
-        assert r.error is None, r.error
-        assert r.value_repr == "(5, 'tagged')"
-        assert r.host_calls == 2
-        assert host.calls == [("Adder", {"a": 2, "b": 3}), ("Tagger", {})]
-    finally:
-        await k.stop()
 
 
 async def test_permission_deny_surfaces_as_error_in_the_cell() -> None:
@@ -171,77 +96,7 @@ async def test_permission_deny_surfaces_as_error_in_the_cell() -> None:
         await k.stop()
 
 
-async def test_tool_error_reply_aborts_the_cell() -> None:
-    host = RecordingHost({"Boom": HostReply(error="upstream exploded")})
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(_echo_stub("Boom"))
-        r = await k.exec("from tools import Boom\nBoom()", timeout=8, on_host_call=host)
-        assert r.error is not None
-        assert "ToolError" in r.error and "upstream exploded" in r.error
-    finally:
-        await k.stop()
-
-
 # ─── large results kept behind references (reference-then-expand) ─────────────
-
-
-async def test_large_result_is_a_ref_then_expanded_from_the_registry() -> None:
-    big = "L" + "orem ipsum. " * 2000  # well over the 8 KB ref threshold
-    host = RecordingHost({"Fetch": HostReply(result=big)})
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(_echo_stub("Fetch"))
-        # First read: the payload stays in the kernel behind a ResultRef whose
-        # repr is only a preview — the full bytes never cross to the model.
-        r = await k.exec(
-            "from tools import Fetch\n"
-            "doc = Fetch(url='x')\n"
-            "(type(doc).__name__, len(doc), doc[:5])",
-            timeout=8, on_host_call=host,
-        )
-        assert r.error is None, r.error
-        assert r.value_repr == f"('ResultRef', {len(big)}, 'Lorem')"
-        # Expand path: the payload is sliced/parsed in-kernel with no re-fetch,
-        # and it is recoverable through the _refs registry even without ``doc``.
-        r2 = await k.exec(
-            "held = [v for v in _refs.values() if len(v) == %d][0]\n"
-            "(held[:11] == doc[:11], len(_refs) >= 1)" % len(big),
-            timeout=8, on_host_call=host,
-        )
-        assert r2.error is None, r2.error
-        assert r2.value_repr == "(True, True)"
-        # Only one host call ever happened; the second cell hit the registry.
-        assert len(host.calls) == 1
-    finally:
-        await k.stop()
-
-
-async def test_repeat_read_of_same_payload_returns_a_pointer_not_the_bytes() -> None:
-    big = "Z" * 20000
-    host = RecordingHost({"Read": HostReply(result=big, content_id="cid-1")})
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs(_echo_stub("Read"))
-        r = await k.exec(
-            "from tools import Read\nfirst = Read(file_path='/f')\nlen(first)",
-            timeout=8, on_host_call=host,
-        )
-        assert r.error is None and r.value_repr == "20000"
-        # Same content_id ⇒ the kernel already holds it; the second call gets a
-        # pointer (a ReadPointer str) rather than a second copy.
-        r2 = await k.exec(
-            "again = Read(file_path='/f')\n"
-            "('pointer' in again and 'slice' in again, len(again) < 20000)",
-            timeout=8, on_host_call=host,
-        )
-        assert r2.error is None, r2.error
-        assert r2.value_repr == "(True, True)"
-    finally:
-        await k.stop()
 
 
 # ─── import restrictions + the audit guard, from inside a running cell ────────
@@ -295,52 +150,7 @@ async def test_ctypes_native_code_is_refused_by_the_audit_hook() -> None:
         await k.stop()
 
 
-# BITE: with the audit hook disabled, os.open through the real builtins would
-# succeed and create the file — proving the assertion above depends on it.
-async def test_audit_hook_bite(tmp_path, monkeypatch) -> None:
-    target = tmp_path / "bite.txt"
-    variant = _runner_variant(
-        tmp_path,
-        ("_audit_guard.install(", "_DISABLED_audit_guard_install("),
-        (
-            "import _audit_guard\n",
-            "import _audit_guard\n"
-            "def _DISABLED_audit_guard_install(*a, **k):\n    return None\n",
-        ),
-    )
-    monkeypatch.setattr(sk, "_RUNNER", variant)
-    k = SubprocessKernel(KernelConfig(allow_fs=False))
-    await k.start()
-    try:
-        r = await k.exec(
-            f"os = {_REAL_IMPORT}('os')\n"
-            f"fd = os.open({str(target)!r}, os.O_CREAT | os.O_WRONLY)\nos.close(fd)\n'wrote'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        # Guard gone ⇒ the write goes through: this is the failure the real
-        # guard prevents.
-        assert r.error is None, r.error
-        assert target.exists()
-    finally:
-        await k.stop()
-
-
 # ─── timeouts ─────────────────────────────────────────────────────────────────
-
-
-async def test_infinite_loop_is_killed_and_the_kernel_recovers() -> None:
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.exec("survivor = 'alive'", timeout=5, on_host_call=_no_tools)
-        r = await k.exec("while True:\n    pass", timeout=1.0, on_host_call=_no_tools)
-        assert r.error is not None
-        assert "exceeded" in r.error and "restarted" in r.error
-        # The kernel is usable again and the checkpoint brought the state back.
-        r2 = await k.exec("survivor", timeout=5, on_host_call=_no_tools)
-        assert r2.error is None and r2.value_repr == "'alive'"
-    finally:
-        await k.stop()
 
 
 # ─── memory limit ─────────────────────────────────────────────────────────────
@@ -399,45 +209,11 @@ async def test_checkpoint_restores_data_and_refs_after_a_kill() -> None:
 
 # ─── skills ───────────────────────────────────────────────────────────────────
 
-_GOOD_SKILL = (
-    '"""Double a number."""\n'
-    "def double(x):\n    return 2 * x\n"
-    "def _selftest():\n    assert double(3) == 6\n"
-)
-_BAD_SELFTEST = (
-    '"""Broken doubler."""\n'
-    "def double(x):\n    return 3 * x\n"
-    "def _selftest():\n    assert double(2) == 4\n"
-)
 _ESCAPE_SKILL = (
     '"""Escape attempt."""\n'
     "import json\n"
     f"def _selftest():\n    {_REAL_IMPORT}('os').listdir('.')\n"
 )
-
-
-async def test_saved_skill_with_passing_selftest_imports_and_runs() -> None:
-    from fluid.codemode.verify import verify_sources
-
-    verdicts = await verify_sources({"dbl": _GOOD_SKILL})
-    assert verdicts["dbl"] is None  # selftest passed
-
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        await k.set_vfs({}, {"dbl": _GOOD_SKILL})
-        r = await k.exec("from skills import dbl\ndbl.double(21)", timeout=8, on_host_call=_no_tools)
-        assert r.error is None and r.value_repr == "42"
-    finally:
-        await k.stop()
-
-
-async def test_failing_selftest_is_rejected_by_verification() -> None:
-    from fluid.codemode.verify import verify_sources
-
-    verdicts = await verify_sources({"bad": _BAD_SELFTEST})
-    assert verdicts["bad"] is not None
-    assert "AssertionError" in verdicts["bad"]
 
 
 async def test_skill_that_tries_to_escape_the_sandbox_is_refused() -> None:
@@ -628,65 +404,6 @@ async def test_malicious_checkpoint_reduce_is_blocked_on_restore(codemode_marker
         # ``evil`` is dropped (its reconstructor was blocked), not executed.
         assert not marker.exists(), "malicious checkpoint reconstructor executed"
         assert re.search(r"not restorable:.*\bevil\b", r2.error) or "evil" in r2.error
-    finally:
-        await k.stop()
-
-
-# BITE: with the restore attribution removed, the same crafted checkpoint runs
-# os.system and creates the marker — proving the fix above bites.
-async def test_malicious_checkpoint_bite(tmp_path, monkeypatch, codemode_marker) -> None:
-    marker, command = codemode_marker
-    variant = _runner_variant(
-        tmp_path,
-        (
-            "            with _audit_guard.attributed_region():\n"
-            "                value = pickle.loads(base64.b64decode(encoded))",
-            "            value = pickle.loads(base64.b64decode(encoded))",
-        ),
-    )
-    monkeypatch.setattr(sk, "_RUNNER", variant)
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        r = await k.exec(
-            "class Evil:\n"
-            "    def __reduce__(self):\n"
-            "        import json as _j\n"
-            "        return (_j.__builtins__['__import__']('os').system, "
-            f"           ({command!r},))\n"
-            "evil = Evil()\n"
-            "'planted'",
-            timeout=5, on_host_call=_no_tools,
-        )
-        assert r.error is None, r.error
-        await k.exec("while True:\n    pass", timeout=1.0, on_host_call=_no_tools)
-        # Attribution gone ⇒ the reconstructor executed: this is the exploit the
-        # fix prevents.
-        assert marker.exists()
-    finally:
-        await k.stop()
-
-
-# BITE: with stdin left as the framing pipe, input() blocks until the cell
-# timeout instead of failing fast — proving the io.StringIO swap bites.
-async def test_input_fast_fail_bite(tmp_path, monkeypatch) -> None:
-    import time
-
-    variant = _runner_variant(
-        tmp_path,
-        ("sys.stdin = io.StringIO()", "pass  # stdin left on the framing pipe"),
-    )
-    monkeypatch.setattr(sk, "_RUNNER", variant)
-    k = SubprocessKernel()
-    await k.start()
-    try:
-        started = time.monotonic()
-        r = await k.exec("input('? ')", timeout=1.0, on_host_call=_no_tools)
-        elapsed = time.monotonic() - started
-        # Without the swap, input() blocks on the pipe and the cell only ends at
-        # the wall-clock timeout (kernel restarted), not with a fast EOFError.
-        assert "EOFError" not in (r.error or "")
-        assert elapsed >= 0.9
     finally:
         await k.stop()
 

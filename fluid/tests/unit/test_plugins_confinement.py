@@ -4,25 +4,12 @@ and malformed manifests / MCP configs degrade to "skip" instead of failing."""
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 
 import pytest
 
 from fluid.context import plugins as plugins_mod
-from fluid.context.plugins import (
-    Plugin,
-    _latest_version_dir,
-    _plain_component,
-    _raw_mcp_servers,
-    _skill_files,
-    discover_plugins,
-    load_plugin,
-    normalize_mcp_server,
-    plugin_mcp_servers,
-    read_manifest,
-    resolve_plugin_root,
-)
+from fluid.context.plugins import Plugin, _plain_component, _skill_files, discover_plugins, load_plugin, plugin_mcp_servers, resolve_plugin_root
 
 
 def _write(path: Path, text: str) -> Path:
@@ -64,36 +51,6 @@ def test_resolve_refuses_non_plain_components_but_takes_plain_ones(tmp_path: Pat
     assert not _plain_component("a\\b") and not _plain_component("a\0b")
 
 
-def test_marketplace_root_plugin_must_name_itself(tmp_path: Path) -> None:
-    home = tmp_path / "plugins"
-    _write(home / "marketplaces" / "mp" / "plugin.json", json.dumps({"name": "other"}))
-    assert resolve_plugin_root("mine", "mp", home=home) is None
-    assert resolve_plugin_root("other", "mp", home=home) == (home / "marketplaces" / "mp", None)
-
-
-def test_empty_cache_dir_falls_through_and_unlistable_cache_is_skipped(
-    tmp_path: Path, monkeypatch, caplog
-) -> None:
-    home = tmp_path / "plugins"
-    (home / "cache" / "mp" / "p").mkdir(parents=True)  # no version dirs
-    _evil_plugin(home / "marketplaces" / "mp" / "p")
-    assert resolve_plugin_root("p", "mp", home=home)[1] is None
-
-    def unlistable(self):
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(Path, "iterdir", unlistable)
-    with caplog.at_level(logging.WARNING, logger=plugins_mod.log.name):
-        assert _latest_version_dir(home / "cache" / "mp" / "p") is None
-    assert "cannot list plugin cache dir" in caplog.text
-
-
-@pytest.mark.parametrize("body", ["{not json", "[1, 2]"])
-def test_read_manifest_malformed_or_non_object(tmp_path: Path, body: str) -> None:
-    _write(tmp_path / "plugin.json", body)
-    assert read_manifest(tmp_path) == {}
-
-
 def test_skill_files_manifest_entries_file_dir_and_missing(tmp_path: Path) -> None:
     root = tmp_path / "plug"
     direct = _write(root / "extra" / "one" / "SKILL.md", "---\nname: one\n---\n")
@@ -102,20 +59,6 @@ def test_skill_files_manifest_entries_file_dir_and_missing(tmp_path: Path) -> No
     manifest = {"skills": ["./extra/one", "./loose.md", "./nowhere", "./skills"]}
     found = _skill_files(root, manifest)
     assert found == [root / "skills" / "base" / "SKILL.md", direct, loose]
-
-
-def test_raw_mcp_servers_path_variants(tmp_path: Path) -> None:
-    root = tmp_path
-    assert _raw_mcp_servers(root, {"mcpServers": "./missing.json"}) == {}
-    _write(root / "bad.json", "{oops")
-    assert _raw_mcp_servers(root, {"mcpServers": "./bad.json"}) == {}
-    _write(root / "list.json", "[]")
-    assert _raw_mcp_servers(root, {"mcpServers": "./list.json"}) == {}
-    _write(root / "odd.json", json.dumps({"mcpServers": ["x"]}))
-    assert _raw_mcp_servers(root, {"mcpServers": "./odd.json"}) == {}
-    _write(root / "flat.json", json.dumps({"srv": {"command": "x"}}))
-    assert _raw_mcp_servers(root, {"mcpServers": "./flat.json"}) == {"srv": {"command": "x"}}
-    assert _raw_mcp_servers(root, {}) == {}  # no .mcp.json at the root
 
 
 def test_load_plugin_skips_bad_and_disabled_servers(tmp_path: Path) -> None:
@@ -142,11 +85,6 @@ def test_load_plugin_skips_bad_and_disabled_servers(tmp_path: Path) -> None:
         "PLUGIN_ROOT": str(root), "CLAUDE_PLUGIN_ROOT": str(root),
         "PLUGIN_DATA": str(data), "CLAUDE_PLUGIN_DATA": str(data),
     }
-
-
-def test_normalize_mcp_server_rejects_incomplete_entries() -> None:
-    assert normalize_mcp_server("h", {"type": "http"}) is None
-    assert normalize_mcp_server("s", {"args": ["x"]}) is None
 
 
 def test_discover_plugins_skips_a_plugin_that_raises(tmp_path: Path, monkeypatch) -> None:

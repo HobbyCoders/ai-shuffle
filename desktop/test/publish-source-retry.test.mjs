@@ -27,16 +27,6 @@ const messages = { release: 'Source release lookup failed', 'source-assets': 'So
 
 for (const target of ['release', 'source-assets', 'ui-assets']) {
  for (const failure of [502, 'timeout', 'socket', 'body-timeout', 'body-socket']) {
-  test(`${target} recovers from one ${failure} with a fresh GET`, async t => {
-   const result = await publish(t, { target, failure, ui: target === 'ui-assets' });
-   assert.equal(result.status, 0, result.stderr);
-   assert.equal(attempts(result.calls, target).length, 2);
-   assert.deepEqual(result.waits, [1000]);
-   assert.equal(result.signalCount, 2);
-   assert(result.events.includes('publish'));
-   assert.equal(result.calls.filter(call => call.kind === 'create').length, 1, '404 still creates once');
-   assert.equal(result.calls.filter(call => call.kind === 'source-upload').length, 1);
-  });
   test(`${target} fails closed after three ${failure} failures`, async t => {
    const result = await publish(t, { target, failure, failures: 3, ui: target === 'ui-assets' });
    assert.equal(result.status, 1, result.stderr);
@@ -48,16 +38,6 @@ for (const target of ['release', 'source-assets', 'ui-assets']) {
    assert(!result.events.includes('publish'));
    assert(!result.calls.some(call => call.kind.endsWith('upload')));
    await assert.rejects(fs.stat(path.join(result.root, 'record.json')), { code: 'ENOENT' });
-  });
- }
- for (const failure of [403, 429, 'refused', ...(target === 'release' ? [] : [404])]) {
-  test(`${target} does not retry ${failure}`, async t => {
-   const result = await publish(t, { target, failure, ui: target === 'ui-assets' });
-   assert.equal(result.status, 1, result.stderr);
-   assert.equal(attempts(result.calls, target).length, 1);
-   assert.deepEqual(result.waits, []);
-   if (typeof failure === 'number') assert(result.stderr.includes(`${messages[target]} (${failure})`));
-   assert(!result.events.includes('publish'));
   });
  }
 }

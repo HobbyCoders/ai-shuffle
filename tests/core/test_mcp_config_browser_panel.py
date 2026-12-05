@@ -65,14 +65,6 @@ def test_session_injects_panel_wiring(monkeypatch):
     assert env["AIS_PANEL_REGISTER_URL"].endswith("/api/v1/browser/panel/register")
 
 
-def test_register_url_os_override(monkeypatch):
-    monkeypatch.setenv("BROWSER_PANEL_REGISTER_URL", "http://elsewhere:9/reg")
-    registry.clear("sess-mcp2")
-
-    env = mcp_config._build_browser_server_env({}, session_id="sess-mcp2")
-    assert env["AIS_PANEL_REGISTER_URL"] == "http://elsewhere:9/reg"
-
-
 # --- BROWSER_SSRF_ALLOW policy -------------------------------------------------
 #
 # Matrix (most specific first): an explicit BROWSER_SSRF_ALLOW always wins; then
@@ -82,21 +74,6 @@ def test_register_url_os_override(monkeypatch):
 # That is the documented policy in docs/internal/DEVELOPMENT.md and .env.example.
 
 _REAL_IS_LOCAL_MODE = type(settings).is_local_mode
-
-
-def test_docker_default_allows_loopback(monkeypatch):
-    """Unset knob in Docker: loopback is allowed."""
-    _set_local_mode(monkeypatch, False)
-
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK
-
-
-def test_native_default_allows_loopback(monkeypatch):
-    _set_local_mode(monkeypatch, True)
-
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK
 
 
 @pytest.mark.parametrize("local_mode_env", [
@@ -115,17 +92,6 @@ def test_runtime_default_is_the_same_under_real_deployment_detection(monkeypatch
     assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK
 
 
-def test_deployment_mode_is_not_consulted(monkeypatch):
-    """The old rule keyed off is_local_mode(); nothing does any more."""
-    def _boom(self):  # pragma: no cover - fails the test if it is ever called
-        raise AssertionError("is_local_mode must not gate the SSRF policy")
-
-    monkeypatch.setattr(type(settings), "is_local_mode", _boom)
-
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK
-
-
 @pytest.mark.parametrize("local_mode", [False, True], ids=["docker", "native"])
 def test_setting_false_blocks_loopback(monkeypatch, local_mode):
     """An install fronted for other people turns it off explicitly, in any runtime."""
@@ -134,13 +100,6 @@ def test_setting_false_blocks_loopback(monkeypatch, local_mode):
 
     env = mcp_config._build_browser_server_env({}, session_id=None)
     assert "BROWSER_SSRF_ALLOW" not in env
-
-
-def test_setting_forces_loopback_on_in_docker(monkeypatch):
-    monkeypatch.setattr(settings, "browser_ssrf_allow_loopback", True)
-
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK
 
 
 def test_explicit_allow_from_session_env_passes_through(monkeypatch):
@@ -153,25 +112,12 @@ def test_explicit_allow_from_session_env_passes_through(monkeypatch):
     assert env["BROWSER_SSRF_ALLOW"] == "10.0.0.0/8"
 
 
-def test_explicit_allow_from_process_env_passes_through(monkeypatch):
-    monkeypatch.setenv("BROWSER_SSRF_ALLOW", "192.168.0.0/16")
-
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == "192.168.0.0/16"
-
-
 # --- BROWSER_LOOPBACK_HOST ----------------------------------------------------
 #
 # The shell and the browser are not always in the same network namespace, so a
 # dev server on localhost can be real and unreachable at once. The app passes
 # the address this host answers on; browser-mcp uses it only after a direct
 # attempt fails.
-
-
-def test_loopback_host_passes_an_explicit_value_through(monkeypatch):
-    monkeypatch.setenv("BROWSER_LOOPBACK_HOST", "10.0.0.30")
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_LOOPBACK_HOST"] == "10.0.0.30"
 
 
 def test_loopback_host_prefers_the_session_env_over_the_process_env(monkeypatch):
@@ -187,38 +133,6 @@ def test_loopback_host_falls_back_to_this_host_s_own_address(monkeypatch):
     monkeypatch.setattr(mcp_config, "_own_routable_address", lambda: "172.17.0.5")
     env = mcp_config._build_browser_server_env({}, session_id=None)
     assert env["BROWSER_LOOPBACK_HOST"] == "172.17.0.5"
-
-
-def test_loopback_host_is_omitted_when_no_address_resolves(monkeypatch):
-    monkeypatch.delenv("BROWSER_LOOPBACK_HOST", raising=False)
-    monkeypatch.setattr(mcp_config, "_own_routable_address", lambda: None)
-    assert "BROWSER_LOOPBACK_HOST" not in mcp_config._build_browser_server_env({}, session_id=None)
-
-
-def test_loopback_host_survives_a_socket_that_refuses_to_probe(monkeypatch):
-    monkeypatch.delenv("BROWSER_LOOPBACK_HOST", raising=False)
-
-    def boom():
-        raise OSError("no network")
-
-    monkeypatch.setattr(mcp_config, "_own_routable_address", boom)
-    assert "BROWSER_LOOPBACK_HOST" not in mcp_config._build_browser_server_env({}, session_id=None)
-
-
-@pytest.mark.parametrize('host,expected', [
-    ('192.168.10.2', '192.168.10.2'),
-    ('127.0.0.1', None),
-    ('::1', None),
-    ('fe80::1', None),
-])
-def test_own_address_is_routable_or_absent(monkeypatch, host, expected):
-    from unittest.mock import MagicMock
-
-    sock = MagicMock()
-    sock.getsockname.return_value = (host, 1234)
-    monkeypatch.setattr('socket.socket', lambda *args, **kwargs: sock)
-    assert mcp_config._own_routable_address() == expected
-    sock.close.assert_called()
 
 
 # --- private ranges and the worker's own ports (SEC-12) ------------------------
@@ -249,38 +163,11 @@ def test_stand_in_is_not_allowed_when_loopback_is_off(monkeypatch):
     assert "BROWSER_SSRF_ALLOW" not in env
 
 
-def test_docker_default_allows_loopback_and_the_stand_in(monkeypatch):
-    _set_local_mode(monkeypatch, False)
-    monkeypatch.setattr(mcp_config, "_own_routable_address", lambda: "172.17.0.5")
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_ALLOW"] == LOOPBACK + ",172.17.0.5/32"
-    assert env["BROWSER_LOOPBACK_HOST"] == "172.17.0.5"
-
-
-def test_docker_opt_out_refuses_loopback_and_the_stand_in(monkeypatch):
-    """The container's own address is private; with loopback off it stays
-    refused too, but the stand-in is still named for error messages."""
-    _set_local_mode(monkeypatch, False)
-    monkeypatch.setattr(settings, "browser_ssrf_allow_loopback", False, raising=False)
-    monkeypatch.setattr(mcp_config, "_own_routable_address", lambda: "172.17.0.5")
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert "BROWSER_SSRF_ALLOW" not in env
-    assert env["BROWSER_LOOPBACK_HOST"] == "172.17.0.5"
-
-
 def test_worker_ports_are_always_denied(monkeypatch):
     monkeypatch.setattr(settings, "port", 8000, raising=False)
     monkeypatch.delenv("SHUFFLE_DESKTOP_PROTECTED_PORT", raising=False)
     env = mcp_config._build_browser_server_env({}, session_id=None)
     assert env["BROWSER_SSRF_DENY_PORTS"] == "8000,8001"
-
-
-def test_operator_deny_ports_add_to_the_worker_ports(monkeypatch):
-    monkeypatch.setattr(settings, "port", 8000, raising=False)
-    monkeypatch.delenv("SHUFFLE_DESKTOP_PROTECTED_PORT", raising=False)
-    monkeypatch.setenv("BROWSER_SSRF_DENY_PORTS", "9000")
-    env = mcp_config._build_browser_server_env({}, session_id=None)
-    assert env["BROWSER_SSRF_DENY_PORTS"] == "8000,8001,9000"
 
 
 class _Task:

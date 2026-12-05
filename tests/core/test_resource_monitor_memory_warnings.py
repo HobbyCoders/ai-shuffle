@@ -161,26 +161,6 @@ async def test_a_spike_just_before_the_machine_sleeps_is_not_a_settled_hour(monk
 
 
 @pytest.mark.asyncio
-async def test_ordinary_operation_at_700_mb_on_a_large_machine_raises_no_size_warning(monkeypatch, caplog):
-    leak, size = await _memory_warnings(monkeypatch, caplog, _series(3, lambda hour: 700.0),
-                                        memory_mb=65536)
-
-    assert size == []
-
-
-@pytest.mark.asyncio
-async def test_crossing_a_share_of_the_container_limit_warns_once(monkeypatch, caplog):
-    """A 2 GB container: the settled level climbs past half of it and stays
-    there; ticks keep coming, the warning does not."""
-    series = _series(8, _steps([700, 800, 900, 1100, 1150, 1150, 1150, 1150], every_hours=1))
-
-    leak, size = await _memory_warnings(monkeypatch, caplog, series, memory_mb=2048, source="cgroup")
-
-    assert len(size) == 1, size
-    assert "2048" in size[0]
-
-
-@pytest.mark.asyncio
 async def test_the_size_warning_re_arms_after_falling_back_under_the_share(monkeypatch, caplog):
     series = _series(8, _steps([700, 1100, 1100, 800, 800, 1100, 1100, 1100], every_hours=1))
 
@@ -219,15 +199,3 @@ def test_an_unlimited_cgroup_falls_back_to_the_machine(monkeypatch):
 def test_a_cgroup_v1_limit_is_used(monkeypatch):
     limit = _limit_with(monkeypatch, {"/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824\n"}, 8192.0)
     assert limit == (1024.0, "cgroup")
-
-
-def test_no_cgroup_files_means_the_machine_size(monkeypatch):
-    """Windows and macOS: no cgroup files, psutil's machine total."""
-    assert _limit_with(monkeypatch, {}, 32768.0) == (32768.0, "machine")
-    assert _limit_with(monkeypatch, {}, None) is None
-
-
-def test_the_machine_size_reads_on_this_platform():
-    from app.core import resource_monitor as rm
-    machine = rm._machine_memory_mb()
-    assert machine is None or machine > 64

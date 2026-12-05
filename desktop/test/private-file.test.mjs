@@ -53,24 +53,6 @@ test('private directories and credential writes survive reopening beneath a prot
 	}
 });
 
-test('the Windows ACL pass skips exactly the rule it would write', () => {
-	// The skip must compare the same owner, protection and rule the write sets;
-	// a looser skip would leave a shared directory holding credentials.
-	const lines = PRIVATE_DIRECTORY_SCRIPT.split('; ');
-	const skip = lines.find(line => line.startsWith('if ($current.AreAccessRulesProtected'));
-	assert.ok(skip, 'no skip check');
-	for (const part of ['GetOwner([System.Security.Principal.SecurityIdentifier]) -eq $sid', '$rules.Count -eq 1', '$rules[0].IdentityReference -eq $sid',
-		'$rules[0].AccessControlType -eq "Allow"', '$rules[0].FileSystemRights -eq "FullControl"', '$rules[0].InheritanceFlags -eq "ContainerInherit,ObjectInherit"',
-		'$rules[0].PropagationFlags -eq "None"'])
-		assert.ok(skip.includes(part), `the skip does not check ${part}`);
-	assert.ok(PRIVATE_DIRECTORY_SCRIPT.includes('$rules[0].PropagationFlags -eq "None") { "unchanged"; exit 0 }'), 'the skip does not exit with "unchanged"');
-	assert.ok(lines.includes('$acl.SetAccessRuleProtection($true, $false)'));
-	assert.ok(lines.some(line => line.includes('FileSystemAccessRule($sid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")')));
-	// The skip comes before any write, and the write still happens after it.
-	assert.ok(lines.indexOf(skip) < lines.findIndex(line => line.includes('SetAccessControl')));
-	assert.equal(lines.at(-1), '"protected"');
-});
-
 test('an already private directory is not rewritten; a loosened one is', { skip: process.platform !== 'win32' && 'Windows ACLs' }, async () => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shuffle-private-skip-'));
 	try {

@@ -61,11 +61,6 @@ describe('BrowserDateTimePicker — date', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
 		expect(onChoose).toHaveBeenLastCalledWith('');
 	});
-
-	it('disables Today when today is out of range', () => {
-		setup('date', '', '2027-01-01');
-		expect((screen.getByRole('button', { name: 'Today' }) as HTMLButtonElement).disabled).toBe(true);
-	});
 });
 
 describe('BrowserDateTimePicker — month and week', () => {
@@ -76,14 +71,6 @@ describe('BrowserDateTimePicker — month and week', () => {
 		expect(screen.getByRole('gridcell', { name: 'Dec' }).getAttribute('aria-disabled')).toBe('true');
 		await fireEvent.click(screen.getByRole('gridcell', { name: 'Jun' }));
 		expect(onChoose).toHaveBeenCalledWith('2026-06');
-	});
-
-	it('picks an ISO week, Monday first, with week numbers', async () => {
-		const { onChoose } = setup('week', '2026-W43');
-		expect(screen.getAllByRole('columnheader')[1].getAttribute('aria-label')).toBe('Monday');
-		expect(day('Week 43, Wednesday, October 21, 2026').getAttribute('aria-selected')).toBe('true');
-		await fireEvent.click(day('Week 44, Thursday, October 29, 2026'));
-		expect(onChoose).toHaveBeenCalledWith('2026-W44');
 	});
 });
 

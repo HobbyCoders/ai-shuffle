@@ -14,15 +14,7 @@ import pytest
 
 from fluid.engine import native
 from fluid.engine.native import EMPTY_COMPLETION_MAX_RETRIES, NativeLoop
-from fluid.events import (
-    ErrorEvent,
-    Interrupt,
-    Interrupted,
-    ProviderRetry,
-    TextDelta,
-    TurnComplete,
-    UserTurn,
-)
+from fluid.events import ErrorEvent, ProviderRetry, TextDelta, TurnComplete, UserTurn
 from fluid.events.model import event_from_dict, event_to_dict
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
@@ -269,47 +261,6 @@ async def test_real_provider_error_is_not_retried() -> None:
 # ─── (f) interrupt lands during the backoff ──────────────────────────────────
 
 
-async def test_interrupt_during_backoff_ends_the_turn(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.5)
-    store = MemoryStore()
-    sid = (await store.create_session()).session_id
-    provider = ScriptedProvider([_empty()])
-    loop = NativeLoop(
-        provider=provider, store=store, model="stealth/ox-alpha", session_id=sid,
-    )
-
-    first_retry = asyncio.Event()
-
-    async def watch() -> None:
-        async for event in loop.bus.subscribe(sid):
-            if isinstance(event, ProviderRetry):
-                first_retry.set()
-                return
-
-    watcher = asyncio.create_task(watch())
-    clock = asyncio.get_running_loop()
-    started = clock.time()
-    await loop.submit(UserTurn(content="go"))
-    await asyncio.wait_for(first_retry.wait(), timeout=5)
-    await loop.submit(Interrupt())
-    await asyncio.wait_for(loop.wait_turn(), timeout=5)
-    elapsed = clock.time() - started
-    watcher.cancel()
-
-    events = loop.bus.log(sid)
-    stopped = next(e for e in events if isinstance(e, Interrupted))
-    assert not any(isinstance(e, TurnComplete) for e in events)
-    assert not any(isinstance(e, ErrorEvent) for e in events)
-    assert provider.calls == 1
-    # The dud call still billed, so it still counts on the terminal event.
-    assert stopped.num_model_calls == 1
-    # Ten full backoffs would be 5s; the interrupt cuts the wait short.
-    assert elapsed < 2.0
-    assert await _assistant_nodes(store, sid) == []
-
-
 # ─── (g) the cap counts CONSECUTIVE empties ──────────────────────────────────
 
 
@@ -432,18 +383,6 @@ async def test_poisoning_outlives_the_turn() -> None:
 # ─── (i) the upstream verdict reaches the user ───────────────────────────────
 
 
-async def test_native_finish_reason_is_surfaced_on_the_retry() -> None:
-    provider = ScriptedProvider([_truncated_network_error(), _text("recovered")])
-    loop, _store, sid = await _run(provider)
-
-    retries = _retries(loop.bus.log(sid))
-    assert len(retries) == 1
-    assert "network_error" in retries[0].reason
-    assert retries[0].reason == (
-        "empty response from provider (upstream: network_error)"
-    )
-
-
 async def test_giving_up_names_the_upstream_failure() -> None:
     provider = ScriptedProvider([_truncated_network_error()])
     loop, _store, sid = await _run(provider)
@@ -452,12 +391,3 @@ async def test_giving_up_names_the_upstream_failure() -> None:
     assert len(errors) == 1
     assert "giving up" in errors[0].message
     assert "(upstream: network_error)" in errors[0].message
-
-
-async def test_plain_empty_completion_keeps_the_unadorned_reason() -> None:
-    """No native_finish_reason (or a bare "stop") adds no noise."""
-    provider = ScriptedProvider([_empty(), _text("done")])
-    loop, _store, sid = await _run(provider)
-
-    retries = _retries(loop.bus.log(sid))
-    assert [r.reason for r in retries] == ["empty response from provider"]

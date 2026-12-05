@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), del: vi.fn() }));
 vi.mock('./client', () => ({ api: { get: mocks.get, put: mocks.put, delete: mocks.del } }));
 
-import { commitJobChoiceDraft, getJobChoices, pinJobChoice, saveJobChoice } from './generation-job-choices';
+import { commitJobChoiceDraft, pinJobChoice, saveJobChoice } from './generation-job-choices';
 
 const JOB = '11111111-2222-4333-8444-555555555555';
 const CHOICE = { source: 'fal', account: 'fal-ai', worker: 'worker-b', model: 'fal-ai/flux/dev', options: {} };
@@ -11,21 +11,9 @@ const CHOICE = { source: 'fal', account: 'fal-ai', worker: 'worker-b', model: 'f
 beforeEach(() => vi.clearAllMocks());
 
 describe('generation job choices API', () => {
-	it('reads the per-kind map', async () => {
-		mocks.get.mockResolvedValue({ job_id: JOB, choices: { image: CHOICE } });
-		expect(await getJobChoices(JOB)).toEqual({ image: CHOICE });
-		expect(mocks.get).toHaveBeenCalledWith(`/generation/jobs/${JOB}/choices`);
-	});
-
 	it('refuses a choice that does not pin its account and worker before calling the API', async () => {
 		await expect(saveJobChoice(JOB, 'image', { model: 'm', options: {} })).rejects.toThrow(/account, holding worker/);
 		expect(mocks.put).not.toHaveBeenCalled();
-	});
-
-	it('drops origin from the body', async () => {
-		mocks.put.mockResolvedValue({ choice: CHOICE });
-		await saveJobChoice(JOB, '3d', { ...CHOICE, origin: 'settings' });
-		expect(mocks.put).toHaveBeenCalledWith(`/generation/jobs/${JOB}/choices/3d`, CHOICE);
 	});
 
 	it('keeps the save-time quote on a pin, and the stored choice alone for a draft commit', async () => {

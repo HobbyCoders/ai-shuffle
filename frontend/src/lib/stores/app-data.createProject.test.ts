@@ -76,17 +76,4 @@ describe('appData.createProject', () => {
 		// Projects are reloaded so the new row is present for selection.
 		expect(mocks.get).toHaveBeenCalledWith('/projects');
 	});
-
-	it('returns the Project unchanged when the id is not rewritten', async () => {
-		const serverProject = makeProject('my-project');
-		mocks.post.mockResolvedValue(serverProject);
-
-		const created = await appData.createProject({
-			id: 'my-project',
-			name: 'My Project',
-			path: '/tmp/my-project',
-		});
-
-		expect(created.id).toBe('my-project');
-	});
 });

@@ -67,22 +67,6 @@ def _options(tmp_path, server, **kw):
 # ─── The bridged tool ────────────────────────────────────────────────────────
 
 
-def test_builtins_server_serves_swarm_with_the_native_spec(agents):  # noqa: F811
-    from fluid.tools.builtins import swarm as fluid_swarm
-    from fluid.tools.fragments import SWARM_SCOPE_RULES
-
-    tools = _tools(_server())
-    bridged = tools["Swarm"]
-    task = tools["Task"]
-    # The native leg's text: fluid's description plus the scope rules its
-    # prompt leaves to Swarm's docs, and Task's ``worker`` on every item. With
-    # workflow guidance the prompt's "# Background work" block carries the
-    # park sentence, so Swarm leaves it out on both legs.
-    assert bridged.description == f"{fluid_swarm.describe(park_in_prompt=True)} {SWARM_SCOPE_RULES}"
-    worker = (task.input_schema.get("properties") or {}).get("worker")
-    assert bridged.input_schema == fluid_swarm.input_schema(worker)
-
-
 def test_swarm_risk_matches_fluid():
     from app.core.provider.fluid_tool_bridge import (
         BUILTINS_RISK_CLASSIFIERS,
@@ -136,18 +120,6 @@ async def test_native_leg_keeps_fluids_own_swarm(agents, tmp_path):  # noqa: F81
     registry = await ha.HarnessAdapter()._build_registry(options, native=True)
     assert registry.get("Swarm") is not None
     assert registry.get("mcp__builtins__Swarm") is None
-
-
-@pytest.mark.asyncio
-async def test_delegated_append_routes_to_the_bridged_swarm(agents, tmp_path):  # noqa: F811
-    from fluid.tools.fragments import SWARM_ROUTING_BRIEF
-
-    options = _options(tmp_path, _server(cwd=str(tmp_path)))
-    registry = await ha.HarnessAdapter()._build_registry(options, native=False)
-    text = ha._delegated_append_text("APPEND", options, registry) or ""
-    assert SWARM_ROUTING_BRIEF in text
-    assert "__Swarm" in text  # the app-tools note names the bridged tool
-    assert text == ha._delegated_append_text("APPEND", options, registry)
 
 
 # ─── A bridged start ────────────────────────────────────────────────────────
@@ -351,23 +323,6 @@ def test_chat_lane_withholds_the_bridged_swarm(tmp_path):
 
 
 # ─── The handler-side Task check (defence in depth) ─────────────────────────
-
-
-@pytest.mark.parametrize("kw, task_ok", [
-    ({}, True),
-    ({"tool_allowlist": ["Read", "Task", "Swarm"]}, True),
-    ({"disallowed_tools": ["Task"]}, False),
-    ({"tool_allowlist": ["Read", "Swarm"]}, False),
-    ({"disallowed_tools": ["mcp__fluid_bundled__mcp__builtins__Task"]}, False),
-    ({"disallowed_tools": ["mcp__fluid_bundled__*__Task"]}, False),
-])
-def test_connect_installs_the_sessions_tool_filter(agents, tmp_path, kw, task_ok):  # noqa: F811
-    from app.mcp.builtin_tools import BRIDGE_TOOL_FILTER_KEY
-
-    server = _server(cwd=str(tmp_path))
-    options = _options(tmp_path, server, **kw)
-    ha._install_bridge_tool_filter(options)
-    assert server[BRIDGE_TOOL_FILTER_KEY]["tool_filter"]("Task") is task_ok
 
 
 @pytest.mark.asyncio

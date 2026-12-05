@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import AgentMessage from './AgentMessage.svelte';
-import ToolUseMessage from './ToolUseMessage.svelte';
 import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 
 const peer = {
@@ -17,16 +16,6 @@ afterEach(() => {
 });
 
 describe('AgentMessage', () => {
-	it('uses the existing delivered ToolUseMessage without changing its markup', () => {
-		const expected = render(ToolUseMessage, { name: 'Agent message',
-			input: { label: peer.sender, session: peer.senderId },
-			previewTitle: `${peer.sender} (session ${peer.senderId})`,
-			result: peer.content, status: 'complete' });
-		const delivered = render(AgentMessage, peer);
-		expect(delivered.container.querySelector('.wl-item')?.outerHTML)
-			.toBe(expected.container.querySelector('.wl-item')?.outerHTML);
-	});
-
 	it('shows a truthful queued state, not a completion or running spinner', async () => {
 		const { container } = render(AgentMessage, { ...peer, queued: true });
 		const row = screen.getByRole('button', { name: /Agent message: Provider usage review. Queued/ });

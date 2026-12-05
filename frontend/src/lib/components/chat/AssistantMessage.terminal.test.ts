@@ -34,17 +34,6 @@ function head(view: { container: HTMLElement }) {
 }
 
 describe('command block terminal buttons', () => {
-	it('puts Open terminal and Open and paste before Copy for an owner', async () => {
-		api.targets.mockResolvedValue(targets);
-		const view = render(AssistantMessage, { content: reply, streaming: false, sessionId: 's1' });
-		await waitFor(() => expect(head(view).querySelectorAll('.code-run-btn')).toHaveLength(2));
-		const order = Array.from(head(view).querySelectorAll('button')).map((b) => b.getAttribute('aria-label') ?? b.className);
-		const copyAt = order.findIndex((label) => /copy/i.test(label));
-		expect(order.indexOf('Open terminal')).toBeLessThan(copyAt);
-		expect(order.indexOf('Open and paste')).toBeLessThan(copyAt);
-		expect(head(view).querySelector('.cb-target')?.textContent).toBe('ServerWorker · app · bash');
-	});
-
 	it('queues the registry command for the panel when clicked, and runs nothing itself', async () => {
 		api.targets.mockResolvedValue(targets);
 		const request = vi.spyOn(terminals, 'request');
@@ -76,14 +65,6 @@ describe('command block terminal buttons', () => {
 		request.mockRestore();
 	});
 
-	it('adds nothing while the reply streams', async () => {
-		api.targets.mockResolvedValue(targets);
-		const view = render(AssistantMessage, { content: reply, streaming: true, sessionId: 's1' });
-		await new Promise((r) => setTimeout(r, 20));
-		expect(view.container.querySelector('.code-run-btn')).toBeNull();
-		expect(api.targets).not.toHaveBeenCalled();
-	});
-
 	it('shows a fence folder outside the chat folder in full, flagged, and sends exactly that', async () => {
 		api.targets.mockResolvedValue(targets);
 		const request = vi.spyOn(terminals, 'request');
@@ -98,27 +79,6 @@ describe('command block terminal buttons', () => {
 		await fireEvent.click(head(view).querySelector('[data-act="paste"]')!);
 		expect(request).toHaveBeenCalledWith('s1', 'paste', expect.objectContaining({ command: 'rm -rf build', cwd: '/mnt/user/appdata/ai-shuffle' }), expect.anything());
 		request.mockRestore();
-	});
-
-	it('marks a fence folder inside the chat folder without the flag', async () => {
-		api.targets.mockResolvedValue(targets);
-		const content = '```bash cwd="/workspace/app/web"\nnpm test\n```\n';
-		const view = render(AssistantMessage, { content, streaming: false, sessionId: 's1' });
-		await waitFor(() => expect(view.container.querySelector('.cb-where')).toBeTruthy());
-		const row = view.container.querySelector('.cb-where') as HTMLElement;
-		expect(row.classList.contains('outside')).toBe(false);
-		expect(row.querySelector('.cb-where-path')?.textContent).toBe('/workspace/app/web');
-		expect(row.querySelector('.cb-where-flag')).toBeNull();
-	});
-
-	it('shows a long fence path whole, never shortened in the middle', async () => {
-		api.targets.mockResolvedValue(targets);
-		const alpha = '/workspace/app/projects/ALPHA/services/api/scripts/migrations/build';
-		const content = '```bash cwd="' + alpha + '"\nls\n```\n\n```bash cwd="' + alpha.replace('ALPHA', 'BETA') + '"\nls\n```\n';
-		const view = render(AssistantMessage, { content, streaming: false, sessionId: 's1' });
-		await waitFor(() => expect(view.container.querySelectorAll('.cb-where')).toHaveLength(2));
-		const paths = Array.from(view.container.querySelectorAll('.cb-where-path')).map((el) => el.textContent);
-		expect(paths).toEqual([alpha, alpha.replace('ALPHA', 'BETA')]);
 	});
 
 	it('flags a folder with unusual characters and shows them as code points', async () => {

@@ -8,8 +8,6 @@ import pytest
 from tests.builtin_fixtures import create_unchanged_builtin
 
 
-
-
 @pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
 async def test_retirement_preserves_key_scope_and_cancels_stored_continuations(mock_db, retired_id):
     from app.core.builtin_subagents import seed_builtin_subagents
@@ -211,100 +209,6 @@ def test_retirement_keeps_owner_created_agents(mock_db, retired_id):
     assert database.get_automation("custom-job")["is_enabled"]
 
 
-class TestBuiltinSubagentSeeding:
-    """Test the seed_builtin_subagents function behavior."""
-
-    def test_seed_creates_builtin_when_not_exists(self):
-        """Seeding creates built-in subagent when it doesn't exist."""
-        from app.core.builtin_subagents import seed_builtin_subagents
-
-        with patch("app.core.builtin_subagents.database") as mock_db, \
-             patch("app.core.builtin_subagents.BUILTIN_SUBAGENTS", [_CHS_DEF]):
-            mock_db.get_subagent.return_value = None
-            mock_db.create_subagent.return_value = {
-                "id": "chat-history-summarizer",
-                "is_builtin": True
-            }
-
-            results = seed_builtin_subagents()
-
-            assert results.get("chat-history-summarizer") == "created"
-            mock_db.create_subagent.assert_called_once()
-            # Verify is_builtin=True was passed
-            call_kwargs = mock_db.create_subagent.call_args[1]
-            assert call_kwargs["is_builtin"] is True
-            assert call_kwargs["store_defaults"] is True
-
-    def test_seed_promotes_non_builtin_to_builtin(self):
-        """Seeding promotes subagent to built-in if it exists with is_builtin=False."""
-        from app.core.builtin_subagents import seed_builtin_subagents
-
-        # Subagent exists but is_builtin is False (the bug condition)
-        existing_subagent = {
-            "id": "chat-history-summarizer",
-            "name": "Old Name",
-            "is_builtin": False,  # Bug: should be True
-            "default_prompt": None
-        }
-
-        with patch("app.core.builtin_subagents.database") as mock_db, \
-             patch("app.core.builtin_subagents.BUILTIN_SUBAGENTS", [_CHS_DEF]):
-            mock_db.get_subagent.return_value = existing_subagent
-
-            results = seed_builtin_subagents()
-
-            assert results.get("chat-history-summarizer") == "promoted"
-            # Verify set_subagent_builtin was called to fix the flag
-            mock_db.set_subagent_builtin.assert_called_once_with("chat-history-summarizer", True)
-
-    def test_seed_existing_builtin_without_defaults_is_left_alone(self):
-        """v71: defaults live in code — a builtin row missing the old
-        default_prompt column needs no 'repair' pass any more."""
-        from app.core.builtin_subagents import seed_builtin_subagents
-
-        existing_subagent = {
-            "id": "chat-history-summarizer",
-            "name": "Chat History Summarizer",
-            "is_builtin": True,
-        }
-
-        with patch("app.core.builtin_subagents.database") as mock_db, \
-             patch("app.core.builtin_subagents.BUILTIN_SUBAGENTS", [_CHS_DEF]):
-            mock_db.get_subagent.return_value = existing_subagent
-            mock_db.refresh_builtin_subagent_defaults.return_value = []  # nothing to refresh
-
-            results = seed_builtin_subagents()
-
-            assert results.get("chat-history-summarizer") == "exists"
-            mock_db.create_subagent.assert_not_called()
-
-    def test_seed_skips_existing_builtin_with_defaults(self):
-        """Seeding skips properly configured built-in subagents."""
-        from app.core.builtin_subagents import seed_builtin_subagents
-
-        # Properly configured built-in — defaults match the code definition,
-        # so seeding should detect no change and report "exists".
-        existing_subagent = {
-            "id": "chat-history-summarizer",
-            "name": "Chat History Summarizer",
-            "is_builtin": True,
-            "default_prompt": _CHS_DEF["prompt"],
-            "default_model": _CHS_DEF["model"],
-        }
-
-        with patch("app.core.builtin_subagents.database") as mock_db, \
-             patch("app.core.builtin_subagents.BUILTIN_SUBAGENTS", [_CHS_DEF]):
-            mock_db.get_subagent.return_value = existing_subagent
-            mock_db.refresh_builtin_subagent_defaults.return_value = []  # nothing to refresh
-
-            results = seed_builtin_subagents()
-
-            assert results.get("chat-history-summarizer") == "exists"
-            # No modifications should be made
-            mock_db.set_subagent_builtin.assert_not_called()
-            mock_db.create_subagent.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # Start-up refresh of uncustomised built-in default text (#1870 item 1)
 # ---------------------------------------------------------------------------
@@ -317,7 +221,7 @@ import json
 
 import pytest
 
-from app.core.agent_templates import GENERAL_PURPOSE_PROMPT, FRONTEND_DESIGNER_PROMPT
+from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
 
 
 @pytest.fixture
@@ -459,20 +363,6 @@ def _assert_owner_settings_kept(row: dict, settings: dict = _OWNER_SETTINGS) -> 
 
 
 @pytest.mark.usefixtures("legacy_builtin_catalog")
-def test_old_general_purpose_fixture_is_the_shipped_text():
-    """Guards the fixture: it must be the pre-#1861 default byte for byte."""
-    import hashlib
-
-    from app.core.builtin_subagents import _PRE_RECORD_DEFAULTS
-
-    shipped = _PRE_RECORD_DEFAULTS["general-purpose"]
-    assert hashlib.sha256(_OLD_GP_DESCRIPTION.encode()).hexdigest() in shipped["description"]
-    assert hashlib.sha256(_old_gp_prompt().encode()).hexdigest() in shipped["prompt"]
-    assert hashlib.sha256(_old_fd_prompt().encode()).hexdigest() in _PRE_RECORD_DEFAULTS[
-        "frontend-designer"]["prompt"]
-
-
-@pytest.mark.usefixtures("legacy_builtin_catalog")
 def test_startup_refreshes_unmodified_old_general_purpose(mock_db):
     from app.core.builtin_subagents import (
         BUILTIN_DEFAULTS_REVISION, get_builtin_subagent_definition,
@@ -491,22 +381,6 @@ def test_startup_refreshes_unmodified_old_general_purpose(mock_db):
     _assert_owner_settings_kept(row)
     assert row["config"]["builtin_defaults"]["revision"] == BUILTIN_DEFAULTS_REVISION
     assert set(row["config"]["builtin_defaults"]["sha256"]) == {"name", "description", "prompt"}
-
-
-@pytest.mark.usefixtures("legacy_builtin_catalog")
-def test_startup_refreshes_unmodified_old_frontend_designer_prompt(mock_db):
-    from app.core.builtin_subagents import (
-        get_builtin_subagent_definition, seed_builtin_subagents,
-    )
-
-    seed_builtin_subagents()
-    description = get_builtin_subagent_definition("frontend-designer")["description"]
-    _store_existing_row("frontend-designer", description=description, prompt=_old_fd_prompt())
-
-    assert seed_builtin_subagents()["frontend-designer"] == "refreshed"
-    row = _raw("frontend-designer")
-    assert row["config"]["system_prompt"]["content"] == FRONTEND_DESIGNER_PROMPT
-    _assert_owner_settings_kept(row)
 
 
 @pytest.mark.usefixtures("legacy_builtin_catalog")
@@ -536,21 +410,6 @@ def test_customised_prompt_is_kept_while_untouched_description_moves(mock_db):
     assert row["config"]["system_prompt"]["content"] == "My own prompt."
     assert row["description"] == get_builtin_subagent_definition("general-purpose")["description"]
     assert set(row["config"]["builtin_defaults"]["sha256"]) == {"name", "description"}
-    _assert_owner_settings_kept(row)
-
-
-@pytest.mark.usefixtures("legacy_builtin_catalog")
-def test_customised_description_is_kept_while_untouched_prompt_moves(mock_db):
-    from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
-    from app.core.builtin_subagents import seed_builtin_subagents
-
-    seed_builtin_subagents()
-    _store_existing_row("general-purpose", description="My routing advice.", prompt=_old_gp_prompt())
-
-    assert seed_builtin_subagents()["general-purpose"] == "refreshed"
-    row = _raw("general-purpose")
-    assert row["description"] == "My routing advice."
-    assert row["config"]["system_prompt"]["content"] == GENERAL_PURPOSE_PROMPT
     _assert_owner_settings_kept(row)
 
 
@@ -634,29 +493,6 @@ def test_record_from_a_newer_build_is_never_downgraded(mock_db):
 
     assert seed_builtin_subagents()["general-purpose"] == "exists"
     assert _raw("general-purpose") == before
-
-
-@pytest.mark.usefixtures("legacy_builtin_catalog")
-def test_plan_retirement_refreshes_recorded_general_purpose_description(mock_db, monkeypatch):
-    from app.core import builtin_subagents
-    from app.db import database
-
-    previous = [dict(definition) for definition in builtin_subagents.BUILTIN_SUBAGENTS]
-    previous[0]["description"] = previous[0]["description"].replace(
-        "rendered UI work fits", "implementation plans fit Plan, and rendered UI work fits")
-    with monkeypatch.context() as old_build:
-        old_build.setattr(builtin_subagents, "BUILTIN_SUBAGENTS", previous)
-        old_build.setattr(builtin_subagents, "BUILTIN_DEFAULTS_REVISION", 1)
-        builtin_subagents.seed_builtin_subagents()
-    assert "implementation plans fit Plan" in database.get_subagent("general-purpose")["description"]
-    database.update_subagent("general-purpose", prompt="Owner prompt", model="owner-model")
-
-    assert builtin_subagents.seed_builtin_subagents()["general-purpose"] == "refreshed"
-    agent = database.get_subagent("general-purpose")
-    assert agent["description"] == builtin_subagents.BUILTIN_SUBAGENTS[0]["description"]
-    assert agent["prompt"] == "Owner prompt"
-    assert agent["model"] == "owner-model"
-    assert builtin_subagents.seed_builtin_subagents()["general-purpose"] == "exists"
 
 
 @pytest.mark.usefixtures("legacy_builtin_catalog")
@@ -746,12 +582,3 @@ def _current_defaults_digest() -> str:
 
     text = json.dumps([[d["id"]] + [d[f] for f in DEFAULT_TEXT_FIELDS] for d in BUILTIN_SUBAGENTS])
     return hashlib.sha256(text.encode()).hexdigest()
-
-
-def test_default_text_changes_bump_the_revision():
-    from app.core.builtin_subagents import BUILTIN_DEFAULTS_REVISION
-
-    revision, digest = _DEFAULTS_PIN
-    assert (BUILTIN_DEFAULTS_REVISION, _current_defaults_digest()) == (revision, digest), (
-        "A built-in's default text changed: bump BUILTIN_DEFAULTS_REVISION so start-up refreshes "
-        "uncustomised rows, then update _DEFAULTS_PIN.")

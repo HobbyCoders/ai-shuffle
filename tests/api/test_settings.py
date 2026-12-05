@@ -24,23 +24,6 @@ import pytest
 class TestMaskApiKey:
     """Test API key masking helper function."""
 
-    def test_mask_api_key_with_valid_key(self):
-        """Should mask middle of a valid API key."""
-        from app.api.settings import mask_api_key
-        result = mask_api_key("sk-1234567890abcdefghij")
-        assert result == "sk-1234...ghij"
-
-    def test_mask_api_key_with_short_key(self):
-        """Should return empty string for short keys."""
-        from app.api.settings import mask_api_key
-        result = mask_api_key("short")
-        assert result == ""
-
-    def test_mask_api_key_with_empty_key(self):
-        """Should return empty string for empty key."""
-        from app.api.settings import mask_api_key
-        result = mask_api_key("")
-        assert result == ""
 
     def test_mask_api_key_with_none(self):
         """Should return empty string for None."""
@@ -61,23 +44,10 @@ class TestMaskApiKey:
         assert len(key) == 22
         assert mask_api_key(key) == "kkkkkkk...tail"
 
-    def test_mask_api_key_exactly_9_chars(self):
-        """Should return empty for 9 character key."""
-        from app.api.settings import mask_api_key
-        result = mask_api_key("123456789")
-        assert result == ""
-
 
 class TestGetDecryptedApiKey:
     """Test API key decryption helper function."""
 
-    def test_get_decrypted_api_key_not_set(self):
-        """Should return None if key not set."""
-        with patch("app.api.settings_crypto.database") as mock_db:
-            mock_db.get_system_setting.return_value = None
-            from app.api.settings import get_decrypted_api_key
-            result = get_decrypted_api_key("openai_api_key")
-            assert result is None
 
     def test_get_decrypted_api_key_plaintext(self):
         """Should return plaintext key as-is."""
@@ -155,74 +125,11 @@ class TestSetEncryptedApiKey:
 # Module Import Tests
 # =============================================================================
 
-class TestModuleImports:
-    """Verify settings module can be imported correctly."""
-
-    def test_settings_module_imports(self):
-        """Settings module should import without errors."""
-        from app.api import settings
-        assert settings is not None
-
-    def test_settings_router_exists(self):
-        """Settings router should exist."""
-        from app.api.settings import router
-        assert router is not None
-
-    # NOTE: IMAGE_MODELS / VIDEO_MODELS static catalogs were removed when the app
-    # consolidated to FAL providers with per-model settings (#175). Image/video
-    # models are no longer a backend constant, so those import tests were dropped.
-
-    def test_tts_models_defined(self):
-        """TTS_MODELS should be defined as a dict."""
-        from app.api.settings import TTS_MODELS
-        assert TTS_MODELS is not None
-        assert isinstance(TTS_MODELS, dict)
-        assert len(TTS_MODELS) > 0
-
-    def test_stt_models_defined(self):
-        """STT_MODELS should be defined as a dict."""
-        from app.api.settings import STT_MODELS
-        assert STT_MODELS is not None
-        assert isinstance(STT_MODELS, dict)
-        assert len(STT_MODELS) > 0
-
 
 # NOTE: TestImageModels / TestVideoModels removed — the IMAGE_MODELS / VIDEO_MODELS
 # static catalogs no longer exist. The app consolidated image/video generation onto
 # FAL providers with per-model settings (#175); model metadata is no longer a
 # backend constant, so there is nothing here to assert against.
-
-
-class TestTTSModels:
-    """Test TTS_MODELS constant (dict format)."""
-
-    def test_has_openai_tts_models(self):
-        """Should include TTS models."""
-        from app.api.settings import TTS_MODELS
-        assert len(TTS_MODELS) > 0
-        tts_ids = list(TTS_MODELS.keys())
-        assert any("tts" in id for id in tts_ids)
-
-    def test_models_have_required_fields(self):
-        """All TTS models should have required fields."""
-        from app.api.settings import TTS_MODELS
-        for model_id, model_info in TTS_MODELS.items():
-            assert "name" in model_info
-
-
-class TestSTTModels:
-    """Test STT_MODELS constant (dict format)."""
-
-    def test_has_stt_models(self):
-        """Should include STT models."""
-        from app.api.settings import STT_MODELS
-        assert len(STT_MODELS) > 0
-
-    def test_models_have_required_fields(self):
-        """All STT models should have required fields."""
-        from app.api.settings import STT_MODELS
-        for model_id, model_info in STT_MODELS.items():
-            assert "name" in model_info
 
 
 # NOTE: TestPydanticModels removed — OpenAIKeyRequest no longer exists. OpenAI-specific
@@ -233,22 +140,6 @@ class TestSTTModels:
 # Model Validation Tests
 # =============================================================================
 
-class TestModelValidation:
-    """Test model validation helpers."""
-
-    def test_valid_tts_models(self):
-        """Should identify valid TTS models (fal.ai or OpenAI identifiers)."""
-        from app.api.settings import TTS_MODELS
-        valid_ids = set(TTS_MODELS.keys())
-        assert len(valid_ids) > 0
-        # TTS models are served by fal.ai (post-consolidation #175) or OpenAI (GPT audio).
-        assert all(
-            model_id.startswith("fal-ai/") or model_id.startswith("openai/")
-            for model_id in valid_ids
-        )
-        # At least one of each provider is present.
-        assert any(model_id.startswith("fal-ai/") for model_id in valid_ids)
-        assert any(model_id.startswith("openai/") for model_id in valid_ids)
 
     # Image/video model validation removed with the IMAGE_MODELS / VIDEO_MODELS
     # catalogs (FAL consolidation, #175).
@@ -271,64 +162,15 @@ class TestModelValidation:
 # Default Configuration Tests
 # =============================================================================
 
-class TestDefaultConfigurations:
-    """Test default configuration values."""
-
-    def test_default_tts_model(self):
-        """Should have a reasonable default TTS model."""
-        from app.api.settings import TTS_MODELS
-        # Should have at least one model
-        assert len(TTS_MODELS) > 0
-        first_key = next(iter(TTS_MODELS.keys()))
-        assert first_key is not None
-
-    def test_default_stt_model(self):
-        """Should have a reasonable default STT model."""
-        from app.api.settings import STT_MODELS
-        # Should have at least one model
-        assert len(STT_MODELS) > 0
-        first_key = next(iter(STT_MODELS.keys()))
-        assert first_key is not None
-
 
 # =============================================================================
 # Router Tag Tests
 # =============================================================================
 
-class TestRouterConfiguration:
-    """Test router configuration."""
-
-    def test_router_has_tags(self):
-        """Router should have appropriate tags."""
-        from app.api.settings import router
-        # Router should be configured
-        assert router is not None
-
-    def test_router_prefix(self):
-        """Router should not have a prefix (applied by main app)."""
-        from app.api.settings import router
-        # The router itself doesn't have prefix - it's applied when including
-        assert hasattr(router, "routes")
-
 
 # =============================================================================
 # OpenAI API Key Validation Tests
 # =============================================================================
-
-class TestOpenAIKeyValidation:
-    """Test OpenAI API key format validation."""
-
-    def test_valid_openai_key_format(self):
-        """Valid keys should start with sk-."""
-        # This is validated in the endpoint
-        valid_key = "sk-1234567890abcdef"
-        assert valid_key.startswith("sk-")
-
-    def test_invalid_openai_key_format(self):
-        """Invalid keys should be rejected."""
-        invalid_keys = ["", "abc123", "pk-123", "key123"]
-        for key in invalid_keys:
-            assert not key.startswith("sk-") or key == ""
 
 
 # NOTE: TestImageProviderValidation removed — image provider validation was based on

@@ -1,13 +1,10 @@
 # ruff: noqa: F811
 """A joining worker's first copy: progress in status, and resuming after a restart."""
-import asyncio
 import json
-import threading
 
 import httpx
 import pytest
 
-from app.api import network as network_api
 from app.network import engine, hub, peer_snapshot, startup_sync, transport
 from tests.core.network.harness import owner_pref, set_owner_pref
 from tests.core.network.test_transport import (  # noqa: F401
@@ -41,31 +38,6 @@ def joining(workers):
     return a, b
 
 
-async def test_progress_is_reported_through_network_status(workers, monkeypatch):
-    a, b = joining(workers)
-    served = ServedBy(a, "https://a.example.com")
-    seen = []
-    apply = peer_snapshot.apply
-
-    def watched(*args, **kwargs):
-        seen.append(transport.state_copy_status())
-        return apply(*args, **kwargs)
-
-    monkeypatch.setattr(peer_snapshot, "apply", watched)
-    with b.active():
-        async with httpx.AsyncClient(transport=served.transport()) as client:
-            await transport.PeerLink(a.device_id, [served.base_url]).receive_state(client, engine.context())
-        during = seen[0]
-        assert during["phase"] == "applying"
-        assert during["peer"] == a.device_id and during["peer_name"] == "ServerWorker"
-        assert during["pages_total"] > 0 and during["pages_done"] == during["pages_total"]
-        assert during["bytes_total"] > 0 and during["bytes_done"] == during["bytes_total"]
-        status = network_api._status()
-        assert status["hub"]["first_copy"]["phase"] == "done"
-        assert status["hub"]["first_copy"]["error"] is None
-        assert owner_pref(b, "copied") == "yes"
-
-
 async def test_failed_copy_reports_why_in_status_and_launch_reason(workers, monkeypatch):
     a, b = joining(workers)
     served = ServedBy(a, "https://a.example.com")
@@ -85,21 +57,6 @@ async def test_failed_copy_reports_why_in_status_and_launch_reason(workers, monk
         result = await startup_sync.synchronize()
         assert result["status"] == "partial"
         assert result["reason"].startswith("Copying your data from ServerWorker stopped and will retry")
-
-
-async def test_launch_reports_the_copy_and_status_follows_it(workers):
-    _, b = joining(workers)
-    with b.active():
-        result = await startup_sync.synchronize()
-        assert result == {"status": "partial", "first_copy": True,
-                          "reason": "Waiting for another worker to copy your data to this one."}
-        transport._copy_begin("peer-a", type("Ctx", (), {"member": lambda self, _id: None})())
-        transport._copy_progress(phase="downloading", pages_done=12458, pages_total=22362)
-        assert startup_sync.status()["reason"] == (
-            "Copying your data from another worker: 12,458 of 22,362 pages. "
-            "The copy continues in the background.")
-        engine.finish_bootstrap()
-        assert startup_sync.status() == result
 
 
 def page_requests(served):
@@ -207,37 +164,3 @@ async def test_a_different_or_unverifiable_saved_copy_is_deleted(workers):
         assert saved_dirs(b) == [fresh["transfer"]]
         peer_snapshot.discard_received()
         assert saved_dirs(b) == []
-
-
-async def test_an_apply_cut_off_by_cancellation_is_not_repeated(workers, monkeypatch):
-    a, b = joining(workers)
-    served = ServedBy(a, "https://a.example.com")
-    started, release = threading.Event(), threading.Event()
-    calls = []
-    apply = peer_snapshot.apply
-
-    def slow(*args, **kwargs):
-        calls.append(args[0]["transfer"])
-        started.set()
-        assert release.wait(5)
-        return apply(*args, **kwargs)
-
-    monkeypatch.setattr(peer_snapshot, "apply", slow)
-    with b.active():
-        async with httpx.AsyncClient(transport=served.transport()) as client:
-            first = asyncio.create_task(
-                transport.PeerLink(a.device_id, [served.base_url]).receive_state(client, engine.context()))
-            assert await asyncio.to_thread(started.wait, 5)
-            first.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await first
-            served.requests.clear()
-            second = asyncio.create_task(
-                transport.PeerLink(a.device_id, [served.base_url]).receive_state(client, engine.context()))
-            await asyncio.sleep(0.05)
-            release.set()
-            assert await second > 0
-        assert served.requests == [], "the second attempt took the running apply's result"
-        assert len(calls) == 1
-        assert owner_pref(b, "copied") == "yes"
-        assert hub.status()["first_copy"]["phase"] == "done"

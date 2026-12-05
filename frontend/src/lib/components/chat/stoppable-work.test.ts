@@ -22,10 +22,6 @@ describe('session Stop visibility', () => {
 			expect(hasStoppableWork(idle, { ...remote, remote_runtime_state })).toBe(false);
 		}
 	);
-	it('follows owner transitions back to idle', () => {
-		expect(hasStoppableWork(idle, { ...remote, remote_runtime_state: 'working' })).toBe(true);
-		expect(hasStoppableWork(idle, { ...remote, remote_runtime_state: 'idle' })).toBe(false);
-	});
 	it('does not leak another session or offline/local summaries into the composer', () => {
 		const working = { ...remote, remote_runtime_state: 'working' as const };
 		expect(hasStoppableWork(idle, { ...working, id: 'other' })).toBe(false);

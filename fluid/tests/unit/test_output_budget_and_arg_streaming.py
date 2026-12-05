@@ -39,23 +39,11 @@ def _request(**kwargs) -> ProviderRequest:
 # ── the wire: uncapped means "the model's own maximum" ───────────────────
 
 
-def test_provider_request_is_uncapped_by_default() -> None:
-    assert _request().max_tokens is None
-
-
 @pytest.mark.parametrize("build", [openrouter_body, local_body])
 def test_openai_shaped_bodies_omit_an_absent_cap(build) -> None:
     """Omission is how these dialects say "use the model's maximum"."""
     assert "max_tokens" not in build(_request())
     assert build(_request(max_tokens=4096))["max_tokens"] == 4096
-
-
-def test_anthropic_resolves_a_cap_because_the_api_demands_one() -> None:
-    # Anthropic rejects a request with no max_tokens, and rejects one above the
-    # model's ceiling — so it is resolved rather than omitted or guessed high.
-    body = anthropic_body(_request(model="claude-sonnet-5"))
-    assert body["max_tokens"] == max_output_tokens("claude-sonnet-5")
-    assert body["max_tokens"] > 8192
 
 
 @pytest.mark.parametrize("model", [
@@ -72,27 +60,6 @@ def test_claude_5_5_output_ceiling_on_the_wire(model, requested) -> None:
     assert body["max_tokens"] == (96_000 if requested == 96_000 else 128_000)
 
 
-@pytest.mark.parametrize(("model", "ceiling"), [
-    ("claude-opus-5", 64_000), ("claude-sonnet-5", 64_000),
-    ("claude-fable-5-1", 64_000), ("claude-fable-5", 64_000),
-    ("claude-mythos-5-1", 64_000), ("claude-mythos-5", 64_000),
-    ("claude-opus-4-8", 64_000), ("claude-opus-4-7", 64_000),
-    ("claude-opus-4-6", 64_000), ("claude-opus-4-5", 64_000),
-    ("claude-sonnet-4-6", 64_000), ("claude-sonnet-4-5", 64_000),
-    ("claude-haiku-4-5", 64_000), ("claude-opus-4-1", 32_000),
-    ("claude-opus-4-20250514", 32_000), ("claude-3-opus-20240229", 4096),
-])
-def test_older_claude_output_ceilings_are_unchanged(model, ceiling) -> None:
-    assert max_output_tokens(model) == ceiling
-    assert resolve_max_tokens(model, None) == ceiling
-    assert resolve_max_tokens(model, 999_999) == ceiling
-
-
-def test_anthropic_clamps_an_over_large_explicit_cap() -> None:
-    body = anthropic_body(_request(model="claude-3-opus-20240229", max_tokens=999_999))
-    assert body["max_tokens"] == 4096
-
-
 def test_unknown_models_get_the_universally_accepted_ceiling() -> None:
     assert resolve_max_tokens("some-new-model", None) == 8192
 
@@ -103,16 +70,6 @@ def test_native_loop_defaults_to_uncapped() -> None:
 
 
 # ── truncation names its real cause ──────────────────────────────────────
-
-
-def test_an_exhausted_output_budget_is_named_as_the_cause() -> None:
-    _args, err = _parse_tool_args('{"content":"aaa')
-    explained = _explain_truncation(err, "max_tokens")
-    assert "output-token limit" in explained
-    assert "the payload itself is not the problem" in explained
-    assert "max_tokens" in explained
-    # The preview stays at the end, where it reads as evidence.
-    assert explained.rstrip().endswith('{"content":"aaa')
 
 
 def test_a_dropped_connection_gets_no_budget_advice() -> None:

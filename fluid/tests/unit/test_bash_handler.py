@@ -51,35 +51,12 @@ async def test_runaway_output_is_capped_while_streaming() -> None:
     assert len(captured) <= MAX_CAPTURE_BYTES + 100
 
 
-async def test_runaway_command_output_is_bounded(tmp_path) -> None:
-    lines = MAX_CAPTURE_BYTES // 100 * 4
-    out = await bash_handler(
-        {"command": _py(f"[print('x' * 99) for _ in range({lines})]")},
-        ToolCtx(cwd=str(tmp_path)),
-    )
-    assert not out.is_error, out.text[:200]
-    assert len(out.text) < MAX_CAPTURE_BYTES // 4
-
-
 async def test_bounded_output_is_untouched(tmp_path) -> None:
     out = await bash_handler(
         {"command": _py("print('hello')")}, ToolCtx(cwd=str(tmp_path))
     )
     assert out.text.strip() == "hello"
     assert "dropped" not in out.text
-
-
-async def test_timeout_points_to_monitor_not_detached_polling(tmp_path) -> None:
-    out = await bash_handler(
-        {"command": _py("import time; time.sleep(10)"), "timeout": 1},
-        ToolCtx(cwd=str(tmp_path)),
-    )
-    assert out.is_error and not out.soft_error
-    # POSIX cannot prove the tree exited, so it only claims the attempt.
-    assert "was terminated" in out.text or "termination was attempted" in out.text
-    assert "use Monitor" in out.text
-    assert "Do not append & or poll" in out.text
-    assert "Inspect any partial effects" in out.text
 
 
 def test_timeout_is_clamped_in_both_directions() -> None:

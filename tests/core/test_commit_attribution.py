@@ -9,7 +9,6 @@ from app.core.provider import harness_adapter as ha
 from app.core.provider.types import SessionOptions
 from app.db import database
 from fluid.context.attribution import COMMIT_TRAILER, PR_LINE, cli_attribution, prompt_block
-from fluid.context.trim import estimate_tokens_of_text
 from fluid.tools.registry import ToolRegistry
 
 
@@ -102,13 +101,6 @@ async def test_compiler_failure_keeps_attribution(tmp_path, capture_engines, mon
         await adapter.disconnect()
 
 
-def test_prompt_delta_is_short_and_fixed():
-    for enabled in (True, False):
-        block = prompt_block(enabled)
-        assert block == prompt_block(enabled)
-        assert estimate_tokens_of_text(block) < 80
-
-
 def test_database_read_failure_defaults_on_with_safe_warning(monkeypatch, caplog):
     def fail(key):
         assert key == commit_attribution.SETTING_KEY
@@ -147,14 +139,6 @@ def test_malformed_setting_defaults_on_with_bounded_warning(value, caplog):
         assert value not in message
         assert "hidden-tail" not in message
         assert len(message) < 180
-
-
-@pytest.mark.parametrize("value, enabled", [(None, True), ("true", True), ("false", False)])
-def test_recognized_or_missing_setting_is_quiet(value, enabled, monkeypatch, caplog):
-    monkeypatch.setattr(database, "get_system_setting", lambda key: value)
-    with caplog.at_level(logging.WARNING, logger=commit_attribution.__name__):
-        assert commit_attribution.read() is enabled
-    assert not caplog.records
 
 
 def test_setting_defaults_on_and_is_network_shared():

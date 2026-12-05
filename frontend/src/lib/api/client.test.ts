@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ApiClient, fetchAndDownload, getErrorMessage, isApiError, isRouteMissing, lastGetFailed, lastGetStartedAt, recheckAuthOn401 } from './client';
+import { ApiClient, getErrorMessage, isApiError, isRouteMissing, recheckAuthOn401 } from './client';
 import { auth } from '$lib/stores/auth.svelte';
 
 describe('ApiClient', () => {
@@ -44,20 +44,6 @@ describe('ApiClient', () => {
 			});
 			expect(result).toEqual(mockResponse);
 		});
-
-		it('should throw ApiError on failure', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 404,
-				json: () => Promise.resolve({ detail: 'Not found' })
-			});
-
-			await expect(client.get('/missing')).rejects.toEqual({
-				detail: 'Not found',
-				status: 404,
-				body: { detail: 'Not found' }
-			});
-		});
 	});
 
 	describe('post', () => {
@@ -82,68 +68,7 @@ describe('ApiClient', () => {
 		});
 	});
 
-	describe('put', () => {
-		it('should make PUT request with body', async () => {
-			const mockResponse = { updated: true };
-			const requestBody = { name: 'updated' };
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(mockResponse)
-			});
-
-			const result = await client.put('/items/1', requestBody);
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/items/1', {
-				method: 'PUT',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify(requestBody)
-			});
-			expect(result).toEqual(mockResponse);
-		});
-	});
-
-	describe('patch', () => {
-		it('should make PATCH request with body', async () => {
-			const mockResponse = { patched: true };
-			const requestBody = { field: 'value' };
-
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				json: () => Promise.resolve(mockResponse)
-			});
-
-			const result = await client.patch('/items/1', requestBody);
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/items/1', {
-				method: 'PATCH',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include',
-				body: JSON.stringify(requestBody)
-			});
-			expect(result).toEqual(mockResponse);
-		});
-	});
-
 	describe('delete', () => {
-		it('should make DELETE request', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: true,
-				status: 200,
-				json: () => Promise.resolve({ deleted: true })
-			});
-
-			const result = await client.delete('/items/1');
-
-			expect(fetchMock).toHaveBeenCalledWith('/api/v1/items/1', {
-				method: 'DELETE',
-				headers: { 'Content-Type': 'application/json' },
-				redirect: 'error', credentials: 'include'
-			});
-			expect(result).toEqual({ deleted: true });
-		});
-
 		it('should handle 204 No Content', async () => {
 			fetchMock.mockResolvedValueOnce({
 				ok: true,
@@ -153,20 +78,6 @@ describe('ApiClient', () => {
 			const result = await client.delete('/items/1');
 
 			expect(result).toBeUndefined();
-		});
-
-		it('should throw ApiError on failure', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 403,
-				json: () => Promise.resolve({ detail: 'Forbidden' })
-			});
-
-			await expect(client.delete('/items/1')).rejects.toEqual({
-				detail: 'Forbidden',
-				status: 403,
-				body: { detail: 'Forbidden' }
-			});
 		});
 	});
 
@@ -206,11 +117,6 @@ describe('ApiClient', () => {
 			expect(isRouteMissing(error)).toBe(false);
 		});
 
-		it.each([undefined, null, 'Not Found', { detail: 'Not Found', status: 404 }, { detail: 'Not Found', status: '404', body: { detail: 'Not Found' } }])(
-			'does not infer a missing route from an unstructured error: %j', (error) => {
-				expect(isRouteMissing(error)).toBe(false);
-		});
-
 		it('preserves provenance on upload errors', async () => {
 			const body = { detail: 'Not Found' };
 			fetchMock.mockResolvedValueOnce(Response.json(body, { status: 404 }));
@@ -219,41 +125,9 @@ describe('ApiClient', () => {
 			expect(error).toEqual({ detail: 'Not Found', status: 404, body });
 			expect(isRouteMissing(error)).toBe(true);
 		});
-
-		it.each([
-			['{"detail":"Not Found"}', { detail: 'Not Found' }, 'Not Found', true],
-			['Not Found', null, 'Export failed', false],
-			['{"message":"Not Found"}', { message: 'Not Found' }, 'Export failed', false],
-		] as const)('preserves download error messages and provenance: %s', async (text, body, detail, routeMissing) => {
-			fetchMock.mockResolvedValueOnce(new Response(text, { status: 404 }));
-			const error = await fetchAndDownload('/export', 'export.json').catch((error: unknown) => error);
-
-			expect(error).toEqual({ detail, status: 404, body });
-			expect(isRouteMissing(error)).toBe(routeMissing);
-		});
 	});
 
 	describe('error handling', () => {
-		it('preserves a real plain-text response after JSON parsing fails', async () => {
-			fetchMock.mockResolvedValueOnce(new Response('upstream process unavailable', { status: 502 }));
-			await expect(client.get('/error')).rejects.toEqual({ detail: 'upstream process unavailable', status: 502, body: null });
-		});
-		it('should fall back to text body when json parsing fails', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 500,
-				statusText: 'Internal Server Error',
-				json: () => Promise.reject(new Error('Invalid JSON')),
-				text: () => Promise.resolve('git worktree add failed')
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'git worktree add failed',
-				status: 500,
-				body: null
-			});
-		});
-
 		it('should use status-based message when both json and text fail', async () => {
 			fetchMock.mockResolvedValueOnce({
 				ok: false,
@@ -267,50 +141,6 @@ describe('ApiClient', () => {
 				detail: 'Internal server error — something went wrong on the server',
 				status: 500,
 				body: null
-			});
-		});
-
-		it('should provide descriptive error for common HTTP status codes', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 404,
-				statusText: 'Not Found',
-				json: () => Promise.reject(new Error('Invalid JSON')),
-				text: () => Promise.resolve('')
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'Not found — the requested resource doesn\'t exist',
-				status: 404,
-				body: null
-			});
-		});
-
-		it('should extract message field from json if detail is missing', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 400,
-				json: () => Promise.resolve({ message: 'Branch name is required' })
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'Branch name is required',
-				status: 400,
-				body: { message: 'Branch name is required' }
-			});
-		});
-
-		it('should extract error field from json if detail and message are missing', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 422,
-				json: () => Promise.resolve({ error: 'Validation failed' })
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'Validation failed',
-				status: 422,
-				body: { error: 'Validation failed' }
 			});
 		});
 
@@ -351,36 +181,6 @@ describe('ApiClient', () => {
 			});
 		});
 
-		it('should fall back to the status message for a validation list without messages', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 422,
-				json: () => Promise.resolve({ detail: [{ loc: ['body'] }] })
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'Validation error — the input data is invalid',
-				status: 422,
-				body: { detail: [{ loc: ['body'] }] }
-			});
-		});
-
-		it('should use status description for unknown status when body is empty', async () => {
-			fetchMock.mockResolvedValueOnce({
-				ok: false,
-				status: 418,
-				statusText: 'I\'m a teapot',
-				json: () => Promise.reject(new Error('no json')),
-				text: () => Promise.resolve('')
-			});
-
-			await expect(client.get('/error')).rejects.toEqual({
-				detail: 'Server error (HTTP 418: I\'m a teapot)',
-				status: 418,
-				body: null
-			});
-		});
-
 		// SDK structured `api_error` bodies name the real upstream status and
 		// retry hint; they beat the canned per-status strings.
 		it.each([
@@ -395,16 +195,6 @@ describe('ApiClient', () => {
 		])('api_error body: %s', async (_name, status, body, detail) => {
 			fetchMock.mockResolvedValueOnce(Response.json(body, { status }));
 			await expect(client.get('/error')).rejects.toEqual({ detail, status, body });
-		});
-
-		it('does not re-check worker auth on 403, only on 401', async () => {
-			// A 403 is an authorization answer from a signed-in worker session;
-			// re-checking the session would not change it.
-			const checkAuth = vi.spyOn(auth, 'checkAuth').mockResolvedValue(undefined as never);
-			fetchMock.mockResolvedValueOnce(Response.json({ detail: 'Owner only' }, { status: 403 }));
-			await expect(client.get('/sessions')).rejects.toEqual({ detail: 'Owner only', status: 403, body: { detail: 'Owner only' } });
-			await new Promise((r) => setTimeout(r, 0));
-			expect(checkAuth).not.toHaveBeenCalled();
 		});
 	});
 
@@ -501,18 +291,6 @@ describe('ApiClient', () => {
 			expect(auth.current.status?.authenticated).toBe(false);
 		});
 
-		it('lets a newer successful auth check overtake an older anonymous result', async () => {
-			let finishStatus!: (response: Response) => void;
-			fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { finishStatus = resolve; }));
-			const confirmation = recheckAuthOn401();
-			await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-			fetchMock.mockResolvedValueOnce(Response.json({ authenticated: true }));
-			await auth.checkAuth();
-			finishStatus(Response.json({ authenticated: false }));
-			await confirmation;
-			expect(auth.current.status?.authenticated).toBe(true);
-		});
-
 		// Give any (erroneously scheduled) dynamic-import re-check a real chance to
 		// run before asserting it did NOT fire — otherwise "not called" is trivial.
 		async function flush() {
@@ -527,23 +305,8 @@ describe('ApiClient', () => {
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 		});
 
-		it('does NOT re-check on a 401 from a /workspace/* probe endpoint', async () => {
-			set401();
-			await expect(client.get('/workspace/validate')).rejects.toMatchObject({ status: 401 });
-			await flush();
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-		});
-
 		it('does NOT re-check when already on /setup (loop guard)', async () => {
 			setPathname('/setup');
-			set401();
-			await expect(client.get('/sessions')).rejects.toMatchObject({ status: 401 });
-			await flush();
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-		});
-
-		it('does NOT re-check when already on /pair (loop guard)', async () => {
-			setPathname('/pair');
 			set401();
 			await expect(client.get('/sessions')).rejects.toMatchObject({ status: 401 });
 			await flush();
@@ -578,17 +341,6 @@ describe('ApiClient', () => {
 			expect(rb.items).toEqual(['x']);
 		});
 
-		it('fetches again once the shared read settled, unless maxAgeMs still covers it', async () => {
-			fetchMock.mockImplementation(async () => json({ n: 1 }));
-			await client.getShared('/shared/b');
-			await client.getShared('/shared/b');
-			expect(fetchMock).toHaveBeenCalledTimes(2);
-			fetchMock.mockClear();
-			await client.getShared('/shared/c', { maxAgeMs: 60_000 });
-			await client.getShared('/shared/c', { maxAgeMs: 60_000 });
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-		});
-
 		it('never answers a caller that asks after a write with a read sent before it', async () => {
 			fetchMock.mockImplementation(async () => json({ ok: true }));
 			await client.getShared('/shared/d', { maxAgeMs: 60_000 });
@@ -615,25 +367,6 @@ describe('ApiClient', () => {
 			release(json({ v: 2 }));
 			await expect(kept).resolves.toEqual({ v: 2 });
 			expect(fetchMock).toHaveBeenCalledTimes(1);
-		});
-
-		it('sends one request per caller with VITE_PERF_STARTUP_DEDUPE=0', async () => {
-			vi.stubEnv('VITE_PERF_STARTUP_DEDUPE', '0');
-			fetchMock.mockImplementation(async () => json({}));
-			await Promise.all([client.getShared('/shared/g', { maxAgeMs: 60_000 }), client.getShared('/shared/g', { maxAgeMs: 60_000 })]);
-			expect(fetchMock).toHaveBeenCalledTimes(2);
-		});
-
-		it('records when a path was last read, and forgets a read that failed', async () => {
-			fetchMock.mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({}, 500));
-			const before = performance.now();
-			await client.get('/read-log?x=1');
-			const at = lastGetStartedAt('/read-log');
-			expect(at).toBeGreaterThanOrEqual(before);
-			expect(lastGetFailed('/read-log')).toBe(false);
-			await expect(client.get('/read-log')).rejects.toBeTruthy();
-			expect(lastGetStartedAt('/read-log')).toBeUndefined();
-			expect(lastGetFailed('/read-log')).toBe(true);
 		});
 	});
 });

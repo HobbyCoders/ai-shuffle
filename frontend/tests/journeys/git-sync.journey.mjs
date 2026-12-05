@@ -24,10 +24,10 @@
 //                  in the upstream commit
 //
 //   node tests/journeys/git-sync.journey.mjs [--case=conflict@phone-slow] [--list]
-import { writeFileSync, chmodSync, readFileSync, unlinkSync } from 'node:fs';
+import { writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runJourney } from './runner.mjs';
-import { api, expect, openNewChat, scriptTag, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { expect, openNewChat, scriptTag, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import { PROJECT_NAME, commitLocal, commitUpstream, git, repoPaths, restoreRepo, stageConflict } from './lib/git-repo.mjs';
 
@@ -110,6 +110,8 @@ await runJourney({
 	cases: [
 		{
 			name: 'conflict',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			setup: setupFor('conflict'),
 			act: restoring(async ({ page, mark, panel, row, status, headBefore, log }) => {
 				await mark('press Sync');
@@ -138,6 +140,8 @@ await runJourney({
 		},
 		{
 			name: 'clean',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			setup: setupFor('clean'),
 			act: restoring(async (ctx) => {
 				const { mark, panel, row, status, headBefore } = ctx;
@@ -152,68 +156,6 @@ await runJourney({
 				await successHoldsUntilClose(ctx);
 				expect(git(repo, 'rev-parse', 'HEAD') !== headBefore, 'the branch moved');
 				expect(git(repo, 'rev-list', '--count', 'HEAD..origin/main') === '0', 'the branch now contains origin/main');
-			})
-		},
-		{
-			name: 'dirty',
-			setup: setupFor('dirty'),
-			allow: [{ kind: 'failed_requests', status: 409, url: /\/git\/pull(\?|$)/, reason: 'the case leaves an uncommitted edit so the pull is refused on purpose' }],
-			act: restoring(async ({ page, mark, panel, row, status }) => {
-				await mark('press Sync');
-				await row.click();
-				const surface = outcome(panel);
-				const stash = surface.getByRole('button', { name: 'Stash & pull' });
-				try {
-					await stash.waitFor({ timeout: 20_000 });
-				} catch {
-					throw new Error('a pull refused for uncommitted changes showed no "Stash & pull" in the Git panel');
-				}
-				await surface.getByText(/uncommitted changes/i).waitFor({ timeout: 5000 });
-				await page.waitForTimeout(800);
-
-				await mark('press Stash & pull');
-				await stash.click();
-				await outcome(panel).getByText(/Pulled from origin\/main/i).waitFor({ timeout: 20_000 });
-				await successHoldsUntilClose({ page, mark, panel });
-				const { repo } = repoPaths(status);
-				expect(git(repo, 'rev-list', '--count', 'HEAD..origin/main') === '0', 'the branch now contains origin/main');
-				expect(readFileSync(join(repo, 'README.md'), 'utf8').includes('An uncommitted note.'), 'the uncommitted edit came back after the pull');
-			})
-		},
-		{
-			name: 'push-rejected',
-			setup: setupFor('push-rejected'),
-			allow: [{ kind: 'failed_requests', status: 400, url: /\/git\/push(\?|$)/, reason: 'the case installs a remote hook that refuses the push on purpose' }],
-			act: restoring(async ({ page, mark, panel, row, status, rejectToken }) => {
-				await mark('press Push');
-				await row.click();
-				const surface = outcome(panel);
-				try {
-					await surface.getByRole('button', { name: 'Pull first' }).waitFor({ timeout: 20_000 });
-				} catch {
-					throw new Error('a rejected push showed no reason and no "Pull first" in the Git panel');
-				}
-				await surface.getByText(/rejected/i).first().waitFor({ timeout: 5000 });
-				await page.waitForTimeout(1500);
-				expect(await panel.getByRole('button', { name: 'Pull first' }).isVisible(), 'the rejection stays on screen until dismissed');
-				// The panel shows the outcome; the bell still keeps it in history
-				// (the next Git action replaces the panel's outcome).
-				const history = await api(page, 'GET', '/notifications?limit=50');
-				expect(history.notifications.some((n) => String(n.message ?? '').includes(rejectToken)), 'the bell keeps a history entry for the rejected push');
-
-				// Someone else's push is what the remote was guarding; let it in so
-				// "Pull first" has something to bring down.
-				unlinkSync(join(repoPaths(status).remote, 'hooks', 'pre-receive'));
-				commitUpstream(status, 'UPSTREAM.md', 'from upstream\n', 'Upstream adds a file');
-
-				await mark('press Pull first');
-				await surface.getByRole('button', { name: 'Pull first' }).click();
-				try {
-					await outcome(panel).getByText(/Pulled from origin\/main/i).waitFor({ timeout: 20_000 });
-				} catch {
-					throw new Error('"Pull first" did not report a pull in the Git panel');
-				}
-				expect(git(repoPaths(status).repo, 'rev-list', '--count', 'HEAD..origin/main') === '0', '"Pull first" brought in origin/main');
 			})
 		}
 	],

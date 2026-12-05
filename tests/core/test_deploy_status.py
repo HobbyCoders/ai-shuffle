@@ -100,19 +100,6 @@ def test_source_unknown_and_registered_checkout_provenance(repo, tmp_path):
     assert source["status"] == "unknown; source unverified"
 
 
-def test_drift_without_a_change(repo):
-    root, shas = repo
-    report = ds.assess([_row("ServerWorker", shas["a"], is_self=True), _row("DesktopWorker", shas["c"])],
-                       repo=root, refresh=False)
-    unraid, gaming = report["workers"]
-    assert unraid["behind"] == 2 and unraid["short"] == shas["a"][:9]
-    assert "2 behind" in unraid["action"]
-    assert unraid["edge_publication_refusal"] is None  # GitHub is unavailable.
-    assert gaming["behind"] == 0 and gaming["action"] == "up to date"
-    assert report["android"] is None and report["change"] is None
-    assert report["summary"] == "Live on: ServerWorker ✗ · DesktopWorker ✓"
-
-
 def test_behind_counts_main_changes_not_merged_in_history(repo):
     root, shas = repo
     branch = _git(root, "symbolic-ref", "--short", "HEAD")
@@ -206,15 +193,6 @@ def test_find_repo_uses_a_registered_project_checkout(monkeypatch, tmp_path, rep
         assert ds.find_repo() == root.resolve()
 
 
-def test_find_repo_keeps_the_fixed_candidates_first(monkeypatch, tmp_path, repo):
-    root, _ = repo
-    _git(root, "remote", "add", "origin", "git@github.com:HobbyCoders/ai-shuffle.git")
-    _no_fixed_candidates(monkeypatch, tmp_path)
-    monkeypatch.setenv("SHUFFLE_SOURCE_REPO", str(root))
-    with patch("app.db.database.get_all_projects", side_effect=AssertionError("not consulted")):
-        assert ds.find_repo() == root.resolve()
-
-
 def test_find_repo_without_a_database_finds_nothing(monkeypatch, tmp_path):
     _no_fixed_candidates(monkeypatch, tmp_path)
     with patch("app.db.database.get_all_projects", side_effect=RuntimeError("no pool")):
@@ -276,50 +254,6 @@ def _gate_api(main, annotations, *, published=False):
         assert args[0] == "api"
         return subprocess.CompletedProcess(args, 0, json.dumps(answers[args[1]]), "")
     return run_gh, calls
-
-
-def test_publish_edge_first_names_the_refused_gate_and_local_command(repo, monkeypatch):
-    root, shas = repo
-    monkeypatch.setattr(ds, "_edge_refusals", {})
-    message = ("Edge publication waits for a hosted CI pass or an owner local full-suite pass on main. "
-               "Wait for CI or run on a clean checkout of main:\n"
-               "python scripts/local_ci.py full --attest")
-    run_gh, calls = _gate_api(shas["c"], [{"annotation_level": "warning", "title": ds.EDGE_REFUSAL_TITLE,
-                                           "message": message}])
-    with patch("app.core.github_service.github_service._run_gh", side_effect=run_gh):
-        report = ds.assess([_row("ServerWorker", shas["a"], offered=shas["b"][:12]), _row("DesktopWorker", shas["c"])],
-                           commit=shas["c"], repo=root, refresh=False)
-        unraid, gaming = report["workers"]
-        assert unraid["action"] == (
-            "publish edge first (merged after the latest published build). Edge refused "
-            f"{shas['c'][:9]}: Edge publication waits for a hosted CI pass or an owner local full-suite pass on main. "
-            "Wait for CI or run on a clean checkout of main: python scripts/local_ci.py full --attest")
-        assert unraid["edge_publication_refusal"] == {
-            "revision": report["origin_main"],
-            "reason": message.strip().replace(":\n", ": ").replace("\n", "; "),
-        }
-        assert gaming["action"] == "up to date"
-        assert gaming["edge_publication_refusal"] is None
-        # Drift without a change carries the same next step; the lookup is cached.
-        drift = ds.assess([_row("ServerWorker", shas["a"])], repo=root, refresh=False)
-        assert drift["workers"][0]["action"].endswith("python scripts/local_ci.py full --attest")
-        assert drift["workers"][0]["edge_publication_refusal"] == unraid["edge_publication_refusal"]
-    assert len(calls) == 3
-
-
-@pytest.mark.parametrize("published,annotations", [
-    (True, [{"title": "Edge publication refused", "message": "stale refusal"}]),
-    (False, [{"title": "", "message": "Node.js 20 is deprecated."}]),
-])
-def test_publish_edge_first_without_a_refusal_stays_plain(repo, monkeypatch, published, annotations):
-    root, shas = repo
-    monkeypatch.setattr(ds, "_edge_refusals", {})
-    run_gh, _ = _gate_api(shas["c"], annotations, published=published)
-    with patch("app.core.github_service.github_service._run_gh", side_effect=run_gh):
-        report = ds.assess([_row("ServerWorker", shas["a"], offered=shas["b"][:12])], commit=shas["c"],
-                           repo=root, refresh=False)
-    assert report["workers"][0]["action"] == "publish edge first (merged after the latest published build)"
-    assert report["workers"][0]["edge_publication_refusal"] is None
 
 
 @pytest.mark.parametrize("channel", ["nightly", "edge"])

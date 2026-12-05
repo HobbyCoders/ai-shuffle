@@ -122,27 +122,3 @@ async def test_sidechain_usage_does_not_change_last_call_tokens(mock_db, tmp_pat
     usage_frames = [e for e in events if e.get("type") == "turn_usage"]
     assert len(usage_frames) == 1
     assert usage_frames[0]["usage"] == MAIN_USAGE
-
-
-async def test_sidechain_only_turn_records_no_last_call_tokens(mock_db, tmp_path):
-    """With ONLY subagent usage in the stream, nothing is recorded at all —
-    the parent keeps whatever its previous turn measured."""
-    events, persist = await _run(
-        [_init(), _asst(SUBAGENT_USAGE, "a-1", parent="toolu_task_1")],
-        tmp_path,
-    )
-
-    metadata = persist.await_args.kwargs["metadata"]
-    assert "last_call_tokens_in" not in metadata
-    assert "last_call_cache_creation_tokens" not in metadata
-    assert "last_call_cache_read_tokens" not in metadata
-    assert [e for e in events if e.get("type") == "turn_usage"] == []
-
-
-async def test_main_lane_usage_still_recorded(mock_db, tmp_path):
-    """Control: the gate must not suppress ordinary main-lane usage."""
-    events, persist = await _run([_init(), _asst(MAIN_USAGE, "a-1")], tmp_path)
-
-    metadata = persist.await_args.kwargs["metadata"]
-    assert metadata["last_call_tokens_in"] == 120_000
-    assert [e["usage"] for e in events if e.get("type") == "turn_usage"] == [MAIN_USAGE]

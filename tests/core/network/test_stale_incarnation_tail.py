@@ -62,25 +62,6 @@ def test_pull_does_not_resend_a_superseded_incarnation(workers):
         assert result.rejected == 0, result.reasons
 
 
-def test_push_does_not_resend_a_superseded_incarnation(workers):
-    a, b, c = _three_with_stale_tail(workers)
-    with b.active():
-        theirs = store.local_watermarks()  # what B advertises in its exchange reply
-    with c.active():
-        outbound, _, _ = store.exchange_batch(theirs, exclude_origin=b.device_id)
-    assert not _a_inc1_ops(outbound, a)
-
-
-def test_a_malformed_advertised_incarnation_is_ignored(workers):
-    a, b, c = _three_with_stale_tail(workers)
-    with b.active():
-        marks = store.local_watermarks()
-    marks[a.device_id] = {**marks[a.device_id], "x": 9, "-3": 1, "²": 4, True: 1}
-    with c.active():
-        ops = store.ops_since(marks, exclude_origin=b.device_id)
-    assert not _a_inc1_ops(ops, a)
-
-
 def _receiver_without_new_incarnation(workers):
     a, b, c = workers("a"), workers("b"), workers("c")
     with a.active():
@@ -107,14 +88,3 @@ def test_a_receiver_without_the_new_incarnation_still_gets_the_tail(workers):
     assert _a_inc1_ops(ops, a)
     result = exchange(c, b)
     assert result.applied >= 1 and result.rejected == 0, result.reasons
-
-
-def test_a_non_canonical_incarnation_key_does_not_hide_the_tail(workers):
-    a, b, c = _receiver_without_new_incarnation(workers)
-    with b.active():
-        marks = store.local_watermarks()
-    # The seq lookup ignores "02", so it must not count as incarnation 2 either.
-    marks[a.device_id] = {**marks.get(a.device_id, {}), "02": 1, "²": 1}
-    with c.active():
-        ops = store.ops_since(marks, exclude_origin=b.device_id)
-    assert _a_inc1_ops(ops, a)

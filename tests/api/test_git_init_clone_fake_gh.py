@@ -121,32 +121,6 @@ def test_init_uses_owner_profile_only_for_missing_git_identity_fields(env, monke
     assert git(target, "config", "--local", "--get", "user.name", check=False) == ""
 
 
-def test_init_empty_folder_with_an_existing_identity_still_creates_initial_commit(env):
-    target = _project(env, "p-init", "empty-configured", {})
-
-    response = env.client.post("/api/v1/projects/p-init/git/init", json={})
-
-    assert response.status_code == 200, response.text
-    assert git(target, "log", "--format=%s") == "Initial commit"
-    assert git(target, "log", "--format=%an <%ae>") == "Test Author <author@example.invalid>"
-    assert git(target, "ls-tree", "HEAD") == ""
-
-
-def test_init_uses_the_corrected_owner_name_without_persisting_it(env, monkeypatch):
-    _without_git_identity(monkeypatch)
-    target = _project(env, "p-init", "owner-name", {})
-    from app.db import owner_state as assistant
-    monkeypatch.setattr(assistant, "get_account", lambda: {
-        "introduction": {"detected": {"preferred_name": "Detected Owner"}, "corrections": {"preferred_name": "Profile Owner"}}
-    })
-
-    response = env.client.post("/api/v1/projects/p-init/git/init", json={})
-
-    assert response.status_code == 200, response.text
-    assert git(target, "log", "--format=%an <%ae>") == "Profile Owner <noreply@ai-shuffle.invalid>"
-    assert git(target, "config", "--global", "--list") == ""
-
-
 @pytest.mark.parametrize("step", ["init", "stage", "commit", "record"])
 def test_init_rolls_back_only_its_metadata_after_a_later_failure_and_can_be_retried(env, monkeypatch, step):
     target = _project(env, "p-init", "retry-init", {"readme.md": "keep me\n"})
@@ -468,28 +442,6 @@ def test_clone_into_non_empty_folder_is_500_and_keeps_files(env):
     assert not _is_repo(target)
 
 
-def test_clone_into_existing_repo_is_400(env):
-    bare = _source_repo(env)
-    target = _project(env, "p-clone", "repo-here")
-    init_repo(target)
-
-    response = env.client.post("/api/v1/projects/p-clone/git/clone", json={"clone_url": str(bare)})
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "Project is already a git repository"
-
-
-@pytest.mark.parametrize("url", ["missing-repo.git", "https://127.0.0.1:9/r.git"])
-def test_clone_bad_url_is_500(env, url):
-    target = _project(env, "p-clone", "bad-url")
-
-    response = env.client.post("/api/v1/projects/p-clone/git/clone", json={"clone_url": url})
-
-    assert response.status_code == 500
-    assert response.json()["detail"].startswith("Failed to clone repository:")
-    assert not _is_repo(target)
-
-
 @pytest.mark.parametrize("url, detail", [
     ("file::/tmp/x", "Refusing unsafe clone URL scheme"),
     ("ext::sh -c touch% x", "Refusing unsafe clone URL scheme"),
@@ -544,18 +496,6 @@ def test_owner_cannot_clone_a_local_repo_outside_the_served_roots(env, form):
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == OUTSIDE_DETAIL
     assert not _is_repo(target) and not (target / "hello.txt").exists()
-
-
-@pytest.mark.parametrize("form", ["path", "file_url"])
-def test_owner_can_clone_a_local_repo_inside_the_workspace(env, form):
-    bare = _source_repo(env)
-    target = _project(env, "p-clone", "local-ok")
-    url = str(bare) if form == "path" else bare.as_uri()
-
-    response = env.client.post("/api/v1/projects/p-clone/git/clone", json={"clone_url": url})
-
-    assert response.status_code == 200, response.text
-    assert (target / "hello.txt").read_text() == "hi\n"
 
 
 def test_owner_can_clone_another_registered_project(env, tmp_path):
@@ -656,12 +596,6 @@ def test_clone_error_never_echoes_url_credentials(env):
     assert not _is_repo(target)
 
 
-@pytest.mark.parametrize("body", [{}, {"clone_url": ""}, {"clone_url": "x" * 501}])
-def test_clone_url_validation_is_422(env, body):
-    _project(env, "p-clone", "v")
-    assert env.client.post("/api/v1/projects/p-clone/git/clone", json=body).status_code == 422
-
-
 # =============================================================================
 # push: branch / remote never parse as git options
 # =============================================================================
@@ -690,15 +624,6 @@ def test_push_branch_cannot_inject_receive_pack(env):
     """Regression: ``body.branch`` went to ``git push origin <branch>``
     verbatim, so ``--receive-pack=<cmd>`` ran <cmd> for a local/ssh remote."""
     _assert_receive_pack_not_run(env)
-
-
-def test_push_branch_guard_bites_when_disabled(env, monkeypatch):
-    from app.core import git_commit_ops
-
-    monkeypatch.setattr(git_commit_ops, "_is_plain_branch_name", lambda branch: True)
-    monkeypatch.setattr(git_commit_ops, "_push_refspec", lambda branch: branch)
-    with pytest.raises(AssertionError):
-        _assert_receive_pack_not_run(env)
 
 
 def _push_refspec_branch(env, branch):

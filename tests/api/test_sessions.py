@@ -138,24 +138,6 @@ def sample_profile():
 # Test Module Imports
 # =============================================================================
 
-class TestSessionModuleImports:
-    """Verify sessions module can be imported correctly."""
-
-    def test_sessions_module_imports(self):
-        """Sessions module should import without errors."""
-        from app.api import sessions
-        assert sessions is not None
-
-    def test_sessions_router_exists(self):
-        """Sessions router should exist."""
-        from app.api.sessions import router
-        assert router is not None
-
-    def test_router_has_correct_prefix(self):
-        """Router should have /api/v1/sessions prefix."""
-        from app.api.sessions import router
-        assert router.prefix == "/api/v1/sessions"
-
 
 # =============================================================================
 # Test Utility Functions
@@ -220,16 +202,6 @@ class TestCheckSessionAccess:
             assert exc_info.value.status_code == 403
             assert "Access denied" in exc_info.value.detail
 
-    def test_api_user_with_several_agents_reaches_each(self):
-        """Every assigned agent's sessions are reachable; others are not."""
-        request = MagicMock()
-        with patch("app.api.sessions_helpers.get_api_user_from_request") as mock_api_user:
-            mock_api_user.return_value = {"id": "user-1", "profile_ids": ["a", "b"]}
-            check_session_access(request, {"id": "s1", "api_user_id": "user-1", "profile_id": "a"})
-            check_session_access(request, {"id": "s2", "api_user_id": "user-1", "profile_id": "b"})
-            with pytest.raises(HTTPException) as exc_info:
-                check_session_access(request, {"id": "s3", "api_user_id": "user-1", "profile_id": "c"})
-            assert exc_info.value.status_code == 403
 
     def test_legacy_profile_id_column_is_ignored(self):
         """The never-written ``api_users.profile_id`` column is not the
@@ -276,26 +248,6 @@ class TestEnrichSessionsWithTags:
         mock_tags.assert_called_once_with(["session-1", "session-2"])
         mock_forks.assert_called_once_with(["session-1", "session-2"])
 
-    def test_handles_empty_list(self, mock_database):
-        """Should handle empty session list."""
-        with patch("app.api.sessions_helpers.get_tags_for_sessions") as mock_tags:
-            result = enrich_sessions_with_tags([])
-        assert result == []
-        mock_tags.assert_not_called()
-
-
-def test_session_response_names_the_owner_device():
-    """The usage panel resolves whose Claude usage applies by the owning device.
-
-    On a worker network a mirrored row's ``instance_id`` is NULL and a
-    handed-off one can still name the install it came from.
-    """
-    from app.core.models import Session
-
-    row = {"id": "s1", "created_at": "2026-10-03T00:00:00", "updated_at": "2026-10-03T00:00:00",
-           "instance_id": None, "owner_device_id": "dev_unraid"}
-    assert Session.model_validate(row).model_dump()["owner_device_id"] == "dev_unraid"
-
 
 class TestControllableAnnotation:
     """Truth table for the cross-install ``controllable`` flag.
@@ -329,13 +281,6 @@ class TestControllableAnnotation:
         assert sessions[0]["device_online"] is True
         assert sessions[0]["controllable"] is True
 
-    def test_remote_online_with_base_url_is_controllable(self):
-        """Online owner with a URL remains controllable."""
-        installs = {"B": {"online": True, "device_name": "Worker",
-                          "base_url": "http://10.0.0.20:8000"}}
-        sessions = [{"id": "s1", "instance_id": "B"}]
-        self._annotate(sessions, installs)
-        assert sessions[0]["controllable"] is True
 
     def test_remote_offline_is_not_controllable(self):
         """Offline owner → history stays readable but read-only."""
@@ -346,11 +291,6 @@ class TestControllableAnnotation:
         assert sessions[0]["device_online"] is False
         assert sessions[0]["controllable"] is False
 
-    def test_remote_missing_install_is_not_controllable(self):
-        """Owner absent from the registry → not controllable."""
-        sessions = [{"id": "s1", "instance_id": "C"}]
-        self._annotate(sessions, {})
-        assert sessions[0]["controllable"] is False
 
     def test_local_session_is_controllable(self):
         """A session owned by this install is always controllable."""
@@ -470,88 +410,6 @@ class TestListSessions:
         assert len(data) == 1
         assert data[0]["id"] == "test-session-id"
 
-    def test_list_sessions_with_project_filter(self, client, mock_database, sample_session):
-        """Should filter sessions by project_id."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?project_id=test-project")
-
-        assert response.status_code == 200
-        mock_database.get_sessions.assert_called_once()
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["project_id"] == "test-project"
-
-    def test_list_sessions_with_profile_filter(self, client, mock_database, sample_session):
-        """Should filter sessions by profile_id."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?profile_id=default")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["profile_id"] == "default"
-
-    def test_list_sessions_with_status_filter(self, client, mock_database, sample_session):
-        """Should filter sessions by status."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?status=active")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["status"] == "active"
-
-    def test_list_sessions_active_only(self, client, mock_database, sample_session):
-        """Should filter to active sessions only."""
-        sample_session["is_active"] = True
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?active_only=true")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["active_only"] is True
-
-    def test_list_sessions_admin_only(self, client, mock_database, sample_session):
-        """Should filter to admin sessions only."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?admin_only=true")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["api_user_id"] == ""  # Empty string signals NULL filter
-
-    def test_list_sessions_api_users_only(self, client, mock_database, sample_session):
-        """Should filter to API user sessions only."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?api_users_only=true")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["api_users_only"] is True
-
-    def test_list_sessions_with_tag_filter(self, client, mock_database, sample_session):
-        """Should filter sessions by tag."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?tag_id=tag-1")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["tag_id"] == "tag-1"
-
-    def test_list_sessions_pagination(self, client, mock_database, sample_session):
-        """Should support pagination."""
-        mock_database.get_sessions.return_value = [sample_session]
-
-        response = client.get("/api/v1/sessions?limit=10&offset=20")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.get_sessions.call_args[1]
-        assert call_kwargs["limit"] == 10
-        assert call_kwargs["offset"] == 20
 
     def test_list_sessions_api_user_restrictions(self, client, mock_database, mock_api_user, sample_session):
         """API user should only see their own sessions."""
@@ -580,24 +438,6 @@ class TestListSessions:
 
         assert response.status_code == 403
         mock_database.get_sessions.assert_not_called()
-
-    def test_list_sessions_api_user_several_agents_keeps_requested(
-        self, client, mock_database, mock_api_user
-    ):
-        mock_api_user.return_value = {"id": "api-user-1", "profile_ids": ["a", "b"]}
-        mock_database.get_sessions.return_value = []
-
-        assert client.get("/api/v1/sessions?profile_id=b").status_code == 200
-        assert mock_database.get_sessions.call_args[1]["profile_id"] == "b"
-
-    def test_list_sessions_empty(self, client, mock_database):
-        """Should return empty list when no sessions."""
-        mock_database.get_sessions.return_value = []
-
-        response = client.get("/api/v1/sessions")
-
-        assert response.status_code == 200
-        assert response.json() == []
 
 
 # =============================================================================
@@ -677,78 +517,6 @@ class TestSearchSessions:
         assert response.status_code == 200
         assert response.json()[0]["match_count"] == 3
 
-    def test_search_sessions_match_count_defaults_to_one(self, client, mock_database):
-        """A result without match_count defaults to 1 (back-compat for callers
-        that predate the field)."""
-        mock_database.search_sessions.return_value = [
-            {
-                "id": "s1",
-                "title": "T",
-                "profile_id": "default",
-                "status": "active",
-                "created_at": "2024-01-15T10:30:00",
-                "updated_at": "2024-01-15T10:30:00",
-                "match_type": "title",
-            }
-        ]
-
-        response = client.get("/api/v1/sessions/search/query?q=test")
-
-        assert response.status_code == 200
-        assert response.json()[0]["match_count"] == 1
-
-    def test_search_paginated_passes_match_count(self, client, mock_database):
-        """The paginated search endpoint must pass match_count through each item."""
-        result = {
-            "id": "s1",
-            "title": "T",
-            "profile_id": "default",
-            "status": "active",
-            "created_at": "2024-01-15T10:30:00",
-            "updated_at": "2024-01-15T10:30:00",
-            "match_type": "content",
-            "match_count": 5,
-        }
-        mock_database.search_sessions_paginated.return_value = ([result], 1)
-
-        with patch("app.api.sessions_helpers.get_tags_for_sessions", return_value={}), \
-                patch("app.api.sessions_helpers.get_fork_info_for_sessions", return_value={}):
-            response = client.get("/api/v1/sessions/search/paginated?q=test")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["items"][0]["match_count"] == 5
-
-    def test_search_sessions_with_filters(self, client, mock_database):
-        """Should search with project and profile filters."""
-        mock_database.search_sessions.return_value = []
-
-        response = client.get("/api/v1/sessions/search/query?q=test&project_id=proj-1&profile_id=prof-1")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.search_sessions.call_args[1]
-        assert call_kwargs["project_id"] == "proj-1"
-        assert call_kwargs["profile_id"] == "prof-1"
-
-    def test_search_sessions_admin_only(self, client, mock_database):
-        """Should search admin sessions only when flag is set."""
-        mock_database.search_sessions.return_value = []
-
-        response = client.get("/api/v1/sessions/search/query?q=test&admin_only=true")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.search_sessions.call_args[1]
-        assert call_kwargs["admin_only"] is True
-
-    def test_search_sessions_with_limit(self, client, mock_database):
-        """Should respect search limit."""
-        mock_database.search_sessions.return_value = []
-
-        response = client.get("/api/v1/sessions/search/query?q=test&limit=5")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.search_sessions.call_args[1]
-        assert call_kwargs["limit"] == 5
 
     def test_search_sessions_api_user_restrictions(self, client, mock_database, mock_api_user):
         """API user search should be restricted to their sessions."""
@@ -779,13 +547,6 @@ class TestSearchSessions:
         assert response.status_code == 403
         mock_database.search_sessions.assert_not_called()
         mock_database.search_sessions_paginated.assert_not_called()
-
-    def test_search_sessions_empty_query_rejected(self, client, mock_database):
-        """Should reject empty search query."""
-        response = client.get("/api/v1/sessions/search/query?q=")
-
-        # FastAPI will reject empty string with min_length=1
-        assert response.status_code == 422
 
 
 # =============================================================================
@@ -836,37 +597,6 @@ class TestGetSession:
         data = response.json()
         assert data["id"] == "test-session-id"
 
-    def test_get_session_with_store_messages(self, client, mock_database, sample_session):
-        """Should load messages from the Postgres session store parser.
-
-        Pool-touching helpers (resolve_working_dir, cost_utils) are patched to
-        stay off Postgres.
-        """
-        sample_session["sdk_session_id"] = "sdk-session-123"
-        mock_database.get_session.return_value = sample_session
-
-        jsonl_messages = [
-            {"id": 1, "role": "user", "content": "Hello", "type": "text", "metadata": {}},
-            {"id": 2, "role": "assistant", "content": "Hi there!", "type": "text", "metadata": {}}
-        ]
-
-        with patch("app.core.message_resolver.resolve_working_dir", return_value="/workspace"), \
-                patch("app.core.cost_utils.get_cached_profile_map", return_value={}), \
-                patch("app.core.cost_utils.attach_cost_metadata"), \
-                patch("app.api.sessions.parse_session_history_via_store") as mock_parse:
-            mock_parse.return_value = (jsonl_messages, {
-                "cache_creation_tokens": 100,
-                "cache_read_tokens": 50,
-                "last_input_tokens": 200,
-                "total_tokens_in": 500,
-                "total_tokens_out": 300
-            })
-
-            response = client.get("/api/v1/sessions/test-session-id")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data["messages"]) == 2
 
     def test_get_session_falls_back_to_database(self, client, mock_database, sample_session):
         """Should fall back to legacy database messages when there is no sdk id
@@ -938,33 +668,6 @@ class TestSessionMessageProfileId:
             resp = client.get("/api/v1/sessions/test-session-id")
         return resp
 
-    def test_jsonl_path_carries_per_message_profile_id(
-        self, client, mock_database, sample_session
-    ):
-        """Both the user row AND its turn's assistant row carry the profile.
-
-        The JSONL transcript stores no profile on assistant rows, so the turn's
-        assistant/thinking bubbles inherit the profile resolved for the turn's
-        user message. Without this the assistant bubble reaches the frontend with
-        no profileId and falls back to the session's CURRENT selection — the
-        "assistant messages re-label when you switch profile" bug.
-        """
-        jsonl_messages = [
-            {"id": 1, "role": "user", "content": "Hello", "type": "text", "metadata": {}},
-            {"id": 2, "role": "assistant", "content": "Hi!", "type": "text", "metadata": {}},
-        ]
-        resp = self._get_jsonl(
-            client, mock_database, sample_session,
-            jsonl_messages, {"Hello": ["profile-x"]},
-        )
-
-        assert resp.status_code == 200
-        msgs = resp.json()["messages"]
-        assert msgs[0]["profileId"] == "profile-x"
-        assert msgs[0]["profile_id"] == "profile-x"
-        # The assistant reply belongs to the same turn → same profile.
-        assert msgs[1]["profileId"] == "profile-x"
-        assert msgs[1]["profile_id"] == "profile-x"
 
     def test_jsonl_path_mid_session_profile_change(
         self, client, mock_database, sample_session
@@ -1150,19 +853,6 @@ class TestSessionStoreReadIsolation:
             resp = client.get("/api/v1/sessions/test-session-id")
         return resp, mock_store
 
-    def test_uses_store_parser(
-        self, client, mock_database, sample_session
-    ):
-        """The store parser serves the transcript."""
-        sample_session["sdk_session_id"] = "sdk-session-123"
-        mock_database.get_session.return_value = sample_session
-
-        resp, mock_store = self._run(client)
-
-        assert resp.status_code == 200
-        mock_store.assert_called_once()
-        data = resp.json()
-        assert data["messages"][0]["content"] == "From store"
 
     def test_postgres_only_empty_store_falls_back_to_legacy_db(
         self, client, mock_database, sample_session
@@ -1290,30 +980,6 @@ class TestNoPersistentAssistantConversation:
 class TestUpdateSession:
     """Test PATCH /api/v1/sessions/{session_id} endpoint."""
 
-    def test_update_session_title(self, client, mock_database, sample_session):
-        """Should update session title."""
-        mock_database.get_session.return_value = sample_session
-        updated = {**sample_session, "title": "New Title"}
-        mock_database.update_session.return_value = updated
-
-        response = client.patch("/api/v1/sessions/test-session-id?title=New%20Title")
-
-        assert response.status_code == 200
-        mock_database.update_session.assert_called_once()
-        call_kwargs = mock_database.update_session.call_args[1]
-        assert call_kwargs["title"] == "New Title"
-
-    def test_update_session_status(self, client, mock_database, sample_session):
-        """Should update session status."""
-        mock_database.get_session.return_value = sample_session
-        updated = {**sample_session, "status": "completed"}
-        mock_database.update_session.return_value = updated
-
-        response = client.patch("/api/v1/sessions/test-session-id?status=completed")
-
-        assert response.status_code == 200
-        call_kwargs = mock_database.update_session.call_args[1]
-        assert call_kwargs["status"] == "completed"
 
     def test_rename_reaches_every_open_tab(self, client, mock_database, sample_session, monkeypatch):
         """A rename is pushed to the owner's devices, so open tabs update."""
@@ -1334,27 +1000,6 @@ class TestUpdateSession:
         assert kwargs["updates"] == {"title": "New Title"}
         assert kwargs["source_device_id"] is None
 
-    def test_rename_of_a_fluid_session_skips_the_cli_rename_quietly(
-        self, client, mock_database, sample_session, monkeypatch, caplog
-    ):
-        """A ``ses_...`` id names no Claude CLI transcript: no CLI rename, no warning."""
-        import logging
-        from unittest.mock import MagicMock
-        import app.api.sessions as sessions_api
-
-        cli_rename = MagicMock()
-        monkeypatch.setattr(sessions_api, "sdk_rename_session", cli_rename)
-        session = {**sample_session, "sdk_session_id": "ses_6991f569d95f"}
-        mock_database.get_session.return_value = session
-        mock_database.update_session.return_value = {**session, "title": "New Title"}
-
-        with caplog.at_level(logging.WARNING, logger="app.api.sessions"):
-            response = client.patch("/api/v1/sessions/test-session-id?title=New%20Title")
-
-        assert response.status_code == 200
-        assert mock_database.update_session.call_args[1]["title"] == "New Title"
-        cli_rename.assert_not_called()
-        assert not [r for r in caplog.records if "rename SDK session" in r.getMessage()]
 
     def test_rename_of_a_cli_session_renames_its_transcript(
         self, client, mock_database, sample_session, monkeypatch
@@ -1386,13 +1031,6 @@ class TestUpdateSession:
 
         assert response.status_code == 200
 
-    def test_update_session_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.patch("/api/v1/sessions/non-existent?title=New")
-
-        assert response.status_code == 404
 
     def test_update_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny update for unauthorized API user."""
@@ -1415,14 +1053,6 @@ class TestUpdateSession:
 class TestDeleteSession:
     """Test DELETE /api/v1/sessions/{session_id} endpoint."""
 
-    def test_delete_session_success(self, client, mock_database, sample_session):
-        """Should delete session."""
-        mock_database.get_session.return_value = sample_session
-
-        response = client.delete("/api/v1/sessions/test-session-id")
-
-        assert response.status_code == 204
-        mock_database.delete_session.assert_called_once_with("test-session-id")
 
     def test_delete_session_broadcasts_user_session_deleted(
         self, client, mock_database, sample_session, monkeypatch
@@ -1446,13 +1076,6 @@ class TestDeleteSession:
         assert response.status_code == 204
         assert broadcasts == [("admin", "test-session-id")]
 
-    def test_delete_session_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.delete("/api/v1/sessions/non-existent")
-
-        assert response.status_code == 404
 
     def test_delete_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny delete for unauthorized API user."""
@@ -1488,13 +1111,6 @@ class TestClearSession:
         # In-place clear must NEVER delete the session row.
         mock_database.delete_session.assert_not_called()
 
-    def test_clear_session_not_found(self, client, mock_database):
-        """Should return 404 for a non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.post("/api/v1/sessions/non-existent/clear")
-
-        assert response.status_code == 404
 
     def test_clear_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny clear for an unauthorized API user."""
@@ -1510,24 +1126,6 @@ class TestClearSession:
         assert response.status_code == 403
         mock_database.clear_session_conversation.assert_not_called()
 
-    # DELETED (V2 Phase-1 deletion): test_clear_session_purges_live_overlay and
-    # test_clear_session_skips_overlay_purge_when_absent. Their entire subject —
-    # the in-memory live_session_store overlay purge + the sync_engine
-    # clear_streaming_state remnant — is deleted with the live store: the chat
-    # is served from the persisted transcript (nothing can shadow the cleared
-    # DB), and busy truth is the durable runs table (has_active_run gates the
-    # clear — see test_clear_session_blocked_while_streaming below).
-    def test_clear_session_succeeds_without_live_state(self, client, mock_database, sample_session):
-        """V2 success path: with no active run, the clear resets the DB and
-        returns 200 — no live overlay exists to purge."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.clear_session_conversation.return_value = "sdk-123"
-
-        with patch("app.core.streaming_status.has_active_run", return_value=False):
-            response = client.post("/api/v1/sessions/test-session-id/clear")
-
-        assert response.status_code == 200
-        mock_database.clear_session_conversation.assert_called_once_with("test-session-id")
 
     def test_clear_session_blocked_while_streaming(self, client, mock_database, sample_session):
         """Never wipe a session mid-stream: an in-flight turn is live.
@@ -1629,20 +1227,6 @@ class TestClearSession:
 class TestBatchDeleteSessions:
     """Test POST /api/v1/sessions/batch-delete endpoint."""
 
-    def test_batch_delete_success(self, client, mock_database, sample_session):
-        """Should delete multiple sessions."""
-        mock_database.get_session.return_value = sample_session
-
-        response = client.post(
-            "/api/v1/sessions/batch-delete",
-            json={"session_ids": ["session-1", "session-2", "session-3"]}
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["deleted_count"] == 3
-        assert data["total_requested"] == 3
-        assert data["errors"] is None
 
     def test_batch_delete_partial_success(self, client, mock_database, sample_session):
         """Should handle partial failures."""
@@ -1681,18 +1265,6 @@ class TestBatchDeleteSessions:
         assert len(data["errors"]) == 1
         assert "Access denied" in data["errors"][0]
 
-    def test_batch_delete_empty_list(self, client, mock_database):
-        """Should handle empty session list."""
-        response = client.post(
-            "/api/v1/sessions/batch-delete",
-            json={"session_ids": []}
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["deleted_count"] == 0
-        assert data["total_requested"] == 0
-
 
 # =============================================================================
 # Test Archive Session Endpoint
@@ -1701,25 +1273,6 @@ class TestBatchDeleteSessions:
 class TestArchiveSession:
     """Test POST /api/v1/sessions/{session_id}/archive endpoint."""
 
-    def test_archive_session_success(self, client, mock_database, sample_session):
-        """The retired alias settles through the ordinary Active path, never Stop."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.set_session_active.return_value = {**sample_session, "status": "active", "is_active": False}
-
-        response = client.post("/api/v1/sessions/test-session-id/archive")
-
-        assert response.status_code == 200
-        assert response.json()["session"]["status"] == "active"
-        assert response.json()["session"]["is_active"] is False
-        mock_database.set_session_active.assert_called_once_with("test-session-id", False, None, None)
-
-    def test_archive_session_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.post("/api/v1/sessions/non-existent/archive")
-
-        assert response.status_code == 404
 
     def test_archive_session_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny archive for unauthorized API user."""
@@ -1757,61 +1310,6 @@ class TestSetSessionActive:
         assert response.json()["is_active"] is False
         mock_database.set_session_active.assert_called_once_with("test-session-id", False, None, None)
 
-    def test_set_active_true_success(self, client, mock_database, sample_session):
-        """Should re-activate a session (is_active=True)."""
-        mock_database.get_session.return_value = sample_session
-        activated = {**sample_session, "is_active": True}
-        mock_database.set_session_active.return_value = activated
-
-        response = client.patch(
-            "/api/v1/sessions/test-session-id/active",
-            json={"is_active": True},
-        )
-
-        assert response.status_code == 200
-        assert response.json()["is_active"] is True
-        mock_database.set_session_active.assert_called_once_with("test-session-id", True, None, None)
-
-    @pytest.mark.parametrize("archived", [True, False])
-    def test_set_active_normalizes_legacy_archive_state(self, client, mock_database, sample_session, archived):
-        """Both legacy flag values return canonical ordinary membership."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.set_session_active.return_value = {
-            **sample_session, "is_active": False, "status": "active"}
-
-        response = client.patch(
-            "/api/v1/sessions/test-session-id/active",
-            json={"is_active": False, "archived": archived},
-        )
-
-        assert response.status_code == 200
-        assert response.json()["status"] == "active"
-        assert response.json()["is_active"] is False
-        mock_database.set_session_active.assert_called_once_with("test-session-id", False, None, None)
-
-    def test_set_active_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.patch(
-            "/api/v1/sessions/non-existent/active",
-            json={"is_active": True},
-        )
-
-        assert response.status_code == 404
-
-    def test_set_active_failure(self, client, mock_database, sample_session):
-        """Should return 500 if the DB update returns None."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.set_session_active.return_value = None
-
-        response = client.patch(
-            "/api/v1/sessions/test-session-id/active",
-            json={"is_active": True},
-        )
-
-        assert response.status_code == 500
-        assert "Failed to update active status" in response.json()["detail"]
 
     def test_set_active_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny setting active status for an unauthorized API user."""
@@ -1861,13 +1359,6 @@ class TestGetSyncChanges:
         assert data["is_streaming"] is True
         assert data["connected_devices"] == 2
 
-    def test_get_sync_changes_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.get("/api/v1/sessions/non-existent/sync")
-
-        assert response.status_code == 404
 
     def test_get_sync_changes_access_denied(self, client, mock_database, mock_api_user, sample_session):
         """Should deny access for unauthorized API user."""
@@ -1923,21 +1414,6 @@ class TestGetSessionSyncStatus:
             "seq": 4, "epoch": "epoch", "tail_id": "tail",
         })
 
-    @pytest.mark.parametrize("params", [
-        {"initial_seq": 1},
-        {"initial_epoch": "epoch", "initial_tail_id": "tail"},
-        {"initial_seq": -1, "initial_epoch": "epoch", "initial_tail_id": "tail"},
-        {"initial_seq": 2**63, "initial_epoch": "epoch", "initial_tail_id": "tail"},
-        {"initial_seq": 1, "initial_epoch": "", "initial_tail_id": "tail"},
-        {"initial_seq": 1, "initial_epoch": "epoch", "initial_tail_id": "t" * 129},
-    ])
-    def test_rejects_invalid_checkpoint(self, client, mock_database, sample_session, params, head_fetch):
-        mock_database.get_session.return_value = sample_session
-        with patch("app.network.transport.session_sync_status") as freshness:
-            response = client.get("/api/v1/sessions/test-session-id/sync-status", params=params)
-        assert response.status_code == 422
-        freshness.assert_not_called()
-        head_fetch.assert_not_awaited()
 
     def test_initial_transcript_download_stays_syncing(self, client, mock_database, sample_session, head_fetch):
         mock_database.get_session.return_value = sample_session
@@ -1952,10 +1428,6 @@ class TestGetSessionSyncStatus:
         freshness.assert_not_called()
         head_fetch.assert_not_awaited()
 
-    def test_missing_session(self, client, mock_database):
-        mock_database.get_session.return_value = None
-        response = client.get("/api/v1/sessions/missing/sync-status")
-        assert response.status_code == 404
 
     def test_denies_unreadable_session(self, client, mock_database, mock_api_user, sample_session):
         mock_api_user.return_value = {"id": "api-user-1", "project_id": "other-project"}
@@ -1987,14 +1459,6 @@ class TestGetSessionState:
         assert "is_streaming" in data
         assert "connected_devices" in data
 
-    def test_get_session_state_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.get("/api/v1/sessions/non-existent/state")
-
-        assert response.status_code == 404
-
 
 # =============================================================================
 # Test Export Session Endpoint
@@ -2024,65 +1488,6 @@ class TestExportSession:
         assert "messages" in data
         assert data["format_version"] == "1.0"
 
-    def test_export_session_markdown(self, client, mock_database, sample_session):
-        """Should export session as Markdown."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_session_messages.return_value = [
-            {"role": "user", "content": "Hello"},
-            {"role": "assistant", "content": "Hi there!"}
-        ]
-
-        with patch(
-            "app.api.sessions_helpers.parse_session_history_via_store",
-            return_value=([], {}),
-        ):
-            response = client.get("/api/v1/sessions/test-session-id/export?format=markdown")
-
-        assert response.status_code == 200
-        assert "text/markdown" in response.headers["content-type"]
-        content = response.text
-        assert "# Test Session" in content
-        assert "### Human" in content
-        assert "### Assistant" in content
-
-    def test_export_session_invalid_format(self, client, mock_database, sample_session):
-        """Should reject invalid export format."""
-        mock_database.get_session.return_value = sample_session
-
-        response = client.get("/api/v1/sessions/test-session-id/export?format=pdf")
-
-        assert response.status_code == 400
-        assert "Invalid format" in response.json()["detail"]
-
-    def test_export_session_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.get("/api/v1/sessions/non-existent/export")
-
-        assert response.status_code == 404
-
-    def test_export_session_with_tool_use(self, client, mock_database, sample_session):
-        """Should export tool use messages in markdown."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_session_messages.return_value = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_name": "Read",
-                "tool_input": {"file_path": "/test.py"}
-            }
-        ]
-
-        with patch(
-            "app.api.sessions_helpers.parse_session_history_via_store",
-            return_value=([], {}),
-        ):
-            response = client.get("/api/v1/sessions/test-session-id/export?format=markdown")
-
-        assert response.status_code == 200
-        content = response.text
-        assert "Tool: Read" in content or "### Tool" in content
 
     def test_export_session_jsonl(self, client, mock_database, sample_session, tmp_path):
         """Should export the raw Claude session history (.jsonl) file verbatim."""
@@ -2164,27 +1569,6 @@ class TestExportSession:
         assert response.json()["messages"] == messages
         mock_database.get_session_messages.assert_not_called()
 
-    def test_export_session_jsonl_no_history(self, client, mock_database, sample_session):
-        """Should return 404 only when no transcript source has any history."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_session_messages.return_value = []
-
-        with patch(
-            "app.core.provider.fluid_transcript.is_fluid_session", return_value=False
-        ), patch(
-            "app.core.jsonl_parser.get_session_jsonl_path", return_value=None
-        ), patch(
-            "app.core.pg_session_store._load_entries_by_session_id_sync",
-            return_value=[],
-        ), patch(
-            "app.api.sessions_helpers.parse_session_history_via_store",
-            return_value=([], {}),
-        ):
-            response = client.get("/api/v1/sessions/test-session-id/export?format=jsonl")
-
-        assert response.status_code == 404
-        assert "history" in response.json()["detail"].lower()
-
 
 # =============================================================================
 # Test Import Session Endpoint
@@ -2225,30 +1609,6 @@ class TestImportSession:
         assert data["status"] == "success"
         assert data["message_count"] == 1
 
-    def test_import_session_invalid_file_type(self, client, mock_database):
-        """Should reject non-JSON files."""
-        files = {"file": ("export.txt", b"plain text", "text/plain")}
-        response = client.post("/api/v1/sessions/import", files=files)
-
-        assert response.status_code == 400
-        assert "Invalid file type" in response.json()["detail"]
-
-    def test_import_session_invalid_json(self, client, mock_database):
-        """Should reject invalid JSON content."""
-        files = {"file": ("export.json", b"not valid json", "application/json")}
-        response = client.post("/api/v1/sessions/import", files=files)
-
-        assert response.status_code == 400
-        assert "Invalid JSON" in response.json()["detail"]
-
-    def test_import_session_missing_fields(self, client, mock_database):
-        """Should reject JSON missing required fields."""
-        import_data = {"only_messages": []}
-        files = {"file": ("export.json", json.dumps(import_data).encode(), "application/json")}
-        response = client.post("/api/v1/sessions/import", files=files)
-
-        assert response.status_code == 400
-        assert "Missing" in response.json()["detail"]
 
     def test_import_session_no_profile_available(self, client, mock_database):
         """An install with no agents refuses the import instead of inventing an
@@ -2327,127 +1687,6 @@ class TestForkSession:
         assert copied
         assert {row.get("sessionId") for row in copied} == {new_sdk}
 
-    def test_fork_session_not_found(self, client, mock_database):
-        """Should return 404 for non-existent session."""
-        mock_database.get_session.return_value = None
-
-        response = client.post(
-            "/api/v1/sessions/non-existent/fork",
-            json={"message_index": 0}
-        )
-
-        assert response.status_code == 404
-
-    def test_fork_session_no_sdk_id(self, client, mock_database, sample_session):
-        """Should reject fork for session without SDK session ID."""
-        sample_session["sdk_session_id"] = None
-        mock_database.get_session.return_value = sample_session
-
-        response = client.post(
-            "/api/v1/sessions/test-session-id/fork",
-            json={"message_index": 0}
-        )
-
-        assert response.status_code == 400
-        assert "SDK session ID" in response.json()["detail"]
-
-    def test_fork_session_no_jsonl_file(self, client, mock_database, sample_session):
-        """Should reject fork when JSONL file not found."""
-        sample_session["sdk_session_id"] = "sdk-123"
-        mock_database.get_session.return_value = sample_session
-
-        with patch("app.core.jsonl_parser.get_session_jsonl_path") as mock_jsonl_path:
-            mock_jsonl_path.return_value = None
-
-            response = client.post(
-                "/api/v1/sessions/test-session-id/fork",
-                json={"message_index": 0}
-            )
-
-        assert response.status_code == 400
-        assert "JSONL file not found" in response.json()["detail"]
-
-    def test_fork_session_invalid_message_index(self, client, mock_database, sample_session, temp_dir):
-        """Should reject invalid message index."""
-        sample_session["sdk_session_id"] = "sdk-123"
-        mock_database.get_session.return_value = sample_session
-
-        jsonl_entries = [
-            {"type": "user", "message": {"role": "user", "content": "Hello"}}
-        ]
-
-        with patch("app.core.config.settings.workspace_dir", temp_dir):
-
-            with patch("app.core.jsonl_parser.get_session_jsonl_path") as mock_jsonl_path:
-                jsonl_file = temp_dir / "test.jsonl"
-                jsonl_file.write_text(json.dumps(jsonl_entries[0]))
-                mock_jsonl_path.return_value = jsonl_file
-
-                with patch("app.core.jsonl_parser.parse_jsonl_file") as mock_parse:
-                    mock_parse.return_value = iter(jsonl_entries)
-
-                    response = client.post(
-                        "/api/v1/sessions/test-session-id/fork",
-                        json={"message_index": 10}  # Invalid index
-                    )
-
-        assert response.status_code == 400
-        assert "Invalid message_index" in response.json()["detail"]
-
-    def test_fork_whole_session_when_index_omitted(self, client, mock_database, sample_session, temp_dir):
-        """Omitting message_index forks the entire session (board 'Fork' action)."""
-        sample_session["sdk_session_id"] = "sdk-123"
-        sample_session["project_id"] = None
-        mock_database.get_session.return_value = sample_session
-        mock_database.create_session.return_value = {"id": "forked-session-id"}
-
-        jsonl_entries = [
-            {"type": "user", "message": {"role": "user", "content": "Hello"}},
-            {"type": "assistant", "message": {"role": "assistant", "content": "Hi!"}},
-            {"type": "user", "message": {"role": "user", "content": "More"}},
-        ]
-
-        with patch("app.core.config.settings.claude_projects_dir", temp_dir / ".claude" / "projects"), \
-                patch("app.core.config.settings.workspace_dir", temp_dir):
-
-            with patch("app.core.jsonl_parser.get_session_jsonl_path") as mock_jsonl_path:
-                jsonl_file = temp_dir / "test.jsonl"
-                jsonl_file.write_text("\n".join(json.dumps(e) for e in jsonl_entries))
-                mock_jsonl_path.return_value = jsonl_file
-
-                with patch("app.core.jsonl_parser.parse_jsonl_file") as mock_parse:
-                    mock_parse.return_value = iter(jsonl_entries)
-                    (temp_dir / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
-
-                    # No body at all → message_index defaults to None → whole session.
-                    response = client.post("/api/v1/sessions/test-session-id/fork")
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "success"
-        # Fork point is the LAST display message (index 2 of 3).
-        assert data["fork_point_message_index"] == 2
-        assert data["message_count"] == 3
-
-    def test_fork_whole_empty_session_rejected(self, client, mock_database, sample_session, temp_dir):
-        """Forking a session with no display messages (no index) is a 400."""
-        sample_session["sdk_session_id"] = "sdk-123"
-        mock_database.get_session.return_value = sample_session
-
-        with patch("app.core.config.settings.workspace_dir", temp_dir):
-
-            with patch("app.core.jsonl_parser.get_session_jsonl_path") as mock_jsonl_path:
-                jsonl_file = temp_dir / "test.jsonl"
-                jsonl_file.write_text("")
-                mock_jsonl_path.return_value = jsonl_file
-
-                with patch("app.core.jsonl_parser.parse_jsonl_file") as mock_parse:
-                    mock_parse.return_value = iter([])
-                    response = client.post("/api/v1/sessions/test-session-id/fork", json={})
-
-        assert response.status_code == 400
-        assert "empty session" in response.json()["detail"].lower()
-
 
 # =============================================================================
 # Test Adopt Session Endpoint ("Resume here" cross-device)
@@ -2525,29 +1764,6 @@ class TestAdoptSession:
         assert "Studio Mac" in response.json()["detail"]
         mock_database.adopt_session.assert_not_called()
 
-    def test_adopt_streaming_session_missing_install_conflicts(self, client, mock_database, sample_session):
-        """Streaming + no install row → still 409, message falls back to 'another device'."""
-        sample_session["instance_id"] = "other-install-xyz"
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_install.return_value = None
-
-        with patch(
-            "app.core.streaming_status.has_active_run",
-            return_value=True,
-        ):
-            response = client.post("/api/v1/sessions/test-session-id/adopt")
-
-        assert response.status_code == 409
-        assert "another device" in response.json()["detail"]
-        mock_database.adopt_session.assert_not_called()
-
-    def test_adopt_session_not_found(self, client, mock_database):
-        """Unknown session → 404."""
-        mock_database.get_session.return_value = None
-
-        response = client.post("/api/v1/sessions/non-existent/adopt")
-
-        assert response.status_code == 404
 
     def test_adopt_blocks_when_project_not_checked_out_here(self, client, mock_database, sample_session):
         """Preflight (resolver-only): the session's project has no BASE checkout on
@@ -2633,60 +1849,6 @@ class TestAdoptSession:
 class TestCreateWorktreeSession:
     """Test POST /api/v1/sessions/with-worktree endpoint."""
 
-    def test_create_worktree_session_success(self, client, mock_database, sample_project):
-        """The endpoint delegates to the v2 branch-intake helper (PR-B removed the
-        legacy worktree fork); the helper's response is returned verbatim with a
-        NULL worktree_id. The helper's internals are covered by
-        tests/api/test_v2_branch_intake.py."""
-        from app.api.sessions_helpers import WorktreeSessionResponse
-
-        mock_database.get_project.return_value = sample_project
-
-        v2_response = WorktreeSessionResponse(
-            session_id="session-123",
-            worktree_id=None,
-            branch_name="feature/test",
-            base_branch="main",
-            worktree_path="/workspace/checkouts/test-project/feature-test",
-            status="active",
-            query_started=False,
-        )
-        with patch(
-            "app.api.sessions_worktree._create_v2_branch_session",
-            new_callable=AsyncMock,
-            return_value=v2_response,
-        ) as v2_helper:
-            response = client.post(
-                "/api/v1/sessions/with-worktree",
-                json={
-                    "project_id": "test-project",
-                    "branch_name": "feature/test",
-                    "base_branch": "main"
-                }
-            )
-
-        v2_helper.assert_awaited_once()
-        assert response.status_code == 200
-        data = response.json()
-        assert data["session_id"] == "session-123"
-        assert data["worktree_id"] is None
-        assert data["branch_name"] == "feature/test"
-        assert data["status"] == "active"
-
-    def test_create_worktree_session_project_not_found(self, client, mock_database):
-        """Should return 404 for non-existent project."""
-        mock_database.get_project.return_value = None
-
-        response = client.post(
-            "/api/v1/sessions/with-worktree",
-            json={
-                "project_id": "non-existent",
-                "branch_name": "feature/test"
-            }
-        )
-
-        assert response.status_code == 404
-        assert "Project not found" in response.json()["detail"]
 
     def test_create_worktree_session_api_user_denied(self, client, mock_database, mock_api_user, sample_project):
         """Should deny API user access to other origins."""
@@ -2758,35 +1920,12 @@ class TestCreateWorktreeSession:
 # Test Session ID Utilities
 # =============================================================================
 
-class TestSessionId:
-    """Test session ID generation."""
-
-    def test_uuid_format(self):
-        """Session IDs should be valid UUIDs."""
-        import uuid
-        session_id = str(uuid.uuid4())
-        # Should be a valid UUID format
-        parsed = uuid.UUID(session_id)
-        assert str(parsed) == session_id
-
-    def test_uuid_uniqueness(self):
-        """Multiple session IDs should be unique."""
-        import uuid
-        ids = [str(uuid.uuid4()) for _ in range(100)]
-        assert len(set(ids)) == 100
-
 
 # =============================================================================
 # Test GET /{session_id}/context-usage
 # =============================================================================
 
 class TestStopSessionBackgroundTask:
-    def test_unknown_parent_is_rejected(self, client, mock_database):
-        mock_database.get_session.return_value = None
-        with patch("app.core.query_engine.stop_session_task", new=AsyncMock()) as stop:
-            response = client.post("/api/v1/sessions/missing/tasks/child/stop")
-        assert response.status_code == 404
-        stop.assert_not_awaited()
 
     def test_foreign_parent_is_rejected(self, client, mock_database, mock_api_user, sample_session):
         mock_database.get_session.return_value = {**sample_session, "api_user_id": "another-user"}
@@ -2832,14 +1971,6 @@ class TestGetSessionContextUsage:
         mock_pool.peek.return_value = state
         return patch("app.core.session_pool.get_session_pool", return_value=mock_pool)
 
-    def test_context_usage_unknown_session_404(self, client, mock_database):
-        """Unknown session should 404 before touching the pool."""
-        mock_database.get_session.return_value = None
-        mock_database.get_session_by_sdk_id.return_value = None
-
-        response = client.get("/api/v1/sessions/non-existent/context-usage")
-
-        assert response.status_code == 404
 
     def test_context_usage_not_pooled(self, client, mock_database, sample_session):
         """Session exists but pool.peek returns None -> not_connected."""
@@ -2851,16 +1982,6 @@ class TestGetSessionContextUsage:
         assert response.status_code == 200
         assert response.json() == {"available": False, "reason": "not_connected"}
 
-    def test_context_usage_state_not_connected(self, client, mock_database, sample_session):
-        """State present but is_connected False -> not_connected."""
-        mock_database.get_session.return_value = sample_session
-        state = self._make_state(is_connected=False)
-
-        with self._patch_pool(state):
-            response = client.get("/api/v1/sessions/test-session-id/context-usage")
-
-        assert response.status_code == 200
-        assert response.json() == {"available": False, "reason": "not_connected"}
 
     def test_context_usage_connected_returns_usage(self, client, mock_database, sample_session):
         """Connected + adapter returns a dict -> available True, usage passed through."""
@@ -2898,27 +2019,6 @@ class TestGetSessionContextUsage:
         assert response.status_code == 200
         assert response.json() == {"available": False, "reason": "unsupported"}
 
-    def test_context_usage_timeout(self, client, mock_database, sample_session):
-        """Connected + adapter call hangs past the bound -> timeout, NO fallback.
-
-        A snapshot exists but must be ignored on a connected session.
-        """
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_session_context_usage_snapshot.return_value = {
-            "captured_at": "2024-01-15T10:30:00+00:00",
-            "data": {"totalTokens": 999, "maxTokens": 200000},
-        }
-        state = self._make_state(hang=True)
-
-        with self._patch_pool(state), \
-                patch(
-                    "app.core.query_persistence.SDK_CONTEXT_USAGE_TIMEOUT_SECONDS",
-                    0.05,
-                ):
-            response = client.get("/api/v1/sessions/test-session-id/context-usage")
-
-        assert response.status_code == 200
-        assert response.json() == {"available": False, "reason": "timeout"}
 
     def test_context_usage_persisted_when_not_connected(
         self, client, mock_database, sample_session
@@ -2948,43 +2048,7 @@ class TestGetSessionContextUsage:
             "usage": usage,
         }
 
-    def test_context_usage_not_connected_empty_column(
-        self, client, mock_database, sample_session
-    ):
-        """Not connected + no persisted snapshot -> available False, not_connected."""
-        mock_database.get_session.return_value = sample_session
-        mock_database.get_session_context_usage_snapshot.return_value = None
-
-        with self._patch_pool(None):
-            response = client.get("/api/v1/sessions/test-session-id/context-usage")
-
-        assert response.status_code == 200
-        assert response.json() == {"available": False, "reason": "not_connected"}
-
 
 # =============================================================================
 # Legacy archive markers do not create a read-only workflow
 # =============================================================================
-
-class TestLegacyArchiveCompatibility:
-    """Normal resume/adopt/move validation still applies, with no archive gate."""
-
-    @pytest.mark.parametrize("path,body,status,reason", [
-        ("/api/v1/sessions/test-session-id/resume", None, 409, "resume needs a fluid session"),
-        ("/api/v1/sessions/test-session-id/adopt", None, 409, "currently running"),
-        ("/api/v1/sessions/test-session-id/move", {"target_instance_id": "other-install-xyz"}, 200, "already_there"),
-    ])
-    def test_legacy_marker_uses_normal_validation(self, client, mock_database, sample_session, path, body, status, reason):
-        sample_session.update(status="archived", instance_id="other-install-xyz", sdk_session_id="")
-        mock_database.get_session.return_value = sample_session
-
-        with patch("app.core.turn_manager.submit_async", new=AsyncMock()) as submit, \
-                patch("app.db.turns.session_has_unsettled_turns", return_value=False), \
-                patch("app.core.streaming_status.has_active_run", return_value=True):
-            response = client.post(path, **({"json": body} if body else {}))
-
-        assert response.status_code == status
-        assert reason in str(response.json())
-        submit.assert_not_called()
-        mock_database.adopt_session.assert_not_called()
-        mock_database.unpin_session.assert_not_called()

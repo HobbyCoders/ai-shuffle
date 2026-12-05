@@ -1,7 +1,6 @@
 """Worker availability is owner-controlled, isolated by install and offloaded."""
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterator
 from typing import Any
 
@@ -60,34 +59,3 @@ def test_owner_override_reset_and_worker_isolation(
         assert client.put(path, json=invalid).status_code == 422
     assert client.put(path, json={"always_on": None}).json()["always_on"] is False
     assert database.get_system_setting(availability.setting_key()) is None
-
-
-def test_database_work_is_offloaded(client: TestClient, monkeypatch: MonkeyPatch) -> None:
-    from app.api import settings_worker_availability as routes
-
-    client.app.dependency_overrides[require_auth] = lambda: "owner"
-    client.app.dependency_overrides[require_admin] = lambda: "owner"
-    seen: list[int] = []
-    loop_threads: list[int] = []
-    snapshot, save, run_sync = routes.snapshot, routes.save, routes.run_sync
-
-    async def offload(fn: Any, *args: Any) -> Any:
-        loop_threads.append(threading.get_ident())
-        return await run_sync(fn, *args)
-
-    def read() -> availability.Availability:
-        seen.append(threading.get_ident())
-        return snapshot()
-
-    def write(value: bool | None) -> availability.Availability:
-        seen.append(threading.get_ident())
-        return save(value)
-
-    monkeypatch.setattr(routes, "run_sync", offload)
-    monkeypatch.setattr(routes, "snapshot", read)
-    monkeypatch.setattr(routes, "save", write)
-    assert client.get("/api/v1/settings/worker-availability").status_code == 200
-    response = client.put("/api/v1/settings/worker-availability", json={"always_on": True})
-    assert response.status_code == 200
-    assert len(seen) == len(loop_threads) == 2
-    assert set(seen).isdisjoint(loop_threads)

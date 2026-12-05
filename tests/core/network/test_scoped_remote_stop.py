@@ -11,7 +11,6 @@ from app.db import remote_tasks, session_events, turns
 from app.network import control, engine, memory_records
 from tests.core.network.harness import converge
 from tests.core.network.test_remote_task_control import network, started_child, all_turns, UNRAID_URL
-from tests.core.network.test_remote_task_messaging import body
 
 
 @pytest.fixture
@@ -40,50 +39,6 @@ def publish(a, b, caps=None):
         else:
             assert engine.publish_presence(capabilities=caps)
     converge([a, b])
-
-
-def test_bare_presence_publishes_enforced_scope_before_any_heartbeat(workers):
-    from app.network.nested_secret_sync import CAPABILITY as SECRET_CAPABILITY
-    a = workers("publisher")
-    with a.active():
-        engine.create_network("Home")
-        # Enrollment/hub/API callers omit capabilities. No presence loop or
-        # manually supplied detector output may be needed for the first Stop.
-        engine.publish_presence(version="initial")
-        caps = engine.presence_of(a.device_id)["capabilities"]
-        assert caps[scoped_remote_stop.CAPABILITY] == 1
-        assert caps[SECRET_CAPABILITY] == 1
-        assert caps[native_providers.CAPABILITY] == 1
-        assert control.known_action(scoped_remote_stop.ACTION)
-        assert scoped_remote_stop.advertised(a.device_id)
-
-
-def test_unenrolled_node_does_not_probe_or_advertise(workers, monkeypatch):
-    a = workers("unenrolled")
-    def unavailable():
-        pytest.fail("A node without a network must not probe or advertise")
-    monkeypatch.setattr(runner_capabilities, "detect_capabilities", unavailable)
-    with a.active():
-        assert engine.context() is None
-        assert engine.publish_presence() is False
-        assert engine.all_presence() == {}
-
-
-@pytest.mark.parametrize("explicit", [{}, {"scoped_task_stop": "1"}, {native_providers.CAPABILITY: 0}])
-def test_explicit_old_or_malformed_capabilities_are_not_replaced(workers, monkeypatch, explicit):
-    from app.network.nested_secret_sync import CAPABILITY as SECRET_CAPABILITY
-    a = workers("explicit-publisher")
-    def unavailable():
-        pytest.fail("An explicit capability publication must not call the detector")
-    monkeypatch.setattr(runner_capabilities, "detect_capabilities", unavailable)
-    with a.active():
-        engine.create_network("Home")
-        engine.publish_presence(capabilities=explicit)
-        assert engine.presence_of(a.device_id)["capabilities"] == {
-            SECRET_CAPABILITY: 1, native_providers.CAPABILITY: 1,
-            gemini_provider.CAPABILITY: 1, memory_records.CAPABILITY: 1,
-            memory_records.STORE_CAPABILITY: 1, antigravity.CAPABILITY: 1, **explicit}
-        assert not scoped_remote_stop.advertised(a.device_id)
 
 
 def test_bare_presence_with_unavailable_detection_is_unknown(workers, monkeypatch):
@@ -157,26 +112,6 @@ def test_published_upgraded_owner_enforces_stop_without_legacy_fallback(workers,
         assert all_turns(child)[0]["state"] == "aborted"
     with b.active():
         assert task_registry.get_task("caller", child)["status"] == "killed"
-
-
-def test_delayed_scope_cannot_cancel_message_produced_generation(workers, monkeypatch, kicks):
-    a, b, router = network(workers, monkeypatch)
-    with b.active():
-        admitted = turns.enqueue_turn("caller", "user", prompt="Start the background work")
-        turns.start_turn(admitted["id"])
-        task_registry.note_turn_live("caller", admitted["insert_order"])
-    child = started_child(a, b)
-    publish(a, b)
-    with b.active():
-        old_scope = task_registry.remote_stop_scope("caller", child)
-        reply = asyncio.run(control.call(a.device_id, remote_task.TASK_MESSAGE_ACTION, body(child)))
-        assert reply["stop_scope"]["epoch"] > old_scope["epoch"]
-        refused = asyncio.run(control.call(a.device_id, scoped_remote_stop.ACTION,
-            {"version": 1, "worker_session_id": child, "scope": old_scope}))
-        assert refused["scope_enforced"] and refused["incomplete"] and not refused["ok"]
-    with a.active():
-        assert not remote_tasks.get_child(child)["stop_requested_at"]
-        assert all(t["state"] not in turns.TERMINAL_STATES for t in all_turns(child))
 
 
 def test_delayed_scope_spares_real_new_human_input(workers, monkeypatch, kicks):

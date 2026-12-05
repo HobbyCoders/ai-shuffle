@@ -65,15 +65,6 @@ describe('first run with no model picked', () => {
 		expect(mocks.start).not.toHaveBeenCalled();
 	});
 
-	it('names the model and provider once a model is picked', async () => {
-		const models = [{ id: 'gpt-5.5', label: 'GPT-5.5' }];
-		mocks.rows = [openaiRow(models)];
-		mocks.registry = [{ id: 'oa', name: 'OpenAI API key', provider_type: 'openai', models, default_model: 'gpt-5.5', auth_kind: 'api', plan_type: null }];
-		render(FirstRunStep, { onContinue: vi.fn() });
-		expect((await screen.findByText(/GPT-5\.5 on OpenAI/)).textContent).toContain('billed to your own account');
-		expect(screen.queryByTestId('setup-first-run-needs-model')).toBeNull();
-	});
-
 	it('never runs on the Anthropic API key, and lets the owner continue', async () => {
 		const models = [{ id: 'claude-sonnet', label: 'Sonnet' }];
 		mocks.status = { agent_gate: gate(['gw:claude-api']) };

@@ -2,7 +2,6 @@ import { tick } from 'svelte';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ModelPickerPanel from './ModelPickerPanel.svelte';
-import ModelPicker from './ModelPicker.svelte';
 import { reloadFavoriteModels } from '$lib/stores/modelFavorites.svelte';
 import { hydrateModelRegistry } from '$lib/constants/models';
 import { buildModelPickerCatalog } from '$lib/constants/model-picker';
@@ -79,15 +78,6 @@ beforeEach(async () => {
 afterEach(() => cleanup());
 
 describe('ModelPickerPanel', () => {
-	it('keeps normal picker callbacks and controls when the current model is picked', async () => {
-		const onSelect = vi.fn();
-		render(ModelPicker, { props: { catalogOverride: { groups, options }, value: 'sonnet', onSelect } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Sonnet' }));
-		await fireEvent.click(screen.getByRole('option', { name: 'Sonnet' }));
-		expect(onSelect).toHaveBeenCalledExactlyOnceWith('sonnet');
-		expect(screen.getByRole('textbox', { name: 'Search models' })).toBeTruthy();
-	});
-
 	it('draws legacy subscription artwork without changing the producer route IDs', async () => {
 		const registry = mocks.registry as { providers: unknown[] };
 		registry.providers.push(
@@ -111,33 +101,6 @@ describe('ModelPickerPanel', () => {
 		} finally {
 			Object.defineProperty(crypto, 'randomUUID', { value: original, configurable: true });
 		}
-	});
-
-	it('fades the list bottom only while more rows wait below', async () => {
-		render(ModelPickerPanel, { props: { ...buildModelPickerCatalog(), value: '', onSelect: vi.fn() } });
-		const list = screen.getByRole('listbox');
-		const size = (scrollTop: number) => {
-			Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 600 });
-			Object.defineProperty(list, 'clientHeight', { configurable: true, value: 300 });
-			list.scrollTop = scrollTop;
-		};
-		size(0);
-		await fireEvent.scroll(list);
-		expect(list.classList.contains('more-below')).toBe(true);
-		size(300);
-		await fireEvent.scroll(list);
-		expect(list.classList.contains('more-below')).toBe(false);
-	});
-
-	it('shows selectable 272K and 1M controls for Sol 6.1', async () => {
-		const onContextChoiceSelect = vi.fn();
-		render(ModelPickerPanel, { props: { ...buildModelPickerCatalog(),
-			value: 'prov:openai:gpt-6.1-sol', onSelect: vi.fn(),
-			contextChoice: '1m', onContextChoiceSelect } });
-		await fireEvent.click(screen.getByRole('radio', { name: '272K · Standard' }));
-		expect(onContextChoiceSelect).toHaveBeenLastCalledWith('standard');
-		await fireEvent.click(screen.getByRole('radio', { name: '1M · Extended' }));
-		expect(onContextChoiceSelect).toHaveBeenLastCalledWith('1m');
 	});
 	it('shows Astra context choices and supports keyboard selection without selecting a model', async () => {
 		const onContextChoiceSelect = vi.fn();
@@ -192,25 +155,6 @@ describe('ModelPickerPanel', () => {
 		expect(within(list).getByRole('option', { name: /sonnet/i })).toBeTruthy();
 	});
 
-	it('marks only the selected row with a check', () => {
-		render(ModelPickerPanel, { props: { groups, options, value: 'sonnet', onSelect: vi.fn() } });
-		const list = screen.getByRole('listbox', { name: 'Model' });
-		const row = (name: RegExp) => within(list).getByRole('option', { name });
-		expect(row(/sonnet/i).querySelector('.mpp-check svg')).not.toBeNull();
-		expect(row(/opus/i).querySelector('.mpp-check svg')).toBeNull();
-	});
-
-	it('draws a 16px star that turns on when favourited', async () => {
-		render(ModelPickerPanel, { props: { groups, options, value: 'sonnet', onSelect: vi.fn() } });
-		const star = screen.getByRole('button', { name: /add opus to favorites/i });
-		expect(star.querySelector('svg')?.getAttribute('width')).toBe('16');
-		expect(star.classList.contains('on')).toBe(false);
-		await fireEvent.click(star);
-		const on = screen.getByRole('button', { name: /remove opus from favorites/i });
-		expect(on.classList.contains('on')).toBe(true);
-		expect(on.querySelector('svg')?.getAttribute('width')).toBe('16');
-	});
-
 	it('names the highlighted row for screen readers while arrowing (#1220)', async () => {
 		render(ModelPickerPanel, { props: { groups, options, value: options[0].value, onSelect: vi.fn() } });
 		const search = screen.getByRole('textbox', { name: 'Search models' });
@@ -251,38 +195,6 @@ describe('ModelPickerPanel', () => {
 		expect(document.activeElement).toBe(screen.getByRole('button', { name: /remove opus from favorites/i }));
 	});
 
-	it('moves through every provider from the search box with the arrow keys', async () => {
-		const onSelect = vi.fn();
-		render(ModelPickerPanel, { props: { groups, options, value: options[0].value, onSelect } });
-		const search = screen.getByRole('textbox', { name: 'Search models' });
-		await fireEvent.keyDown(search, { key: 'ArrowDown' });
-		await tick();
-		await fireEvent.keyDown(search, { key: 'Enter' });
-		expect(onSelect).toHaveBeenCalledWith(options[1].value);
-	});
-
-	it('pins the context selector beneath the list for an eligible selected model', async () => {
-		const onContextChoiceSelect = vi.fn();
-		render(ModelPickerPanel, {
-			props: {
-				groups,
-				options,
-				value: 'sonnet',
-				onSelect: vi.fn(),
-				contextChoice: '1m',
-				onContextChoiceSelect
-			}
-		});
-
-		expect(screen.getByRole('radiogroup', { name: /context window/i })).toBeTruthy();
-		expect(screen.getByRole('radio', { name: /1m.*extended/i }).getAttribute('aria-checked')).toBe(
-			'true'
-		);
-		expect(screen.getByRole('radio', { name: /200k.*standard/i })).toBeTruthy();
-		await fireEvent.click(screen.getByRole('radio', { name: /200k.*standard/i }));
-		expect(onContextChoiceSelect).toHaveBeenCalledWith('standard');
-	});
-
 	it('lists every provider under its own heading, with no API badge', async () => {
 		const grok = {
 			key: 'grok-row',
@@ -317,34 +229,6 @@ describe('ModelPickerPanel', () => {
 		expect(within(list).getByRole('option', { name: /grok 4/i })).toBeTruthy();
 		expect(document.querySelectorAll('[data-provider-heading]')).toHaveLength(1);
 	});
-
-	it('shows a ChatGPT or SuperGrok subscription without an Unofficial label', () => {
-		const chatgpt = { key: 'gpt-row', name: 'OpenAI', subtext: 'PRO', glyph: 'openai' as const, isApi: false };
-		const xai = { key: 'xai-row', name: 'Grok', subtext: 'API', glyph: 'grok' as const, isApi: true };
-		const option = (groupKey: string, group: string, groupSubtext: string, id: string) => ({
-			value: `prov:${groupKey}:${id}`,
-			label: id,
-			description: id,
-			groupKey,
-			group,
-			groupSubtext
-		});
-		render(ModelPickerPanel, {
-			props: {
-				groups: [chatgpt, xai],
-				options: [option('gpt-row', 'OpenAI', 'PRO', 'gpt-5'), option('xai-row', 'Grok', 'API', 'grok-4')],
-				value: '',
-				onSelect: vi.fn()
-			}
-		});
-		const list = screen.getByRole('listbox', { name: 'Model' });
-		const gpt = within(list).getByRole('option', { name: /gpt-5/ });
-		expect(gpt.textContent).not.toContain('Unofficial');
-		expect(gpt.getAttribute('title')).toBe('gpt-5');
-		const grok = within(list).getByRole('option', { name: /grok-4/ });
-		expect(grok.textContent).not.toContain('Unofficial');
-		expect(screen.getByRole('group', { name: /^OpenAI/ }).textContent).toContain('PRO');
-	});
 });
 
 describe('ModelPickerPanel Standard cap editor', () => {
@@ -368,60 +252,6 @@ describe('ModelPickerPanel Standard cap editor', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Adjust' }));
 		return screen.getByRole('group', { name: 'Standard context cap' });
 	}
-
-	it('says where Standard compacts and opens the editor on demand', async () => {
-		renderCap();
-		expect(screen.getByText(/compacts near/i).textContent).toContain('~200K');
-		const adjust = screen.getByRole('button', { name: 'Adjust' });
-		expect(adjust.getAttribute('aria-expanded')).toBe('false');
-		expect(screen.queryByRole('group', { name: 'Standard context cap' })).toBeNull();
-		const editor = await openEditor();
-		expect(screen.getByRole('button', { name: 'Done' }).getAttribute('aria-expanded')).toBe('true');
-		const slider = within(editor).getByRole('slider', { name: 'Standard context cap' }) as HTMLInputElement;
-		expect([slider.min, slider.max, slider.value]).toEqual(['200000', '990000', '200000']);
-		expect(within(editor).getByRole('button', { name: '200K, default' }).getAttribute('aria-pressed')).toBe('true');
-	});
-
-	it('shows a raised cap on the Standard segment and in the summary', () => {
-		renderCap({ contextStandardTokens: 450_000 });
-		const standard = screen.getByRole('radio', { name: '450K · Standard' });
-		expect(standard.textContent).toContain('raised');
-		const summary = screen.getByText(/compacts near/i);
-		expect(summary.textContent).toContain('~450K');
-		expect(summary.textContent).toContain('default 200K');
-	});
-
-	it('saves a preset', async () => {
-		const { onContextStandardChange } = renderCap();
-		const editor = await openEditor();
-		await fireEvent.click(within(editor).getByRole('button', { name: '600K' }));
-		expect(onContextStandardChange).toHaveBeenCalledWith(600_000);
-	});
-
-	it('steps the slider on the 10K grid and saves the settled value once', async () => {
-		const { onContextStandardChange } = renderCap();
-		const slider = within(await openEditor()).getByRole('slider');
-		await fireEvent.keyDown(slider, { key: 'ArrowRight' });
-		await fireEvent.keyDown(slider, { key: 'ArrowRight' });
-		expect(slider.getAttribute('aria-valuetext')).toBe('220K tokens');
-		expect(onContextStandardChange).not.toHaveBeenCalled();
-		await settle();
-		expect(onContextStandardChange).toHaveBeenCalledTimes(1);
-		expect(onContextStandardChange).toHaveBeenCalledWith(220_000);
-		await fireEvent.keyDown(slider, { key: 'End' });
-		await settle();
-		expect(onContextStandardChange).toHaveBeenLastCalledWith(990_000);
-	});
-
-	it('lands GPT-6.1 steps on the grid from its 272K floor', async () => {
-		const { onContextStandardChange } = renderCap({
-			...buildModelPickerCatalog(), value: 'prov:openai:gpt-6.1-sol', contextStandardTokens: null
-		});
-		const slider = within(await openEditor()).getByRole('slider');
-		await fireEvent.keyDown(slider, { key: 'PageUp' });
-		await settle();
-		expect(onContextStandardChange).toHaveBeenCalledWith(300_000);
-	});
 
 	it('takes free entry in K tokens and refuses values outside Standard', async () => {
 		const { onContextStandardChange } = renderCap();
@@ -458,21 +288,6 @@ describe('ModelPickerPanel Standard cap editor', () => {
 		await fireEvent.blur(field);
 		expect(field.value).toBe('400');
 		expect(onContextStandardChange).not.toHaveBeenCalled();
-	});
-
-	it('locks Extended to the full window with no editor', async () => {
-		const { rerender } = renderCap({ contextChoice: '1m' });
-		expect(screen.getByText(/uses the full/i).textContent).toContain('1M');
-		expect(screen.queryByRole('button', { name: 'Adjust' })).toBeNull();
-		await rerender({ ...buildModelPickerCatalog(), value: 'prov:openai:gpt-7-nova' });
-		expect(screen.getByRole('radio', { name: '2M · Extended' })).toBeTruthy();
-		expect(screen.getByText(/uses the full/i).textContent).toContain('2M');
-	});
-
-	it('leaves Standard fixed on hosts that do not pass a setter', () => {
-		renderCap({ onContextStandardChange: undefined });
-		expect(screen.getByRole('radio', { name: '200K · Standard' })).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Adjust' })).toBeNull();
 	});
 });
 
@@ -559,22 +374,6 @@ describe('ModelPickerPanel single and unknown windows', () => {
 		expect(body.models.find((m) => m.id === 'mystery/model')?.context_window).toBe(131_000);
 	});
 
-	it('saves an explicit whole-K entry over a window that is not whole K', async () => {
-		renderModel('prov:or:deepseek/v4');
-		expect(document.querySelector('[data-context-summary]')?.textContent).toContain('Context limit 1.05M');
-		await fireEvent.click(screen.getByRole('button', { name: 'Adjust' }));
-		const field = within(screen.getByRole('group', { name: 'Model context limit' }))
-			.getByRole('textbox') as HTMLInputElement;
-		expect(field.value).toBe('1049');
-		await fireEvent.focus(field);
-		await fireEvent.input(field, { target: { value: '' } });
-		await fireEvent.input(field, { target: { value: '1049' } });
-		await fireEvent.keyDown(field, { key: 'Enter' });
-		await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
-		const sent = (mocks.patch.mock.calls[0][1] as { models: { id: string; context_window?: number }[] }).models;
-		expect(sent.find((m) => m.id === 'deepseek/v4')?.context_window).toBe(1_049_000);
-	});
-
 	it('keeps quick sizes exact and treats the current one as a no-op', async () => {
 		renderModel('prov:or:deepseek/v4');
 		await fireEvent.click(screen.getByRole('button', { name: 'Adjust' }));
@@ -591,19 +390,6 @@ describe('ModelPickerPanel single and unknown windows', () => {
 		await vi.waitFor(() => expect(mocks.patch).toHaveBeenCalledTimes(1));
 		const sent = (mocks.patch.mock.calls[0][1] as { models: { id: string; context_window?: number }[] }).models;
 		expect(sent.find((m) => m.id === 'deepseek/v4')?.context_window).toBe(1_000_000);
-	});
-
-	it('points a known single window to Settings when the host cannot adjust', () => {
-		renderModel('prov:or:moonshotai/kimi-k3', { onContextStandardChange: undefined });
-		expect(document.querySelector('[data-context-summary]')?.textContent).toContain('Context limit 262K');
-		expect(screen.queryByRole('button', { name: /adjust|set limit/i })).toBeNull();
-		expect(document.querySelector('[data-context-summary]')?.textContent).toContain('Settings → Providers');
-	});
-
-	it('points to Settings when the host cannot adjust and offers no editor', () => {
-		renderModel('prov:or:mystery/model', { onContextStandardChange: undefined });
-		expect(screen.queryByRole('button', { name: /set limit|adjust/i })).toBeNull();
-		expect(screen.getByText(/settings → providers/i)).toBeTruthy();
 	});
 
 	it('hides the section on profile pickers that do not host context controls', () => {

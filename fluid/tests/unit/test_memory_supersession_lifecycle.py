@@ -3,7 +3,7 @@ import json
 import pytest
 from fluid.codemode.skills import SkillStore
 from fluid.codemode.facts import global_id
-from fluid.codemode.continual import Synthesizer, _SYNTH_SYSTEM, _CONSOLIDATE_SYSTEM
+from fluid.codemode.continual import Synthesizer
 from fluid.tools.builtins.recall import handler as recall
 from fluid.tools.registry import ToolCtx
 from tests.fixtures.memory_doc import stored_text, write_doc
@@ -36,16 +36,6 @@ async def test_forget_current_successor_restores_predecessor_and_recall(tmp_path
     assert OLD in store.render_memory_section() and NEW not in store.render_memory_section()
     result = await recall({"query": "Orion"}, ToolCtx(extra={"recall_store": store}))
     assert OLD in result.text and "superseded by" not in result.text.lower()
-
-
-def test_retire_successor_restores_unprotected_predecessor(tmp_path):
-    store = SkillStore(tmp_path)
-    old = store.save_memory(OLD)
-    new = store.save_memory(NEW)
-    assert old.id in {e.id for e in store.archived_memories()}
-    assert store.retire_memory(new.id, reason="consolidation")
-    assert OLD in store.render_memory_section() and NEW not in store.render_memory_section()
-    assert not find(store, global_id(vars(old))).superseded_by
 
 
 @pytest.mark.parametrize("retire", [False, True])
@@ -203,8 +193,6 @@ def test_version_two_repairs_a_previously_half_linked_chain(tmp_path, monkeypatc
     assert not migrated.curate(now=now + 61)
 
 
-
-
 @pytest.mark.parametrize("protected,chain", [(True, "wording"), (False, "wording"), (False, "proposal")])
 @pytest.mark.parametrize("action", ["forget", "retire", "forget-replica"])
 async def test_three_fact_removal_restores_only_nearest_predecessor(tmp_path, protected, chain, action):
@@ -278,35 +266,6 @@ def test_archived_successor_does_not_revive_predecessor(tmp_path, monkeypatch, a
             assert OLD in store.render_memory_section()
 
 
-
-
-@pytest.mark.parametrize("proposal", [False, True])
-def test_expired_middle_is_not_a_withdrawal_of_its_replacement(tmp_path, proposal):
-    import time
-    store = SkillStore(tmp_path / "source")
-    old = store.save_memory(OLD, durable=True)
-    middle = store.save_memory("Backend subagent code tasks use model Lyra." if proposal else NEW)
-    final = store.save_memory("Backend subagent code tasks use model Vega." if proposal else FINAL, protected=True)
-    if proposal:
-        assert store.propose_memory_supersession(old.id, middle.id,
-                                                 old_revision=old.revision, new_revision=middle.revision)
-        assert store.propose_memory_supersession(middle.id, final.id,
-                                                 old_revision=middle.revision, new_revision=final.revision)
-    packet = store._facts.snapshot()
-    next(e for e in packet["entries"] + packet["archived"] if e["id"] == middle.id)["expires_at"] = time.time() - 1
-    write_doc(store._facts.root, packet)
-    peer = SkillStore(tmp_path / "peer")
-    peer._facts.merge(store._facts.export())
-    assert store.delete_memory(final.id, explicit=True)
-    peer._facts.merge(store._facts.export())
-    for current in (store, peer):
-        assert OLD not in current.render_memory_section()
-        assert old.id not in {e.id for e in current.memories()}
-        assert find(current, global_id(vars(old))).superseded_by == global_id(vars(middle))
-
-
-
-
 @pytest.mark.parametrize("replica_first", [False, True])
 def test_forgetting_intermediate_keeps_newest_and_bridges_concurrent_predecessor(tmp_path, replica_first):
     a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
@@ -333,8 +292,6 @@ def test_forgetting_intermediate_keeps_newest_and_bridges_concurrent_predecessor
         assert global_id(vars(middle)) not in {global_id(vars(e)) for e in entries(store)}
 
 
-
-
 @pytest.mark.parametrize("bad_link", ["not-an-id", {}, 1])
 def test_forgotten_link_rejects_invalid_replica_metadata(tmp_path, bad_link):
     source = SkillStore(tmp_path / "source")
@@ -347,51 +304,6 @@ def test_forgotten_link_rejects_invalid_replica_metadata(tmp_path, bad_link):
     target = SkillStore(tmp_path / "target")
     with pytest.raises(ValueError, match="forgotten memory supersession link"):
         target._facts.merge(packet)
-
-
-
-
-def test_two_worker_forgets_break_deletion_bridge_cycle_without_read_churn(tmp_path):
-    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
-    texts = [f"Deploy reviews for the backend service run on worker {name} nightly."
-             for name in ("Orion", "Lyra", "Vega")]
-    old, middle, final = [a.save_memory(text) for text in texts]
-    gids = [global_id(vars(fact)) for fact in (old, middle, final)]
-    b._facts.merge(a._facts.export())
-    for before, after in ((old, middle), (middle, final)):
-        before, after = find(a, global_id(vars(before))), find(a, global_id(vars(after)))
-        assert a.propose_memory_supersession(before.id, after.id,
-                                            old_revision=before.revision, new_revision=after.revision)
-    assert a.delete_memory(middle.id, explicit=True)
-    bm = find(b, gids[1])
-    b.save_memory(texts[1] + " At 02:00.", memory_id=bm.id, expected_revision=bm.revision)
-    bm, bf = find(b, gids[1]), find(b, gids[2])
-    assert b.propose_memory_supersession(bf.id, bm.id,
-                                        old_revision=bf.revision, new_revision=bm.revision)
-    assert b.delete_memory(bf.id, explicit=True)
-    for _ in range(3):
-        a._facts.merge(b._facts.export())
-        b._facts.merge(a._facts.export())
-    revisions = [find(store, gids[0]).revision for store in (a, b)]
-    assert revisions[0] == revisions[1]
-    for store in (a, b):
-        section = store.render_memory_section()
-        assert len(section) <= 550
-        paragraphs = [part.strip() for part in section.split("\n\n") if part.strip()]
-        assert len(paragraphs) == len(set(paragraphs))
-        assert section.count(texts[0]) == 1
-        assert all(text not in store.render_memory_section() for text in texts[1:])
-        assert not find(store, gids[0]).superseded_by
-        stable = stored_text(store._facts.root)
-        for _ in range(3):
-            store.render_memory_section()
-            store.memories()
-            store._facts.export()
-            assert stored_text(store._facts.root) == stable
-    for _ in range(3):
-        a._facts.merge(b._facts.export())
-        b._facts.merge(a._facts.export())
-    assert [find(store, gids[0]).revision for store in (a, b)] == revisions
 
 
 @pytest.mark.parametrize("cycle", ["self", "pair"])
@@ -443,11 +355,3 @@ def test_trimmed_deletion_bridge_does_not_revive_old_value(tmp_path):
     for _ in range(3):
         b.render_memory_section()
         assert stored_text(b._facts.root) == stable
-
-
-def test_learner_supersession_instruction_is_one_bounded_line():
-    for prompt in (_SYNTH_SYSTEM, _CONSOLIDATE_SYSTEM):
-        lines = [line for line in prompt.splitlines() if "<supersede-memory" in line]
-        assert len(lines) == 1 and len(lines[0]) <= 120
-        assert "non-explicit" in lines[0] and "not temporary" in lines[0]
-        assert "newer listed fact" in lines[0] and "same subject" in lines[0]

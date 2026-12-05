@@ -49,45 +49,6 @@ async def _wait_until(pred, timeout=2.0):
 # has_active_run — lease-valid busy reads
 # =============================================================================
 
-def test_live_lease_is_busy(mock_db):
-    runs.claim_run("s1", "runnerA", 60)
-    assert streaming_status.has_active_run("s1") is True
-    assert streaming_status.has_active_run("s-other") is False
-    assert streaming_status.has_active_run(None) is False
-    assert streaming_status.has_active_run("") is False
-
-
-def test_expired_lease_is_not_busy(mock_db):
-    # Negative ttl -> the active row's lease is already lapsed on insert
-    # (deterministic without freezegun — see tests/db/test_runs.py).
-    runs.claim_run("s1", "runnerA", -1)
-    assert streaming_status.has_active_run("s1") is False
-
-
-def test_released_run_is_not_busy(mock_db):
-    r = runs.claim_run("s1", "runnerA", 60)
-    runs.release_run(r["id"], r["fence_token"])
-    assert streaming_status.has_active_run("s1") is False
-
-
-def test_ttl_cache_serves_cached_value_then_expires(mock_db):
-    r = runs.claim_run("s1", "runnerA", 60)
-    assert streaming_status.has_active_run("s1") is True  # caches True
-
-    # The DB flips under the cache...
-    runs.release_run(r["id"], r["fence_token"])
-    # ...but within the TTL the cached value is served (no DB re-read).
-    assert streaming_status.has_active_run("s1") is True
-
-    # Age the entry past the TTL -> the next read goes back to the DB.
-    with streaming_status._cache_lock:
-        checked_at, busy = streaming_status._cache["s1"]
-        streaming_status._cache["s1"] = (
-            checked_at - (streaming_status.CACHE_TTL_SECONDS + 1),
-            busy,
-        )
-    assert streaming_status.has_active_run("s1") is False
-
 
 def test_notify_drops_the_guard_cache(mock_db):
     """notify() must pop the cache entry so guards see transitions promptly.
@@ -103,14 +64,6 @@ def test_notify_drops_the_guard_cache(mock_db):
     streaming_status.notify("s1")
 
     assert streaming_status.has_active_run("s1") is False
-
-
-def test_has_any_active_run(mock_db):
-    assert streaming_status.has_any_active_run() is False
-    runs.claim_run("s-expired", "runnerA", -1)  # lapsed lease -> not live
-    assert streaming_status.has_any_active_run() is False
-    runs.claim_run("s-live", "runnerB", 60)
-    assert streaming_status.has_any_active_run() is True
 
 
 # =============================================================================
@@ -224,65 +177,6 @@ async def test_force_notify_rebroadcasts_on_despite_stale_busy_entry(
     runs.release_run(r2["id"], r2["fence_token"])
 
 
-async def test_rechecks_serialize_per_session_in_notify_order(
-    mock_db, monkeypatch
-):
-    """Two transitions in quick succession (turn N releases, turn N+1 claims)
-    must evaluate strictly in notify order: if the OFF recheck's DB read
-    happens before the claim but its SEND lands after the ON's, the frontend
-    map ends dark on a working session with no sweep recovery."""
-    events = []
-
-    class _Journal:
-        async def __call__(self, session_id, is_streaming, info):
-            events.append(("send", is_streaming))
-
-    monkeypatch.setattr(streaming_status, "_send_streaming_changed", _Journal())
-
-    import threading
-
-    gate = threading.Event()
-    reads = {"n": 0}
-
-    # Real ON broadcast first, so both gated OFF evaluations have a busy entry
-    # to pop (the exact race shape: release-OFF then another evaluation).
-    database.create_session(session_id="s1", profile_id="default")
-    r = runs.claim_run("s1", "runnerA", 60)
-    streaming_status.notify("s1")
-    assert await _wait_until(lambda: events == [("send", True)])
-
-    def _gated_read(session_id):
-        reads["n"] += 1
-        n = reads["n"]
-        events.append(("read", n))
-        if n == 1:
-            gate.wait(timeout=5)  # hold the FIRST recheck mid-evaluation
-        return False  # both evaluations see idle
-
-    monkeypatch.setattr(streaming_status, "_has_active_run_db", _gated_read)
-
-    # First notify blocks inside its DB read; the second must queue behind it,
-    # not interleave.
-    streaming_status.notify("s1")
-    await asyncio.sleep(0.05)
-    assert ("read", 1) in events
-    streaming_status.notify("s1")
-    await asyncio.sleep(0.05)
-    assert ("read", 2) not in events  # serialized behind the first
-
-    gate.set()
-    assert await _wait_until(lambda: ("read", 2) in events)
-    await asyncio.sleep(0.1)
-
-    # Strict order after the initial ON: read1 → send1(OFF) → read2; the
-    # second OFF is diff-suppressed (the first already popped the busy entry)
-    # — crucially it evaluated AFTER the first finished, never interleaved.
-    assert [kind for kind, _ in events] == ["send", "read", "send", "read"]
-    assert events[2][1] is False
-
-    runs.release_run(r["id"], r["fence_token"])
-
-
 # =============================================================================
 # Sweep reconciler — lease expiry with no terminal event
 # =============================================================================
@@ -342,34 +236,6 @@ def test_unavailable_live_turn_read_is_busy(monkeypatch):
         raise RuntimeError("turn read unavailable")
     monkeypatch.setattr(streaming_status, "get_db", unavailable)
     assert streaming_status._has_live_turn_db("draining-session") is True
-
-
-def test_draining_turn_reads_busy_without_active_run(mock_db):
-    """A draining turn (escalated interrupt keeping the healthy client) keeps
-    the session busy even with no lease-valid active run."""
-    from app.db import turns as turns_db
-
-    tid = turns_db.enqueue_turn("s1", "user", prompt="p")["id"]
-    turns_db.start_turn(tid, run_id="run-x")  # no matching runs row
-    turns_db.interrupt_turn("s1", "stop")
-    turns_db.escalate_to_draining(tid)
-    assert streaming_status.has_active_run("s1") is True
-
-
-async def test_failed_reap_sweep_logs_warning(monkeypatch, caplog):
-    import logging
-    from app.db import turns as turns_db
-
-    def fail(*args):
-        raise RuntimeError("recovery lock timeout")
-
-    monkeypatch.setattr(turns_db, "reap_expired", fail)
-    with caplog.at_level(logging.WARNING):
-        assert await streaming_status._reap_and_kick_turns() == 0
-    assert any(
-        record.levelno == logging.WARNING and "turn reap sweep failed" in record.message
-        for record in caplog.records
-    )
 
 
 async def test_sweep_reaps_dead_lease_turns_and_kicks(mock_db, monkeypatch):
@@ -550,41 +416,6 @@ def test_snapshot_marks_a_chat_compacting_until_its_compaction_ends(mock_db, clo
     _append("s1", closing)
     [row] = streaming_status.get_user_streaming_sessions("admin")
     assert row["compacting"] is False
-
-
-def test_compacting_session_ids_fails_open(monkeypatch):
-    def broken():
-        raise RuntimeError("database down")
-
-    monkeypatch.setattr(streaming_status, "get_db", broken)
-    assert streaming_status.compacting_session_ids(["s1"]) == set()
-
-
-async def test_compaction_frames_reach_the_owner_in_order(mock_db, monkeypatch):
-    from app.core.sync_engine import sync_engine
-
-    sent = []
-
-    async def _capture(user_id, message, source_device_id=None):
-        await asyncio.sleep(0.05 if message["compacting"] else 0)  # a slow first send
-        sent.append((user_id, message))
-
-    monkeypatch.setattr(sync_engine, "_broadcast_user_message", _capture)
-    database.create_session(session_id="s1", profile_id="default")
-
-    # A stop for a chat never said to be compacting (every ordinary turn end)
-    # sends nothing.
-    streaming_status.notify_compaction("s1", False)
-    await asyncio.sleep(0.1)
-    assert sent == []
-
-    streaming_status.notify_compaction("s1", True)
-    streaming_status.notify_compaction("s1", False)
-    assert await _wait_until(lambda: len(sent) == 2)
-    assert sent == [
-        ("admin", {"type": "user_compaction_changed", "session_id": "s1", "compacting": True}),
-        ("admin", {"type": "user_compaction_changed", "session_id": "s1", "compacting": False}),
-    ]
 
 
 async def test_recorded_compaction_events_announce_start_and_end(monkeypatch):

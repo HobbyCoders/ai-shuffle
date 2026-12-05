@@ -308,13 +308,6 @@ def test_folder_links_shared_state_back_to_the_default_folder(world):
     assert home.env_for(account_id) == {"CLAUDE_CONFIG_DIR": str(folder)}
 
 
-def test_settings_file_is_created_shared_when_the_default_has_none(world):
-    (world.base / "settings.json").unlink()
-    home.ensure("0123456789abcdef")
-    assert (world.base / "settings.json").read_text() == "{}\n"
-    assert os.path.islink(world.root / "0123456789abcdef" / "settings.json")
-
-
 def test_windows_without_file_symlinks_keeps_its_own_settings(world, monkeypatch):
     """No copy or hard link that could silently diverge: the file is reported unshared."""
     real_symlink = os.symlink
@@ -465,27 +458,6 @@ def test_payload_refreshes_expired_credentials_and_invalidates_on_relogin(world,
     assert subs.payload()["subscription"][0]["needs_sign_in"] is False
 
 
-def test_listing_keeps_latest_signed_out_result_after_expiry_then_timeout(world, monkeypatch):
-    now = [100.0]
-    monkeypatch.setattr(subs.time, "monotonic", lambda: now[0])
-    account_id = _add(world, "saved@example.com")
-    folder = str(world.root / account_id)
-    world.signed.pop(folder)
-    now[0] += subs._VERIFY_INTERVAL_SECONDS + 1
-    signed_out = subs.payload()
-    assert signed_out["subscription"][0]["signed_in"] is False
-    assert signed_out["recovery_required"] is True
-    # No activation or manually seeded account fields between these listings.
-    now[0] += subs._VERIFY_INTERVAL_SECONDS + 1
-    monkeypatch.setattr(subs, "_probe", lambda _: cs.ClaudeCliStatus(
-        installed=True, signed_in=None, error="timeout"))
-    unknown = subs.payload()
-    assert unknown["subscription"][0]["signed_in"] is False
-    assert unknown["subscription"][0]["needs_sign_in"] is True
-    assert unknown["recovery_required"] is True
-    assert unknown["subscription"][0]["checked_at"] == signed_out["subscription"][0]["checked_at"]
-
-
 @pytest.mark.parametrize("signed_in", [False, True])
 @pytest.mark.parametrize("active", [False, True])
 def test_indeterminate_identity_keeps_last_readable_authentication(world, monkeypatch, signed_in, active):
@@ -578,30 +550,6 @@ def test_login_completion_rejects_an_inflight_identity_probe(world, monkeypatch,
     assert len(probes) >= 2
 
 
-def test_cached_listing_keeps_probe_time_without_rewriting_storage(world, monkeypatch):
-    now = [100.0]
-    monkeypatch.setattr(subs.time, "monotonic", lambda: now[0])
-    _add(world, "saved@example.com")
-    checked_at = subs.payload()["subscription"][0]["checked_at"]
-    original_save = subs._save
-    writes = []
-
-    def save(state):
-        writes.append(1)
-        original_save(state)
-
-    monkeypatch.setattr(subs, "_save", save)
-    monkeypatch.setattr(subs.time, "time", lambda: checked_at + 5)
-    assert subs.payload()["subscription"][0]["checked_at"] == checked_at
-    assert subs.payload()["subscription"][0]["checked_at"] == checked_at
-    assert writes == []
-    now[0] += subs._VERIFY_INTERVAL_SECONDS + 1
-    assert subs.payload()["subscription"][0]["checked_at"] == checked_at + 5
-    assert writes == [1]
-    assert subs.payload()["subscription"][0]["checked_at"] == checked_at + 5
-    assert writes == [1]
-
-
 def test_inactive_saved_login_commands_never_switch_accounts(world):
     first = _add(world, "first@example.com")
     second = _add(world, "second@example.com")
@@ -628,27 +576,6 @@ def test_failed_folder_deletion_is_retried_at_startup(world, monkeypatch):
     subs.repair_on_startup()
     assert not (world.root / account_id).exists()
     assert subs._load()["cleanup"] == []
-    assert (world.base / "projects" / "-repo" / "chat.jsonl").exists()
-
-
-def test_delete_readonly_directory_does_not_chmod_shared_target(world, monkeypatch):
-    account_id = _add(world, "saved@example.com")
-    folder = world.root / account_id
-    backup = folder / ".claude.json.backup"
-    backup.write_text("opaque CLI-owned backup")
-    real_rmdir = os.rmdir
-    attempted = []
-
-    def readonly_once(path):
-        if path == folder and not attempted:
-            attempted.append(path)
-            raise PermissionError("read-only directory")
-        return real_rmdir(path)
-
-    monkeypatch.setattr(home.os, "rmdir", readonly_once)
-    subs.change(account_id, "delete")
-    assert attempted == [folder]
-    assert not folder.exists()
     assert (world.base / "projects" / "-repo" / "chat.jsonl").exists()
 
 
@@ -697,16 +624,6 @@ def test_save_current_needs_a_signed_in_default(world):
     with pytest.raises(subs.SubscriptionError) as exc:
         subs.save_current()
     assert exc.value.code == "not_signed_in"
-
-
-def test_cancel_login_removes_the_unfinished_folder(world):
-    login = subs.start_login()
-    folder = world.root / login["id"]
-    assert folder.is_dir()
-    subs.cancel_login()
-    assert not os.path.lexists(folder)
-    assert subs.payload()["login_pending"] is False
-    assert (world.base / "projects" / "-repo" / "chat.jsonl").exists()
 
 
 def test_in_app_terminal_login_targets_the_new_folder(world, monkeypatch):

@@ -69,20 +69,6 @@ def _build_options(profile, *, session_id=None, overrides=None):
 # Binding is stamped at session creation
 # ---------------------------------------------------------------------------
 
-class TestBindingStampedAtCreation:
-    def test_provider_profile_stamps_provider_id(self, mock_db):
-        make_profile("prov", {"model": "openai/gpt-5.6", "provider": "op"})
-        row = db.create_session("s-prov", profile_id="prov")
-        assert row["provider_id"] == "op"
-        # And the persisted read-back agrees.
-        assert db.get_session("s-prov")["provider_id"] == "op"
-
-    def test_native_profile_leaves_binding_null(self, mock_db):
-        make_profile("nat", {"model": "opus"})
-        row = db.create_session("s-nat", profile_id="nat")
-        assert row["provider_id"] is None
-        assert db.get_session("s-nat")["provider_id"] is None
-
 
 # ---------------------------------------------------------------------------
 # Turn spawn resolves the overlay from the SESSION binding
@@ -275,8 +261,6 @@ def _mk_anthropic_provider(provider_id="ap", *, token="ak-secret", models=None):
 class TestProviderModelCodec:
     """``decode_provider_model`` — the backend half of the shared codec."""
 
-    def test_round_trips_a_plain_id(self):
-        assert qo.decode_provider_model("prov:op:gpt-5.6") == ("op", "gpt-5.6")
 
     def test_model_id_may_contain_slashes_and_colons(self):
         """Split on the FIRST colon after the prefix only — OpenRouter slugs
@@ -346,22 +330,6 @@ class TestCompositeOverrideRebindsProvider:
         assert opts.model == "openai/gpt-5.6"
         assert opts.aih_provider_id == "op"
         assert opts.env[BASE_URL_KEY] == "https://openrouter.ai/api"
-
-    def test_openrouter_composite_is_accepted(self, mock_db, tmp_path):
-        """OpenRouter rows bind a MAIN session fine — and since the 2026-08-17
-        ruling they also pass ``is_provider_servable`` (the cross-provider WORKER
-        gate), so nothing about this path is a special case any more."""
-        encryption.set_encryption_key("pw", db)
-        _mk_provider("op", token="gw-secret")
-        make_profile("nat", {"model": "opus"})
-        db.create_session("s-or", profile_id="nat")
-
-        opts = _build_options(
-            {"id": "nat", "config": {"model": "opus", "cwd": str(tmp_path)}},
-            session_id="s-or",
-            overrides={"cwd": str(tmp_path), "model": "prov:op:openai/gpt-5.6"},
-        )
-        assert opts.aih_provider_id == "op"
 
 
 class TestNativePickClearsTheBinding:

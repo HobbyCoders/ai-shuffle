@@ -30,10 +30,6 @@ describe('restoring Settings from the saved layout', () => {
 		window.history.replaceState(null, '', '/');
 	});
 
-	it('a plain load of the app reopens Settings', async () => {
-		expect(await load(settings, 'navigate', '/')).toMatchObject({ type: 'settings' });
-	});
-
 	it('a link to a Settings page leaves it to the address, so a saved phone stack is not built first', async () => {
 		expect(await load(settings, 'navigate', '/?settings=voice')).toBeNull();
 	});
@@ -51,9 +47,5 @@ describe('restoring Settings from the saved layout', () => {
 		window.history.replaceState({ 'sveltekit:metadata': { historyIndex: 8 } }, '', '/');
 		sessionStorage.setItem('app-history.addressed', JSON.stringify([8]));
 		expect(await load(settings, 'reload', '/?settings=providers')).toMatchObject({ type: 'settings' });
-	});
-
-	it('leaves any other saved view alone', async () => {
-		expect(await load({ type: 'session', sessionId: 'a' }, 'reload', '/')).toMatchObject({ type: 'session', sessionId: 'a' });
 	});
 });

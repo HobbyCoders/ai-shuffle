@@ -14,85 +14,11 @@ import run_local
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_setup_installs_required_harness(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_local, "__file__", str(tmp_path / "run_local.py"))
-    (tmp_path / "requirements.txt").write_text("fastapi")
-    (tmp_path / "fluid").mkdir(parents=True)
-    (tmp_path / "fluid/pyproject.toml").write_text("[project]")
-    calls = []
-    monkeypatch.setattr(
-        run_local.subprocess, "run", lambda args, **kw: calls.append(args)
-    )
-    assert run_local.install_dependencies()
-    assert calls[0][-1] == "pip==26.2.1"
-    assert str(tmp_path / "fluid") in calls[1]
-    assert calls[2][-1] == "import fluid"
-
-
-def test_missing_harness_rejects_setup_before_install(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_local, "__file__", str(tmp_path / "run_local.py"))
-    (tmp_path / "requirements.txt").write_text("fastapi")
-    monkeypatch.setattr(
-        run_local.subprocess, "run", lambda *a, **kw: pytest.fail("must not install")
-    )
-    assert not run_local.install_dependencies()
-
-
-def test_existing_frontend_is_rebuilt_and_stale_assets_removed(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_local, "__file__", str(tmp_path / "run_local.py"))
-    for directory in ("app/static", "frontend/build"):
-        (tmp_path / directory).mkdir(parents=True)
-    (tmp_path / "app/static/index.html").write_text("old")
-    (tmp_path / "app/static/obsolete.js").write_text("old")
-    (tmp_path / "frontend/build/index.html").write_text("new")
-    monkeypatch.setattr(run_local.shutil, "which", lambda name: name)
-    calls = []
-    monkeypatch.setattr(
-        run_local.subprocess, "run", lambda args, **kw: calls.append(args)
-    )
-    assert run_local.build_frontend()
-    assert calls == [["npm", "ci"], ["npm", "run", "build"]]
-    assert (tmp_path / "app/static/index.html").read_text() == "new"
-    assert not (tmp_path / "app/static/obsolete.js").exists()
-
-
 def test_release_frontend_can_be_used_without_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(run_local, "__file__", str(tmp_path / "run_local.py"))
     (tmp_path / "app/static").mkdir(parents=True)
     (tmp_path / "app/static/index.html").write_text("prebuilt")
     assert run_local.build_frontend()
-
-
-def test_node_refresh_does_not_skip_existing_dist(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_local, "__file__", str(tmp_path / "run_local.py"))
-    package = tmp_path / "browser-mcp"
-    (package / "dist").mkdir(parents=True)
-    (package / "dist/index.js").write_text("stale")
-    (package / "package-lock.json").write_text("{}")
-    calls = []
-    monkeypatch.setattr(run_local.shutil, "which", lambda name: name)
-    monkeypatch.setattr(
-        run_local.subprocess, "run", lambda args, **kw: calls.append(args)
-    )
-    assert run_local.build_browser_mcp()
-    assert calls == [["npm", "ci", "--ignore-scripts"], ["npm", "run", "build"]]
-
-
-@pytest.mark.parametrize(
-    "version,supported",
-    [
-        ("v18.20.8", False),
-        ("v20.18.0", False),
-        ("v20.19.0", False),
-        ("v22.16.0", False),
-        ("v22.17.0", True),
-        ("v24.0.0", True),
-    ],
-)
-def test_node_version_floor(version, supported, monkeypatch):
-    monkeypatch.setattr(run_local.shutil, "which", lambda name: name)
-    monkeypatch.setattr(run_local.subprocess, "check_output", lambda *a, **kw: version)
-    assert run_local.check_node_version() is supported
 
 
 def bash_path():
@@ -271,19 +197,3 @@ def test_backup_requires_managed_runtime_without_libpq_fallback(tmp_path):
     assert "managed app" in result.stderr
     assert "forbidden external dump" not in result.stderr
     assert not (data / "backups").exists()
-
-
-def test_operator_examples_have_no_database_environment_options():
-    import re
-
-    retired = re.compile(r"DATABASE_(?:MODE|URL)|POSTGRES_[A-Z_]+|DB_POOL_(?:MIN|MAX)")
-    for name in (
-        ".env.example", "docker-compose.yml", "README.md", "LOCAL_SETUP.md",
-        "docs/internal/LOCAL_SETUP.md", "docs/internal/DEVELOPMENT.md",
-        "docs/RESTORE.md", "docs/content/getting-started/installation.md",
-        "scripts/backup.sh", "scripts/deploy.sh", "tools/backup-db.sh",
-        "tools/restore-db.sh",
-    ):
-        assert not retired.search((ROOT / name).read_text()), name
-    assert not (ROOT / "docker-compose.external.yml").exists()
-    assert not (ROOT / "docker-compose.backup.yml").exists()

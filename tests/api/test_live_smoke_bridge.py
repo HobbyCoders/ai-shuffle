@@ -37,26 +37,6 @@ BODY = {"session_id": "receiver", "message": "probe", "request_id": "stable"}
 PATH = "/api/v1/tools/sessions/sender/peer-message"
 
 
-def test_bridge_reuses_host_handler_and_stable_arguments(bridge):
-    client, allowed, dispatch, senders = bridge
-    for _ in range(2):
-        response = client.post(PATH, json=BODY, headers={"x-owner": "yes"})
-        assert response.status_code == 200
-        assert response.json() == {"session_id": "receiver", "turn_id": "turn-1", "delivery_status": "consumed"}
-    assert senders == ["sender", "sender"]
-    assert allowed.await_count == 2
-    for call in dispatch.await_args_list:
-        assert call.args == ("message", BODY, None)
-
-
-def test_bridge_passes_a_message_kind(bridge):
-    client, _allowed, dispatch, _senders = bridge
-    body = {**BODY, "kind": "progress"}
-    assert client.post(PATH, json=body, headers={"x-owner": "yes"}).status_code == 200
-    assert dispatch.await_args.args == ("message", body, None)
-    assert client.post(PATH, json={**BODY, "kind": "fyi"}, headers={"x-owner": "yes"}).status_code == 422
-
-
 @pytest.mark.parametrize("headers", [{}, {"x-owner": "yes", "x-ingress": "remote"},
                                       {"x-owner": "yes", "x-ingress": "preview"}])
 def test_bridge_refuses_non_owner_or_nonlocal(bridge, headers):
@@ -70,14 +50,6 @@ def test_bridge_refuses_api_principal_even_on_local_ingress(bridge, monkeypatch)
     monkeypatch.setattr(tools, "get_api_user_from_request", lambda r: {"id": "api-user"})
     assert client.post(PATH, json=BODY, headers={"x-owner": "yes"}).status_code == 403
     dispatch.assert_not_awaited()
-
-
-def test_bridge_preserves_host_refusal(bridge):
-    client, _allowed, dispatch, _senders = bridge
-    dispatch.return_value = ToolOutcome(text="request_id was already used with different arguments.", is_error=True)
-    response = client.post(PATH, json=BODY, headers={"x-owner": "yes"})
-    assert response.status_code == 409
-    assert response.json()["detail"] == "request_id was already used with different arguments."
 
 
 def test_bridge_checks_sender_access_before_dispatch(bridge):

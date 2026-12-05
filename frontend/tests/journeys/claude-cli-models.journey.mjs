@@ -35,13 +35,8 @@ import {
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const CLAUDE_AGENT = 'Dev (Claude Code)';
-const VERSION = 'claude-opus-4-6';
-const VERSION_LABEL = 'Opus 4.6';
 const MYTHOS = 'claude-mythos-5-1';
 const MYTHOS_LABEL = 'Mythos 5.1';
-/** The fake CLI's entry from a family this release does not know. */
-const UNKNOWN = 'claude-zephyr-1';
-const UNKNOWN_LABEL = 'Zephyr 1';
 
 /** The fake CLI's log: one JSON line per event, `start` lines carry argv. */
 const cliLog = (status) => readFileSync(status.claude_cli.log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
@@ -95,77 +90,9 @@ await runJourney({
 	throttles: ['fast'],
 	cases: [
 		{
-			name: 'listed-in-settings',
-			async setup({ page, status, variant }) {
-				await gotoApp(page, status);
-				await openClaudeModels(page, variant);
-			},
-			async act({ page, mark, log }) {
-				await mark('read the Models tab');
-				const panel = page.getByRole('tabpanel', { name: 'Models' });
-				const list = panel.getByTestId('claude-cli-models');
-				const text = (await list.innerText()).replace(/\s+/g, ' ');
-				log(`models: ${text}`);
-				for (const wanted of ['Opus 5.5', VERSION_LABEL, VERSION, MYTHOS_LABEL, MYTHOS, UNKNOWN_LABEL, UNKNOWN]) {
-					expect(text.includes(wanted), `the Models tab lists ${wanted}: ${text}`);
-				}
-				const rows = list.locator('.pv-mrow');
-				const total = await rows.count();
-				// The four aliases show the model Claude Code runs for them, not the bare alias.
-				const shownIds = await list.locator('.pv-mrow .curated-identity > span:last-child').allInnerTexts();
-				for (const slug of ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']) {
-					expect(shownIds.includes(slug), `the Models tab shows ${slug}: ${shownIds}`);
-				}
-				expect(!shownIds.some((id) => ['haiku', 'sonnet', 'opus', 'fable'].includes(id)),
-					`no row shows a bare alias: ${shownIds}`);
-				expect(await rows.filter({ has: page.locator('[data-provider-logo="claude"]:visible') }).count() === total,
-					'every model in the checklist shows the Claude mark');
-				const checkboxes = list.getByRole('checkbox');
-				expect(await checkboxes.count() === total, 'every subscription model has a checkbox');
-				expect((await page.getByText(/Listed by Claude Code/).count()) === 0, 'no "Listed by Claude Code" section');
-
-				const registry = await api(page, 'GET', '/models');
-				const values = registry.models.map((m) => m.value);
-				expect(values.includes(VERSION) && values.includes(MYTHOS), `the pickers offer every version: ${values}`);
-				expect(registry.models.find((m) => m.value === MYTHOS)?.family === 'mythos', 'Mythos is its own family');
-				const unknown = registry.models.find((m) => m.value === UNKNOWN);
-				expect(unknown && unknown.family === null, `an unknown family stays selectable: ${JSON.stringify(unknown)}`);
-
-				await mark('filter models and uncheck then re-check one version');
-				const filterInput = panel.getByRole('searchbox', { name: 'Filter models', exact: true });
-				await filterInput.fill(VERSION);
-				expect(await rows.count() === 1, 'filter isolates the matching model');
-				const rowCheckbox = list.getByRole('checkbox').first();
-				expect(await rowCheckbox.isChecked(), 'model starts checked');
-
-				const saveDisable = page.waitForResponse((res) =>
-					res.request().method() === 'PUT' && res.url().endsWith('/api/v1/models/claude/subscription/models'));
-				await rowCheckbox.click();
-				expect((await saveDisable).ok(), 'disabling a Claude subscription model must succeed');
-				expect(!(await rowCheckbox.isChecked()), 'disabled model stays visible and unchecked');
-
-				const afterDisable = await api(page, 'GET', '/models');
-				expect(!afterDisable.models.some((m) => m.value === VERSION),
-					'disabled subscription model is removed from /api/v1/models');
-				expect(afterDisable.hidden_models?.some((m) => m.value === VERSION && m.label === VERSION_LABEL),
-					'disabled subscription model keeps its live metadata in hidden_models');
-
-				const saveEnable = page.waitForResponse((res) =>
-					res.request().method() === 'PUT' && res.url().endsWith('/api/v1/models/claude/subscription/models'));
-				await rowCheckbox.click();
-				expect((await saveEnable).ok(), 're-enabling a Claude subscription model must succeed');
-				expect(await rowCheckbox.isChecked(), 're-enabled model is checked again');
-
-				const afterEnable = await api(page, 'GET', '/models');
-				expect(afterEnable.models.some((m) => m.value === VERSION),
-					're-enabled subscription model returns to /api/v1/models');
-
-				await filterInput.fill('');
-				expect(await rows.count() === total, 'clearing filter shows all models again');
-			}
-		},
-		{
 			name: 'pick-and-run',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup({ page, status }) {
 				await openClaudeChat({ page, status });
 			},

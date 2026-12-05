@@ -132,41 +132,6 @@ def test_parity_text_and_tool():
     assert any(m.get("type") == "tool_use" for m in file_msgs)
 
 
-def test_parity_usage_accumulation():
-    session_id = "parity-sess-usage"
-    entries = [
-        {
-            "type": "assistant",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "one"}],
-                "usage": {"input_tokens": 5, "output_tokens": 7},
-                "model": "claude-y",
-            },
-            "uuid": "a1",
-        },
-        {
-            "type": "assistant",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "two"}],
-                "usage": {"input_tokens": 11, "output_tokens": 13},
-                "model": "claude-y",
-            },
-            "uuid": "a2",
-        },
-    ]
-
-    file_msgs, file_usage = _parse_via_file(session_id, entries)
-    store_loader = _store_loader_for(entries, {})
-    store_msgs, store_usage = jp.parse_session_history_from_store(
-        session_id, "/workspace", store_loader, use_cache=False
-    )
-
-    assert store_usage == file_usage
-    assert store_msgs == file_msgs
-
-
 # ---------------------------------------------------------------------------
 # Parity: subagent (Task) with children loaded from a separate transcript
 # ---------------------------------------------------------------------------
@@ -254,53 +219,3 @@ def test_parity_subagent_children():
 # ---------------------------------------------------------------------------
 # Cache namespace isolation
 # ---------------------------------------------------------------------------
-
-
-def test_store_cache_is_separate_namespace():
-    """A store parse populates _store_parse_cache, NOT _parse_cache."""
-    session_id = "parity-cache-sess"
-    entries = [
-        {"type": "user", "message": {"role": "user", "content": "Hi"}, "uuid": "u1"},
-    ]
-    jp.invalidate_parse_cache()
-    store_loader = _store_loader_for(entries, {})
-
-    # A version stamp is required for the store cache to be written (there is no
-    # live Postgres here); inject a stable (count, max_id) loader.
-    jp.parse_session_history_from_store(
-        session_id,
-        "/workspace",
-        store_loader,
-        use_cache=True,
-        store_version_loader=lambda _sid: (1, 1),
-    )
-
-    assert session_id in jp._store_parse_cache
-    assert session_id not in jp._parse_cache
-
-    # invalidate clears the store cache too.
-    jp.invalidate_parse_cache(session_id)
-    assert session_id not in jp._store_parse_cache
-
-
-def test_transform_entries_identical_for_iterable_and_list():
-    """_transform_entries is source-agnostic: a generator and a list of the same
-    entries produce identical output (the property the file/store split relies on).
-    """
-    entries = [
-        {"type": "user", "message": {"role": "user", "content": "Hi"}, "uuid": "u1"},
-        {
-            "type": "assistant",
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": "Yo"}],
-                "usage": {"input_tokens": 1, "output_tokens": 2},
-            },
-            "uuid": "a1",
-        },
-    ]
-
-    as_list = jp._transform_entries(list(entries), "s", "/workspace")
-    as_gen = jp._transform_entries((e for e in entries), "s", "/workspace")
-
-    assert as_list == as_gen

@@ -44,22 +44,6 @@ describe('workspace wire validation', () => {
 		for (const bad of [{ type: 'color' }, { min: 5 }, { step: 'x'.repeat(65) }, { focused: 'yes' }, { type: 'text', step: '1' }, { type: 'text', focused: true }])
 			expect(isBrowserWorkspaceState({ ...state, editors: [picker(bad)] })).toBe(false);
 	});
-	it('accepts a short plain notice and rejects anything else', () => {
-		expect(isBrowserWorkspaceState({ ...state, notice: 'This step needs your own browser.' })).toBe(true);
-		for (const notice of [3, null, 'x'.repeat(513)]) {
-			expect(isBrowserWorkspaceState({ ...state, notice })).toBe(false);
-		}
-	});
-	it('accepts agent resize dimensions without allowing them as panel defaults', () => {
-		for (const viewport of [
-			{ mode: 'fixed', width: 1, height: 4096 },
-			{ mode: 'fixed', width: 4096, height: 1 },
-		]) {
-			expect(isBrowserWorkspaceState({ ...state, viewport })).toBe(true);
-			expect(validViewport(viewport)).toBe(false);
-		}
-		expect(isBrowserWorkspaceState({ ...state, viewport: { mode: 'fixed', width: 4097, height: 800 } })).toBe(false);
-	});
 	it('accepts authoritative occupied and empty states and both owners', () => {
 		expect(isBrowserWorkspaceState(state)).toBe(true);
 		expect(

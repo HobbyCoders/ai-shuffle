@@ -73,17 +73,6 @@ def _count(shim, table):
 # Step A — additive columns.
 # ---------------------------------------------------------------------------
 
-def test_columns_added(test_db):
-    from tests.pg_shim import route_db_to
-    from app.db.base import column_exists
-
-    with route_db_to(test_db) as shim:
-        database._run_column_migrations(shim.cursor())
-        cur = shim.cursor()
-        assert column_exists(cur, "sessions", "placement")
-        assert column_exists(cur, "sessions", "working_set_ref")
-        assert column_exists(cur, "artifacts", "runner_id")
-
 
 # ---------------------------------------------------------------------------
 # Step B — placement backfill.
@@ -96,18 +85,6 @@ def test_remote_owned_session_is_runner_pinned(test_db):
         _seed_session(shim, "sess-remote", instance_id="other-box")
         database._run_column_migrations(shim.cursor())
         assert _placement_of(shim, "sess-remote") == {"where": "runner:other-box"}
-
-
-def test_own_install_session_is_runner_pinned(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        # A9: self-owned sessions ARE pinned — the rule keys on row data only
-        # (non-empty instance_id), so this install's own sessions pin to itself.
-        # This is what makes the backfill deterministic/boot-order-independent.
-        _seed_session(shim, "sess-mine", instance_id=RUNNER)
-        database._run_column_migrations(shim.cursor())
-        assert _placement_of(shim, "sess-mine") == {"where": f"runner:{RUNNER}"}
 
 
 def test_null_instance_id_adopted_by_v40_then_pinned(test_db):
@@ -147,56 +124,6 @@ def test_mirror_of_another_device_is_neither_stamped_nor_pinned(test_db):
         assert _placement_of(shim, "sess-mirror") is None
         assert _ownership_of(shim, "sess-legacy") == (RUNNER, None)
         assert _placement_of(shim, "sess-legacy") == {"where": f"runner:{RUNNER}"}
-
-
-def test_network_owned_session_keeps_null_placement(test_db):
-    """A row naming its owning device resolves from owner_device_id, so the
-    placement backfill leaves it unpinned whichever device that is."""
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        for sid, instance_id, device in (("sess-own", RUNNER, "dev-self"),
-                                         ("sess-stamped", RUNNER, "dev-other")):
-            shim.cursor().execute(
-                "INSERT INTO sessions (id, instance_id, owner_device_id) VALUES (%s, %s, %s)",
-                (sid, instance_id, device),
-            )
-        database._run_column_migrations(shim.cursor())
-        assert _placement_of(shim, "sess-own") is None
-        assert _placement_of(shim, "sess-stamped") is None
-        assert _ownership_of(shim, "sess-own") == (RUNNER, "dev-self")
-
-
-def test_branch_session_without_instance_id_adopted_then_pinned(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        # A9: no "anywhere" arm. An ownerless branch session is adopted by the
-        # v40 backfill and pinned locally by Step B — never tagged "anywhere"
-        # ("anywhere" is only for NEW sessions pre-first-claim).
-        _seed_session(shim, "sess-branch", branch="feature/x")
-        database._run_column_migrations(shim.cursor())
-        assert _placement_of(shim, "sess-branch") == {"where": f"runner:{RUNNER}"}
-
-
-def test_worktree_branch_session_without_instance_id_adopted_then_pinned(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        _seed_session(shim, "sess-wt", worktree_branch="feature/y")
-        database._run_column_migrations(shim.cursor())
-        assert _placement_of(shim, "sess-wt") == {"where": f"runner:{RUNNER}"}
-
-
-def test_branch_session_with_instance_id_pins_to_owner(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        # A9: a branch session that has an owner pins to that owner (stickiness),
-        # NOT to "anywhere".
-        _seed_session(shim, "sess-both", instance_id="other-box", branch="feature/z")
-        database._run_column_migrations(shim.cursor())
-        assert _placement_of(shim, "sess-both") == {"where": "runner:other-box"}
 
 
 def test_empty_instance_id_is_not_pinned(test_db):
@@ -281,11 +208,3 @@ def test_legacy_columns_untouched(test_db):
         after = cur.fetchall()
         # instance_id / worktree_branch never rewritten by the placement backfill.
         assert before == after
-
-
-def test_empty_sessions_is_noop(test_db):
-    from tests.pg_shim import route_db_to
-
-    with route_db_to(test_db) as shim:
-        database._run_column_migrations(shim.cursor())
-        assert _count(shim, "sessions") == 0

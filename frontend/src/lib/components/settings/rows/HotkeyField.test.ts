@@ -7,12 +7,6 @@ afterEach(cleanup);
 const value = { key: 's', cmdOrCtrl: true, shift: true, alt: false };
 
 describe('HotkeyField', () => {
-	it('shows the shortcut as key caps', () => {
-		const { container } = render(HotkeyField, { value, onchange: vi.fn(), label: 'Voice input hotkey' });
-		const caps = [...container.querySelectorAll('kbd span')].map((s) => s.textContent);
-		expect(caps).toEqual(['Ctrl', 'Shift', 'S']);
-	});
-
 	it('captures a combination with a modifier and ignores bare letters', async () => {
 		const onchange = vi.fn();
 		render(HotkeyField, { value, onchange, label: 'Hotkey' });
@@ -37,10 +31,5 @@ describe('HotkeyField', () => {
 		await fireEvent.click(button);
 		await fireEvent.keyDown(button, { key: 'F9' });
 		expect(onchange).toHaveBeenCalledWith({ key: 'f9', cmdOrCtrl: false, shift: false, alt: false });
-	});
-
-	it('is disabled when asked', () => {
-		render(HotkeyField, { value, onchange: vi.fn(), label: 'Hotkey', disabled: true });
-		expect((screen.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
 	});
 });

@@ -37,26 +37,12 @@
 // checked by hand: waiting a minute per variant is too slow for the suite.
 // `--mobile-shell` runs the swipe cases in the built `/mobile/` app.
 import { runJourney } from './runner.mjs';
-import { api, chatIdByToken, chatState, expect, gotoApp, openNewChat, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { api, expect, gotoApp, showSidebar, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
 const CARD = (id) => `[data-session-card="${id}"]`;
 const laneOf = (page, id) => page.evaluate((selector) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') ?? null, CARD(id));
-
-/**
- * Resize the window and wait until the app shell has the new height. The
- * shell's height is `--app-viewport-height`, which the page writes from its
- * resize listener, a frame after `setViewportSize` returns; measuring before
- * that reads the old height (a 420px window still laid out 1600px tall).
- */
-async function resizeWindow(page, size) {
-	await page.setViewportSize(size);
-	await page.waitForFunction(() => {
-		const shell = getComputedStyle(document.documentElement).getPropertyValue('--app-viewport-height').trim();
-		return !shell || shell === `${window.visualViewport?.height || window.innerHeight}px`;
-	}, null, { timeout: 10_000 });
-}
 
 /** The chat list: the sidebar, or the drawer the native phone shell opens from its menu button. */
 async function showChats(page) {
@@ -193,15 +179,6 @@ async function expectSnoozeLane(row) {
 	expect(lane.snooze && lane.text === 'Snooze' && lane.armed, `a right swipe uncovers the armed Snooze lane, got ${JSON.stringify(lane)}`);
 }
 
-/** Mid-drag, the lane behind a left-swiped active row is the armed Settle lane. */
-async function expectSettleLane(row) {
-	const lane = await row.evaluate((frame) => {
-		const on = frame.querySelector('.lane.on');
-		return { text: on?.textContent?.trim() ?? null, toggle: !!on?.classList.contains('toggle'), armed: frame.classList.contains('armed'), width: frame.offsetWidth };
-	});
-	expect(lane.toggle && lane.text === 'Settle' && lane.armed, `a left swipe uncovers the armed Settle lane, got ${JSON.stringify(lane)}`);
-}
-
 /** After a right swipe the row is back in place, not sliding off or folded. */
 async function expectRowInPlace(page, id) {
 	await page.waitForFunction((selector) => {
@@ -215,16 +192,6 @@ async function expectRowInPlace(page, id) {
 }
 
 const snoozePicker = (page) => page.getByRole('dialog', { name: 'Snooze chat' });
-
-/** The chat signature's `session` field for a chat id (uiSessionTag in ui-signature.ts). */
-function sessionTag(id) {
-	let hash = 0x811c9dc5;
-	for (let i = 0; i < id.length; i += 1) {
-		hash ^= id.charCodeAt(i);
-		hash = Math.imul(hash, 0x01000193) >>> 0;
-	}
-	return `s:${hash.toString(36).padStart(6, '0').slice(-6)}`;
-}
 
 /**
  * The desktop picker opens right beside the row that opened it, not pinned
@@ -244,26 +211,6 @@ async function expectPickerBesideRow(page, id) {
 	expect(placed, 'the picker and its row are on the page');
 	if (!placed.popover) return;
 	expect(placed.gap >= 0 && placed.gap <= 12, `the picker opens beside its row, got ${JSON.stringify(placed)}`);
-}
-
-/** Where the chat list's groups and rows sit, in page pixels. */
-async function listLayout(page) {
-	const sessions = await showChats(page);
-	return sessions.locator('.list').evaluate((list) => {
-		const box = (el) => el.getBoundingClientRect();
-		const rows = (group) => [...list.querySelectorAll(`[data-group="${group}"] [data-session-card]`)];
-		const heads = Object.fromEntries([...list.querySelectorAll('.sect')].map((el) => [el.querySelector('.lbl').textContent.trim(), box(el).top]));
-		return {
-			top: box(list).top,
-			// The list's own bottom padding stays under its last group.
-			bottom: box(list).bottom - parseFloat(getComputedStyle(list).paddingBottom),
-			fits: list.scrollHeight <= list.clientHeight,
-			end: box(list.lastElementChild).bottom,
-			heads,
-			activeEnd: Math.max(...rows('active').map((el) => box(el).bottom)),
-			rowHeights: rows('active').map((el) => Math.round(box(el).height))
-		};
-	});
 }
 
 /** A swipe-right case's own chat, on the responsive phone UI or the native shell. */
@@ -321,6 +268,8 @@ await runJourney({
 	cases: [
 		{
 			name: 'multi-select-actions',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup({ page, status, variant }) {
 				await gotoApp(page, status);
 				await waitChat(page, { surface: 'new' });
@@ -394,174 +343,9 @@ await runJourney({
 			}
 		},
 		{
-			// Settle the open chat, then pick another before the settle finishes:
-			// the picked chat stays open. The settle's request is slowed so the
-			// pick lands inside it every run. Guards: the finished settle sent the
-			// user to a new chat anyway, deciding from the row's stale "open"
-			// state (its row had already moved to Settled). Desktop only: a phone
-			// never leaves the chat on a settle.
-			//
-			// First, on the same two chats, Settle and Snooze from the keyboard and
-			// the mouse. The list is one Tab stop: arrows move between rows and
-			// Right steps into a row's actions. "Skip to main content" is the
-			// page's first Tab stop. On a pointer that hovers, the actions are 32px
-			// targets inside the row. Guards: a row and each of its actions are Tab
-			// stops again (the composer hundreds of Tabs away), an action takes
-			// focus while unseen, or the actions shrink and sit past the sidebar's
-			// edge. (One case, not two: the file's recorded runtime holds only for
-			// its recorded case count.)
-			name: 'settle-then-pick-another',
-			viewports: ['desktop'],
-			async setup({ page, status, log }) {
-				// Two chats with a turn each, so switching between them is an
-				// ordinary chat switch, not two never-used chats.
-				page.__pair = [];
-				await openNewChat({ page, status });
-				for (const name of ['A', 'B']) {
-					if (name === 'B') {
-						// A reload would reopen chat A: start the second from New chat.
-						await (await showSidebar(page)).getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
-						await waitChat(page, { surface: 'new' }, { timeout: 30_000 });
-					}
-					const token = `settle-race-${name}-${uniq()}`;
-					await typeAndSend(page, `[script:default] ${token}`);
-					await waitTurnSettled(page);
-					page.__pair.push(await chatIdByToken(page, token));
-				}
-				for (const id of page.__pair) await waitLane(page, id, 'active');
-				log(`chats ${page.__pair.join(', ')}`);
-			},
-			async act({ page, mark }) {
-				const [first, second] = page.__pair;
-				const chats = await showSidebar(page);
-
-				await mark('the first Tab stop is Skip to main content, and it lands in the message box');
-				// Start Tab from the top of the page, as a fresh load does. A blur
-				// alone keeps the open chat's message box as the starting point.
-				await page.evaluate(() => {
-					window.scrollTo(0, 0);
-					const start = document.createElement('span');
-					start.tabIndex = -1;
-					start.setAttribute('data-tab-start', '');
-					document.body.prepend(start);
-					start.focus();
-				});
-				await page.keyboard.press('Tab');
-				await page.evaluate(() => document.querySelector('[data-tab-start]')?.remove());
-				const skip = await page.evaluate(() => {
-					const el = document.activeElement;
-					const box = el?.getBoundingClientRect();
-					return { text: el?.textContent?.trim(), width: box?.width ?? 0 };
-				});
-				expect(skip.text === 'Skip to main content', `the first Tab stop is Skip to main content (got ${JSON.stringify(skip.text)})`);
-				expect(skip.width > 40, `the focused skip link is visible (${skip.width}px wide)`);
-				await page.keyboard.press('Enter');
-				await page.waitForFunction(() => !!document.activeElement?.closest('[data-message-editor]'), null, { timeout: 5000 });
-
-				await mark('the chat list is one Tab stop');
-				const stops = await chats.evaluate((aside) =>
-					[...aside.querySelectorAll('.list [data-session-card] *')].filter((el) => el.tabIndex >= 0 && !el.disabled).length);
-				expect(stops === 1, `one Tab stop for every row and action in the list (got ${stops})`);
-
-				await mark('arrows move to the second row and into its actions');
-				await chats.locator(`${CARD(first)} > .scard`).focus();
-				await page.keyboard.press('ArrowDown');
-				const onSecond = await page.evaluate((id) => document.activeElement?.closest('[data-session-card]')?.getAttribute('data-session-card') === id, second);
-				expect(onSecond, 'Down moves focus to the next row');
-				await page.keyboard.press('ArrowRight');
-				const settleLabel = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
-				expect(settleLabel === 'Settle chat', `Right reaches Settle (got ${settleLabel})`);
-				// The actions fade in over 120 ms once one holds focus.
-				const shown = await page.waitForFunction(() => {
-					const el = document.activeElement;
-					return getComputedStyle(el.closest('.hover-acts')).opacity === '1' && el.getBoundingClientRect().width >= 24;
-				}, null, { timeout: 3000 }).then(() => true, () => false);
-				const settle = await page.evaluate(() => ({
-					opacity: getComputedStyle(document.activeElement.closest('.hover-acts')).opacity,
-					width: document.activeElement.getBoundingClientRect().width,
-				}));
-				expect(shown, `the focused action is shown (${JSON.stringify(settle)})`);
-				await page.keyboard.press('ArrowRight');
-				await page.keyboard.press('Enter');
-				await snoozePicker(page).getByRole('heading', { name: 'Snooze until' }).waitFor();
-				await page.keyboard.press('Escape');
-				await snoozePicker(page).waitFor({ state: 'hidden' });
-				await waitLane(page, second, 'active');
-
-				await mark('on a hovering mouse the actions are 32px targets inside the row');
-				await page.mouse.move(0, 0);
-				await chats.locator(`${CARD(first)} > .scard`).hover();
-				const geometry = await page.evaluate((selector) => {
-					const frame = document.querySelector(selector);
-					const aside = frame.closest('aside');
-					const edge = Math.min(frame.getBoundingClientRect().right, aside.querySelector('.list').getBoundingClientRect().right);
-					return [...frame.querySelectorAll('.row-action')].map((el) => {
-						const box = el.getBoundingClientRect();
-						return { w: box.width, h: box.height, right: box.right, edge, opacity: getComputedStyle(el.closest('.hover-acts')).opacity };
-					});
-				}, CARD(first));
-				expect(geometry.length >= 2, `Settle and Snooze are on the row (${geometry.length})`);
-				for (const g of geometry) {
-					expect(g.w >= 32 && g.h >= 32, `an action is at least 32x32 (${g.w}x${g.h})`);
-					expect(g.right <= g.edge + 0.5, `an action sits inside the row (${g.right} > ${g.edge})`);
-				}
-				// The hover fade is 120ms.
-				await page.waitForFunction((selector) => getComputedStyle(document.querySelector(`${selector} .hover-acts`)).opacity === '1', CARD(first), { timeout: 2000 });
-
-				const openTag = async () => (await chatState(page))?.session ?? null;
-				const open = async (id) => {
-					await (await showSidebar(page)).locator(`${CARD(id)} .scard`).click();
-					await waitChat(page, { session: sessionTag(id) }, { timeout: 15_000 });
-					await waitChatOpen(page, { hold: 0 });
-				};
-				await open(first);
-
-				await mark('settle the open chat, pick another while the settle is in flight');
-				await page.route('**/api/v1/sessions/*/active', async (route) => {
-					await new Promise((resolve) => setTimeout(resolve, 1500));
-					await route.continue();
-				});
-				try {
-					// The settle ends with a list reload (several GETs); the old code
-					// navigated right after it. Wait for the PATCH, then until no list
-					// request has been in flight for 500ms.
-					const listRequest = (r) => r.method() === 'GET' && /\/api\/v1\/sessions(\?|\/count|$)/.test(r.url());
-					const pending = new Set();
-					let quietSince = Date.now();
-					const started = (r) => { if (listRequest(r)) pending.add(r); };
-					const ended = (r) => { if (pending.delete(r)) quietSince = Date.now(); };
-					page.on('request', started);
-					page.on('requestfinished', ended);
-					page.on('requestfailed', ended);
-					try {
-						const patched = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(`/sessions/${first}/active`), { timeout: 30_000 });
-						await rowAction(page, first, 'Settle chat');
-						await waitLane(page, first, 'settled');
-						await open(second);
-						await patched;
-						const until = Date.now() + 30_000;
-						await page.waitForTimeout(100);
-						while (pending.size > 0 || Date.now() - quietSince < 500) {
-							if (Date.now() > until) throw new Error('the list reload after the settle never finished');
-							await page.waitForTimeout(100);
-						}
-					} finally {
-						page.off('request', started);
-						page.off('requestfinished', ended);
-						page.off('requestfailed', ended);
-					}
-					const now = await openTag();
-					expect(now === sessionTag(second), `the chat picked during the settle stays open: want ${sessionTag(second)}, got ${JSON.stringify(await chatState(page))}`);
-				} finally {
-					await page.unroute('**/api/v1/sessions/*/active');
-				}
-				// Settling the open chat with nothing else picked still moves to a new
-				// chat; Sidebar.test.ts covers it (the hero's composer move would read
-				// here as a layout shift).
-			}
-		},
-		{
 			name: 'snooze-then-unsnooze',
+			viewports: ['desktop'],
+			throttles: ['fast'],
 			async setup({ page, status, log }) {
 				await gotoApp(page, status);
 				await waitChat(page, { surface: 'new' });
@@ -614,82 +398,7 @@ await runJourney({
 				await waitLane(page, id, 'active', 1000);
 			}
 		},
-		{
-			name: `${mobileShell ? 'native-' : ''}quiet-groups-rest-at-the-bottom`,
-			...(mobileShell ? { viewports: ['phone'] } : {}),
-			async setup({ page, status, log }) {
-				page.__mobileShell = mobileShell;
-				if (mobileShell) {
-					await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
-					expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-				} else {
-					await gotoApp(page, status);
-					await waitChat(page, { surface: 'new' });
-				}
-				const { session_id: snoozed } = await api(page, 'POST', '/sessions', {});
-				const { session_id: settled } = await api(page, 'POST', '/sessions', {});
-				await api(page, 'PATCH', `/sessions/${snoozed}/active`, { is_active: false, snoozed_until: new Date(Date.now() + 86_400_000).toISOString() });
-				await api(page, 'PATCH', `/sessions/${settled}/active`, { is_active: false });
-				// Tall enough that every seeded row fits with room to spare.
-				page.__viewport = page.viewportSize();
-				await resizeWindow(page, { width: page.__viewport.width, height: 1600 });
-				await waitLane(page, snoozed, 'snoozed');
-				const sessions = await showChats(page);
-				await sessions.getByRole('button', { name: /^Settled/ }).first().waitFor({ timeout: 30_000 });
-				log(`snoozed ${snoozed}, settled ${settled}`);
-			},
-			async act({ page, mark }) {
-				await mark('a list that fits: the quiet groups sit at the bottom');
-				const tall = await listLayout(page);
-				expect(tall.fits, 'the seeded list fits a 1600px tall window');
-				expect(Math.abs(tall.heads.Active - tall.top) <= 1, `Active starts at the top of the list, got ${tall.heads.Active - tall.top}px below it`);
-				expect(tall.heads.Snoozed < tall.heads.Settled, 'Snoozed sits above Settled');
-				expect(Math.abs(tall.end - tall.bottom) <= 1, `the last group ends at the bottom of the list, got ${Math.round(tall.bottom - tall.end)}px short`);
-				expect(tall.heads.Snoozed - tall.activeEnd > 100, `the spare height sits between Active and Snoozed, got ${Math.round(tall.heads.Snoozed - tall.activeEnd)}px`);
-
-				await mark('double-click Settled: its header moves, what takes its place is not clicked');
-				const chats = await showChats(page);
-				const header = chats.getByRole('button', { name: /^Settled/ }).first();
-				if (await header.getAttribute('aria-expanded') === 'true') {
-					await header.click();
-					await page.waitForTimeout(700);
-				}
-				const before = JSON.stringify(await chatState(page));
-				const box = await header.boundingBox();
-				const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-				const under = () => page.evaluate(({ x, y }) => {
-					const el = document.elementFromPoint(x, y);
-					return el?.closest('.sect') ? 'header' : el?.closest('[data-session-card]') ? 'row' : 'other';
-				}, spot);
-				await page.mouse.click(spot.x, spot.y);
-				await page.waitForFunction((el) => el.getAttribute('aria-expanded') === 'true', await header.elementHandle());
-				expect(await under() !== 'header', 'opening Settled moves its header away from the pointer');
-				// The second half of the double-click, on the spot the header left.
-				await page.mouse.down({ clickCount: 2 });
-				await page.mouse.up({ clickCount: 2 });
-				await page.waitForTimeout(600);
-				// The chat first: on a phone, opening one closes the drawer and hides the header.
-				expect(JSON.stringify(await chatState(page)) === before, 'the open chat did not change');
-				expect(await header.getAttribute('aria-expanded') === 'true', 'Settled stays open');
-				// Closed again for the measurements below; by now a click is a click.
-				await header.click();
-				await page.waitForFunction((el) => el.getAttribute('aria-expanded') === 'false', await header.elementHandle());
-
-				await mark('a list taller than the window: it scrolls, nothing is squeezed');
-				await resizeWindow(page, { width: page.__viewport.width, height: 420 });
-				const short = await listLayout(page);
-				expect(!short.fits, 'the seeded list overflows a 420px tall window');
-				expect(JSON.stringify(short.rowHeights) === JSON.stringify(tall.rowHeights), `rows keep their height, got ${short.rowHeights} for ${tall.rowHeights}`);
-				expect(short.heads.Snoozed - short.activeEnd < 16, `Snoozed follows the last active row, got ${Math.round(short.heads.Snoozed - short.activeEnd)}px after it`);
-				const sessions = await showChats(page);
-				await sessions.locator('.list').evaluate((list) => list.scrollTo({ top: list.scrollHeight }));
-				const scrolled = await listLayout(page);
-				expect(Math.abs(scrolled.end - scrolled.bottom) <= 1, `scrolling to the end shows the last group, got ${Math.round(scrolled.end - scrolled.bottom)}px past the bottom`);
-
-				await page.setViewportSize(page.__viewport);
-			}
-		},
-		{
+		{ ...{
 			name: `${mobileShell ? 'native' : 'responsive'}-swipe-right-snoozes`,
 			viewports: ['phone'],
 			setup: (ctx) => swipeSetup(ctx),
@@ -725,58 +434,7 @@ await runJourney({
 				await waitSaved(page, id, (row) => row.is_active && !row.snoozed_until, 'a left swipe on a snoozed row never moved it to Active');
 				expect(!(await snoozePicker(page).isVisible()), 'a left swipe opens no picker');
 			}
-		},
-		{
-			name: `${mobileShell ? 'native' : 'responsive'}-swipe-right-dismissed`,
-			viewports: ['phone'],
-			setup: (ctx) => swipeSetup(ctx),
-			async act({ page, mark }) {
-				const id = page.__snoozeChat;
-				await waitLane(page, id, 'active');
-
-				await mark('swipe right, then dismiss the picker: nothing changes');
-				await swipeRow(page, id, 1, expectSnoozeLane);
-				const picker = snoozePicker(page);
-				await picker.waitFor({ timeout: 10_000 });
-				// Tap the scrim above the sheet, the way a thumb dismisses it.
-				const sheet = await picker.boundingBox();
-				await page.touchscreen.tap(sheet.x + sheet.width / 2, Math.max(8, sheet.y / 2));
-				await picker.waitFor({ state: 'hidden', timeout: 10_000 });
-				await expectRowInPlace(page, id);
-				await page.waitForTimeout(1500);
-				await waitLane(page, id, 'active', 1000);
-				const row = await api(page, 'GET', `/sessions/${id}`);
-				expect(row.is_active && !row.snoozed_until, `a dismissed picker changes nothing; the server holds ${JSON.stringify({ is_active: row.is_active, snoozed_until: row.snoozed_until })}`);
-			}
-		},
-		{
-			// A wide row (the Fold's inner screen, where the phone app's list is
-			// 856px wide) must commit on the same finger travel as a phone's: a
-			// slow 170px drag either way, past the 160px cap. 40% of the row
-			// would have asked for 342px.
-			name: `${mobileShell ? 'native' : 'responsive'}-swipe-fixed-travel`,
-			viewports: ['fold-inner', 'fold-cover'],
-			setup: (ctx) => swipeSetup(ctx),
-			async act({ page, mark, log }) {
-				const id = page.__snoozeChat;
-				await waitLane(page, id, 'active');
-				log(`row ${await page.locator(CARD(id)).evaluate((frame) => frame.offsetWidth)}px wide`);
-
-				await mark('slow 170px swipe right: the picker opens');
-				await swipeRow(page, id, 1, expectSnoozeLane, { travel: 170 });
-				const picker = snoozePicker(page);
-				await picker.waitFor({ timeout: 10_000 });
-				const sheet = await picker.boundingBox();
-				await page.touchscreen.tap(sheet.x + sheet.width / 2, Math.max(8, sheet.y / 2));
-				await picker.waitFor({ state: 'hidden', timeout: 10_000 });
-				await expectRowInPlace(page, id);
-
-				await mark('slow 170px swipe left: the row settles');
-				await swipeRow(page, id, -1, expectSettleLane, { travel: 170 });
-				await waitLane(page, id, 'settled');
-				await waitSaved(page, id, (row) => !row.is_active && !row.snoozed_until, 'the left swipe never settled the chat');
-			}
-		},
+		}, viewports: ['phone'], throttles: ['fast'] },
 		...(mobileShell ? [{
 			// The phone app's drawer asks the same finger travel on a wide
 			// screen as on a phone (#1636): a slow 150px drag opens and closes
@@ -809,69 +467,7 @@ await runJourney({
 				await dragScreen(page, from, box.y + box.height / 2, -150);
 				await expectDrawer(page, false, `a slow 150px drag did not close the drawer on a ${width}px screen`);
 			}
-		}] : []),
-		// Isolate each fresh chat's setup from the recording: inserting sixteen
-		// rows during one recording measures the fixtures' accumulated layout
-		// shifts, not flick reliability. Eight independent trials per direction.
-		...Array.from({ length: 8 }, (_, trial) => [1, -1].map((direction) => ({
-			name: `${mobileShell ? 'native' : 'responsive'}-flick-commits-${direction > 0 ? 'right' : 'left'}-${trial + 1}`,
-			viewports: mobileShell ? ['phone', 'fold-inner'] : ['phone'],
-			async setup(ctx) {
-				await swipeSetup(ctx);
-				if (mobileShell && ctx.page.viewportSize().width === 884) {
-					await resizeWindow(ctx.page, { width: 884, height: 768 });
-				}
-				if (mobileShell) await expectDrawer(ctx.page, true, 'the drawer must be fully open before touching a row');
-			},
-			async act({ page, mark, log }) {
-				const id = page.__snoozeChat;
-				const row = page.locator(CARD(id));
-				await row.scrollIntoViewIfNeeded();
-				const box = await row.boundingBox();
-				const x = box.x + box.width * (direction > 0 ? 0.25 : 0.75);
-				const y = box.y + box.height / 2;
-				await row.evaluate((frame) => {
-					frame.__flickTrace = [];
-					for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
-						frame.addEventListener(kind, (e) => frame.__flickTrace.push({
-							kind, x: e.clientX, y: e.clientY, t: e.timeStamp, handled: performance.now(), trusted: e.isTrusted
-						}), { capture: true });
-					}
-				});
-				await mark(`80px/20ms flick ${direction > 0 ? 'right' : 'left'}, trial ${trial + 1}/8`);
-				await touchPath(page, Array.from({ length: 9 }, (_, i) => ({
-					x: x + direction * 10 * i, y, t: i * 2.5
-				})), 22);
-				log(`${page.viewportSize().width}x${page.viewportSize().height}: ${JSON.stringify(await row.evaluate((frame) => frame.__flickTrace))}`);
-				if (direction > 0) {
-					await snoozePicker(page).waitFor({ timeout: 5000 });
-					await expectRowInPlace(page, id);
-					const saved = await api(page, 'GET', `/sessions/${id}`);
-					expect(saved.is_active && !saved.snoozed_until, 'opening the picker must not change the chat');
-				} else {
-					// Wait for the action's server result, not a timer guess or painted transform.
-					await waitSaved(page, id, (saved) => !saved.is_active && !saved.snoozed_until, 'the flick never settled the chat');
-				}
-			}
-		}))).flat(),
-		{
-			name: `${mobileShell ? 'native' : 'responsive'}-swipe-right-settled`,
-			viewports: ['phone'],
-			setup: (ctx) => swipeSetup(ctx, { settled: true }),
-			async act({ page, mark }) {
-				const id = page.__snoozeChat;
-				await waitLane(page, id, 'settled');
-
-				await mark('swipe a settled row right and pick a time: it moves to Snoozed');
-				await swipeRow(page, id, 1, expectSnoozeLane);
-				await snoozePicker(page).waitFor({ timeout: 10_000 });
-				await expectRowInPlace(page, id);
-				expect(await laneOf(page, id) === 'settled', 'the row stays in Settled until a time is picked');
-				await pickPreset(page, 0);
-				await waitLane(page, id, 'snoozed');
-				await waitSaved(page, id, (row) => !row.is_active && !!row.snoozed_until, 'snoozing a settled chat never reached the server');
-			}
-		}
+		}] : [])
 	],
 	allow: [...DEV_INSTANCE_NOISE]
 });

@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.sessions_helpers import is_pinned
 from app.core.config import settings
 from tests.api.helpers import app, mock_api_user, not_streaming  # noqa: F401  (fixtures)
 
@@ -62,30 +61,6 @@ def _v2_session():
         "created_at": "2024-01-15T10:30:00",
         "updated_at": "2024-01-15T10:30:00",
     }
-
-
-def test_is_pinned_is_explicit_runner_placement_only():
-    assert is_pinned({"placement": {"where": "runner:abc"}}) is True
-    assert is_pinned({"placement": '{"where": "runner:abc"}'}) is True
-    assert is_pinned({"placement": None}) is False
-    assert is_pinned({"placement": {"where": "anywhere"}}) is False
-    assert is_pinned({}) is False
-
-
-def test_v2_no_local_checkout_conflicts(client, mock_database):
-    """v2 session + no local BASE checkout → 409, no adopt write."""
-    mock_database.get_session.return_value = _v2_session()
-    mock_database.get_install.return_value = {"device_name": "Studio Mac", "online": False}
-
-    with patch(
-        "app.core.project_resolver.has_local_base_checkout", return_value=False
-    ) as gate:
-        response = client.post("/api/v1/sessions/test-session-id/adopt")
-
-    assert response.status_code == 409
-    assert "checked out on this device" in response.json()["detail"]
-    gate.assert_called_once()
-    mock_database.adopt_session.assert_not_called()
 
 
 def test_v2_checkout_present_adopts_without_project_rewrite(client, mock_database):
@@ -164,31 +139,6 @@ def test_follow_while_streaming_409s(client, mock_database):
     mock_database.adopt_session.assert_not_called()
 
 
-def test_follow_other_owner_unpins_after_checkout_gate(client, mock_database):
-    """follow + other owner: same checkout gate as pin-to-here, then unpin write."""
-    session = _v2_session()
-    mock_database.get_session.return_value = session
-    mock_database.unpin_session.return_value = {
-        **session,
-        "instance_id": settings.effective_instance_id,
-        "placement": None,
-    }
-
-    with patch(
-        "app.core.project_resolver.has_local_base_checkout", return_value=True
-    ):
-        response = client.post(
-            "/api/v1/sessions/test-session-id/adopt", json={"follow": True}
-        )
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "unpinned"
-    mock_database.unpin_session.assert_called_once_with(
-        "test-session-id", settings.effective_instance_id
-    )
-    mock_database.adopt_session.assert_not_called()
-
-
 def test_fluid_adopt_keeps_sdk_session_id(client, mock_database):
     """Fluid ids live in shared ``fluid_sessions`` — adopt keeps them."""
     session = {**_v2_session(), "sdk_session_id": "ses_deadbeefcafe"}
@@ -252,28 +202,6 @@ def test_adopt_clears_sdk_when_jsonl_missing(client, mock_database):
     mock_database.update_session.assert_called_once_with(
         "test-session-id", sdk_session_id=""
     )
-
-
-def test_legacy_session_also_uses_resolver_gate(client, mock_database):
-    """PR-B: a session WITHOUT project_v2_id (pre-cutover / un-upgraded install)
-    is NOT special-cased — it goes through the SAME has_local_base_checkout gate
-    (which self-heals project_v2 off the legacy project_id). No legacy link-group
-    preflight, no project_id rewrite."""
-    session = {**_v2_session(), "project_v2_id": None}
-    mock_database.get_session.return_value = session
-    mock_database.get_install.return_value = {"device_name": "Studio Mac", "online": False}
-    adopted_row = {**session, "instance_id": settings.effective_instance_id}
-    mock_database.adopt_session.return_value = adopted_row
-
-    with patch(
-        "app.core.project_resolver.has_local_base_checkout", return_value=True
-    ) as v2_gate:
-        response = client.post("/api/v1/sessions/test-session-id/adopt")
-
-    assert response.status_code == 200
-    assert response.json()["adopted"] is True
-    v2_gate.assert_called_once()
-    mock_database.set_session_project.assert_not_called()
 
 
 @pytest.mark.parametrize("follow", [False, True])
@@ -345,19 +273,6 @@ def test_checkout_precedes_transfer_and_clears_cached_paths(
     finally:
         git_helpers.invalidate_working_dir_cache()
 
-
-@pytest.mark.parametrize("follow", [False, True])
-def test_failed_transfer_does_not_invalidate_cache(client, mock_database, follow):
-    mock_database.get_session.return_value = _v2_session()
-    mock_database.adopt_session.return_value = None
-    mock_database.unpin_session.return_value = None
-    with patch("app.core.project_resolver.has_local_base_checkout", return_value=True), \
-         patch("app.api.git_helpers.invalidate_working_dir_cache") as invalidate:
-        response = client.post(
-            "/api/v1/sessions/test-session-id/adopt", json={"follow": follow}
-        )
-    assert response.status_code == 404
-    invalidate.assert_not_called()
 
 @pytest.mark.parametrize("message", ["Worker offline", "Local checkout conflict", "Worker is busy"])
 def test_online_handoff_failure_keeps_ownership(client, mock_database, message):

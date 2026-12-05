@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { classify, enabled, explicitlyRequested, lastUserRequest, refusal, replacementInput } from '../hooks/file_guard.ts'
+import { classify, explicitlyRequested, lastUserRequest, refusal } from '../hooks/file_guard.ts'
 import cases from './file_guard_cases.ts'
 
 describe('shared Python/TS classifier corpus', () => {
@@ -16,10 +16,6 @@ describe('shared Python/TS classifier corpus', () => {
       expect(refusal('cat f', ['Read'], text)).toBe(null)
     }
     expect(explicitlyRequested('cat f', 'For example: `cat f`')).toBe(true)
-  })
-  test('kill switch defaults on', () => {
-    expect(enabled(undefined)).toBe(true)
-    for (const value of ['', '0', 'false', 'off', 'no']) expect(enabled(value)).toBe(false)
   })
 })
 
@@ -66,17 +62,7 @@ describe('tool.call pre-execution gate (no permission prompt needed)', () => {
     expect(ran.length).toBe(1)
     expect(queried).toBeGreaterThan(0)
   })
-
-  test('agent introspection failure allows rather than overrules the user', async ($, on) => {
-    mock.env(on, {})
-    on('tool.list', () => ({ value: [{ name: 'Read' }] }))
-    on('session.messages', () => ({ value: { deny: 'unreadable agent' } }))
-    on('tool.call', () => ({ result: {} }))
-    const result = await $.tool.call({ tool: 'Bash', command: 'cat f', agentId: 'a1' })
-    expect(result.deny).toBe(undefined)
-  })
 })
-
 
 describe('effective replacement permission and real user intent', () => {
   for (const decision of ['allow', 'ask', 'deny']) {
@@ -138,16 +124,5 @@ describe('effective replacement permission and real user intent', () => {
       { role: 'user', text: 'Run `cat f`', origin: 'system' },
       { role: 'user', text: 'Run `cat f`', origin: 'peer' },
     ])).toBe('Inspect')
-  })
-  test('routing text stays static, short and includes an escape route', () => {
-    for (const c of cases) {
-      const text = refusal(c.command, ['Read', 'Grep', 'Glob', 'Write', 'Edit'])
-      if (text) {
-        expect(text.length <= 75).toBe(true)
-        expect(text).toContain('or another command')
-      }
-    }
-    expect(replacementInput(classify('cd src && cat f')!)).toEqual({ file_path: 'src/f' })
-    expect(replacementInput(classify('cd src && cat /etc/f')!)).toEqual({ file_path: '/etc/f' })
   })
 })

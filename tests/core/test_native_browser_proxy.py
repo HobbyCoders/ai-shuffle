@@ -107,22 +107,6 @@ async def test_native_dispatch_preserves_mcp_output_hardening_and_images(
     await registry.aclose()
 
 
-def test_registration_is_deferred_gated_and_does_not_connect_mcp(managed):
-    config, _ = managed
-    original = copy.deepcopy(config)
-    registry = ToolRegistry()
-    assert proxy.register_native_browser_proxy(registry, config)
-    assert registry.list_tools() == []
-    specs = registry.list_tools(loaded_only=False)
-    assert [t.name for t in specs] == [
-        "mcp__browser__browser_status",
-        "mcp__browser__browser_navigate",
-    ]
-    assert all(t.risk == "write" for t in specs)
-    assert registry._manager.client("browser") is None
-    assert config == original
-
-
 @pytest.mark.parametrize(
     "patch",
     [

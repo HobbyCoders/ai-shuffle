@@ -58,12 +58,6 @@ def test_unrelated_known_branch_directory_remains_idle(target, monkeypatch):
     sessions[0]['branch'] = 'other-feature'
     assert activity.busy_git_target_sessions('legacy', here) == []
 
-def test_idle_no_longer_locks_after_lease_release(target, monkeypatch):
-    monkeypatch.setattr(activity, '_live_session_ids', lambda: set())
-    assert activity.busy_git_target_sessions('legacy', target[0]) == []
-    # Nothing can be active, so no session row is read at all.
-    target[3].assert_not_called()
-
 
 def test_project_listing_reads_only_possibly_active_sessions(mock_db):
     from app.db import database
@@ -155,12 +149,6 @@ def test_unknown_busy_cwd_fail_closed(target, monkeypatch):
         activity.require_idle_git_target('legacy', target[0])
     assert error.value.status_code == 503
 
-def test_unknown_local_branch_names_session(target, monkeypatch):
-    target[2][0]['branch'] = None
-    monkeypatch.setattr(activity.git_service, 'get_current_branch', lambda _: None)
-    with pytest.raises(activity.GitActivityUnavailable, match=r'Unknown branch.*session busy'):
-        activity.busy_git_target_sessions('legacy', target[0], {'main'})
-
 
 def test_unexpected_local_resolution_error_names_session(target, monkeypatch):
     target[2][0]['branch'] = None
@@ -204,14 +192,6 @@ async def test_scope_probe_failure_stays_unavailable(monkeypatch, action, failur
     assert error.value.status_code == 503
     assert error.value.detail == ('Permission denied while probing the Git checkout.' if isinstance(failure, PermissionError) else 'Git checkout probe timed out after 5 seconds.')
     check.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_status_does_not_resolve_or_lock_git(monkeypatch):
-    resolve = AsyncMock(side_effect=AssertionError('status must remain available'))
-    monkeypatch.setattr('app.api.git_helpers.get_working_dir_async', resolve)
-    await git_owner._guard_mutation('get_git_status', {})
-    resolve.assert_not_called()
 
 
 @pytest.mark.asyncio

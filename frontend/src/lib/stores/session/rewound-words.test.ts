@@ -31,13 +31,6 @@ it('uses the open draft, otherwise memory before storage, after flushing', () =>
 	expect(composerBaseline('other')).toBeNull(); expect(composerBaseline('open')).toBe('live');
 });
 
-it.each([[null, 'later', 'old'], [undefined, 'later', 'old'], ['', '', 'old'], ['same', 'same', 'old'], ['', 'later', '']])(
-	'does not stash when baseline %s, draft %s, prompt %s do not require it', (baseline, draft, prompt) => {
-		expect(rewoundWordsKeptApart('open', baseline, prompt, [], draft)).toBe(false);
-		expect(mocks.push).not.toHaveBeenCalled();
-	},
-);
-
 it('keeps explicit identity when restored words go to the stash and are added later', () => {
     const refs = [{ owner_id: 'owner', event_id: 'event', index: 0, path: '/uploads/photo.png' }];
     expect(rewoundWordsKeptApart('open', '', 'read', [refs[0].path], 'new words', refs)).toBe(true);

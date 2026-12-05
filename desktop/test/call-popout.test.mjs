@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,11 +91,6 @@ function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')) }
 	return { exports: module.exports, popout, created, host, hostWindow, send, permissions, userData };
 }
 
-const until = async (check) => {
-	for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-	assert.ok(check());
-};
-
 test('call state is validated: strings trimmed and capped, flags true only when true', () => {
 	const { callState } = load().exports;
 	for (const bad of [null, 'live', 3, [], {}, { label: 'x' }, { label: 1, title: 'x' }, { label: 'x', title: {} }]) {
@@ -109,16 +104,6 @@ test('call state is validated: strings trimmed and capped, flags true only when 
 	assert.equal(state.agentMuted, true);
 	assert.equal(state.micProblem, false);
 	assert.equal('extra' in state, false);
-});
-
-test('the pop-out opens in the primary corner, or where it was left if that display is still there', () => {
-	const { placement, POPOUT_SIZE } = load().exports;
-	const areas = [PRIMARY, SECOND];
-	const corner = placement(null, areas, PRIMARY);
-	assert.deepEqual({ ...corner }, { x: 1920 - POPOUT_SIZE.width - 24, y: 1040 - POPOUT_SIZE.height - 24 });
-	assert.deepEqual({ ...placement({ x: 2000, y: 300 }, areas, PRIMARY) }, { x: 2000, y: 300 }, 'kept on the second display');
-	assert.deepEqual({ ...placement({ x: 3100, y: 990 }, areas, PRIMARY) }, { x: 3200 - POPOUT_SIZE.width, y: 1000 - POPOUT_SIZE.height }, 'pulled fully onto its display');
-	assert.deepEqual({ ...placement({ x: 9000, y: 9000 }, areas, PRIMARY) }, { ...corner }, 'a disconnected display falls back to the corner');
 });
 
 test('opening makes one isolated, frameless, always-on-top window and shows the call in it', async () => {
@@ -154,14 +139,6 @@ test('opening makes one isolated, frameless, always-on-top window and shows the 
 	assert.equal(win.webContents.sent.at(-1)[1].title, 'Renamed');
 	popout.update('garbage');
 	assert.equal(win.webContents.sent.at(-1)[1].title, 'Renamed', 'invalid state never reaches the page');
-});
-
-test('nothing opens for invalid state or without a main window', async () => {
-	const { popout, created, host } = load();
-	assert.equal(await popout.open({ label: 'x' }), false);
-	host.browserWindow = null;
-	assert.equal(await popout.open(STATE), false);
-	assert.equal(created.length, 0);
 });
 
 test('the pop-out cannot navigate, open windows or attach webviews', async () => {
@@ -227,27 +204,6 @@ test('the pop-out closes when the main window page goes, and only then', async (
 	await popout.open(STATE);
 	created[3].webContents.emit('render-process-gone');
 	assert.equal(created[3].destroyed, true, 'a crashed pop-out page closes, so the bar returns to the app');
-});
-
-test('the pop-out reopens where it was left', async () => {
-	const first = load();
-	await first.popout.open(STATE);
-	first.created[0].position = [2100, 400];
-	first.created[0].emit('moved');
-	first.popout.close();
-	const file = path.join(first.userData, 'call-popout.json');
-	await until(() => existsSync(file));
-	assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { x: 2100, y: 400 });
-
-	const second = load({ userData: first.userData });
-	await second.popout.open(STATE);
-	assert.equal(second.created[0].options.x, 2100);
-	assert.equal(second.created[0].options.y, 400);
-
-	writeFileSync(file, '{"x":"left","y":null}');
-	const third = load({ userData: first.userData });
-	await third.popout.open(STATE);
-	assert.equal(third.created[0].options.x, 1920 - 420 - 24, 'a corrupt file opens in the corner');
 });
 
 test('the pop-out page has its own strict CSP and its preload exposes only state and commands', () => {

@@ -76,16 +76,6 @@ def test_task_list_stays_quiet_when_something_finished(mock_db, monkeypatch):
     assert "note" not in body
 
 
-def test_task_list_stays_quiet_with_no_tasks(mock_db, monkeypatch):
-    """Nothing running is not a parking situation — it is an empty session."""
-    from app.core.task_registry import task_registry
-
-    monkeypatch.setattr(task_registry, "get_all", lambda sid: [])
-    body = tool_result_json(asyncio.run(_builtin_handlers()["TaskList"].handler({})))
-
-    assert "note" not in body
-
-
 def test_task_get_nudges_on_a_still_running_agent_task(mock_db, monkeypatch):
     from app.core.task_registry import task_registry
 

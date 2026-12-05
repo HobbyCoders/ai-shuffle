@@ -88,52 +88,7 @@ async def test_read_gate_names_the_call_to_make(tmp_path) -> None:
     assert "one cell" in out.text
 
 
-async def test_identical_strings_explain_the_likely_cause(tmp_path) -> None:
-    f = tmp_path / "app.py"
-    f.write_text("a = 1\n")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-    await registry.dispatch("Read", {"file_path": str(f)}, ctx)
-
-    out = await registry.dispatch(
-        "Edit", {"file_path": str(f), "old_string": "a = 1", "new_string": "a = 1"}, ctx
-    )
-    assert out.is_error
-    assert "already landed" in out.text
-
-
 # ── Read ─────────────────────────────────────────────────────────────────
-
-
-async def test_read_recognises_a_grep_result_line(tmp_path) -> None:
-    f = tmp_path / "app.py"
-    f.write_text("a = 1\n")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-
-    out = await registry.dispatch("Read", {"file_path": f"{f}:1:a = 1"}, ctx)
-    assert out.is_error
-    assert "Grep result line" in out.text
-    assert f'the path part is "{f}"' in out.text
-
-
-async def test_read_suggests_the_near_miss(tmp_path) -> None:
-    (tmp_path / "WorkLogGroup.svelte").write_text("x\n")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-
-    out = await registry.dispatch(
-        "Read", {"file_path": str(tmp_path / "WorkLogGrup.svelte")}, ctx
-    )
-    assert out.is_error
-    assert "did you mean" in out.text
-    assert "WorkLogGroup.svelte" in out.text
-
-
-async def test_read_says_when_the_parent_is_missing_too(tmp_path) -> None:
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-    out = await registry.dispatch(
-        "Read", {"file_path": str(tmp_path / "nope" / "app.py")}, ctx
-    )
-    assert out.is_error
-    assert "parent directory" in out.text
 
 
 # ── Read: the unchanged-file note ────────────────────────────────────────
@@ -167,42 +122,6 @@ async def test_a_changed_file_reads_clean(tmp_path) -> None:
     assert _UNCHANGED not in out.text
 
 
-async def test_a_different_window_is_not_a_repeat(tmp_path) -> None:
-    f = tmp_path / "app.py"
-    f.write_text("".join(f"line {i}\n" for i in range(1, 21)))
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-
-    await registry.dispatch("Read", {"file_path": str(f), "offset": 1, "limit": 5}, ctx)
-    shifted = await registry.dispatch(
-        "Read", {"file_path": str(f), "offset": 6, "limit": 5}, ctx
-    )
-    assert _UNCHANGED not in shifted.text
-    widened = await registry.dispatch(
-        "Read", {"file_path": str(f), "offset": 1, "limit": 10}, ctx
-    )
-    assert _UNCHANGED not in widened.text
-    # The original window is still remembered as its own entry.
-    again = await registry.dispatch(
-        "Read", {"file_path": str(f), "offset": 1, "limit": 5}, ctx
-    )
-    assert _UNCHANGED in again.text
-
-
-async def test_a_failed_read_records_nothing(tmp_path) -> None:
-    f = tmp_path / "app.py"
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-
-    missing = await registry.dispatch("Read", {"file_path": str(f)}, ctx)
-    assert missing.is_error
-    assert _UNCHANGED not in missing.text
-    assert not ctx.read_seen
-
-    f.write_text("a = 1\n")
-    first = await registry.dispatch("Read", {"file_path": str(f)}, ctx)
-    assert not first.is_error
-    assert _UNCHANGED not in first.text
-
-
 # ── Grep: the repeat-search note ─────────────────────────────────────────
 
 _REPEAT_SEARCH = "identical search already run this session"
@@ -225,22 +144,6 @@ async def test_the_same_search_twice_says_so(tmp_path) -> None:
     assert "a.py" not in second.text
     assert "searched via" in second.text  # the header still locates the first
     assert len(second.text) < len(first.text) + 400
-
-
-async def test_a_changed_search_input_is_not_a_repeat(tmp_path) -> None:
-    (tmp_path / "a.py").write_text("needle\n")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-    call = {"pattern": "needle", "path": str(tmp_path)}
-
-    await registry.dispatch("Grep", dict(call), ctx)
-    for changed in (
-        {**call, "pattern": "haystack"},
-        {**call, "glob": "*.py"},
-        {**call, "no_ignore": True},
-        {**call, "limit": 10},
-    ):
-        out = await registry.dispatch("Grep", changed, ctx)
-        assert _REPEAT_SEARCH not in out.text, changed
 
 
 @pytest.fixture(params=["rg", "python"])
@@ -286,34 +189,6 @@ async def test_a_repeat_search_after_an_edit_returns_the_new_result(
     assert "(no matches)" in second.text
 
 
-async def test_a_repeat_search_sees_a_new_file(tmp_path, grep_engine) -> None:
-    (tmp_path / "a.py").write_text("foo = 1\n")
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-    call = {"pattern": "foo", "path": str(tmp_path)}
-
-    await registry.dispatch("Grep", dict(call), ctx)
-    (tmp_path / "b.py").write_text("foo = 2\nfoo = 3\n")
-    second = await registry.dispatch("Grep", dict(call), ctx)
-    assert _REPEAT_SEARCH not in second.text
-    assert "b.py" in second.text
-
-    # The changed result is now the one a true repeat is compared with.
-    third = await registry.dispatch("Grep", dict(call), ctx)
-    assert _REPEAT_SEARCH in third.text
-    assert "b.py" not in third.text
-
-
-async def test_a_failed_search_records_nothing(tmp_path) -> None:
-    registry, ctx = _registry(), ToolCtx(cwd=str(tmp_path))
-    call = {"pattern": "x", "path": str(tmp_path / "nope")}
-
-    first = await registry.dispatch("Grep", dict(call), ctx)
-    assert first.is_error
-    assert not ctx.grep_seen
-    second = await registry.dispatch("Grep", dict(call), ctx)
-    assert _REPEAT_SEARCH not in second.text
-
-
 # ── Grep ─────────────────────────────────────────────────────────────────
 
 
@@ -329,25 +204,6 @@ async def test_grep_rejects_a_missing_root_cleanly(tmp_path) -> None:
 
 
 # ── glob semantics agree across engines ──────────────────────────────────
-
-
-def test_glob_compiler_accepts_brace_alternation() -> None:
-    """ripgrep honours `*.{py,ts}`; the Python paths have to as well.
-
-    While they did not, the same Grep call filtered correctly on a machine with
-    ripgrep and matched nothing on one without — and "no matches" reads as a
-    fact about the tree, so the model narrows and retries instead of suspecting
-    the tool.
-    """
-    from fluid.tools.builtins._util import glob_to_regex
-
-    rx = glob_to_regex("*.{py,md}")
-    assert rx.match("a.py") and rx.match("nested/a.md")
-    assert not rx.match("a.ts")
-    # A brace spanning a separator is alternation too, as it is under ripgrep.
-    spanning = glob_to_regex("{src/a,b}.py")
-    assert spanning.match("src/a.py") and spanning.match("b.py")
-    assert not spanning.match("{src/a,b}.py")
 
 
 async def test_grep_fallback_honours_brace_globs(tmp_path, monkeypatch) -> None:

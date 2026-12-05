@@ -27,16 +27,6 @@ class ServerStoreRecentUseTest {
         store = fromPreferences()
         workers.forEach(store::add)
     }
-    @Test fun recentUsePersistsMoreThanOnlyTheLastWorker() {
-        store.markUsed("laptop")
-        store.markUsed("nas")
-        store.markUsed("pc")
-        store = fromPreferences()
-        assertEquals(listOf("pc", "nas", "laptop"), store.orderedByRecentUse(workers.reversed()).map { it.id })
-        store.markUsed("laptop")
-        assertEquals(listOf("laptop", "pc", "nas"), store.orderedByRecentUse(workers).map { it.id })
-        assertEquals("laptop", store.lastUsedServerId)
-    }
     @Test fun oldInstallsAndCorruptHistoryKeepTheSavedLastUsedPreference() {
         prefs.edit().putString("last_used_server", "nas").commit()
         assertEquals(listOf("nas", "pc", "laptop"), store.orderedByRecentUse(workers).map { it.id })

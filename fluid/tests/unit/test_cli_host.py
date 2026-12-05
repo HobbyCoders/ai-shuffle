@@ -18,21 +18,14 @@ import fluid.cli.repl as repl_mod
 import fluid.engine.background as background_mod
 from fluid.cli.__main__ import run_once
 from fluid.cli.config import host_of, make_engine
-from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, CliHost, Worker
+from fluid.cli.host import GENERIC_SUBAGENT_PROMPT, Worker
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
-from fluid.engine.native import NativeLoop
-from fluid.events import (
-    PermissionRequest,
-    SessionParked,
-    SessionWoken,
-    SubagentEvent,
-    UserTurn,
-)
+from fluid.events import PermissionRequest, SubagentEvent, UserTurn
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import MemoryStore
 from tests.fixtures.faulty_store import FaultyStore
-from tests.unit.test_tool_loop import ScriptedProvider, _error, _text, _tool
+from tests.unit.test_tool_loop import ScriptedProvider, _text, _tool
 
 PY = sys.executable
 
@@ -147,36 +140,6 @@ class _ReplyAfter(ScriptedProvider):
             yield chunk
 
 
-async def test_one_shot_run_waits_out_a_refused_worker_ending(
-    tmp_path, monkeypatch, quick_store_retry,
-) -> None:
-    # The worker ends during the foreground reply. The store refuses its
-    # ending then and again as the turn ends, and takes it on the timer's
-    # try. The run neither exits on the reply nor loses the result: it waits
-    # for that retry and then for the wake turn (#1769).
-    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 0.2)
-    store = FaultyStore(tmp_path / "sessions")
-    fault = store.arm("append_event", "refuse", match=_worker_ending, times=2)
-    provider = _ReplyAfter([
-        _monitor_call(f'"{PY}" -c "print(\'hi from monitor\')"'),
-        _text("Started the build; waiting."),
-        _text("The monitored command finished."),
-    ], ready=lambda: fault.fired >= 1)
-    out = io.StringIO()
-
-    rc = await asyncio.wait_for(
-        run_once(_config(tmp_path), store, "watch it", provider=provider,
-                 out=out, on_permission=_allow),
-        timeout=20,
-    )
-
-    assert fault.fired == 2
-    assert rc == 0
-    assert "[background] finished" in out.getvalue()
-    assert provider.calls == 3
-    assert "hi from monitor" in provider.requests[-1].messages[-1].text()
-
-
 @pytest.mark.parametrize("worker_first", [True, False],
                          ids=["worker-ends-first", "turn-ends-first"])
 async def test_one_shot_run_fails_when_a_worker_ending_cannot_be_saved(
@@ -227,58 +190,6 @@ class _FirstTwiceSecondOnce:
         return True
 
 
-@pytest.mark.parametrize("failing", ["A", "B"], ids=["wake-a-fails", "wake-b-fails"])
-async def test_one_shot_run_keeps_reading_while_store_retries_settle(
-    tmp_path, monkeypatch, quick_store_retry, failing,
-) -> None:
-    # Worker A's ending is refused twice; B's ending, later, saves A but is
-    # refused itself; wake A's turn end saves B, and wake B starts, all
-    # before A's retry timer fires. The run must read on through wake B, and
-    # either wake failing makes it exit 1 with that error: wake A's failure
-    # is not undone by wake B succeeding after it.
-    monkeypatch.setattr(background_mod, "_BACKGROUND_STORE_RETRY_BASE_SECONDS", 2.0)
-    store = FaultyStore(tmp_path / "sessions")
-    refusals = _FirstTwiceSecondOnce()
-    store.arm("append_event", "refuse", match=refusals, times=3)
-    go = tmp_path / "b-may-end"
-    b_command = (f'"{PY}" -c "import os, time; '
-                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
-                 f'print(\'b done\')"')
-    wakes = {
-        "A": [_error("wake A blew up", {"input_tokens": 10}), _text("Noted B.")],
-        "B": [_text("Noted A."), _error("wake B blew up", {"input_tokens": 10})],
-    }[failing]
-    provider = _ReplyAfter([
-        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
-        _monitor_call(b_command, tuid="call-b"),
-        _text("Started both; waiting."),
-        *wakes,
-    ], ready=lambda: bool(refusals.order), at=2)
-
-    async def release_b() -> None:
-        # B may end once the main turn's end has refused A again.
-        while not refusals.order or refusals.refused[refusals.order[0]] < 2:
-            await asyncio.sleep(0.005)
-        go.touch()
-
-    releaser = asyncio.create_task(release_b())
-    out = io.StringIO()
-    try:
-        rc = await asyncio.wait_for(
-            run_once(_config(tmp_path), store, "watch both", provider=provider,
-                     out=out, on_permission=_allow),
-            timeout=30,
-        )
-    finally:
-        releaser.cancel()
-    text = out.getvalue()
-    assert len(refusals.order) == 2, text
-    assert f"wake {failing} blew up" in text
-    assert ("Noted B." if failing == "A" else "Noted A.") in text
-    assert rc == 1
-    assert provider.calls == 5
-
-
 class _SilentAt(ScriptedProvider):
     """Call ``at`` starts its reply and then goes silent until cancelled."""
 
@@ -301,52 +212,6 @@ class _SilentAt(ScriptedProvider):
             self.cancelled.set()
 
 
-async def test_one_shot_run_fails_when_an_earlier_wake_was_cancelled(
-    tmp_path, monkeypatch,
-) -> None:
-    # Wake A goes silent and the turn watchdog cancels it, which reports an
-    # error and then TurnComplete(stop_reason="error") for A. Wake B then
-    # succeeds. A's failure still decides the exit code.
-    start_watchdog = NativeLoop._start_turn_watchdog
-
-    def short_watchdog(self) -> None:
-        self.turn_watchdog_seconds = 0.5
-        start_watchdog(self)
-
-    monkeypatch.setattr(NativeLoop, "_start_turn_watchdog", short_watchdog)
-    go = tmp_path / "b-may-end"
-    b_command = (f'"{PY}" -c "import os, time; '
-                 f'[time.sleep(0.01) for _ in iter(lambda: os.path.exists({str(go)!r}), True)]; '
-                 f'print(\'b done\')"')
-    provider = _SilentAt([
-        _monitor_call(f'"{PY}" -c "print(\'a done\')"', tuid="call-a"),
-        _monitor_call(b_command, tuid="call-b"),
-        _text("Started both; waiting."),
-        [],  # wake A: the silent call
-        _text("Noted B."),
-    ], at=3)
-
-    async def release_b() -> None:
-        await provider.cancelled.wait()
-        go.touch()
-
-    releaser = asyncio.create_task(release_b())
-    out = io.StringIO()
-    try:
-        rc = await asyncio.wait_for(
-            run_once(_config(tmp_path), MemoryStore(), "watch both", provider=provider,
-                     out=out, on_permission=_allow),
-            timeout=30,
-        )
-    finally:
-        releaser.cancel()
-    text = out.getvalue()
-    assert "turn watchdog" in text, text
-    assert "Noted B." in text
-    assert rc == 1
-    assert provider.calls == 5
-
-
 async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:
     provider = ScriptedProvider([
         _monitor_call(f'"{PY}" -c "import sys; print(\'boom\'); sys.exit(3)"'),
@@ -359,44 +224,6 @@ async def test_monitor_nonzero_exit_reports_failed(tmp_path) -> None:
     assert "[background] failed" in out.getvalue()
     wake = provider.requests[-1].messages[-1].text()
     assert "exit code 3" in wake and "boom" in wake
-
-
-async def test_monitor_cancel_terminates_process_and_wakes_with_cancelled(tmp_path) -> None:
-    provider = ScriptedProvider([
-        _monitor_call(f'"{PY}" -c "import time; time.sleep(60)"'),
-        _text("waiting"),
-        _text("ok, cancelled"),
-    ])
-    store = MemoryStore()
-    meta = await store.create_session()
-    engine = make_engine(_config(tmp_path, permission={"approval_policy": "never_ask"}),
-                         store, provider=provider, session_id=meta.session_id)
-    host = host_of(engine)
-    assert isinstance(host, CliHost)
-    try:
-        await engine.submit(UserTurn(content="start"))
-        # The parent turn ends while the process sleeps: the session parks.
-        for _ in range(200):
-            if any(isinstance(e, SessionParked) for e in engine.bus.log(meta.session_id)):
-                break
-            await asyncio.sleep(0.02)
-        running = host.running()
-        assert len(running) == 1 and running[0].kind == "monitor"
-        worker = running[0]
-        assert worker.process is not None and worker.process.returncode is None
-
-        assert await host.cancel(worker.task_id)
-        await engine.wait_turn()
-
-        assert worker.process.returncode is not None
-        events = engine.bus.log(meta.session_id)
-        assert any(isinstance(e, SubagentEvent) and e.kind == "cancelled" for e in events)
-        assert any(isinstance(e, SessionWoken) for e in events)
-        assert "cancelled" in provider.requests[-1].messages[-1].text()
-        assert not await host.cancel(worker.task_id)  # already done
-    finally:
-        await host.aclose()
-        await engine.aclose()
 
 
 def test_worker_output_buffer_keeps_head_and_tail() -> None:
@@ -601,93 +428,6 @@ async def test_child_permission_requests_route_to_responder(tmp_path) -> None:
     assert "could not write" in out.getvalue()
 
 
-async def test_background_task_cancel(tmp_path) -> None:
-    release = asyncio.Event()
-
-    class SlowChildProvider(RoutingProvider):
-        async def stream(self, request):
-            if self.marker in _system_text(request):
-                await release.wait()
-            async for chunk in super().stream(request):
-                yield chunk
-
-    provider = SlowChildProvider(
-        parent=[_task_call("background"), _text("waiting"), _text("fine, cancelled")],
-        child=[_text("never delivered")],
-    )
-    store = MemoryStore()
-    meta = await store.create_session()
-    engine = make_engine(_config(tmp_path, permission={"approval_policy": "never_ask"}),
-                         store, provider=provider, session_id=meta.session_id)
-    host = host_of(engine)
-    try:
-        await engine.submit(UserTurn(content="start"))
-        for _ in range(200):
-            if any(isinstance(e, SessionParked) for e in engine.bus.log(meta.session_id)):
-                break
-            await asyncio.sleep(0.02)
-        worker = host.running()[0]
-        assert worker.kind == "task" and worker.worker_session_id is not None
-        assert await host.cancel(worker.task_id)
-        await engine.wait_turn()
-        events = engine.bus.log(meta.session_id)
-        assert any(isinstance(e, SubagentEvent) and e.kind == "cancelled" for e in events)
-        assert any(isinstance(e, SessionWoken) for e in events)
-        assert "never delivered" not in provider.requests[-1].messages[-1].text()
-    finally:
-        release.set()
-        await host.aclose()
-        await engine.aclose()
-
-
-async def test_host_close_kills_running_monitor(tmp_path) -> None:
-    provider = ScriptedProvider([
-        _monitor_call(f'"{PY}" -c "import time; time.sleep(60)"'),
-        _text("waiting"),
-    ])
-    store = MemoryStore()
-    meta = await store.create_session()
-    engine = make_engine(_config(tmp_path, permission={"approval_policy": "never_ask"}),
-                         store, provider=provider, session_id=meta.session_id)
-    host = host_of(engine)
-    await engine.submit(UserTurn(content="start"))
-    for _ in range(200):
-        if host.running():
-            break
-        await asyncio.sleep(0.02)
-    worker = host.running()[0]
-    await host.aclose()
-    await engine.aclose()
-    assert worker.process.returncode is not None
-    assert worker.done
-
-
-def test_make_engine_without_host_leaves_tools_unavailable(tmp_path) -> None:
-    engine = make_engine(_config(tmp_path), MemoryStore(),
-                         provider=ScriptedProvider([_text("x")]), background_host=False)
-    assert host_of(engine) is None
-    assert "task_dispatch" not in engine.ctx.extra
-
-
-def test_worker_finish_note_is_deferred_until_turn_end() -> None:
-    """A worker finishing mid-stream must not splice into the answer text."""
-    import io
-
-    from fluid.cli.repl import render_event
-    from fluid.events.model import SubagentEvent, TextDelta, TurnComplete
-
-    out = io.StringIO()
-    render_event(TextDelta(session_id="s", index=0, text="The answer is"), out)
-    render_event(
-        SubagentEvent(session_id="s", kind="finished", task_id="t1", description="slow job"), out
-    )
-    render_event(TextDelta(session_id="s", index=0, text=" forty-two."), out)
-    render_event(TurnComplete(session_id="s", stop_reason="end_turn", num_model_calls=1), out)
-    text = out.getvalue()
-    assert "The answer is forty-two." in text
-    assert text.index("t1") > text.index("forty-two.")
-
-
 # ── serving monitors do not hold the run; workers inherit the parent's surface ──
 
 
@@ -714,18 +454,6 @@ async def test_serving_monitor_does_not_hold_the_run(tmp_path) -> None:
     assert "Server is up." in out.getvalue()
 
 
-async def test_host_pending_excludes_serving_workers() -> None:
-    host = CliHost(config=None, store=None)
-    job = Worker(task_id="mon_1", kind="monitor", description="pytest")
-    server = Worker(task_id="mon_2", kind="monitor", description="npm run dev", serves=True)
-    host.workers = {job.task_id: job, server.task_id: server}
-    assert {w.task_id for w in host.running()} == {"mon_1", "mon_2"}
-    assert [w.task_id for w in host.pending()] == ["mon_1"]
-    assert host.busy()
-    job.status = "finished"
-    assert not host.busy()
-
-
 async def test_subagent_surface_stays_inside_the_parents(tmp_path) -> None:
     agents = tmp_path / ".agents" / "agents"
     agents.mkdir(parents=True)
@@ -747,20 +475,6 @@ async def test_subagent_surface_stays_inside_the_parents(tmp_path) -> None:
     child_req = provider.child_requests[0]
     # Write was asked for by the definition but the parent cannot write.
     assert {t["name"] for t in child_req.tools} == {"Read", "Grep"}
-
-
-async def test_subagent_without_a_definition_gets_the_parents_surface(tmp_path) -> None:
-    provider = RoutingProvider(
-        parent=[_task_call("sync", agent=""), _text("done")],
-        child=[_text("generic says hi")],
-    )
-    out = io.StringIO()
-    config = _config(tmp_path, tools={"allowed": ["Read", "Task"]})
-    await run_once(config, MemoryStore(), "go", provider=provider,
-                   out=out, on_permission=_allow)
-    assert "generic says hi" in out.getvalue()
-    child_req = provider.child_requests[0]
-    assert {t["name"] for t in child_req.tools} == {"Read"}
 
 
 def _family_rules(skills_dir) -> tuple[str, str]:

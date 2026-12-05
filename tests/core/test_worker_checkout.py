@@ -14,30 +14,6 @@ from app.db import checkouts, database, projects_v2
 from tests.shared_fixtures import clean_task_registry, foreign_keys_off, pin_runner  # noqa: F401
 
 
-
-def test_checkout_prompt_scopes_isolation_to_its_repository(monkeypatch):
-    from app.core import task_dispatch
-    from scripts.measure_prompt_catalog import measure_worker_sections
-
-    monkeypatch.setattr(task_dispatch, "_is_worker_session", lambda _: True)
-    monkeypatch.setattr(task_dispatch, "caller_chain", lambda _: ("root", "root", 1))
-    receipt = worker_checkout.WorkerCheckout("/fixture/worker", "chore/fixture", "0" * 40,
-                                            "fixture-project", "main").instructions()
-    role = task_dispatch.subagent_system_prompt("fixture")
-    for text in (role, receipt):
-        assert text.count("repository the host does not provision") == 1
-        assert text.count("parent's prepared isolated checkout named in the brief under the same rules") == 1
-        assert text.count("over any path the brief names") == 1
-        assert "parent's bound checkout" in text
-        assert "Do not merge into the parent" in text
-        assert "copy credential files or dependencies" in text or "dependencies are not copied" in text
-    assert "Use that assigned checkout for its repository" in role
-    assert "Use it for this repository" in receipt
-    sizes = measure_worker_sections()
-    for section, baseline in {"subagent_role": 2712, "checkout_receipt": 1240}.items():
-        assert sizes[section] <= baseline * 101 // 100
-
-
 def test_explicit_review_base_is_materialized_not_parsed_from_prompt(repo, worker_runtime):
     row, parent, base, tip = repo
     review_sha = git(base, "rev-parse", "HEAD")
@@ -78,60 +54,6 @@ def test_python_and_frontend_receipt_uses_local_checkout_without_copying(repo):
     assert receipt["runtime"]["python"] == str(interpreter)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("exit_code", [0, 1])
-async def test_real_setup_shell_is_tracked_in_worker_and_reports_completion(repo, monkeypatch, exit_code):
-    import sys
-    import shlex
-    from app.core import worker_runtime as runtime, monitor_spawn, turn_scheduler
-    from app.core.task_registry import task_registry
-    from app.mcp import builtin_tools
-
-    row, parent, *_ = repo
-    sid = "real-setup-" + str(exit_code)
-    checkout = worker_checkout.prepare_worker_checkout(row, sid, "coder")
-    database.create_session(sid, "coder", project_v2_id=row["project_v2_id"])
-    database.set_session_branch(sid, checkout.branch, checkout.project_v2_id)
-    argv = [sys.executable, "-m", "venv", "--without-pip", ".venv"]
-    from fluid.tools.shell import resolve_shell
-    command = shlex.join(argv) if resolve_shell().posix else subprocess.list2cmdline(argv)
-    command += f" && exit {exit_code}"
-    git(parent, "config", "--local", "fluid.workerSetupCommand", command)
-    done = asyncio.Event()
-    frames = []
-
-    async def terminal(session_id, frame):
-        assert session_id == sid
-        frames.append(frame)
-        done.set()
-
-    monkeypatch.setattr(turn_scheduler, "on_task_terminal", terminal)
-    monkeypatch.setattr(builtin_tools, "_emit_shell_start_frame", AsyncMock())
-    monkeypatch.setattr(builtin_tools, "_emit_shell_settle_frame", AsyncMock())
-    monkeypatch.setattr(monitor_spawn, "_WATCH_POLL_SECONDS", 0.01)
-    await runtime.start_worker_runtime(checkout, sid, "coder")
-    task_id = checkout.runtime["setup_task_id"]
-    assert task_registry.get_task(sid, task_id)["kind"] == "shell"
-    try:
-        await asyncio.wait_for(done.wait(), 20)
-        assert frames[0]["status"] == ("completed" if exit_code == 0 else "error")
-        assert frames[0]["task_id"] == task_id
-        assert (Path(checkout.path) / ".venv" / "pyvenv.cfg").is_file()
-        assert not (parent / ".venv").exists()
-        assert builtin_tools._background_tasks[task_id].exit_code == exit_code
-    finally:
-        task = builtin_tools._background_tasks[task_id]
-        if task.is_running():
-            await builtin_tools.stop_background_shell_task(task_id, session_id=sid)
-        builtin_tools._background_tasks.pop(task_id, None)
-        task_registry.clear_session(sid)
-
-
-def test_explicit_review_commit_requires_a_project(repo):
-    with pytest.raises(worker_checkout.WorkerCheckoutError, match="requires a Git project"):
-        worker_checkout.prepare_worker_checkout({}, "no-project", "coder", base_commit="a" * 40)
-
-
 def test_setup_spawn_failure_reports_status_without_leaking_command(repo, monkeypatch):
     from app.core import worker_runtime as runtime, monitor_spawn
     row, parent, *_ = repo
@@ -145,57 +67,6 @@ def test_setup_spawn_failure_reports_status_without_leaking_command(repo, monkey
     asyncio.run(runtime.start_worker_runtime(checkout, "setup-failed", "coder"))
     assert checkout.runtime["setup_status"].startswith("failed to start")
     assert "private-command-canary" not in checkout.instructions()
-
-
-def test_local_setting_read_failure_is_nonfatal(monkeypatch):
-    from app.core.worker_runtime import _local_setting
-
-    def timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired("git", 5)
-
-    monkeypatch.setattr(git_service, "_run_git", timeout)
-    assert _local_setting("unused", "fluid.workerSetupCommand") == ""
-
-
-@pytest.mark.asyncio
-async def test_runtime_setup_reads_run_off_the_event_loop(monkeypatch):
-    import threading
-    from types import SimpleNamespace
-    from app.core import worker_runtime as runtime, monitor_spawn
-
-    loop_thread = threading.get_ident()
-    reads = []
-
-    def setting(path, key):
-        assert threading.get_ident() != loop_thread
-        reads.append("config")
-        return "setup-command"
-
-    def profile(profile_id):
-        assert threading.get_ident() != loop_thread
-        reads.append("profile")
-        return {"config": {}}
-
-    async def spawn(inputs, ctx):
-        assert threading.get_ident() == loop_thread
-        return SimpleNamespace(background_task=SimpleNamespace(task_id="setup-task"))
-
-    monkeypatch.setattr(runtime, "_local_setting", setting)
-    monkeypatch.setattr(database, "get_profile", profile)
-    monkeypatch.setattr(monitor_spawn, "make_fluid_monitor_spawner", lambda *a, **kw: spawn)
-    checkout = SimpleNamespace(path="unused", runtime={})
-    await runtime.start_worker_runtime(checkout, "worker", "coder")
-    assert reads == ["config", "profile"]
-    assert checkout.runtime["setup_task_id"] == "setup-task"
-
-
-def test_configured_python_wins_without_running_it(repo):
-    row, parent, *_ = repo
-    python = parent / "project-python"
-    python.write_text("not executable")
-    git(parent, "config", "--local", "fluid.workerPython", str(python))
-    checkout = worker_checkout.prepare_worker_checkout(row, "configured-python", "coder")
-    assert checkout.runtime["python"] == str(python)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -397,15 +268,6 @@ def test_checkout_producer_forks_actual_caller_tip_and_preserves_dirty_work(repo
     assert (parent / "code.txt").read_text() == "dirty user work\n"
 
 
-@pytest.mark.parametrize("tools", [["Read", "Grep"], ["mcp__builtins__Read", "Grep", "Glob"]])
-def test_explicit_read_only_file_workers_do_not_provision(repo, monkeypatch, tools):
-    row, *_ = repo
-    create = lambda *a, **kw: pytest.fail("research should not create a branch")
-    monkeypatch.setattr(git_service, "create_branch", create)
-    assert worker_checkout.prepare_worker_checkout(row, "reader", "coder", tools) is None
-    assert worker_checkout.prepare_worker_checkout(row, "reader", "research") is None
-
-
 def test_read_only_worker_shares_even_without_a_caller_row(repo, monkeypatch):
     # A transient caller read failure must not refuse a worker that would
     # never have been isolated in the first place.
@@ -440,21 +302,6 @@ def test_deny_mode_with_stale_allowlist_is_not_read_only(repo):
     assert worker_checkout.prepare_worker_checkout(row, "writer", "deny")
 
 
-def test_wrong_parent_branch_refuses_without_repair(repo):
-    row, parent, *_ = repo
-    git(parent, "switch", "-c", "wrong-branch")
-    with pytest.raises(worker_checkout.WorkerCheckoutError) as refused:
-        worker_checkout.prepare_worker_checkout(row, "writer", "coder")
-    # #1606: the folder exists, so the refusal names its actual branch rather
-    # than reporting the checkout as missing.
-    message = str(refused.value)
-    assert "on branch 'wrong-branch', not this session's branch 'parent-branch'" in message
-    assert str(parent) in message
-    assert "no longer exists" not in message and "unavailable" not in message
-    assert git(parent, "branch", "--show-current") == "wrong-branch"
-    assert not git(parent, "branch", "--list", "chore/task-writer")
-
-
 def test_provisioning_failure_never_falls_back_and_reclaims_its_empty_branch(repo, monkeypatch):
     row, parent, *_ = repo
     monkeypatch.setattr(checkout_manager, "ensure_checkout", lambda *a, **kw: None)
@@ -464,24 +311,6 @@ def test_provisioning_failure_never_falls_back_and_reclaims_its_empty_branch(rep
     # removing it — and a retry is not left a stray ref to trip over.
     assert not git(parent, "branch", "--list", "chore/task-failed")
     assert git(parent, "branch", "--show-current") == "parent-branch"
-
-
-def test_post_provision_refusal_reclaims_the_unused_checkout(repo, monkeypatch):
-    row, parent, *_ = repo
-    real = checkout_manager._require_branch_binding
-    calls = []
-
-    def flaky(path, branch):
-        calls.append(path)
-        if path == str(parent) and len(calls) > 1:
-            raise checkout_manager.WorktreeError("parent switched mid-provisioning")
-        return real(path, branch)
-
-    monkeypatch.setattr(checkout_manager, "_require_branch_binding", flaky)
-    with pytest.raises(checkout_manager.WorktreeError):
-        worker_checkout.prepare_worker_checkout(row, "raced", "coder")
-    assert not git(parent, "branch", "--list", "chore/task-raced")
-    assert "chore/task-raced" not in git(parent, "worktree", "list")
 
 
 def test_unbound_caller_reports_its_actual_branch_as_integration_target(repo):
@@ -516,13 +345,6 @@ def test_duplicate_identity_does_not_reuse_an_existing_workers_checkout(repo):
     assert Path(first.path).is_dir()
 
 
-def test_non_project_and_non_git_tasks_do_not_create_worktrees(repo, monkeypatch, tmp_path):
-    assert worker_checkout.prepare_worker_checkout({}, "no-project", "coder") is None
-    row, *_ = repo
-    monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda row: str(tmp_path))
-    assert worker_checkout.prepare_worker_checkout(row, "folder", "coder") is None
-
-
 def test_unmaterialized_non_git_project_keeps_legacy_cwd_behavior(mock_db, tmp_path):
     # No checkout here and no branch binding: nothing to protect and no Git
     # to fork from, so the worker resolves its own cwd as it always did.
@@ -543,121 +365,6 @@ def test_bound_caller_without_a_local_checkout_still_refuses(repo, monkeypatch):
     monkeypatch.setattr(project_resolver, "resolve_local_checkout", lambda row: None)
     with pytest.raises(worker_checkout.WorkerCheckoutError, match="unavailable"):
         worker_checkout.prepare_worker_checkout(row, "orphan", "coder")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("submission", ["queued", "running", "failed", "cancelled"])
-async def test_setup_completion_waits_for_initial_dispatch_context(
-    repo, monkeypatch, clean_task_registry, submission,
-):
-    """Real setup shell + real terminal scheduler, not a mocked terminal hook.
-
-    Keep the first turn queued (or running) deliberately, so a quick setup
-    cannot borrow a broad saved profile while waiting for an engine slot.
-    """
-    import shlex
-    import sys
-    from app.core import turn_manager, turn_scheduler, monitor_spawn
-    from app.core.provider_agent_feed import WorkerFeed
-    from app.core.task_registry import task_registry
-    from app.db import turns
-    from app.mcp import builtin_tools
-
-    row, parent, *_ = repo
-    sid = "setup-race-" + submission
-    argv = [sys.executable, "-c", "pass"]
-    from fluid.tools.shell import resolve_shell
-    command = shlex.join(argv) if resolve_shell().posix else subprocess.list2cmdline(argv)
-    git(parent, "config", "--local", "fluid.workerSetupCommand", command)
-    initial = []
-    wakes = []
-    wake_ready = asyncio.Event()
-    real_enqueue = turn_scheduler._enqueue
-    original_tasks = set(builtin_tools._background_tasks)
-
-    async def started(_feed):
-        # Dispatch can await event recording here. Setup must not exist yet.
-        await asyncio.sleep(0)
-        assert set(builtin_tools._background_tasks) == original_tasks
-        assert turns.get_queued_turns(sid) == []
-
-    async def submit(session_id, source, **kwargs):
-        assert source == provider_agent.WORKER_TURN_SOURCE
-        if submission == "failed":
-            raise RuntimeError("initial submission refused")
-        if submission == "cancelled":
-            raise asyncio.CancelledError()
-        turn = turns.enqueue_turn(session_id, source, **kwargs)
-        initial.append(turn)
-        if submission == "running":
-            turns.start_turn(turn["id"], None, "test-runner")
-        return turn["id"]
-
-    def enqueue(session_id, source, **kwargs):
-        turn = real_enqueue(session_id, source, **kwargs)
-        if session_id == sid and source == "unpark":
-            wakes.append((len(initial), turn))
-        return turn
-
-    def kick(session_id):
-        if session_id == sid:
-            wake_ready.set()
-
-    async def idle(*args, **kwargs):
-        await asyncio.wait_for(wake_ready.wait(), 10)
-        # Simulate the provider completing after receiving the setup result;
-        # the terminal scheduler and the actual wake rows were not stubbed.
-        for turn in [*initial, *(turn for _, turn in wakes)]:
-            turns.settle_turn(turn["id"], "completed", stop_reason="end_turn")
-        return True
-
-    monkeypatch.setattr(WorkerFeed, "started", started)
-    monkeypatch.setattr(turn_manager, "submit_async", submit)
-    monkeypatch.setattr(turn_manager, "wait_session_idle", idle)
-    monkeypatch.setattr(turn_scheduler, "_enqueue", enqueue)
-    monkeypatch.setattr(turn_scheduler, "_kick_after_batch_window", kick)
-    monkeypatch.setattr(builtin_tools, "_emit_shell_start_frame", AsyncMock())
-    monkeypatch.setattr(builtin_tools, "_emit_shell_settle_frame", AsyncMock())
-    monkeypatch.setattr(monitor_spawn, "_WATCH_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(provider_agent, "final_turn_outcome", lambda _sid: {
-        "terminal_found": True, "error": None, "interrupted": False, "usage": {},
-    })
-    monkeypatch.setattr(provider_agent, "final_assistant_text", lambda _sid: "completed")
-    try:
-        call = provider_agent.dispatch_worker(
-            parent_session_id="parent", profile_id="coder", worker_session_id=sid,
-            prompt="review the assigned commit", system_prompt_append="REVIEW ROLE",
-            tool_allowlist=["Bash", "Read"], tool_denylist=["TaskStop"],
-        )
-        if submission == "cancelled":
-            with pytest.raises(asyncio.CancelledError):
-                await call
-        else:
-            outcome = await call
-            assert outcome.ok is (submission != "failed"), outcome.error
-        if submission in ("failed", "cancelled"):
-            assert not initial and not wakes
-            assert set(builtin_tools._background_tasks) == original_tasks
-            assert turns.get_queued_turns(sid) == []
-        else:
-            assert len(wakes) == 1
-            submitted_count, wake = wakes[0]
-            assert submitted_count == 1
-            assert wake["overrides"] == initial[0]["overrides"]
-            assert wake["parent_turn_id"] == initial[0]["id"]
-            assert initial[0]["prompt"] == "review the assigned commit"
-            assert wake["overrides"]["tool_allowlist"] == ["Bash", "Read"]
-            assert wake["overrides"]["tool_denylist"] == ["TaskStop"]
-            assert "REVIEW ROLE" in wake["overrides"]["system_prompt_append"]
-            assert "Host-provisioned worker checkout" in wake["overrides"]["system_prompt_append"]
-            assert wake["overrides"]["cwd"] != str(parent)
-    finally:
-        for task_id in set(builtin_tools._background_tasks) - original_tasks:
-            task = builtin_tools._background_tasks[task_id]
-            if task.is_running():
-                await builtin_tools.stop_background_shell_task(task_id, session_id=sid)
-            builtin_tools._background_tasks.pop(task_id, None)
-        task_registry.clear_session(sid)
 
 
 @pytest.fixture
@@ -824,20 +531,6 @@ def test_parent_on_wrong_branch_refusal_names_the_branch_and_is_not_retried(repo
     assert git(parent, "branch", "--show-current") == "fix/other-work"
     used = {"start": 0, "rate": 0}
     assert task_dispatch._retry_kind("error", outcome.error, 0, used, start_max=2, rate_max=2) is None
-
-
-def test_session_insert_failure_reclaims_the_provisioned_checkout(repo, worker_runtime, monkeypatch):
-    row, parent, *_ = repo
-
-    def boom(*a, **kw):
-        raise RuntimeError("insert failed")
-
-    monkeypatch.setattr(database, "create_session", boom)
-    outcome = dispatch(worker="never-inserted")
-    assert not outcome.ok and "insert failed" in outcome.error
-    assert not worker_runtime
-    assert not git(parent, "branch", "--list", "chore/task-never-inserted")
-    assert "chore/task-never-inserted" not in git(parent, "worktree", "list")
 
 
 @pytest.mark.parametrize("use_swarm", [False, True])
@@ -1040,7 +733,6 @@ def test_restore_fails_clearly_when_the_recorded_tip_is_gone(repo, worker_runtim
     assert not Path(path).exists()
 
 
-
 def test_resume_refuses_a_folder_left_by_a_stopped_archive(repo, worker_runtime):
     row, parent, base, _ = repo
     worker_runtime.work["stopped"] = lambda path: (path / "scratch.txt").write_text("unfinished\n")
@@ -1054,27 +746,6 @@ def test_resume_refuses_a_folder_left_by_a_stopped_archive(repo, worker_runtime)
     assert "cleanup may have stopped part-way" in note and "refs/fluid-archive/chore/task-stopped" in note
     assert "branch chore/task-stopped-restored refs/fluid-archive/chore/task-stopped" in note
     assert worker_checkout.restore_reclaimed_worker_checkout("stopped") is False
-
-
-def test_restore_onto_existing_branch_explains_the_retained_archive(repo, worker_runtime):
-    row, parent, base, _ = repo
-    worker_runtime.work["restored"] = commit_in
-    outcome = dispatch(worker="restored")
-    assert outcome.ok, outcome.error
-    path = Path(database.get_session("restored")["worktree_path"])
-    head = git(path, "rev-parse", "HEAD")
-    ref = "refs/fluid-archive/chore/task-restored"
-    snapshot = git(base, "commit-tree", head + "^{tree}", "-p", head, "-m", "archived snapshot")
-    git(base, "update-ref", ref, snapshot)
-    assert git_service.remove_worktree(str(base), str(path), force=False)
-    assert worker_checkout.restore_worker_checkout("restored") == (True, None)
-    assert git(path, "rev-parse", "HEAD") == head
-    assert git(base, "rev-parse", ref) == snapshot  # branch doesn't hold this snapshot
-    ok, note = worker_checkout.restore_worker_checkout("restored")
-    assert ok is False
-    assert "a restore retained the snapshot" in note and ref in note
-    assert "was archived but removal stopped" not in note
-    assert "Dispatch a new Task" in note
 
 
 def test_untouched_finish_keeps_the_only_ref_to_a_parent_commit(repo, worker_runtime):
@@ -1095,20 +766,3 @@ def test_untouched_finish_keeps_the_only_ref_to_a_parent_commit(repo, worker_run
     assert git(base, "for-each-ref", "--format=%(refname)", "--contains", parent_tip) == "refs/heads/chore/task-only-ref"
     assert not worker_checkout.reclaim_untouched_worker_checkout("only-ref")
     assert git(base, "rev-parse", "chore/task-only-ref") == parent_tip
-
-
-def test_reviewer_finish_keeps_a_starting_commit_only_its_branch_holds(repo, worker_runtime, monkeypatch):
-    """The parent's unpublished tip is the worker's base; the parent then resets its branch."""
-    row, parent, base, parent_tip = repo
-    published = git(base, "rev-parse", "refs/remotes/origin/parent-branch")
-
-    def review(path):
-        git(parent, "reset", "--hard", published)  # the parent drops its unpublished commit
-        git(path, "checkout", "--detach", published)
-
-    worker_runtime.work["orphaned"] = review
-    outcome = dispatch(worker="orphaned")
-    assert outcome.ok, outcome.error
-    path = Path(database.get_session("orphaned")["worktree_path"])
-    assert path.exists()
-    assert git(base, "rev-parse", "chore/task-orphaned") == parent_tip

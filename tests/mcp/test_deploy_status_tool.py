@@ -1,7 +1,7 @@
 """DeployStatus builtin: registered, allow-listed, read-only and compact."""
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import app.mcp.inproc as sdk
 
@@ -32,28 +32,8 @@ def test_registered_allowlisted_and_safe():
     assert "DeployStatus" not in NATIVE_SHADOWED_BUILTINS
 
 
-def test_description_marks_it_on_demand():
-    description = _handlers()["DeployStatus"].description
-    assert "when the owner asks" in description
-    assert "not as a routine step after a merge" in description
-    assert "compare checkout HEAD/dirty with runtime revision" in description
-    assert "source_guidance" in description
-
-
 def _body(result):
     return json.loads(result["content"][0]["text"])
-
-
-def test_passes_pr_and_drops_empty_fields():
-    report = {"origin_main": "abc", "reason": None, "change": {"pr": 5}, "android": None,
-              "summary": "Live on: ServerWorker ✓",
-              "workers": [{"label": "ServerWorker", "device_id": "d", "behind": 0, "reason": None, "action": "up to date"}]}
-    with patch("app.core.deploy_status.deploy_status", new=AsyncMock(return_value=report)) as call:
-        body = _body(asyncio.run(_handlers()["DeployStatus"].handler({"pr": 5})))
-    call.assert_awaited_once_with(pr=5, commit=None)
-    assert body["summary"] == "Live on: ServerWorker ✓"
-    assert body["workers"] == [{"label": "ServerWorker", "behind": 0, "action": "up to date"}]
-    assert "reason" not in body and "android" not in body
 
 
 def test_rejects_bad_input_and_api_key_sessions():

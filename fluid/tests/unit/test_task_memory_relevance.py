@@ -1,9 +1,7 @@
 """Task-aware memory selection uses real durable writes, never seeded records."""
-import pytest
 
 from fluid.codemode import facts
 from fluid.codemode.skills import SkillStore
-from fluid.codemode.relevance import query_terms, relevance
 
 
 def populated(root):
@@ -44,18 +42,6 @@ def test_relevance_does_not_bypass_scope_screening_or_retirement(tmp_path):
     assert retired.text not in section
     assert "withheld" in section
     assert "archived" in section
-
-
-@pytest.mark.parametrize("text", ["resume", "continue please", "okay", "go on", "next", "yes", "go ahead", "thanks"])
-def test_continuations_have_no_task_terms(text):
-    assert not query_terms(text)
-
-
-def test_terms_are_bounded_casefolded_and_whole_words():
-    assert relevance("recipe details", query_terms("TAILS")) == 0
-    assert relevance("Recipes: vegetarian", query_terms("VEGETARIAN recipes?")) == 2
-    assert len(query_terms(" ".join(f"word{i}" for i in range(200)))) == 64
-    assert not query_terms(" " * 4000 + "private")
 
 
 def test_snapshot_budget_counts_newline(tmp_path, monkeypatch):

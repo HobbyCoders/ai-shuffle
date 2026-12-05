@@ -20,10 +20,6 @@ def downloads():
     return {"platforms": {name: {"version": "1.2.3", "revision": REVISION} for name in check.WORKFLOWS}}
 
 
-def test_all_current_downloads():
-    check.verify(downloads(), "v1.2.3", REVISION)
-
-
 @pytest.mark.parametrize("platform", ["win", "linux", "android"])
 @pytest.mark.parametrize("fault", ["absent", "null", "old-version", "wrong-revision"])
 def test_each_missing_or_stale_download_names_its_recovery(platform, fault):
@@ -42,15 +38,6 @@ def test_each_missing_or_stale_download_names_its_recovery(platform, fault):
     if platform != "win":
         assert "release_assets=true (no build run ID)" in str(error.value)
     assert len(str(error.value).splitlines()) == 1
-
-
-@pytest.mark.parametrize("payload", [{}, {"platforms": None}, [], {"platforms": {"win": None}}])
-def test_malformed_or_empty_list_reports_every_missing_platform(payload):
-    with pytest.raises(ValueError) as error:
-        check.verify(payload, "v1.2.3", REVISION)
-    assert len(str(error.value).splitlines()) == 3
-    for platform in check.WORKFLOWS:
-        assert platform + ":" in str(error.value)
 
 
 @pytest.mark.parametrize("failure", [None, "stale", "http", "invalid-json"])

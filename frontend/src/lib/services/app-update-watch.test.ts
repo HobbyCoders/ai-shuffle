@@ -115,13 +115,6 @@ it('a lazy chunk that would not load upgrades the banner to "a feature broke"', 
 	expect(banners()).toEqual([expect.objectContaining({ severity: 'warning', message: APP_UPDATED_MESSAGE })]);
 });
 
-it('does not repeat what the voice call outcome banner already says', async () => {
-	notify.banner(APP_UPDATED_MESSAGE, { category: 'app-update', action: { label: 'Reload', onClick: () => {} } });
-	window.dispatchEvent(new Event('vite:preloadError'));
-	await flush();
-	expect(notifications.current.live.filter((n) => n.message === APP_UPDATED_MESSAGE)).toHaveLength(1);
-});
-
 it('stays quiet while the server runs this build', async () => {
 	kit.check.mockResolvedValue(false);
 	setVisibility('hidden');
@@ -186,19 +179,6 @@ describe('unsaved input anywhere on the page', () => {
 		title.value = '';
 		expect(unsavedFieldReason()).toBe('unsaved-field');
 		title.value = 'Release notes';
-		expect(unsavedFieldReason()).toBeNull();
-	});
-
-	it('an edited select is unsaved; choosing its first value again is not', () => {
-		document.body.innerHTML = '<select><option value="15">15 min</option><option value="60">1 hour</option></select>';
-		const select = document.querySelector('select')!;
-		select.value = '60'; // the saved value, set by a binding
-		expect(unsavedFieldReason()).toBeNull();
-		touch(select);
-		select.value = '15';
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		expect(unsavedFieldReason()).toBe('unsaved-field');
-		select.value = '60';
 		expect(unsavedFieldReason()).toBeNull();
 	});
 

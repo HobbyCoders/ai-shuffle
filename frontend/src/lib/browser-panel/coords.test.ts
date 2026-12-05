@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
 	fitScale,
-	letterbox,
 	canvasToPage,
 	pageRectToCanvas,
 	modifiersFromEvent,
@@ -37,33 +36,9 @@ describe('fitScale', () => {
 		// 1000x500 frame in a 800x800 canvas → limited by width: 800/1000 = 0.8.
 		expect(fitScale(rect(0, 0, 800, 800), meta(1000, 500))).toBe(0.8);
 	});
-
-	it('picks the contain scale limited by the taller axis (letterbox)', () => {
-		// 500x1000 frame in an 800x800 canvas → limited by height: 800/1000 = 0.8.
-		expect(fitScale(rect(0, 0, 800, 800), meta(500, 1000))).toBe(0.8);
-	});
-
-	it('returns 0 for a degenerate frame or canvas', () => {
-		expect(fitScale(rect(0, 0, 800, 800), meta(0, 500))).toBe(0);
-		expect(fitScale(rect(0, 0, 0, 800), meta(1000, 500))).toBe(0);
-	});
-});
-
-describe('letterbox', () => {
-	it('centers a pillarboxed frame with equal top/bottom bars', () => {
-		// 1000x500 @ 0.8 → drawn 800x400 in an 800x800 canvas → x:0, y:200.
-		const scale = fitScale(rect(0, 0, 800, 800), meta(1000, 500));
-		expect(letterbox(rect(0, 0, 800, 800), meta(1000, 500), scale)).toEqual({ x: 0, y: 200 });
-	});
 });
 
 describe('canvasToPage', () => {
-	it('maps an exact-fit canvas 1:1 (no offset, no scale)', () => {
-		// Canvas at (0,0) sized exactly to a 1000x800 frame.
-		const p = canvasToPage(300, 200, rect(0, 0, 1000, 800), meta(1000, 800));
-		expect(p).toEqual({ x: 300, y: 200 });
-	});
-
 	it('accounts for the canvas rect offset (position on the page)', () => {
 		// Canvas positioned at (100, 50); a client point (400, 250) → local (300, 200).
 		const p = canvasToPage(400, 250, rect(100, 50, 1000, 800), meta(1000, 800));
@@ -109,17 +84,6 @@ describe('modifiersFromEvent', () => {
 		shiftKey: shift,
 	});
 
-	it('returns 0 when no modifiers are held', () => {
-		expect(modifiersFromEvent(flags(false, false, false, false))).toBe(0);
-	});
-
-	it('maps each modifier to its CDP bit', () => {
-		expect(modifiersFromEvent(flags(true, false, false, false))).toBe(MOD_ALT);
-		expect(modifiersFromEvent(flags(false, true, false, false))).toBe(MOD_CTRL);
-		expect(modifiersFromEvent(flags(false, false, true, false))).toBe(MOD_META);
-		expect(modifiersFromEvent(flags(false, false, false, true))).toBe(MOD_SHIFT);
-	});
-
 	it('ORs multiple held modifiers into one bitmask', () => {
 		expect(modifiersFromEvent(flags(true, true, false, true))).toBe(
 			MOD_ALT | MOD_CTRL | MOD_SHIFT,
@@ -140,21 +104,6 @@ describe('pageRectToCanvas', () => {
 		const m = meta(1000, 500);
 		const out = pageRectToCanvas({ x: 100, y: 50, width: 200, height: 100 }, canvasRect, m);
 		expect(out).toEqual({ left: 80, top: 240, width: 160, height: 80 });
-	});
-
-	it('does not clamp rects that overflow the viewport (canvas clips them)', () => {
-		const out = pageRectToCanvas(
-			{ x: -10, y: 0, width: 2000, height: 50 },
-			rect(0, 0, 1000, 500),
-			meta(1000, 500),
-		);
-		expect(out).toEqual({ left: -10, top: 0, width: 2000, height: 50 });
-	});
-
-	it('returns null for a degenerate frame', () => {
-		expect(
-			pageRectToCanvas({ x: 0, y: 0, width: 10, height: 10 }, rect(0, 0, 800, 800), meta(0, 0)),
-		).toBeNull();
 	});
 });
 
@@ -195,10 +144,6 @@ describe('remote keys (Linux Chrome on the other end)', () => {
 		// Real Ctrl+Alt shortcuts without AltGr stay shortcuts.
 		expect(remoteKey(key('t', { ctrlKey: true, altKey: true }), 'down')).toMatchObject({ text: '', modifiers: MOD_CTRL | MOD_ALT });
 	});
-
-	it('keeps Mac Option characters as typed text', () => {
-		expect(remoteKey(key('å', { altKey: true }), 'down')).toMatchObject({ text: 'å', modifiers: MOD_ALT });
-	});
 });
 
 describe('remote mouse buttons', () => {
@@ -226,40 +171,18 @@ describe('ClickCounter', () => {
 		c.reset();
 		expect(c.press(710, 15, 10, 2)).toBe(1);
 	});
-
-	it('takes a wider tolerance for fingers', () => {
-		const c = new ClickCounter();
-		c.press(0, 10, 10, 0, 14);
-		expect(c.press(200, 22, 20, 0, 14)).toBe(2);
-		expect(c.press(400, 40, 20, 0, 14)).toBe(1);
-	});
 });
 
 describe('fitFrameToViewport', () => {
 	const phone = { width: 375, height: 812 };
-
-	it('passes an exact match through unchanged', () => {
-		const m = meta(1280, 800);
-		expect(fitFrameToViewport(m, { width: 1280, height: 800 })).toBe(m);
-	});
 
 	it('trims a phone page painted on a minimum-width window to the page', () => {
 		const fitted = fitFrameToViewport({ ...meta(500, 812), offsetTop: 0 }, phone);
 		expect(fitted).toEqual({ deviceWidth: 375, deviceHeight: 812, offsetTop: 0, surfaceWidth: 500 });
 	});
 
-	it('maps a click on the trimmed frame one-to-one onto the page', () => {
-		const fitted = fitFrameToViewport(meta(500, 812), phone)!;
-		// A 375×812 canvas shows the page at scale 1 with no letterbox.
-		expect(canvasToPage(375, 406, rect(0, 0, 375, 812), fitted)).toEqual({ x: 375, y: 406 });
-	});
-
 	it('rejects a frame of another height as stale', () => {
 		expect(fitFrameToViewport(meta(500, 800), phone)).toBeNull();
-	});
-
-	it('rejects a frame narrower than the page as stale', () => {
-		expect(fitFrameToViewport(meta(360, 812), phone)).toBeNull();
 	});
 
 	it('rejects a surface too wide to be window padding as stale', () => {

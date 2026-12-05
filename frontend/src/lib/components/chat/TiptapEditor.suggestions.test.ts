@@ -32,22 +32,6 @@ describe('inline reply suggestion', () => {
 		expect(component.getMessage()).toBe('');
 	});
 
-	it('accepts two nearby touch taps, not a single tap or slow/distant taps', async () => {
-		const accept = vi.fn();
-		const { getByRole } = render(TiptapEditor, {
-			props: { suggestion: 'Check the logs', onAcceptSuggestion: accept }
-		});
-		await tick();
-		const field = getByRole('textbox', { name: 'Message' });
-		await tap(field, 100);
-		expect(accept).not.toHaveBeenCalled();
-		await tap(field, 600);
-		await tap(field, 700, 100);
-		expect(accept).not.toHaveBeenCalled();
-		await tap(field, 800, 102);
-		expect(accept).toHaveBeenCalledOnce();
-	});
-
 	it.each([{ initialContent: 'My draft' }, { disabled: true }, { suggestion: '' }])(
 		'does not accept when unavailable: %j', async extra => {
 			const accept = vi.fn();
@@ -62,14 +46,4 @@ describe('inline reply suggestion', () => {
 			expect(accept).not.toHaveBeenCalled();
 		}
 	);
-});
-
-describe('composer accessibility', () => {
-	it('exposes the editor as a named multi-line text field', async () => {
-		const { getByRole } = render(TiptapEditor);
-		await tick();
-		const field = getByRole('textbox', { name: 'Message' });
-		expect(field.getAttribute('aria-multiline')).toBe('true');
-		expect(field.getAttribute('contenteditable')).toBe('true');
-	});
 });

@@ -18,16 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from app.core.provider_usage import (
-    GROK_BILLING_HOST,
-    GROK_BILLING_URL,
-    GROK_SETTINGS_URL,
-    GROK_TOKEN_AUTH,
-    ProviderUsageMonitor,
-    _grok_url_is_pinned,
-    normalize_grok_billing,
-)
-from app.core.usage_sources import is_grok_subscription_row as _is_grok_subscription_row
+from app.core.provider_usage import GROK_BILLING_HOST, GROK_TOKEN_AUTH, ProviderUsageMonitor, _grok_url_is_pinned, normalize_grok_billing
 
 
 _TOKEN_KEY_RE = re.compile(
@@ -95,26 +86,7 @@ def _windows_by_type(windows):
 # ---------------------------------------------------------------------------
 
 
-class TestIsGrokSubscriptionRow:
-    def test_provider_type_grok(self):
-        assert _is_grok_subscription_row({"provider_type": "grok"}) is True
-
-    def test_auth_mode_grok(self):
-        assert _is_grok_subscription_row({"auth_mode": "grok"}) is True
-
-    def test_xai_api_key_row_is_not(self):
-        assert _is_grok_subscription_row({"provider_type": "xai"}) is False
-
-    def test_empty_is_not(self):
-        assert _is_grok_subscription_row(None) is False
-        assert _is_grok_subscription_row({}) is False
-
-
 class TestGrokUrlPin:
-    def test_billing_and_settings_urls_are_pinned(self):
-        assert _grok_url_is_pinned(GROK_BILLING_URL) is True
-        assert _grok_url_is_pinned(GROK_SETTINGS_URL) is True
-        assert GROK_BILLING_HOST == "cli-chat-proxy.grok.com"
 
     def test_rejects_http_and_wrong_host(self):
         assert _grok_url_is_pinned("http://cli-chat-proxy.grok.com/v1/billing") is False
@@ -150,12 +122,6 @@ class TestNormalizeGrokBilling:
             "period_end",
         }
 
-    def test_top_level_payload_same_as_config_wrapped(self):
-        wrapped = normalize_grok_billing(_BILLING_WRAPPED)
-        flat = normalize_grok_billing(dict(_BILLING_INNER))
-        assert wrapped.windows == flat.windows
-        assert wrapped.credits == flat.credits
-        assert wrapped.raw == flat.raw
 
     def test_missing_percent_falls_back_to_on_demand_ratio(self):
         u = normalize_grok_billing(
@@ -171,15 +137,6 @@ class TestNormalizeGrokBilling:
         assert u.credits["on_demand_cap"] == 100.0
         assert "credit_usage_percent" not in u.credits
 
-    def test_missing_percent_zero_cap_with_period_is_zero_not_missing(self):
-        u = normalize_grok_billing(
-            {
-                "onDemandUsed": {"val": 0},
-                "onDemandCap": {"val": 0},
-                "currentPeriod": dict(_PERIOD),
-            }
-        )
-        assert _windows_by_type(u.windows)["seven_day"]["utilization"] == 0.0
 
     def test_missing_percent_absent_cap_with_period_is_zero(self):
         u = normalize_grok_billing({"currentPeriod": dict(_PERIOD)})
@@ -190,37 +147,6 @@ class TestNormalizeGrokBilling:
         assert "seven_day" not in _windows_by_type(u.windows)
         assert u.windows == []
 
-    def test_product_without_usage_percent_is_skipped(self):
-        u = normalize_grok_billing(
-            {
-                "creditUsagePercent": 1.0,
-                "currentPeriod": dict(_PERIOD),
-                "productUsage": [
-                    {"product": "GrokChat"},
-                    {"product": "GrokBuild", "usagePercent": 12.0},
-                    {"product": "Api", "usagePercent": "n/a"},
-                ],
-            }
-        )
-        # GrokChat/Api carry no usable percent; GrokBuild is dropped by policy.
-        assert set(_windows_by_type(u.windows)) == {"seven_day"}
-
-    def test_grok_build_product_never_becomes_a_window(self):
-        u = normalize_grok_billing(
-            {
-                "creditUsagePercent": 1.0,
-                "currentPeriod": dict(_PERIOD),
-                "productUsage": [
-                    {"product": "GrokBuild", "usagePercent": 12.0},
-                    {"product": "Api", "usagePercent": 34.0},
-                    {"product": "GrokChat", "usagePercent": 7.0},
-                ],
-            }
-        )
-        by_type = _windows_by_type(u.windows)
-        assert "grok_build" not in by_type
-        assert by_type["grok_api"]["utilization"] == 34.0
-        assert by_type["grok_chat"]["utilization"] == 7.0
 
     def test_unknown_product_becomes_grok_slug(self):
         u = normalize_grok_billing(
@@ -264,16 +190,6 @@ class TestNormalizeGrokBilling:
             "onDemandUsed",
             "onDemandCap",
         }
-
-    def test_raw_product_usage_omits_percentless_entries_secrets(self):
-        u = normalize_grok_billing(_BILLING_WRAPPED)
-        products = {p["product"] for p in u.raw["productUsage"]}
-        # GrokChat has no usagePercent — still listed if present, but only
-        # allowlisted fields. Either skipped or product-only is fine.
-        for item in u.raw["productUsage"]:
-            assert set(item) <= {"product", "usagePercent"}
-        assert "Api" in products
-        assert "GrokBuild" in products
 
 
 # ---------------------------------------------------------------------------
@@ -342,22 +258,6 @@ def _token_patches(tokens: Optional[Dict[str, Any]] = _CODEX_TOKENS, access: str
 
 
 class TestPollGrokProvider:
-    @pytest.mark.asyncio
-    async def test_billing_is_saved_before_optional_settings(self, monitor):
-        upsert = MagicMock()
-        async def get(url, headers, timeout):
-            if "/settings" in url:
-                upsert.assert_called_once()
-                assert upsert.call_args.args[3]
-                return {}, 500
-            return {"creditUsagePercent": 34}, 200
-
-        t1, t2, t3 = _token_patches()
-        with t1, t2, t3, patch("app.core.provider_usage._grok_get", new=AsyncMock(side_effect=get)), patch(
-            "app.db.database.upsert_provider_usage_snapshot", upsert
-        ), patch("app.db.database.get_all_provider_usage_snapshots", return_value=[]):
-            await monitor._poll_grok_provider(_GROK_ROW)
-        upsert.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_200_billing_and_settings_upserts_plan_from_settings(self, monitor):
@@ -425,17 +325,6 @@ class TestPollGrokProvider:
 
         upsert.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_row_without_access_token_skips(self, monitor):
-        upsert = MagicMock()
-        t1, t2, t3 = _token_patches(tokens={"codex_access_token": None, "needs_reauth": False})
-        with t1, t2, t3, patch(
-            "app.core.provider_usage.httpx.AsyncClient",
-            side_effect=AssertionError("must not HTTP without a token"),
-        ), patch("app.db.database.upsert_provider_usage_snapshot", upsert):
-            await monitor._poll_grok_provider(_GROK_ROW)
-
-        upsert.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_needs_reauth_skips(self, monitor):

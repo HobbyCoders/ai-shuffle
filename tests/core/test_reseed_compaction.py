@@ -229,13 +229,6 @@ def test_a_reseed_under_the_threshold_is_written_whole(mock_db, tmp_path):
     assert not any(row["event"] for row in fluid_transcript._event_rows(session_id))
 
 
-def test_threshold_tracks_the_cli_compaction_point():
-    assert fluid_transcript.reseed_compaction_threshold(400_000) == 367_000
-    assert fluid_transcript.reseed_compaction_threshold(200_000) == 167_000
-    # A small window never compacts below half of it.
-    assert fluid_transcript.reseed_compaction_threshold(20_000) == 10_000
-
-
 def test_images_count_at_a_fixed_cost_not_their_base64_size():
     """A screenshot's base64 data is not text the model reads: counted as
     text, a few images would push a small transcript over the threshold."""

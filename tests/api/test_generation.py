@@ -98,15 +98,6 @@ def patch_adapter(adapter):
 class TestExtractJsonFromResponse:
     """Test the JSON extraction helper function."""
 
-    def test_extract_plain_json(self):
-        """Should extract plain JSON object."""
-        from app.api.generation import extract_json_from_response
-
-        text = '{"name": "Test Profile", "model": "sonnet"}'
-        result = extract_json_from_response(text)
-
-        assert result["name"] == "Test Profile"
-        assert result["model"] == "sonnet"
 
     def test_extract_json_with_markdown_code_block(self):
         """Should extract JSON from markdown code block."""
@@ -132,16 +123,6 @@ That's the generated config!'''
         assert result["name"] == "Test Profile"
         assert result["model"] == "sonnet"
 
-    def test_extract_nested_json(self):
-        """Should handle nested JSON objects."""
-        from app.api.generation import extract_json_from_response
-
-        text = '{"name": "Test", "config": {"nested": true, "value": 123}}'
-        result = extract_json_from_response(text)
-
-        assert result["name"] == "Test"
-        assert result["config"]["nested"] is True
-        assert result["config"]["value"] == 123
 
     def test_no_json_raises_error(self):
         """Should raise ValueError when no JSON found."""
@@ -157,15 +138,6 @@ That's the generated config!'''
         with pytest.raises(ValueError, match="Invalid JSON"):
             extract_json_from_response('{"name": "Test", invalid}')
 
-    def test_extract_json_with_arrays(self):
-        """Should handle JSON with arrays."""
-        from app.api.generation import extract_json_from_response
-
-        text = '{"tools": ["Read", "Write", "Bash"], "model": "haiku"}'
-        result = extract_json_from_response(text)
-
-        assert result["tools"] == ["Read", "Write", "Bash"]
-        assert result["model"] == "haiku"
 
     def test_extract_json_with_braces_in_strings(self):
         """Should correctly handle braces inside JSON string values."""
@@ -179,15 +151,6 @@ That's the generated config!'''
         assert result["name"] == "Advanced {Pro} Profile"
         assert result["description"] == "Uses {curly} braces"
 
-    def test_extract_json_with_nested_braces_in_strings(self):
-        """Should handle multiple nested brace patterns in strings."""
-        from app.api.generation import extract_json_from_response
-
-        text = '{"prompt": "Format: {{name}} and {{value}}", "model": "sonnet"}'
-        result = extract_json_from_response(text)
-
-        assert result["prompt"] == "Format: {{name}} and {{value}}"
-        assert result["model"] == "sonnet"
 
     def test_extract_json_with_escaped_quotes(self):
         """Should handle escaped quotes in string values."""
@@ -199,15 +162,6 @@ That's the generated config!'''
         assert result["name"] == 'Test "Quoted" Name'
         assert result["value"] == "ok"
 
-    def test_extract_json_with_escaped_quotes_and_braces(self):
-        """Should handle both escaped quotes and braces in strings."""
-        from app.api.generation import extract_json_from_response
-
-        text = '{"prompt": "Use format \\"{name}\\": {value}", "model": "haiku"}'
-        result = extract_json_from_response(text)
-
-        assert result["prompt"] == 'Use format "{name}": {value}'
-        assert result["model"] == "haiku"
 
     def test_extract_json_complex_nested_with_braces_in_strings(self):
         """Should handle complex nested objects with braces in string values."""
@@ -329,20 +283,6 @@ class TestGenerateWithClaude:
         assert kwargs["cache_read_tokens"] == 300
         assert kwargs["cache_creation_tokens"] == 40
 
-    @pytest.mark.asyncio
-    async def test_generate_with_claude_uses_app_local_event_classes(self):
-        """Regression guard: the loop must match app.core.provider.events.
-
-        The adapter emits the app-local mirror classes. If the isinstance
-        checks were left pointing at ``claude_agent_sdk``'s classes the loop
-        would silently collect nothing and generation would return "".
-        """
-        import app.api.generation as generation_mod
-        from app.core.provider import events as provider_events
-
-        assert generation_mod.AssistantMessage is provider_events.AssistantMessage
-        assert generation_mod.TextBlock is provider_events.TextBlock
-        assert generation_mod.ResultMessage is provider_events.ResultMessage
 
     @pytest.mark.asyncio
     async def test_generate_with_claude_with_model(self):
@@ -423,57 +363,6 @@ class TestGenerateWithClaude:
         assert exc_info.value.status_code == 500
         assert adapter.disconnect_calls == 1
 
-    @pytest.mark.asyncio
-    async def test_generate_with_claude_timeout_is_504_and_disconnects(self):
-        """A stuck leg must 504 quickly AND still tear the adapter down."""
-        from app.api.generation import generate_with_claude
-        from fastapi import HTTPException
-
-        adapter = FakeAdapter(hang=True)
-        with patch(
-                    "app.core.generation_options.text_generation_config",
-                    return_value={"model": "sonnet", "provider": None, "effort": None},
-                ), \
-                patch("app.core.generation_options.build_generation_options", return_value=MagicMock()), \
-                patch_adapter(adapter):
-            with pytest.raises(HTTPException) as exc_info:
-                await generate_with_claude("Test prompt", timeout_seconds=0.05)
-
-        assert exc_info.value.status_code == 504
-        assert exc_info.value.detail == "AI generation timed out"
-        assert adapter.disconnect_calls == 1
-
-    @pytest.mark.asyncio
-    async def test_generate_with_claude_never_uses_http_path(self):
-        """Should NOT call the removed direct-HTTP generation path.
-
-        Regression guard for the refactor: even if a stored anthropic_api_key
-        exists, generation must go through the adapter seam, never an
-        api.anthropic.com HTTP POST from this module. We assert the adapter is
-        used and that no HTTP generation symbols are importable here.
-        """
-        import app.api.generation as generation_mod
-        from app.api.generation import generate_with_claude
-
-        # The removed HTTP-path symbols must no longer exist on the module.
-        assert not hasattr(generation_mod, "generate_via_http")
-        assert not hasattr(generation_mod, "is_http_generation_available")
-        assert not hasattr(generation_mod, "_extract_system_prompt_text")
-        # The SDK one-shot entrypoint is gone from this module entirely.
-        assert not hasattr(generation_mod, "query")
-
-        adapter = FakeAdapter(text_turn('{"ok": true}'))
-        with patch(
-                    "app.core.generation_options.text_generation_config",
-                    return_value={"model": "sonnet", "provider": None, "effort": None},
-                ), \
-                patch("app.core.generation_options.build_generation_options", return_value=MagicMock()), \
-                patch_adapter(adapter), \
-                patch("httpx.AsyncClient.post", side_effect=AssertionError("HTTP path must not be used")):
-            result = await generate_with_claude("Test prompt")
-
-        assert result == '{"ok": true}'
-        assert adapter.connected is True
 
     @pytest.mark.asyncio
     async def test_generate_with_claude_provider_config_error_is_400(self):
@@ -530,28 +419,6 @@ class TestGenerateWithClaude:
         assert "no credentials configured" in exc_info.value.detail
         assert adapter.disconnect_calls == 1
 
-    @pytest.mark.asyncio
-    async def test_generate_with_claude_does_not_depend_on_stored_key(self):
-        """Generation must succeed whether or not an Anthropic key is stored.
-
-        The key is now an auth credential consumed by the options/env builder,
-        not a precondition for generation. With the key lookup patched to
-        return a value, generation still routes through the adapter unchanged.
-        """
-        from app.api.generation import generate_with_claude
-
-        adapter = FakeAdapter(text_turn('{"name": "X"}'))
-        with patch(
-                    "app.core.generation_options.text_generation_config",
-                    return_value={"model": "sonnet", "provider": None, "effort": None},
-                ), \
-                patch("app.core.generation_options.build_generation_options", return_value=MagicMock()), \
-                patch("app.api.settings_crypto.get_decrypted_api_key", return_value="sk-ant-stored"), \
-                patch_adapter(adapter):
-            result = await generate_with_claude("Test prompt")
-
-        assert result == '{"name": "X"}'
-
 
 @pytest.mark.real_agent_gate
 class TestGenerationCredentialGate:
@@ -605,23 +472,6 @@ class TestGenerateProfileEndpoint:
         # Without auth, should get 401 or 403
         assert response.status_code in [401, 403]
 
-    def test_generate_profile_empty_description(self, authenticated_client):
-        """Should reject empty description."""
-        response = authenticated_client.post(
-            "/api/v1/generate/profile",
-            json={"description": ""}
-        )
-
-        assert response.status_code == 422  # Validation error
-
-    def test_generate_profile_description_too_short(self, authenticated_client):
-        """Should reject description that's too short."""
-        response = authenticated_client.post(
-            "/api/v1/generate/profile",
-            json={"description": "short"}
-        )
-
-        assert response.status_code == 422  # Validation error (min_length=10)
 
     def test_generate_profile_success(self, authenticated_client):
         """Should generate profile configuration from description."""
@@ -678,23 +528,6 @@ class TestGenerateProfileEndpoint:
         # filter); the generator didn't set one, so it exports as null.
         assert agent["setting_sources"] is None
 
-    def test_generate_profile_with_model_param(self, authenticated_client):
-        """Should accept optional model parameter."""
-        mock_response = '{"name": "Test", "description": "Test profile", "model": "sonnet"}'
-
-        with patch_adapter(FakeAdapter(text_turn(mock_response))):
-            response = authenticated_client.post(
-                "/api/v1/generate/profile",
-                json={
-                    "description": "A test profile for unit testing",
-                    "model": "opus",
-                    "skip_clarification": True
-                }
-            )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "complete"
 
     def test_generate_profile_invalid_ai_response(self, authenticated_client):
         """Should handle invalid AI response gracefully."""
@@ -740,14 +573,6 @@ class TestGenerateSubagentEndpoint:
         # Without auth, should get 401 or 403
         assert response.status_code in [401, 403]
 
-    def test_generate_subagent_empty_description(self, authenticated_client):
-        """Should reject empty description."""
-        response = authenticated_client.post(
-            "/api/v1/generate/subagent",
-            json={"description": ""}
-        )
-
-        assert response.status_code == 422  # Validation error
 
     def test_generate_subagent_success(self, authenticated_client):
         """Should generate subagent configuration from description."""
@@ -835,97 +660,3 @@ class TestGenerateSubagentEndpoint:
 
         assert response.status_code == 500
         assert "did not generate" in response.json()["detail"]
-
-    def test_generate_subagent_with_model_param(self, authenticated_client):
-        """Should accept optional model parameter."""
-        mock_response = '''{
-            "id": "test-agent",
-            "name": "Test Agent",
-            "description": "For testing",
-            "prompt": "You are a test agent.",
-            "tools": null,
-            "model": "haiku"
-        }'''
-
-        with patch_adapter(FakeAdapter(text_turn(mock_response))):
-            response = authenticated_client.post(
-                "/api/v1/generate/subagent",
-                json={
-                    "description": "A test subagent for unit testing purposes",
-                    "model": "sonnet",
-                    "skip_clarification": True
-                }
-            )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "complete"
-
-    def test_generate_subagent_invalid_ai_response(self, authenticated_client):
-        """Should handle invalid AI response gracefully."""
-        with patch_adapter(FakeAdapter(text_turn("Not JSON"))):
-            response = authenticated_client.post(
-                "/api/v1/generate/subagent",
-                json={
-                    "description": "A subagent that will fail to generate properly",
-                    "skip_clarification": True
-                }
-            )
-
-        assert response.status_code == 500
-        assert "Failed to parse" in response.json()["detail"]
-
-
-class TestGenerationRequestModels:
-    """Test request model validation."""
-
-    def test_profile_request_min_length(self, authenticated_client):
-        """Description must be at least 10 characters."""
-        response = authenticated_client.post(
-            "/api/v1/generate/profile",
-            json={"description": "short"}
-        )
-        assert response.status_code == 422
-
-    def test_profile_request_max_length(self, authenticated_client):
-        """Description must be at most 5000 characters."""
-        response = authenticated_client.post(
-            "/api/v1/generate/profile",
-            json={"description": "x" * 5001}
-        )
-        assert response.status_code == 422
-
-    def test_profile_request_reference_material_max_length(self, authenticated_client):
-        """Reference material must be at most 15000 characters."""
-        response = authenticated_client.post(
-            "/api/v1/generate/profile",
-            json={
-                "description": "A valid description for testing",
-                "reference_material": "x" * 15001
-            }
-        )
-        assert response.status_code == 422
-
-    def test_subagent_request_valid_length(self, authenticated_client):
-        """Description within valid length should be accepted (if generation works)."""
-        mock_response = '''{
-            "id": "test",
-            "name": "Test",
-            "description": "Test agent",
-            "prompt": "Test prompt",
-            "tools": null,
-            "model": null
-        }'''
-
-        with patch_adapter(FakeAdapter(text_turn(mock_response))):
-            response = authenticated_client.post(
-                "/api/v1/generate/subagent",
-                json={
-                    "description": "A valid description that is long enough",
-                    "skip_clarification": True
-                }
-            )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "complete"

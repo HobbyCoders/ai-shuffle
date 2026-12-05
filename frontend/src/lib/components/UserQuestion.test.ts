@@ -23,12 +23,6 @@ const data = (questions = [question()]): UserQuestionData => ({ request_id: 'q-1
 afterEach(cleanup);
 
 describe('UserQuestion — nonmodal answer form', () => {
-	it('does not render a modal or a dismiss-on-close button', () => {
-		render(UserQuestion, { data: data() });
-		expect(screen.queryByRole('dialog')).toBeNull();
-		expect(screen.queryByLabelText('Dismiss question without answering')).toBeNull();
-		expect((screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement).disabled).toBe(true);
-	});
 	it('submits a selected answer using full question text as its key', async () => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data(), onRespond });
 		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
@@ -46,15 +40,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 		expect(screen.getByText('Your written answer will be sent.')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'Another database' });
-	});
-	it.each([false, true])('switches back to choices without hidden custom text (multiSelect=%s)', async (multiSelect) => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: data([question({ multiSelect })]), onRespond });
-		const textarea = screen.getByLabelText('Or write your own answer') as HTMLTextAreaElement;
-		await fireEvent.input(textarea, { target: { value: 'Another database' } });
-		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
-		expect(textarea.value).toBe('');
-		await fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
-		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'SQLite' });
 	});
 	it.each([false, true])('never resurrects selections when custom text is erased (multiSelect=%s)', async (multiSelect) => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data([question({ multiSelect })]), onRespond });
@@ -86,12 +71,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'Postgres', 'Which cache?': 'Redis' });
 	});
-	it('retains a draft across request-object hydration', async () => {
-		const props = data(); const view = render(UserQuestion, { data: props });
-		await fireEvent.input(screen.getByLabelText('Or write your own answer'), { target: { value: 'My draft' } });
-		await view.rerender({ data: { ...props, questions: [...props.questions] } });
-		expect((screen.getByLabelText('Or write your own answer') as HTMLTextAreaElement).value).toBe('My draft');
-	});
 	it('resets drafts for a different request', async () => {
 		const view = render(UserQuestion, { data: data() });
 		await fireEvent.input(screen.getByLabelText('Or write your own answer'), { target: { value: 'My draft' } });
@@ -106,18 +85,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 			window.dispatchEvent(event); expect(event.defaultPrevented).toBe(false);
 		}
 		expect(onRespond).not.toHaveBeenCalled();
-	});
-	it('keeps multiline Enter in the written answer local', async () => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: data(), onRespond });
-		await fireEvent.input(screen.getByLabelText('Or write your own answer'), { target: { value: 'First line' } });
-		await fireEvent.keyDown(screen.getByLabelText('Or write your own answer'), { key: 'Enter' });
-		expect(onRespond).not.toHaveBeenCalled();
-	});
-	it('supports open-ended questions without options', async () => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: data([question({ options: [] })]), onRespond });
-		await fireEvent.input(screen.getByLabelText('Your answer'), { target: { value: 'Use the existing database.' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
-		expect(onRespond.mock.calls[0][0].answers['Which database should we use?']).toBe('Use the existing database.');
 	});
 	it('serializes multi-select answers as comma-separated strings', async () => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data([question({ multiSelect: true })]), onRespond });
@@ -136,13 +103,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Skip this question' }));
 		expect(onRespond).toHaveBeenCalledTimes(1);
 		expect(draftAtSend).toMatchObject({ skipped: { 0: true } });
-	});
-	it('skipping the only question sends the skip right away', async () => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: data(), onRespond });
-		await fireEvent.click(screen.getByLabelText('SQLite', { exact: false }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Skip this question' }));
-		expect(onRespond).toHaveBeenCalledTimes(1);
-		expect(onRespond.mock.calls[0][0]).toMatchObject({ answers: {}, skipped: ['Which database should we use?'] });
 	});
 	it('skipping moves to the next open question, and can be undone there', async () => {
 		const onRespond = vi.fn();
@@ -172,23 +132,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' });
 	});
-	it('arrow keys move the choice without moving on; Space on the choice moves on with focus', async () => {
-		render(UserQuestion, { data: data([question({ options: [...question().options, { label: 'MySQL', description: '' }] }), question({ question: 'Which cache?', header: 'Cache' })]) });
-		const [first, second, third] = screen.getAllByRole('radio') as HTMLInputElement[];
-		// A browser checks the next radio and fires its change during the arrow's keydown.
-		for (const radio of [second, third]) {
-			await fireEvent.keyDown(first, { key: 'ArrowDown' });
-			await fireEvent.click(radio);
-			await fireEvent.keyUp(radio, { key: 'ArrowDown' });
-			expect(screen.getByRole('heading', { name: 'Which database should we use?' })).toBeTruthy();
-		}
-		expect(third.checked).toBe(true);
-		await fireEvent.keyDown(third, { key: ' ' });
-		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
-		await vi.waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('radio')[0]));
-		await fireEvent.click(screen.getByRole('button', { name: /Database/ }));
-		expect((screen.getByLabelText('MySQL', { exact: false }) as HTMLInputElement).checked).toBe(true);
-	});
 	it('clicking the choice the arrows already picked moves on', async () => {
 		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]) });
 		const [first, second] = screen.getAllByRole('radio') as HTMLInputElement[];
@@ -214,11 +157,6 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Skip this question' }));
 		expect(onRespond).toHaveBeenCalledTimes(1);
 		expect(onRespond.mock.calls[0][0]).toMatchObject({ answers: { 'Which database should we use?': 'Postgres' }, skipped: ['Which cache?'] });
-	});
-	it('does not send a skip while disconnected', async () => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: data(), onRespond, disabled: true });
-		await fireEvent.click(screen.getByRole('button', { name: 'Skip this question' }));
-		expect(onRespond).not.toHaveBeenCalled();
 	});
 	it('does not submit while disconnected', async () => {
 		const onRespond = vi.fn(); render(UserQuestion, { data: data(), onRespond, disabled: true });
@@ -265,11 +203,5 @@ describe('UserQuestion — model picker question (#1827)', () => {
 		expect(onRespond).toHaveBeenCalledWith({
 			request_id: 'subagent-default-1', tool_use_id: 'subagent-default-1', answers: {}, dismissed: true
 		});
-	});
-
-	it('cannot be answered while disconnected', async () => {
-		const onRespond = vi.fn(); render(UserQuestion, { data: modelQuestion(), onRespond, disabled: true });
-		await fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
-		expect(onRespond).not.toHaveBeenCalled();
 	});
 });

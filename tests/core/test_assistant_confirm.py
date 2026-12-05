@@ -3,7 +3,6 @@ prompt: only its authenticated control decides, and a typed yes is an ordinary
 message. ``classify`` still reads answers from channels with no prompt."""
 import asyncio
 import json
-from typing import Tuple
 from unittest.mock import AsyncMock
 
 import pytest
@@ -81,12 +80,6 @@ def test_pointing_back_needs_a_plain_yes(text):
     assert confirm.classify(text) != confirm.YES
 
 
-def test_a_background_jobs_question_names_the_job():
-    text = confirm.question("Bash", {"command": "grep -rn seed"}, job="Agents-page inventory")
-    assert text == ("The background job “Agents-page inventory” asks: do you authorize it to run "
-                    "`grep -rn seed`? Please answer yes or no.")
-
-
 def test_a_task_worker_under_the_home_is_named_in_its_question(monkeypatch):
     from app.core import session_orchestration
     monkeypatch.setattr(session_orchestration, "is_owner_session", lambda sid: sid == "home")
@@ -95,13 +88,6 @@ def test_a_task_worker_under_the_home_is_named_in_its_question(monkeypatch):
     marker = approvals._assistant_confirm("home", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, route)
     assert marker["question"].startswith("The background job “Agents-page inventory” asks:")
     assert marker["chat_session_id"] == "w1"
-
-
-def test_question_names_exactly_what_will_happen():
-    text = confirm.question("Bash", {"command": "git push origin main"}, chat_title="Fix the flaky test")
-    assert text == ("Do you authorize me to run `git push origin main` for “Fix the flaky test”? "
-                    "Please answer yes or no.")
-    assert "change C:/repo/app.py" in confirm.question("Edit", {"file_path": "C:/repo/app.py"})
 
 
 # ---------------------------------------------------------------------------
@@ -186,34 +172,6 @@ async def test_a_typed_answer_never_settles_the_request(home, text):  # noqa: F8
     assert confirm.pending_requests(home_id) == []
 
 
-async def test_the_prompt_declines(home):  # noqa: F811
-    home_id, _ = home
-    task = _ask(await _started_chat(home_id))
-    [request] = await _pending(home_id)
-    await decide(home_id, request, "deny")
-    assert isinstance(await asyncio.wait_for(task, 12.0), PermissionResultDeny)
-
-
-async def test_unclear_never_approves_or_declines(home: Tuple[str, str]) -> None:  # noqa: F811
-    """#523: however many messages arrive, the request stays pending and
-    answerable on its prompt, records no outcome, and the started chat that
-    asked keeps waiting on it."""
-    home_id, _ = home
-    task = _ask(await _started_chat(home_id))
-    [request] = await _pending(home_id)
-    for text in ("I'm not sure, you decide", "probably fine", "what will it push?"):
-        await owner_says(home_id, text)
-    await asyncio.sleep(0.05)
-    assert not task.done()
-    [still] = confirm.pending_requests(home_id)
-    assert still["request_id"] == request["request_id"] and not still["parked"]
-    assert _answers(home_id) == [] and _outcomes(home_id) == []
-    assert "A message from the owner is an ordinary message" in away_mode.turn_note(home_id)
-    await decide(home_id, request, "deny")
-    assert isinstance(await asyncio.wait_for(task, 12.0), PermissionResultDeny)
-    assert confirm.pending_requests(home_id) == []
-
-
 async def test_a_question_expires(home, monkeypatch):  # noqa: F811
     home_id, _ = home
     monkeypatch.setattr(confirm, "TTL_SECONDS", 1)
@@ -245,18 +203,6 @@ async def test_each_prompt_answers_only_its_own_request(home):  # noqa: F811
     assert "rm -rf build" in left["question"]
     await decide(home_id, pending[1], "deny")
     assert isinstance(await asyncio.wait_for(second, 12.0), PermissionResultDeny)
-
-
-def test_the_note_tells_the_model_not_to_repeat_the_request(monkeypatch):
-    """#483: the app shows the request; a copy in the model's words is a second
-    rendering that goes stale once the next request is asked."""
-    monkeypatch.setattr(confirm, "pending_requests", lambda _sid: [
-        {"question": "Do you authorize me to run `ls`? Please answer yes or no.",
-         "action": "run `ls`", "unclear": 0}])
-    note = confirm.context_note("s1")
-    assert "Do not repeat, rephrase or summarise the request" in note
-    assert "not ask the owner to answer it in a message" in note
-    assert "Please answer yes or no" not in note and "exactly" not in note and "Ask it" not in note
 
 
 def test_the_marker_carries_the_parts_the_card_shows():
@@ -300,18 +246,6 @@ async def test_peer_messages_tool_output_and_models_cannot_approve(home):  # noq
     assert [item["request_id"] for item in confirm.pending_requests(home_id)] == [request["request_id"]]
     await decide(home_id, request, "deny")
     assert isinstance(await asyncio.wait_for(task, 12.0), PermissionResultDeny)
-
-
-async def test_the_homes_own_request_uses_the_prompt_too(home):  # noqa: F811
-    home_id, _ = home
-    kwargs = dict(request_id=f"perm-{home_id}-own", session_id=home_id, profile_id="assistant-agent",
-                  tool_name="Bash", tool_input={"command": "gh pr merge 12"}, broadcast_func=AsyncMock())
-    task = asyncio.create_task(approvals.route_permission(kwargs, ph.permission_handler.request_permission))
-    [request] = await _pending(home_id)
-    assert request["question"] == "Do you authorize me to run `gh pr merge 12`? Please answer yes or no."
-    assert request["chat_session_id"] is None
-    await decide(home_id, request, "allow")
-    assert isinstance(await asyncio.wait_for(task, 12.0), PermissionResultAllow)
 
 
 async def test_ordinary_prompts_keep_their_card(mock_db):

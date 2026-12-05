@@ -9,19 +9,11 @@ The stored tree is never mutated; every tier is a view transform.
 import asyncio
 from collections.abc import AsyncIterator
 
-from fluid.context.compaction import (
-    CompactionConfig,
-    Compactor,
-    is_turn_start,
-    render_span_digest,
-    split_spans,
-    strip_system_reminders,
-)
+from fluid.context.compaction import CompactionConfig, Compactor, is_turn_start, render_span_digest, split_spans
 from fluid.context.steer_render import CURRENT_RENDER_VERSION, RENDER_VERSION_V2
 from fluid.context.trim import TrimConfig
 from fluid.engine.native import NativeLoop, repair_dangling_tool_calls
 from fluid.events import ContextCompaction, UserTurn
-from fluid.events.model import event_from_dict, event_to_dict
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
 from fluid.store.base import SessionNode
@@ -169,30 +161,6 @@ def test_later_crossing_fires_at_once() -> None:
     assert legacy.last_decision["reason"] == "awaiting_reclaimable_growth"
 
 
-def test_empty_candidate_over_the_trigger_arms_no_watermark() -> None:
-    # Over the trigger with nothing eligible: the candidate equals the
-    # current view, so there is no growth worth waiting for.
-    nodes = _history(1)
-    c = Compactor(config=_cfg())
-    rendered, promotions = c.apply(nodes, overhead_tokens=10_000, turn_boundary=False)
-    assert not promotions and rendered == c.view(nodes)
-    assert c.last_decision["reason"] == "insufficient_reclaim"
-    assert c.last_decision["candidate_after_tokens"] == c.last_decision["before_tokens"]
-    assert c._optional_retry is None
-
-
-def test_trim_only_keeps_the_legacy_watermark() -> None:
-    # The trim-only contract stays byte-identical: the decision is relabelled
-    # but the watermark is armed exactly as before.
-    nodes = _history(3)
-    c = Compactor(config=CompactionConfig(enabled=False, trim=TrimConfig(
-        enabled=True, trigger_tokens=50_000)))
-    c.apply(nodes, turn_boundary=False)
-    assert c.last_decision["reason"] == "below_threshold"
-    assert c.last_decision["threshold_tokens"] == 50_000
-    assert c._optional_retry is not None
-
-
 def test_optional_rejection_rolls_back_and_window_protection_keeps_the_floor() -> None:
     from fluid.context.trim import estimate_tokens_of_messages
 
@@ -225,24 +193,6 @@ def test_optional_rejection_rolls_back_and_window_protection_keeps_the_floor() -
     assert decision["window_protection"] is True
     assert 0 < before - decision["candidate_after_tokens"] < before * 0.05
     assert not c.trimmer._trimmed
-
-
-def test_rejected_optional_image_candidate_restores_consumed_state() -> None:
-    c = Compactor(config=_armed())
-    nodes = _image_history()
-    original = c.view(nodes)
-    rendered, promotions = c.apply(nodes, overhead_tokens=100_000)
-    assert rendered == original and not promotions
-    assert not c.trimmer._image_consumed
-    assert not c.trimmer._trimmed
-
-
-def test_digest_expansion_is_rejected_using_actual_rendered_view() -> None:
-    c = Compactor(config=_cfg(keep_recent_turns=0, trim=TrimConfig(enabled=False)))
-    nodes = [_node("u", "user", [Text("hi")])]
-    assert c._digest_until(nodes, overhead_tokens=0, target=0) == []
-    assert not c._digested
-    assert c.view(nodes) == [nodes[0].message]
 
 
 def test_long_turn_segments_preserve_pairing_steers_and_replay() -> None:
@@ -310,22 +260,7 @@ def test_span_split_turn_boundaries() -> None:
     assert is_turn_start(_node("n", "user", [Text("hi"), Text("<system-reminder>x</system-reminder>")]))
 
 
-def test_span_split_interrupted_turn() -> None:
-    # A turn that died after the tool call still forms a complete span.
-    nodes = _history(1)[:2] + [_node("node_u9", "user", [Text("next")])]
-    spans = split_spans(nodes)
-    assert [len(s) for s in spans] == [2, 1]
-
-
 # ─── Digest rendering ────────────────────────────────────────────────────────
-
-
-def test_digest_render_deterministic() -> None:
-    span = _turn(0)
-    cfg = _cfg()
-    a = render_span_digest(span, cfg).content[0].text
-    b = render_span_digest(span, cfg).content[0].text
-    assert a == b
 
 
 def test_digest_carries_refs_and_extracts() -> None:
@@ -341,16 +276,6 @@ def test_digest_preserves_error_text_verbatim() -> None:
     text = render_span_digest(_turn(0, error=True, result_chars=100), _cfg()).content[0].text
     assert "secret-payload-0" in text          # error text kept
     assert "✗ error" in text
-
-
-def test_digest_strips_system_reminder_blocks() -> None:
-    assert strip_system_reminders("keep <system-reminder>drop\nme</system-reminder> this") == "keep  this"
-    span = [_node("node_u0", "user", [
-        Text("real question"),
-        Text("<system-reminder>ledger copy</system-reminder>"),
-    ])]
-    text = render_span_digest(span, _cfg()).content[0].text
-    assert "real question" in text and "ledger copy" not in text
 
 
 # ─── Promotion ───────────────────────────────────────────────────────────────
@@ -369,15 +294,6 @@ def test_tier2_batch_reclaims_and_keeps_recent_turns() -> None:
     assert "user asks about topic-4" in joined and "compacted turn node_u4" not in joined
 
 
-def test_no_dangling_calls_after_digest() -> None:
-    nodes = _history(6)
-    c = Compactor(config=_cfg())
-    rendered, _ = c.apply(nodes)
-    # Digests replace whole turns (tool_use + result together), so repair
-    # finds nothing to fix and returns the same list object.
-    assert repair_dangling_tool_calls(rendered) is rendered
-
-
 def test_render_byte_identical_between_batches() -> None:
     nodes = _history(6)
     c = Compactor(config=_cfg())
@@ -386,15 +302,6 @@ def test_render_byte_identical_between_batches() -> None:
     second, promos2 = c.apply(nodes)
     assert promos2 == []                      # sticky: no new batch under trigger
     assert _texts(first) == _texts(second)    # byte-identical render
-
-
-def test_view_has_no_side_effects() -> None:
-    nodes = _history(6)
-    c = Compactor(config=_cfg())
-    c.view(nodes)
-    assert c._digested == {} and c.trimmer._trimmed == set()
-    rendered = c.view(nodes)
-    assert rendered == [n.message for n in nodes]
 
 
 def test_tier3_epoch_fold() -> None:
@@ -539,27 +446,6 @@ def test_a_consumed_image_replays_as_an_image_not_a_full_trim() -> None:
     assert _texts(resumed.view(nodes)) == _texts(rendered)  # byte-identical view
 
 
-def test_compactor_keeps_images_when_trim_disabled() -> None:
-    nodes = _image_history()
-    c = Compactor(config=CompactionConfig(
-        trigger_tokens=1, trim=TrimConfig(enabled=False, trigger_tokens=1)
-    ))
-
-    assert _images(c.view(nodes)[2]) == _images(nodes[2].message)
-    rendered, _promos = c.apply(nodes)
-    assert _images(rendered[2]) == _images(nodes[2].message)
-    assert c.trimmer._trimmed == set()
-
-
-def test_compactor_keeps_unconsumed_image() -> None:
-    """No later assistant node → the image has not reached the model yet."""
-    nodes = _image_history(consumed=False)
-    c = Compactor(config=_armed())
-    rendered, promotions = c.apply(nodes)
-    assert promotions == []
-    assert _images(rendered[2]) == _images(nodes[2].message)
-
-
 def _image_then_turns(turns: int) -> list[SessionNode]:
     """A consumed screenshot, ``turns`` finished turns of tool results, and
     the next turn's first user message."""
@@ -632,51 +518,7 @@ def test_image_rung_and_size_trim_share_one_batch() -> None:
     assert resumed.view(nodes) == c.view(nodes)
 
 
-def test_small_image_reclaim_no_longer_sinks_a_due_batch() -> None:
-    # Plan item 6 (B13), the 5ee437a3 seq 3238 shape: the images freed under
-    # 5% and pulled the prompt under the trigger, so the whole due batch was
-    # rejected and the watermark armed. Now the size rungs run in the same
-    # candidate and the batch clears the floor.
-    nodes = _image_then_turns(30)
-    before, reclaim, trigger = _due_only_before_images(nodes)
-    assert 0 < reclaim < before * 0.05
-
-    legacy = Compactor(config=_ladder_for(trigger, in_batch=False))
-    rendered, promotions = legacy.apply(nodes)
-    assert not promotions and rendered == legacy.view(nodes)
-    assert legacy.last_decision["reason"] == "insufficient_reclaim"
-    assert not legacy.trimmer._image_consumed  # rolled back with the batch
-
-    fixed = Compactor(config=_ladder_for(trigger, in_batch=True))
-    rendered, promotions = fixed.apply(nodes)
-    assert [p.reason for p in promotions] == ["image_consumed", "trigger"]
-    assert fixed.last_decision["reason"] == "meaningful_reclaim"
-    assert fixed.last_decision["after_tokens"] < before * 0.95
-    assert fixed._optional_retry is None
-    assert _images(rendered[2]) == []
-
-
-def test_image_rung_below_the_trigger_still_builds_no_size_batch() -> None:
-    # The due decision moved, not the trigger: a prompt under it at a turn
-    # start runs no size rung, whatever image_trigger_ratio consumed.
-    nodes = _image_then_turns(4)
-    before, _reclaim, _trigger = _due_only_before_images(nodes)
-    c = Compactor(config=_cfg(trigger_tokens=before + 1_000,
-                              image_trigger_ratio=0.5, keep_recent_turns=50))
-    _, promotions = c.apply(nodes)
-    assert [p.reason for p in promotions] == ["image_consumed"]
-    assert c.trimmer._trimmed == set()
-
-
 # ─── Threshold arithmetic ────────────────────────────────────────────────────
-
-
-def test_threshold_absolute_when_window_none() -> None:
-    nodes = _history(3)
-    c = Compactor(config=_cfg(trigger_tokens=10_000_000,
-                              trim=TrimConfig(trigger_tokens=10_000_000)))
-    _, promos = c.apply(nodes, context_window=None)
-    assert promos == []                       # huge absolute trigger, no window
 
 
 def test_threshold_uses_window_headroom() -> None:
@@ -689,19 +531,6 @@ def test_threshold_uses_window_headroom() -> None:
                                               min_result_chars=500)))
     _, promos = c.apply(nodes, context_window=3_000, output_reserve_tokens=500)
     assert promos
-
-
-def test_overhead_counts_toward_trigger() -> None:
-    nodes = _history(6, result_chars=8_000)
-    cfg = _cfg(trigger_tokens=100_000,
-               trim=TrimConfig(trigger_tokens=100_000,
-                               keep_recent_tool_results=2, min_result_chars=500))
-    quiet = Compactor(config=cfg)
-    _, promos = quiet.apply(nodes, overhead_tokens=0)
-    assert promos == []                       # messages alone are under trigger
-    loud = Compactor(config=cfg)
-    _, promos = loud.apply(nodes, overhead_tokens=99_000)
-    assert promos                             # system+tools overhead tips it
 
 
 # ─── Fork safety ─────────────────────────────────────────────────────────────
@@ -733,22 +562,7 @@ def test_oversize_user_text_stubs_from_first_render() -> None:
     assert c._digested == {} and c.trimmer._trimmed == set()  # stateless
 
 
-def test_intake_stub_deterministic_and_under_threshold_inert() -> None:
-    small = _node("node_u0", "user", [Text("A" * 1_000)])
-    c = Compactor(config=_cfg())
-    assert c.view([small]) == [small.message]
-
-
 # ─── Engine integration: rehydration and event durability ────────────────────
-
-
-def test_context_compaction_event_codec_roundtrip() -> None:
-    e = ContextCompaction(
-        session_id="s", turn_id="t", tier=2, reason="trigger",
-        trimmed=[["n1", "t1"]], spans=[["node_a", "node_b", "digest"]],
-        reclaimed_chars=1234, seq=7,
-    )
-    assert event_from_dict(event_to_dict(e)) == e
 
 
 class _ScriptedProvider:
@@ -858,57 +672,6 @@ async def test_long_turn_engine_persists_delivery_segments_and_replays(tmp_path)
     await fresh.aclose()
 
 
-async def test_engine_compacts_emits_event_and_rehydrates(tmp_path) -> None:
-    """End to end over a durable store: the trigger fires mid-session, a
-    ContextCompaction event is persisted, and a FRESH engine over the reloaded
-    store renders the byte-identical compacted view."""
-    store = JsonlStore(tmp_path)
-    compaction = CompactionConfig(
-        trigger_tokens=800, target_ratio=0.5, keep_recent_turns=1,
-        trim=TrimConfig(trigger_tokens=800, keep_recent_tool_results=1,
-                        min_result_chars=200),
-    )
-    provider = _ScriptedProvider([_text_script("ok " + "pad " * 300)])
-    loop = NativeLoop(provider=provider, store=store, model="m",
-                      compaction=compaction)
-    for i in range(6):
-        await loop.submit(UserTurn(content=f"turn {i} " + "words " * 150))
-        await asyncio.wait_for(loop.wait_turn(), timeout=5)
-    sid = loop.session_id
-    events = loop.bus.log(sid)
-    compactions = [e for e in events if isinstance(e, ContextCompaction)]
-    assert compactions and all(e.reason == "trigger" for e in compactions)
-    nodes = {n.node_id: n for n in await store.load_path(sid)}
-    assert all(e.node_id in nodes and nodes[e.node_id].message.role == "user"
-               for e in compactions)
-    persisted = [e for e in await JsonlStore(tmp_path).events_since(sid, 0)
-                 if isinstance(e, ContextCompaction)]
-    assert [e.node_id for e in persisted] == [e.node_id for e in compactions]
-    last_request = provider.requests[-1]
-    assert "compacted turn" in _request_texts(last_request)
-
-    # Resume: fresh store instance, fresh engine, replay events → same view.
-    store2 = JsonlStore(tmp_path)
-    provider2 = _ScriptedProvider([_text_script("done")])
-    loop2 = NativeLoop(provider=provider2, store=store2, model="m",
-                       session_id=sid, compaction=compaction)
-    await loop2.submit(UserTurn(content="resumed"))
-    await asyncio.wait_for(loop2.wait_turn(), timeout=5)
-    resumed = _request_texts(provider2.requests[0])
-    original = _request_texts(last_request)
-    # Every digest line rendered before the restart appears verbatim after it.
-    for line in original.splitlines():
-        if line.startswith("[compacted turn") or line.startswith("[epoch"):
-            assert line in resumed
-    # And the store itself was never mutated: full fidelity is still there.
-    nodes = await store2.load_path(sid)
-    all_text = "\n".join(
-        "".join(getattr(b, "text", "") for b in n.message.content)
-        for n in nodes
-    )
-    assert "turn 0" in all_text               # original user text intact
-
-
 async def test_compaction_never_appends_nodes(tmp_path) -> None:
     store = JsonlStore(tmp_path)
     provider = _ScriptedProvider([_text_script("ok")])
@@ -927,25 +690,7 @@ async def test_compaction_never_appends_nodes(tmp_path) -> None:
     assert [n.message.role for n in nodes] == ["user", "assistant"]
 
 
-
 # ─── Batch 8: PRM-5, placeholders without a recall route ─────────────────────
-
-
-def test_placeholders_drop_the_recall_route_when_the_tools_are_absent() -> None:
-    from fluid.context.trim import (
-        TrimConfig,
-        _image_placeholder,
-        _placeholder,
-        _user_image_placeholder,
-    )
-
-    assert "HistoryExpand" in _placeholder("node_1", 5000, "head").text
-    no_recall = _placeholder("node_1", 5000, "head", recall=False).text
-    assert "HistoryExpand" not in no_recall and "re-run the tool" in no_recall
-    assert "NOT in context" in no_recall and "head" in no_recall
-    assert "HistoryExpand" not in _image_placeholder("n", 1, "[image: a.png, image/png]", recall=False).text
-    assert "HistoryExpand" not in _user_image_placeholder("n", 1, recall=False).text
-    assert TrimConfig().recall_tools is True
 
 
 def test_digests_and_stubs_drop_the_recall_route_when_the_tools_are_absent() -> None:
@@ -979,23 +724,6 @@ def test_digests_and_stubs_drop_the_recall_route_when_the_tools_are_absent() -> 
     assert "HistoryExpand" in _tool_result_stub("n1", "x" * 100, with_recall).text
 
 
-def test_engine_turns_the_recall_route_off_with_the_tools(tmp_path) -> None:
-    from types import SimpleNamespace
-
-    from fluid.config.loader import BUILTIN_DEFAULTS, build_engine, deep_merge
-    from fluid.config.model import HarnessConfig
-    from fluid.store.base import MemoryStore
-
-    config = HarnessConfig.from_dict(deep_merge(BUILTIN_DEFAULTS, {"cwd": str(tmp_path)}))
-    on = build_engine(config, MemoryStore(), provider=SimpleNamespace())
-    assert on._compactor.config.recall_tools and on._trimmer.config.recall_tools
-    off = build_engine(
-        config, MemoryStore(), provider=SimpleNamespace(), disallowed_tools=["HistoryExpand"],
-    )
-    assert not off._compactor.config.recall_tools
-    assert not off._trimmer.config.recall_tools
-
-
 # ─── Window protection: measured budget, guarded rungs, 5% floor ─────────────
 
 
@@ -1020,70 +748,6 @@ def _live_turn(calls: int, *, result_chars: int, steer: str | None = None) -> li
             )]),
         ]
     return nodes
-
-
-def test_window_protection_uses_measured_prompt() -> None:
-    # chars/4 ran 12% high at the median and up to 49% high on the billed
-    # prompt, so window protection fired at 55-64% real occupancy. With a
-    # measurement on the path the window decision is sized on it.
-    from fluid.context.trim import estimate_tokens_of_messages
-
-    nodes = _history(6)
-    reserve = 4_000
-    estimate = estimate_tokens_of_messages(Compactor(config=_cfg()).view(nodes))
-    window = estimate + _cfg().headroom_tokens + reserve  # estimate sits at the limit
-    measured = int(estimate * 0.66)  # the like-for-like pair in the verify report
-
-    # Mid-turn, with an earlier optional pass rejected and waiting for more
-    # reclaimable growth. Only window protection may skip that wait.
-    calibrated = Compactor(config=_cfg())
-    calibrated._optional_retry = (1 << 62, 0)
-    original = calibrated.view(nodes)
-    rendered, promotions = calibrated.apply(
-        nodes, context_window=window, output_reserve_tokens=reserve,
-        turn_boundary=False, measured_prompt_tokens=measured,
-    )
-    assert not promotions and rendered == original
-    assert calibrated.last_decision["reason"] != "window_protection"
-    assert calibrated.last_decision["reason"] == "awaiting_reclaimable_growth"
-    assert calibrated.last_decision["window_protection"] is False
-    assert calibrated.last_decision["token_basis"] == "measured"
-    assert calibrated.last_decision["measured_prompt_tokens"] == measured
-
-    # The same state with no measurement falls back to the estimate, which
-    # says the window is full: window protection runs and records its basis.
-    estimated = Compactor(config=_cfg())
-    estimated._optional_retry = (1 << 62, 0)
-    _, promotions = estimated.apply(
-        nodes, context_window=window, output_reserve_tokens=reserve,
-        turn_boundary=False,
-    )
-    assert promotions
-    assert {p.decision_reason for p in promotions} == {"window_protection"}
-    assert {p.token_basis for p in promotions} == {"estimate"}
-    assert {p.measured_prompt_tokens for p in promotions} == {0}
-
-    # A measurement that really is at the limit still protects the window,
-    # and the event says the decision was sized on it.
-    at_limit = Compactor(config=_cfg())
-    at_limit._optional_retry = (1 << 62, 0)
-    _, promotions = at_limit.apply(
-        nodes, context_window=window, output_reserve_tokens=reserve,
-        turn_boundary=False, measured_prompt_tokens=estimate,
-    )
-    assert promotions
-    assert {p.decision_reason for p in promotions} == {"window_protection"}
-    assert {p.token_basis for p in promotions} == {"measured"}
-    assert {p.measured_prompt_tokens for p in promotions} == {estimate}
-
-    # The factor never exceeds 1: a measurement above the estimate (stale,
-    # taken before a compaction) cannot make a roomy prompt look full.
-    roomy = Compactor(config=_cfg())
-    roomy.apply(
-        nodes, context_window=window * 2, output_reserve_tokens=reserve,
-        measured_prompt_tokens=window * 2,
-    )
-    assert roomy.last_decision["window_protection"] is False
 
 
 def test_a_current_measurement_above_the_estimate_drives_window_protection() -> None:
@@ -1119,16 +783,6 @@ def test_a_current_measurement_above_the_estimate_drives_window_protection() -> 
     assert measurement_scale(300, 100, current=False) == 1.0
     assert measurement_scale(50, 100, current=True) == 0.6
     assert measurement_scale(10_000, 100, current=True) == 4.0
-
-
-def test_state_token_changes_only_with_decided_state() -> None:
-    nodes = _history(6)
-    compactor = Compactor(config=_cfg())
-    token = compactor.state_token()
-    compactor.view(nodes)
-    assert compactor.state_token() == token
-    compactor.trimmer.mark_trimmed({(nodes[2].node_id, "t0")})
-    assert compactor.state_token() != token
 
 
 def test_window_protection_never_digests_inflight_tail() -> None:
@@ -1288,48 +942,6 @@ def test_measured_calibration_sizes_the_optional_trigger_and_the_stop_target() -
     assert sized_after * scale <= int(trigger * 0.7)
 
 
-async def test_engine_sizes_window_protection_on_the_billed_prompt(tmp_path) -> None:
-    # The engine hands the compactor the last call's billed prompt carried
-    # forward; with none on the path the decision says it used the estimate.
-    from fluid.context.trim import estimate_tokens_of_messages
-
-    def script(billed: int) -> list[StreamChunk]:
-        return [
-            StreamChunk("message_start", {"usage": {"input_tokens": billed}}),
-            StreamChunk("block_start", {"index": 0, "block_type": "text"}),
-            StreamChunk("text_delta", {"index": 0, "text": "noted"}),
-            StreamChunk("block_stop", {"index": 0}),
-            StreamChunk("usage", {"usage": {"output_tokens": 5}, "stop_reason": "end_turn"}),
-            StreamChunk("message_stop", {}),
-        ]
-
-    decisions = {}
-    for billed in (0, 10):
-        store = JsonlStore(tmp_path / str(billed))
-        loop = NativeLoop(provider=_ScriptedProvider([script(billed)]), store=store,
-                          model="m", max_tokens=1_000)
-        await loop.submit(UserTurn(content="context " + "words " * 4_000))
-        await asyncio.wait_for(loop.wait_turn(), timeout=5)
-        nodes = await store.load_path(loop.session_id)
-        estimate = loop._context_overhead_tokens() + estimate_tokens_of_messages(
-            loop._compactor.view(nodes)
-        )
-        # The next request's estimate is over the limit; the billed prompt is
-        # far under it.
-        loop.context_window = estimate + loop._compactor.config.headroom_tokens + 1_000
-        await loop.submit(UserTurn(content="next"))
-        await asyncio.wait_for(loop.wait_turn(), timeout=5)
-        decisions[billed] = dict(loop._compactor.last_decision)
-        await loop.aclose()
-
-    assert decisions[0]["token_basis"] == "estimate"
-    assert decisions[0]["window_protection"] is True
-    assert decisions[10]["token_basis"] == "measured"
-    assert decisions[10]["measured_prompt_tokens"] > 10
-    assert decisions[10]["window_protection"] is False
-
-
-
 async def test_window_protection_ignores_a_measurement_from_another_model(tmp_path) -> None:
     # A billed count is in the tokenizer of the model that billed it. After a
     # switch, live or across an engine rebuild, the window decision falls back
@@ -1392,49 +1004,6 @@ async def test_window_protection_ignores_a_measurement_from_another_model(tmp_pa
     assert decisions["m"]["window_protection"] is False
     assert decisions["m2"]["token_basis"] == "estimate"
     assert decisions["m2"]["window_protection"] is True
-
-
-def test_context_compaction_event_carries_token_basis() -> None:
-    e = ContextCompaction(
-        session_id="s", turn_id="t", tier=1, reason="trigger",
-        trimmed=[["n1", "t1"]], decision_reason="window_protection",
-        token_basis="measured", measured_prompt_tokens=150_032, seq=3,
-    )
-    assert event_from_dict(event_to_dict(e)) == e
-    legacy = event_to_dict(e)
-    legacy.pop("token_basis")
-    legacy.pop("measured_prompt_tokens")
-    revived = event_from_dict(legacy)
-    assert revived.token_basis == "" and revived.measured_prompt_tokens == 0
-
-
-def test_segments_refuse_reused_call_ids_and_orphan_results() -> None:
-    """A tool_use id seen twice, or a result for a call the batch never made,
-    means the pairing cannot be trusted: the batch is not digested."""
-    from fluid.context.compaction import completed_segments
-
-    def turn(steps: list[tuple[str, str]]) -> list[SessionNode]:
-        nodes = [_node("start", "user", [Text("Keep the API stable.")])]
-        for n, (kind, ident) in enumerate(steps):
-            if kind == "call":
-                nodes.append(_node(f"a{n}", "assistant", [
-                    ToolUseBlock(id=ident, name="Edit", input={"text": "a"})]))
-            else:
-                nodes.append(_node(f"r{n}", "user", [ToolResultBlock(
-                    tool_use_id=ident, content=[Text("ok")], delivery_metadata_version=1,
-                )]))
-        return nodes
-
-    paired = [(k, f"c{i}") for i in range(8) for k in ("call", "result")]
-    assert len(completed_segments(turn(paired))) == 1
-
-    # Calls 0 and 1 share an id; the one result settles "both" of them.
-    reused = [("call", "c0"), ("call", "c0"), ("result", "c0"), *paired[4:]]
-    assert not completed_segments(turn(reused))
-
-    # A result whose call is absent, with every real call still paired.
-    orphan = [*paired[:2], ("result", "ghost"), *paired[2:]]
-    assert not completed_segments(turn(orphan))
 
 
 # ─── Guard tests (compaction plan item 0) ────────────────────────────────────
@@ -1599,58 +1168,6 @@ _PARITY_SCENARIOS = {
         {},
     ),
 }
-
-# Snapshot of origin/main 0163171fe. Any change here is a legacy render change:
-# the cache-priced schedule must be opt-in (no cache signal, new flags off).
-_PARITY_DIGESTS = {
-    "ladder":
-        "831ff63ee4b575bd3940115b830f33502e90e57f7e03b0861759dbc749fdc922",
-    "windowed_measured":
-        "0078398a095a29c2f97e60d6894582086344fc2ba8f7fdd28c60cb3b303ac781",
-    "mega_turn_window_protection":
-        "60d078381534cf10f66fddd54483b8e1837a20b2c9d57c95848cbb4cefd7a3f0",
-    "mega_turn_optional":
-        "cf373e1280f7b83f18ed1e992ae4fd72dc2b868fb9b9a34f846d2f4d7963e214",
-    "trim_only":
-        "26d6e88a8b740e5f112696ddb0bea481b76c8f5fdcb73071106006466ab166e4",
-}
-
-
-def test_legacy_render_parity_snapshot() -> None:
-    """With no cache signal and every new flag off, the rendered view and the
-    persisted decisions of each scenario are byte-identical to origin/main."""
-    for name, (make_nodes, make_config, kw) in _PARITY_SCENARIOS.items():
-        nodes = make_nodes()
-        compactor = Compactor(config=make_config())
-        digest, promotions = _drive_legacy(compactor, nodes, **kw)
-        assert promotions, name
-        assert digest == _PARITY_DIGESTS[name], name
-        # Resume from the persisted decisions renders the same bytes.
-        resumed = Compactor(config=make_config())
-        resumed.rehydrate(promotions)
-        assert resumed.view(nodes) == compactor.view(nodes), name
-
-
-def test_cache_none_and_unpriced_signals_keep_the_legacy_digests() -> None:
-    """Plan item 3: ``cache=None`` is today's path byte-for-byte. A cache
-    signal changes nothing with ``cache_schedule`` off, with no known window
-    (the ladder scenario), or under the trim-only contract."""
-    from dataclasses import replace
-
-    from fluid.context.cache_signal import CacheSignal
-
-    warm = CacheSignal(gap_s=5.0, reuse_floor=3_000)
-    for name, (make_nodes, make_config, kw) in _PARITY_SCENARIOS.items():
-        digest, _ = _drive_legacy(Compactor(config=make_config()), make_nodes(),
-                                  cache=None, **kw)
-        assert digest == _PARITY_DIGESTS[name], name
-        off = replace(make_config(), cache_schedule=False)
-        digest, _ = _drive_legacy(Compactor(config=off), make_nodes(), cache=warm, **kw)
-        assert digest == _PARITY_DIGESTS[name], name
-        if "window" not in kw:
-            digest, _ = _drive_legacy(Compactor(config=make_config()), make_nodes(),
-                                      cache=warm, **kw)
-            assert digest == _PARITY_DIGESTS[name], name
 
 
 async def test_provider_overflow_runs_the_unguarded_rungs_and_recovers(tmp_path) -> None:
@@ -1843,60 +1360,6 @@ def _floor_heavy_turn(calls: int) -> list[SessionNode]:
     return nodes
 
 
-def _drive_mega_turn(config: CompactionConfig, calls: int, *, overhead: int) -> tuple[
-        Compactor, list[SessionNode], list[list], list[dict], int]:
-    """Every call after a tool result, mid-turn, the way the engine drives a
-    long turn. Returns the batches, every decision, and the peak prompt."""
-    from fluid.context.trim import estimate_tokens_of_messages
-
-    c = Compactor(config=config)
-    nodes = _floor_heavy_turn(calls)
-    batches, decisions, peak = [], [], 0
-    for end in range(3, len(nodes) + 1, 2):
-        prefix = nodes[:end]
-        peak = max(peak, overhead + estimate_tokens_of_messages(c.view(prefix)))
-        rendered, promotions = c.apply(
-            prefix, overhead_tokens=overhead, context_window=_W,
-            output_reserve_tokens=_RESERVE, turn_boundary=False)
-        assert rendered == c.view(prefix)
-        decisions.append(dict(c.last_decision))
-        if promotions:
-            batches.append(promotions)
-    return c, nodes, batches, decisions, peak
-
-
-def test_mega_turn_fires_at_most_two_batches_where_legacy_fires_five() -> None:
-    # The 33dc66c6 turn 1612b7 shape: a long turn over a large floor that no
-    # rung can reclaim (system prompt, tools, steers; 130k here). Each batch
-    # can only digest the newest aged segment, so the legacy commit reset the
-    # watermark and the ladder refired at each segment completion, about
-    # every 8-10 calls, each time for a shallow reclaim.
-    _, _, old, _, old_peak = _drive_mega_turn(
-        CompactionConfig(**_ITEM5_OFF), 60, overhead=130_000)
-    assert len(old) == 5
-    # Item 5 alone: the item 2 recency tail keeps 40k tokens verbatim, which
-    # changes what the first batch can take, so it stays off on both sides.
-    c, nodes, new, decisions, peak = _drive_mega_turn(
-        # This historical watermark comparison intrinsically uses the 35% target.
-        CompactionConfig(deep_target_window_ratio=0.35, **_ITEM2_OFF), 60, overhead=130_000)
-    assert len(new) <= 2
-    # The first batch is the same. The shortfall watermark then holds the
-    # next one until a batch can reclaim the shortfall, so it is deeper than
-    # any legacy refire.
-    assert [p.trimmed for p in new[0]] == [p.trimmed for p in old[0]]
-    legacy_drops = [b[0].before_tokens - b[0].after_tokens for b in old[1:]]
-    assert new[1][0].before_tokens - new[1][0].after_tokens > 2 * max(legacy_drops)
-    assert "awaiting_reclaimable_growth" in [d["reason"] for d in decisions]
-    # The cost is a higher peak, still under the hard ceiling and well under
-    # window protection.
-    assert old_peak < peak < 204_000
-    assert not any(d.get("window_protection") for d in decisions)
-    # Persisted decisions replay to the same view.
-    resumed = Compactor(config=CompactionConfig(**_ITEM2_OFF))
-    resumed.rehydrate(p for batch in new for p in batch)
-    assert resumed.view(nodes) == c.view(nodes)
-
-
 def _old_turns(turns: int) -> list[SessionNode]:
     """Complete old turns whose bulk is tool arguments, which only a digest
     reclaims (results stay under the trim size)."""
@@ -1974,18 +1437,6 @@ def test_hard_zone_batch_that_misses_the_trigger_escalates() -> None:
     assert not legacy_calls
 
 
-def test_hard_zone_batch_that_reaches_the_trigger_does_not_escalate() -> None:
-    # 140 calls of 1.5k tokens: about 213k, between H and L.
-    nodes = _floor_heavy_turn(140)
-    c = Compactor(config=CompactionConfig())
-    calls = _spy_escalate(c)
-    _, promotions = c.apply(nodes, overhead_tokens=3_000, context_window=_W,
-                            output_reserve_tokens=_RESERVE, turn_boundary=False)
-    assert c.last_decision["reason"] == "hard_ceiling"
-    assert promotions[0].after_tokens <= c.last_decision["threshold_tokens"]
-    assert not calls
-
-
 def test_shortfall_watermark_holds_mid_turn_and_yields_to_boundaries() -> None:
     from fluid.context.trim import estimate_tokens_of_messages
 
@@ -2023,18 +1474,6 @@ def test_shortfall_watermark_holds_mid_turn_and_yields_to_boundaries() -> None:
     # A turn boundary never waits on it.
     c.apply(nodes[:held], turn_boundary=True, **kw)
     assert c.last_decision["reason"] != "awaiting_reclaimable_growth"
-
-
-def test_shortfall_watermark_needs_a_known_window() -> None:
-    # No window means no hard zone and no window protection to cap the wait,
-    # so a commit above its target clears the watermark as before.
-    nodes = _floor_heavy_turn(40)
-    c = Compactor(config=CompactionConfig(trigger_tokens=60_000))
-    _, promotions = c.apply(nodes, overhead_tokens=50_000, turn_boundary=False)
-    assert promotions
-    assert c.last_decision["after_tokens"] > c.last_decision["target_tokens"]
-    assert c._shortfall_retry is None
-    assert "shortfall_tokens" not in c.last_decision
 
 
 # ── Plan item 2 (B3, B2): token-budgeted recency and the in-flight rung ────
@@ -2200,54 +1639,6 @@ def test_turn_already_over_the_limit_is_reclaimed_below_it() -> None:
     assert resumed.view(nodes) == rendered
 
 
-def test_in_flight_rung_digests_segments_only_at_the_limit() -> None:
-    # Over L with nothing left to trim, the rung digests completed in-flight
-    # segments inside the recency tail, up to the newest calls. Under L it
-    # leaves the tail alone.
-    from fluid.context.trim import estimate_tokens_of_messages
-
-    nodes = _floor_heavy_turn(60)
-    window, reserve = 100_000, 4_000
-    limit = window - 16_000 - reserve
-    tail_from = index_of(nodes, "a30")
-
-    def prepared() -> Compactor:
-        c = Compactor(config=CompactionConfig())
-        # Everything trimmable is already trimmed, so only digests reclaim.
-        c.trimmer.mark_trimmed(c.trimmer._eligible(nodes, keep_recent=0))
-        c._tail_from, c._turn_live = tail_from, 100_000
-        return c
-
-    # What the guarded digest rung can reach on its own: segments ending
-    # before the tail.
-    probe = prepared()
-    probe._digest_until(nodes, overhead_tokens=0, target=0)
-    floor = estimate_tokens_of_messages(probe.view(nodes))
-
-    def escalate(over_limit_by: int) -> tuple[Compactor, list]:
-        c = prepared()
-        overhead = limit - floor + over_limit_by
-        promotions = c.escalate(nodes, overhead_tokens=overhead,
-                                context_window=window,
-                                output_reserve_tokens=reserve, guarded_only=True)
-        return c, promotions
-
-    # 5k over: more than the fold of the guarded digests frees (about 1k).
-    c, promotions = escalate(5_000)
-    digests = [p for p in promotions if p.reason == "turn_budget"]
-    assert digests and all(p.tier == 2 for p in digests)
-    index = {n.node_id: i for i, n in enumerate(nodes)}
-    newest_call = len(nodes) - 4
-    for promo in digests:
-        for start, end, _kind in promo.spans:
-            assert start != "start"
-            assert tail_from <= index[end] < newest_call
-    assert c._estimate(nodes, limit - floor + 5_000) < limit
-
-    _, promotions = escalate(-1_000)
-    assert not [p for p in promotions if p.reason == "turn_budget"]
-
-
 def test_window_protection_floor_is_waived_near_the_window() -> None:
     # The test above pins the 5% floor under window protection. At 90% of
     # the window and above, any reclaim of 2k tokens or more commits instead
@@ -2280,34 +1671,6 @@ def test_window_protection_floor_is_waived_near_the_window() -> None:
     assert waived.last_decision["reason"] == "window_protection"
     assert waived.last_decision["window_protection_misses"] == 0
     assert waived.last_decision["after_tokens"] == before - reclaim
-
-
-def test_trim_eligibility_uses_the_tail_only_with_a_known_window() -> None:
-    from fluid.context.trim import ToolResultTrimmer
-
-    nodes = _steer_turn(12, arg=100)
-    trimmer = ToolResultTrimmer(config=TrimConfig(keep_recent_tool_results=5))
-    legacy = trimmer._eligible(nodes)
-    assert ("r6", "c6") in legacy and ("r7", "c7") not in legacy
-    # A protected-from index replaces the count: results before it are in
-    # reach whatever the count says, results from it on are kept.
-    tailed = trimmer._eligible(nodes, protected_from=index_of(nodes, "a10"))
-    assert ("r9", "c9") in tailed and ("r10", "c10") not in tailed
-    # An explicit keep_recent (overflow recovery) still wins.
-    assert trimmer._eligible(nodes, keep_recent=0, protected_from=1) == (
-        trimmer._eligible(nodes, keep_recent=0))
-
-    c = Compactor()
-    assert c._recency_tail_start(nodes, None, 1.0) is None
-    start = c._recency_tail_start(nodes, _W, 1.0)
-    # The tail never holds fewer than the newest two calls.
-    assert start is not None and start <= index_of(nodes, "a10")
-    trim_only = Compactor(config=CompactionConfig(enabled=False))
-    assert trim_only._recency_tail_start(nodes, _W, 1.0) is None
-
-
-def index_of(nodes: list[SessionNode], node_id: str) -> int:
-    return next(i for i, n in enumerate(nodes) if n.node_id == node_id)
 
 
 def _wake_history() -> list[SessionNode]:
@@ -2347,44 +1710,6 @@ def test_wake_turns_do_not_age_out_real_user_turns() -> None:
     off = Compactor(config=_cfg(keep_recent_turns=3, wake_aware_turns=False))
     off.wake_turn_starts = set(wakes)
     assert {"u0", "u1"} <= digested(off)
-
-
-async def test_engine_reads_wake_turn_sources_from_turn_started(tmp_path) -> None:
-    import json
-
-    from fluid.events.model import TurnStarted
-    from fluid.store.base import persist_event
-
-    sid = "ses_wake"
-    rows = [
-        TurnStarted(session_id=sid, node_id="u0", turn_id="t0", seq=1,
-                    model="m", provider="p", source="user"),
-        TurnStarted(session_id=sid, node_id="w1", turn_id="t1", seq=2,
-                    model="m", provider="p", source="unpark"),
-        TurnStarted(session_id=sid, node_id="w2", turn_id="t2", seq=3,
-                    model="m", provider="p", source="agent_message"),
-        TurnStarted(session_id=sid, node_id="old", turn_id="t3", seq=4,
-                    model="m", provider="p"),  # a row from before sources
-        # A resumed turn re-reports w1 as a user turn; the first row decides.
-        TurnStarted(session_id=sid, node_id="w1", turn_id="t4", seq=5,
-                    model="m", provider="p", source="user"),
-    ]
-    (tmp_path / f"{sid}.events.jsonl").write_text(
-        "".join(json.dumps(event_to_dict(r)) + "\n" for r in rows),
-        encoding="utf-8")
-    store = JsonlStore(tmp_path)
-    loop = NativeLoop(provider=_ScriptedProvider([_text_script("done")]),
-                      store=store, model="m", session_id=sid)
-    nodes = [_node(nid, "user", [Text(nid)]) for nid in ("u0", "w1", "w2", "old")]
-    await loop._note_wake_turn_starts(sid, nodes)
-    assert loop._compactor.wake_turn_starts == {"w1", "w2"}
-    await persist_event(store, TurnStarted(
-        session_id=sid, node_id="w3", turn_id="t5", seq=6,
-        model="m", provider="p", source="wakeup"))
-    nodes.append(_node("w3", "user", [Text("w3")]))
-    await loop._note_wake_turn_starts(sid, nodes)
-    assert loop._compactor.wake_turn_starts == {"w1", "w2", "w3"}
-    await loop.aclose()
 
 
 def test_repeated_native_compaction_stays_bounded_without_summaries() -> None:

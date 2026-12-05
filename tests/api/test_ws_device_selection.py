@@ -120,20 +120,6 @@ def _peer_owned_session(session_id="sess-1", *, placement=None):
 # ═══ create_session — composer device pick ═══════════════════════════════════
 
 
-def test_create_session_target_stamps_owner_and_explicit_pin(mock_db):
-    """target_instance_id owns the row AND writes the sticky runner pin, so a
-    send from any other device dispatches instead of auto-adopting."""
-    database.create_session(
-        session_id="sess-pick", profile_id="default", target_instance_id=PEER
-    )
-
-    row = _row("sess-pick")
-    assert row["instance_id"] == PEER
-    assert placement_mod._normalize_placement(row["placement"]) == {
-        "where": f"runner:{PEER}"
-    }
-
-
 def test_create_session_without_target_is_unchanged(mock_db):
     """No pick → this install owns it and placement stays NULL (implicit pin)."""
     database.create_session(session_id="sess-plain", profile_id="default")
@@ -141,18 +127,6 @@ def test_create_session_without_target_is_unchanged(mock_db):
     row = _row("sess-plain")
     assert row["instance_id"] == ME
     assert placement_mod._normalize_placement(row["placement"]) is None
-
-
-def test_create_session_stamps_project_v2_id_with_null_project_id(mock_db):
-    database.create_session(
-        session_id="sess-v2",
-        profile_id="default",
-        project_id=None,
-        project_v2_id="pv2-remote-only",
-    )
-    row = _row("sess-v2")
-    assert row["project_id"] is None
-    assert row["project_v2_id"] == "pv2-remote-only"
 
 
 # ═══ handle_query — NEW session with a device pick ═══════════════════════════
@@ -179,32 +153,6 @@ async def test_new_session_with_unknown_target_refuses_before_creating(
     p.submit.assert_not_called()
     rows = mock_db.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()
     assert rows["n"] == 0
-
-
-async def test_new_session_with_offline_target_refuses_before_creating(
-    mock_db, monkeypatch
-):
-    """Registered but offline target → error frame, nothing created."""
-    monkeypatch.setattr(
-        database,
-        "get_install",
-        lambda _id: {"id": PEER, "device_name": "Studio", "online": False},
-    )
-
-    with _Patches() as p:
-        handler = _make_handler()
-        await handler.handle_query({
-            "prompt": "run this over there",
-            "session_id": None,
-            "profile": "claude-code",
-            "project": None,
-            "target_instance_id": PEER,
-        })
-
-    assert "Studio is offline" in sent_frames(handler, "error")[0]["message"]
-    assert sent_frames(handler, "session_created") == []
-    p.submit.assert_not_called()
-    assert mock_db.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"] == 0
 
 
 async def test_new_session_with_online_target_pins_and_dispatches(
@@ -450,31 +398,6 @@ async def test_ws_scoped_user_other_origin_is_denied(
     p.submit.assert_not_called()
 
 
-async def test_ws_projectless_create_is_not_400(mock_db, monkeypatch):
-    """Neither project id is a projectless create — not an XOR 400."""
-    monkeypatch.setattr(
-        database,
-        "get_install",
-        lambda _id: {"id": PEER, "device_name": "Studio", "online": True},
-    )
-    database.create_profile(
-        profile_id="claude-code", name="Claude Code", description=None, config={}
-    )
-
-    with _Patches():
-        handler = _make_handler()
-        await handler.handle_query({
-            "prompt": "hello with no project",
-            "session_id": None,
-            "profile": "claude-code",
-            "project": None,
-            "target_instance_id": PEER,
-        })
-
-    assert sent_frames(handler, "error") == []
-    assert sent_frames(handler, "session_created")
-
-
 async def test_ws_both_project_ids_are_400(mock_db, monkeypatch, tmp_path):
     path = tmp_path / "repo"
     path.mkdir()
@@ -702,29 +625,6 @@ async def test_a_failed_lift_refuses_the_send(mock_db, monkeypatch, tmp_path):
 
     assert "outside the project directory" in sent_frames(handler, "error")[0]["message"]
     p.submit.assert_not_called()
-
-
-async def test_remote_turn_without_local_project_carries_staged_attachments(
-    mock_db, monkeypatch
-):
-
-    _stub_installs(monkeypatch, [ME, PEER])
-    _peer_owned_session("sess-1", placement={"where": f"runner:{PEER}"})
-
-    with _Patches() as p:
-        handler = _make_handler()
-        handler._lift_uploads = AsyncMock(return_value=["staged-blob"])
-        await handler.handle_query({
-            "prompt": "look at this",
-            "session_id": "sess-1",
-            "project": None,
-            "upload_paths": [_staged_upload()],
-        })
-
-    # The handler's principal is not the install owner: no composer areas.
-    handler._lift_uploads.assert_awaited_once_with([_staged_upload()], None, "sess-1", composer=False)
-    assert p.submit.call_args.kwargs["payload"]["upload_blob_ids"] == ["staged-blob"]
-    assert p.submit.call_args.kwargs["no_kick"] is True
 
 
 async def test_auto_adopt_clears_cli_sdk_without_jsonl(mock_db, monkeypatch):

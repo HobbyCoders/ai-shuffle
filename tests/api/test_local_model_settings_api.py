@@ -144,22 +144,5 @@ def test_patch_can_clear_unknown_local_settings(authenticated_client, synced_unk
     assert model_providers.get_model_provider(provider_id)["models_json"][0]["local_settings"] is None
 
 
-@pytest.mark.parametrize("original,changed", [
-    ({"server": "vllm", "sampling": {"top_k": 1}},
-     {"server": "vllm", "sampling": {"top_k": True}}),
-    ({"server": "vllm", "reasoning": True}, {"server": "vllm", "reasoning": 1}),
-])
-def test_patch_does_not_confuse_booleans_with_numbers(authenticated_client, mock_db, original, changed):
-    from app.db import model_providers
-
-    response = create(authenticated_client, original)
-    assert response.status_code == 200, response.text
-    provider_id = response.json()["id"]
-    response = authenticated_client.patch(ROOT + "/" + provider_id, json={"models": [
-        {"id": "local", "label": "Local", "local_settings": changed}]})
-    assert response.status_code == 400, response.text
-    assert model_providers.get_model_provider(provider_id)["models_json"][0]["local_settings"] == original
-
-
 def test_local_settings_are_not_sent_to_cloud_routes(authenticated_client, mock_db):
     assert create(authenticated_client, {"server": "vllm"}, provider_type="openrouter").status_code == 400

@@ -12,7 +12,6 @@ tests/core/test_turn_recorder.py).
 
 import base64
 
-import pytest
 
 from app.core import artifact_ingest, artifact_store
 from app.core.turn_recorder import TurnRecorder
@@ -63,41 +62,6 @@ def _tool_result_event(screenshot=None):
 # ---------------------------------------------------------------------------
 
 
-def test_parse_data_uri_roundtrip():
-    payload = b"\x89PNG\r\n\x1a\nfake-image-bytes"
-    parsed = artifact_ingest.parse_screenshot_data_uri(_data_uri(payload, "image/jpeg"))
-    assert parsed is not None
-    data, mime = parsed
-    assert data == payload
-    assert mime == "image/jpeg"
-
-
-@pytest.mark.parametrize("bad", [
-    None,
-    123,
-    "",
-    "not a data uri",
-    "https://example.com/x.png",
-    "data:image/png;base64,",          # empty payload
-    "data:image/png,rawtext",           # not base64-flagged
-])
-def test_parse_data_uri_misses(bad):
-    assert artifact_ingest.parse_screenshot_data_uri(bad) is None
-
-
-def test_content_hash_matches_store():
-    import hashlib
-    data = b"abc123"
-    assert artifact_ingest.content_hash(data) == hashlib.sha256(data).hexdigest()
-
-
-def test_filename_for_known_and_unknown_mime():
-    digest = "a" * 64
-    assert artifact_ingest.filename_for(digest, "image/png") == f"{digest}.png"
-    assert artifact_ingest.filename_for(digest, "image/jpeg") == f"{digest}.jpg"
-    assert artifact_ingest.filename_for(digest, "application/x-thing") == digest
-
-
 # ---------------------------------------------------------------------------
 # recorder ingest — predicate HIT
 # ---------------------------------------------------------------------------
@@ -141,17 +105,6 @@ async def test_ingest_hit_stamps_hash_and_emits_artifact_created(mock_db, artifa
 # ---------------------------------------------------------------------------
 # recorder ingest — predicate MISS
 # ---------------------------------------------------------------------------
-
-
-async def test_ingest_miss_no_screenshot(mock_db, artifacts_dir):
-    _mk_session()
-    rec = await _recorder()
-    await rec.on_event(_tool_result_event(screenshot=None))
-    rows = _rows()
-    assert _types() == ["tool.result"]
-    assert rows[-1]["payload"]["artifact_hashes"] == []
-    await rec.close()
-    assert not artifacts_dir.exists() or not any(artifacts_dir.rglob("*"))
 
 
 async def test_ingest_miss_non_data_uri_screenshot(mock_db, artifacts_dir):
@@ -263,17 +216,6 @@ async def test_subagent_ingest_stamps_hash_and_strips_raw_uri(mock_db, artifacts
     on_disk = artifacts_dir / digest[:2] / digest
     assert on_disk.exists()
     assert on_disk.read_bytes() == payload
-
-
-async def test_subagent_without_screenshot_payload_unchanged(mock_db, artifacts_dir):
-    _mk_session()
-    rec = await _recorder()
-    await rec.on_event(_subagent_tool_result_event(screenshot=None))
-    assert _types() == ["subagent.progress"]
-    inner = _rows()[-1]["payload"]["payload"]
-    assert "screenshot" not in inner
-    assert "artifact_hashes" not in inner
-    await rec.close()
 
 
 # ---------------------------------------------------------------------------

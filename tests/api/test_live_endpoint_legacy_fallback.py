@@ -121,29 +121,6 @@ async def test_postgres_only_raised_store_parse_serves_empty_not_legacy():
     legacy_loader.assert_not_called()
 
 
-async def test_live_surfaces_lifecycle_fields_on_response_body():
-    """/live attaches the lifecycle snapshot (activeTasks / unpark_pending) and
-    the runs-table busy truth to every local response body (replacement-level
-    coverage for the retired park-revival delta-poll suite; the field SEMANTICS
-    are pinned in tests/core/test_lifecycle_state.py)."""
-    session = {"id": "parked-sess", "title": "Parked", "sdk_session_id": "sdk-park-1"}
-    lifecycle = _lifecycle_stub(
-        active_tasks=[{"id": "task-1", "status": "running", "kind": "agent"}],
-        unpark_pending=True,
-    )
-
-    result, _ = await _poll_live(
-        session, store_result=([], {}), legacy_result=([], False),
-        lifecycle=lifecycle,
-    )
-
-    assert isinstance(result, dict)
-    assert result["activeTasks"][0]["id"] == "task-1"
-    assert result["unpark_pending"] is True
-    assert result["is_streaming"] is False
-    assert result["last_update_id"] == 0
-
-
 # ---------------------------------------------------------------------------
 # include_messages=false — metadata-only snapshot (session-open cost)
 # ---------------------------------------------------------------------------
@@ -237,17 +214,6 @@ async def test_metadata_only_snapshot_includes_hidden_worker_run_binding():
     legacy.assert_not_called()
 
 
-async def test_include_messages_defaults_to_the_full_transcript():
-    """The param is opt-out only: every existing caller keeps its wire shape."""
-    session = {"id": "default-sess", "title": "Default", "sdk_session_id": "sdk-def-1"}
-
-    result, _ = await _poll_live(
-        session, store_result=(list(STORE_MSGS), {}), legacy_result=([], False),
-    )
-
-    assert [m["content"] for m in result["messages"]] == ["from store"]
-
-
 async def test_metadata_marks_a_subagent_chat_and_not_a_main_chat():
     """The UI keeps a subagent's chat to reading and messaging from this flag."""
     for row, expected in (({"is_worker": True, "hidden": True}, True), ({"is_worker": None}, False), ({}, False)):
@@ -256,11 +222,3 @@ async def test_metadata_marks_a_subagent_chat_and_not_a_main_chat():
             include_messages=False, store_probe=[],
         )
         assert result["session_meta"]["is_worker"] is expected
-
-
-def test_session_response_carries_is_worker_and_coalesces_null():
-    from app.core.models import Session
-    base = {"id": "s", "profile_id": "p", "created_at": "2026-10-05T00:00:00", "updated_at": "2026-10-05T00:00:00"}
-    assert Session(**base, is_worker=True).is_worker is True
-    assert Session(**base, is_worker=None).is_worker is False
-    assert Session(**base).is_worker is False

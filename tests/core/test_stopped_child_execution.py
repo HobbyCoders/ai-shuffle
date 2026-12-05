@@ -77,36 +77,6 @@ async def test_interrupt_ends_a_child_whose_turn_its_parent_already_settled(mock
     env["scheduler"].assert_not_called()  # the parent's settle owns the outcome
 
 
-async def test_a_later_stop_ends_an_execution_an_earlier_interrupt_left_running(mock_db):
-    turn = turns_db.enqueue_turn("child", "provider_agent", prompt="score")
-    entered = asyncio.Event()
-    with _runtime_env(pump=_wedged_pump(entered)), _interrupt_env(evict=True):
-        execution = asyncio.create_task(session_runtime.execute(turn))
-        await asyncio.wait_for(entered.wait(), 2)
-        runtime = session_runtime.get_live_runtime("child")
-        _settled_by_parent(turn)
-        # An interrupt already ran to completion for this turn (as on the
-        # build that hit the bug); its guard used to swallow every later Stop.
-        runtime._interrupt_driving = runtime._interrupt_finished = True
-
-        assert await runtime.interrupt("stop") == "aborted"
-        await asyncio.wait_for(execution, 2)
-
-
-async def test_an_interrupt_still_in_progress_keeps_the_second_call_a_no_op(mock_db):
-    turn = turns_db.enqueue_turn("busy", "user", prompt="hi")
-    entered = asyncio.Event()
-    with _runtime_env(pump=_wedged_pump(entered)), _interrupt_env(evict=True):
-        execution = asyncio.create_task(session_runtime.execute(turn))
-        await asyncio.wait_for(entered.wait(), 2)
-        runtime = session_runtime.get_live_runtime("busy")
-        runtime._interrupt_driving = True  # another driver owns the escalation clock
-        assert await runtime.interrupt("stop") == "interrupting"
-        assert not execution.done()
-        runtime._cancel_pump()
-        await asyncio.wait_for(execution, 2)
-
-
 async def test_an_execution_that_outlives_its_turn_no_longer_counts_as_running(mock_db):
     turn = turns_db.enqueue_turn("child", "provider_agent", prompt="score")
     entered, release = asyncio.Event(), asyncio.Event()

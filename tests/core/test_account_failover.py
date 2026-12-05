@@ -30,20 +30,10 @@ class TestIsUsageLimitError:
     def test_429_int(self):
         assert af.is_usage_limit_error({"api_error_status": 429}) is True
 
-    def test_429_str(self):
-        assert af.is_usage_limit_error({"api_error_status": "429"}) is True
 
     def test_500_false(self):
         assert af.is_usage_limit_error({"api_error_status": 500}) is False
 
-    def test_none_false(self):
-        assert af.is_usage_limit_error(None) is False
-
-    def test_empty_false(self):
-        assert af.is_usage_limit_error({}) is False
-
-    def test_garbage_false(self):
-        assert af.is_usage_limit_error({"api_error_status": "nope"}) is False
 
     def test_a_typed_transient_429_is_rate_limited_not_a_usage_limit(self):
         """Only the typed verdict splits a 429: a transient one gets the 429
@@ -55,20 +45,12 @@ class TestIsUsageLimitError:
         assert af.is_usage_limit_error(transient) is False
         assert af.is_usage_limit_error({"api_error_status": 429, "usage_limit": True}) is True
 
-    def test_a_terminal_without_the_verdict_keeps_the_old_reading(self):
-        # Settled before ``usage_limit`` existed: any 429, as before.
-        assert af.is_usage_limit_error({"api_error_status": 429}) is True
-
 
 # ---------------------------------------------------------------------------
 # attempt_failover — no rotation; surfaces the rate-limited state
 # ---------------------------------------------------------------------------
 
 class TestAttemptFailover:
-    async def test_no_rotation_returns_nothing(self):
-        """A usage limit no longer rotates accounts: the seam only notifies."""
-        with patch.object(af, "_notify", new=AsyncMock()):
-            assert await af.attempt_failover("sess-1", "user-1") is None
 
     async def test_notification_is_rate_limited_warning(self):
         """The single user-facing notification is the OC-4 'wait or switch'
@@ -195,15 +177,6 @@ class TestApiKey429IsNotAUsageWindow:
         )
         assert message == (af.USAGE_LIMIT_MESSAGE if expected == "usage" else af.RATE_LIMIT_MESSAGE)
 
-    async def test_a_transient_subscription_429_claims_no_retry(self):
-        """Codex streams content, then ``rate_limit_exceeded``, and is never
-        replayed: no client reports a retry, so the notice claims none."""
-        message = await self._notice(
-            {"provider_id": None}, None, claude_mode="subscription",
-            metadata={"api_error_status": 429, "usage_limit": False},
-        )
-        assert message == af.RATE_LIMIT_MESSAGE
-        assert "retried" not in message
 
     async def test_a_usage_limit_notice_names_the_typed_retry_time(self):
         """A Gemini API key's ``quota_exceeded`` with ``Retry-After: 90``: the

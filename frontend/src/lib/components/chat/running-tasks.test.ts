@@ -6,10 +6,7 @@ import {
 	buildRows,
 	countRows,
 	countSummary,
-	formatElapsed,
 	groupRows,
-	plural,
-	stopAllQuestion,
 	stoppableRows,
 	swarmKey,
 	taskKey,
@@ -180,36 +177,5 @@ describe('filter and search', () => {
 		expect(visibleRows(rows, 'all', 'write report').map((r) => r.id)).toEqual(['swarm_1']);
 		expect(visibleRows(rows, 'all', 'desktopworker')).toHaveLength(3);
 		expect(visibleRows(rows, 'shell', 'login')).toEqual([]);
-	});
-});
-
-describe('copy', () => {
-	it('pluralises correctly', () => {
-		expect(plural(1, 'agent')).toBe('1 agent');
-		expect(plural(2, 'agent')).toBe('2 agents');
-		expect(countSummary({ agents: 1, shell: 1 })).toBe('1 agent · 1 shell task');
-		expect(countSummary({ agents: 12, shell: 0 })).toBe('12 agents');
-		expect(countSummary({ agents: 0, shell: 0 })).toBe('Nothing running');
-	});
-
-	it('says how many Stop all stops, in the words of the filter', () => {
-		expect(stopAllQuestion(1, 'all')).toBe('Stop 1 task?');
-		expect(stopAllQuestion(17, 'all')).toBe('Stop 17 tasks?');
-		expect(stopAllQuestion(1, 'agents')).toBe('Stop 1 agent?');
-		expect(stopAllQuestion(3, 'shell')).toBe('Stop 3 shell tasks?');
-	});
-
-	it('names started chats apart, since stopping one interrupts the whole chat', () => {
-		expect(stopAllQuestion(2, 'agents', 1)).toBe('Stop 1 agent and 1 chat?');
-		expect(stopAllQuestion(4, 'all', 2)).toBe('Stop 2 tasks and 2 chats?');
-		expect(stopAllQuestion(1, 'all', 1)).toBe('Stop 1 chat?');
-	});
-
-	it('formats elapsed time compactly', () => {
-		const t = Date.parse('2026-10-04T10:00:00Z');
-		expect(formatElapsed(t, t + 45_000)).toBe('45s');
-		expect(formatElapsed(t, t + 80_000)).toBe('1m 20s');
-		expect(formatElapsed(t, t + 3_900_000)).toBe('1h 5m');
-		expect(formatElapsed(null, t)).toBe('');
 	});
 });

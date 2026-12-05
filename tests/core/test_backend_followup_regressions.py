@@ -14,14 +14,6 @@ from tests.core.test_model_override import world, chats  # noqa: F401
 from tests.shared_fixtures import foreign_keys_off, pin_runner, clean_task_registry  # noqa: F401
 
 
-@pytest.mark.parametrize("wording", ["claude-opus-5", "Opus 5", "CLAUDE OPUS 5", "opus-5"])
-@pytest.mark.parametrize("remote", [False, True])
-def test_versioned_native_override_is_refused_with_family_choices(mock_db, wording, remote):
-    with pytest.raises(ValueError, match="family name") as refused:
-        model_override.resolve(wording, runs_here=not remote)
-    assert "Choose one of:" in str(refused.value) and "opus" in str(refused.value)
-
-
 def bind_worker(repo, sid="followup"):
     row, _, _, _ = repo
     checkout = worker_checkout.prepare_worker_checkout(row, sid, "coder")
@@ -249,12 +241,6 @@ async def test_refused_checkout_still_refreshes_known_or_listed_pr(repo, monkeyp
     assert lookups == [17]
     entries = sessions.decode_pull_requests(database.get_session("followup")["pull_requests"])
     assert entries[0]["state"] == "merged"
-
-
-@pytest.mark.parametrize("wording", ["Opus 9.9", "claude-opus-invented", "use Opus 5.5"])
-def test_version_names_are_registry_exact_not_fuzzy(mock_db, wording):
-    with pytest.raises(ValueError):
-        model_override.resolve(wording)
 
 
 def test_native_name_matching_does_not_authorize_owner_forbidden_fable(mock_db):

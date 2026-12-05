@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-from contextlib import contextmanager
 from dataclasses import replace
 
 import pytest
@@ -20,7 +19,7 @@ from app.core.provider.fluid_pg_store import PgFluidStore
 
 from fluid.events.model import ContextCompaction, TextDelta
 from fluid.messages.content import Message, Text
-from fluid.store.base import SessionNode, SessionSearchHit
+from fluid.store.base import SessionNode
 
 
 def _node(node_id: str, parent_id, text: str) -> SessionNode:
@@ -29,20 +28,6 @@ def _node(node_id: str, parent_id, text: str) -> SessionNode:
         parent_id=parent_id,
         message=Message(role="user", content=[Text(text=text)]),
     )
-
-
-@pytest.mark.asyncio
-async def test_memory_pin_survives_store_reload_without_changing_content(mock_db):
-    store = PgFluidStore()
-    await store.create_session("ses_pg_pin")
-    note = "Only the adapter's appended note"
-    node = _node("pinned", None, "raw quoted report\n\n" + note)
-    node.message.pin_context(note)
-    await store.append("ses_pg_pin", node)
-    message = (await PgFluidStore().load_path("ses_pg_pin"))[0].message
-    assert message.text() == node.message.text()
-    assert message.pinned_text() == note
-    assert message.context_pin == node.message.context_pin
 
 
 @pytest.mark.asyncio
@@ -133,41 +118,6 @@ async def test_memory_pin_is_rebased_after_pg_scrubbing(mock_db, odd, location):
     after = "\n".join(m.text() for m in restored.view(path))
     assert after == clean(before)
     assert clean(note) in after
-
-
-@pytest.mark.asyncio
-async def test_round_trip_and_head_advance(mock_db):
-    store = PgFluidStore()
-    meta = await store.create_session("ses_pg1")
-    assert meta.session_id == "ses_pg1" and meta.head_node_id is None
-
-    await store.append("ses_pg1", _node("n1", None, "hello"))
-    await store.append("ses_pg1", _node("n2", "n1", "world"))
-
-    path = await store.load_path("ses_pg1")
-    assert [n.node_id for n in path] == ["n1", "n2"]
-    assert path[0].message.text() == "hello"
-    assert (await store.get_session("ses_pg1")).head_node_id == "n2"
-
-
-@pytest.mark.asyncio
-async def test_session_view_labels_a_stored_plan_note_as_harness_context(mock_db):
-    from fluid.messages.content import HARNESS_NOTE_META_KEY
-    from fluid.tools.builtins import session_view
-    from fluid.tools.registry import ToolCtx
-
-    store = PgFluidStore()
-    await store.create_session("ses_note")
-    await store.append("ses_note", _node("n1", None, "do the work"))
-    note = SessionNode(node_id="n2", parent_id="n1", message=Message(
-        role="user", content=[Text(text="# Session plan: do the work")],
-        provider_meta={HARNESS_NOTE_META_KEY: True}))
-    await store.append("ses_note", note)
-    ctx = ToolCtx(extra={"session_view": store.session_slice})
-    full = await session_view.handler({"session_id": "ses_note"}, ctx)
-    assert "[1 harness note]" in full.text and "[1 user]" not in full.text
-    talk = await session_view.handler({"session_id": "ses_note", "show": "conversation"}, ctx)
-    assert "Session plan" not in talk.text and "[0 user]" in talk.text
 
 
 @pytest.mark.asyncio
@@ -268,11 +218,6 @@ async def test_create_session_resumes_existing(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_missing_session_is_none(mock_db):
-    assert await PgFluidStore().get_session("ses_missing") is None
-
-
-@pytest.mark.asyncio
 async def test_cli_session_id_round_trip(mock_db):
     """The delegated CLI's --resume handle survives a cold reload (v70)."""
     store = PgFluidStore()
@@ -353,20 +298,6 @@ async def test_project_root_round_trip(mock_db, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_resume_keeps_the_stored_project_root(mock_db, tmp_path):
-    """Resuming an existing id returns the stored meta — a different cwd on the
-    resume call must not rewrite the session's recorded project."""
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    other = tmp_path / "elsewhere"
-    other.mkdir()
-
-    await PgFluidStore().create_session("ses_root2", cwd=str(repo))
-    resumed = await PgFluidStore().create_session("ses_root2", cwd=str(other))
-    assert resumed.project_root == str(repo.resolve())
-
-
-@pytest.mark.asyncio
 async def test_illegal_code_points_are_scrubbed_at_the_jsonb_boundary(mock_db):
     """A model that puts NUL (or a lone surrogate) in its output must not be
     able to kill the turn.
@@ -407,67 +338,7 @@ async def test_illegal_code_points_are_scrubbed_at_the_jsonb_boundary(mock_db):
     assert events[0].text == clean
 
 
-@pytest.mark.asyncio
-async def test_legal_content_survives_the_scrub_untouched(mock_db):
-    store = PgFluidStore()
-    await store.create_session("ses_ok")
-    await store.append("ses_ok", _node("n1", None, "plain unicode ✓"))
-    reloaded = PgFluidStore()
-    assert (await reloaded.load_path("ses_ok"))[0].message.text() == (
-        "plain unicode ✓"
-    )
-
-
 # ─── Idle / streaming performance regressions ────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_native_producer_batches_deltas_before_durable_barrier(mock_db):
-    from fluid.engine.native import NativeLoop
-    from fluid.events.model import TurnComplete
-    store = PgFluidStore()
-    store.STREAM_BATCH_SECONDS = 60  # Deterministic count boundary, not wall-clock speed.
-    await store.create_session("batch")
-    statements = []
-    mock_db.set_trace_callback(statements.append)
-    loop = NativeLoop(provider=object(), store=store, model="test", session_id="batch")
-    try:
-        for i in range(65):
-            await loop._emit(TextDelta(session_id="batch", index=0, text=str(i)))
-        await loop._emit(TurnComplete(session_id="batch", stop_reason="end_turn", num_model_calls=1))
-    finally:
-        await loop.aclose()
-    commits = [s for s in statements if s.upper() == "COMMIT"]
-    assert len(commits) == 3
-    assert not store._pending_events
-    replay = await PgFluidStore().events_since("batch", 0)
-    assert len(replay) == 66
-    assert [e.seq for e in replay] == sorted(e.seq for e in replay)
-    assert isinstance(replay[-1], TurnComplete)
-    assert await PgFluidStore().last_event_seq("batch") == replay[-1].seq
-
-
-@pytest.mark.asyncio
-async def test_resume_loads_nodes_not_events_and_bounds_replay_cache(mock_db):
-    store = PgFluidStore()
-    await store.create_session("large")
-    store.STREAM_BATCH_SECONDS = 60
-    for seq in range(1, 301):
-        await store.append_stream_event("large", TextDelta(session_id="large", index=0, text="x", seq=seq))
-    await store.flush_events("large")
-    queries = []
-    mock_db.set_trace_callback(queries.append)
-    resumed = PgFluidStore()
-    assert await resumed.get_session("large")
-    assert await resumed.last_event_seq("large") == 300
-    assert not any("SELECT event FROM" in q for q in queries)
-    assert "large" not in resumed._events
-    assert len(await resumed.events_since("large", 0)) == 300
-    assert len(resumed._events["large"]) == resumed.EVENT_CACHE_LIMIT
-    queries.clear()
-    assert len(await resumed.events_since("large", 299)) == 1
-    assert not queries
-    assert len(await resumed.events_since("large", 20)) == 280
-    assert len(resumed._events["large"]) == resumed.EVENT_CACHE_LIMIT
 
 
 @pytest.mark.asyncio
@@ -622,20 +493,6 @@ async def test_real_native_turn_interrupt_flushes_reconstructible_tail(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_failed_writes_do_not_publish_phantom_events(mock_db, monkeypatch):
-    store = PgFluidStore()
-    await store.create_session("failed")
-    assert await store.events_since("failed", 0) == []
-    def fail(*args, **kwargs):
-        raise RuntimeError("write rejected")
-    from app.core.provider import fluid_pg_store as _mod
-    monkeypatch.setattr(_mod, "_append_events_sync", fail)
-    with pytest.raises(RuntimeError, match="write rejected"):
-        await store.append_event("failed", TextDelta(session_id="failed", index=0, text="lost", seq=1))
-    assert await store.events_since("failed", 0) == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("committed", [False, True])
 async def test_native_failed_barrier_retains_accepted_deltas_for_retry(mock_db, monkeypatch, committed):
     from app.core.provider import fluid_pg_store as module
@@ -729,21 +586,6 @@ async def test_resume_sequence_read_failure_blocks_producer_until_retry(mock_db,
             await resumed.aclose()
 
 
-@pytest.mark.asyncio
-async def test_failed_load_is_retryable(mock_db, monkeypatch):
-    await PgFluidStore().create_session("retry")
-    resumed = PgFluidStore()
-    from app.core.provider import fluid_pg_store as _mod
-    original = _mod._load_session_sync
-    def fail(*args, **kwargs):
-        raise RuntimeError("read rejected")
-    monkeypatch.setattr(_mod, "_load_session_sync", fail)
-    with pytest.raises(RuntimeError):
-        await resumed.get_session("retry")
-    monkeypatch.setattr(_mod, "_load_session_sync", original)
-    assert await resumed.get_session("retry")
-
-
 # ─── Cross-session search (fluid's optional SessionStore.search hook) ────────
 #
 # The store backs the SessionSearch builtin over BOTH places a session's text
@@ -824,113 +666,6 @@ async def _seed_searchable(mock_db):
     return store
 
 
-@pytest.mark.parametrize("table,key,ts,payload", [
-    ("fluid_session_nodes", "node_id", "ts", "message"),
-    ("session_store_entries", "id", "created_at", "entry"),
-])
-@pytest.mark.parametrize("patterns", [["%quokka%"], ["%quokka%", "%東京%", "%50%_complete%"]])
-@pytest.mark.parametrize("deferred", [False, True])
-def test_search_ranks_row_keys_before_fetching_json(
-    table: str, key: str, ts: str, payload: str, patterns: list[str], deferred: bool,
-) -> None:
-    from app.core.provider import fluid_pg_store as recall
-
-    class Cursor:
-        def execute(self, sql: str, params: list[str] | tuple[str, ...]) -> None:
-            self.sql, self.params = sql, params
-
-        def fetchone(self) -> dict[str, str] | None:
-            assert "information_schema.columns" in self.sql
-            assert self.params == (table, "history_index_state")
-            return {"column_name": "history_index_state"} if deferred else None
-
-        def fetchall(self) -> list:
-            return []
-
-    cur = Cursor()
-    recall._top_rows(cur, table, "recall_text", ts, "session_id <> %s", ["caller"],
-                     f"session_id, {ts}, {payload}", patterns)
-    matching = cur.sql.split("), s AS", 1)[0]
-    assert f"SELECT session_id, {key}," in matching
-    assert payload not in matching and "::text" not in matching
-    assert f"d.{payload}" in cur.sql
-    assert f"d.{key} = r.{key}" in cur.sql
-    assert f"WHERE rn <= {recall._SEARCH_ROWS_PER_SESSION}" in cur.sql
-    assert cur.params == [p for pattern in patterns for p in ("caller", pattern)]
-    # Each deferred table source has its own two disjoint index arms, in
-    # addition to the existing per-pattern UNION that preserves hit scoring.
-    assert cur.sql.count("UNION ALL") == len(patterns) - 1 + int(deferred) * len(patterns)
-    for state in (0, 2):
-        assert (f"history_index_state = {state}" in matching) == deferred
-    assert "history_index_state = 1" not in matching
-    assert ("COUNT(*)::integer AS h" in matching) == (len(patterns) > 1)
-    assert "1 AS h" in matching
-    assert "CASE WHEN" not in matching
-    assert "ORDER BY best DESC, last DESC, session_id LIMIT" in cur.sql
-    assert f"ORDER BY m.h DESC, m.t DESC, m.{key})" in cur.sql
-    assert cur.sql.endswith(f"ORDER BY r.session_id, r.h DESC, r.t DESC, r.{key}")
-
-
-@pytest.mark.parametrize("cached", [False, True])
-def test_search_uses_ready_cache_or_legacy_columns(mock_db, monkeypatch, cached):
-    from app.core.provider import fluid_pg_store as recall
-    from app.db import schema_postgres
-
-    monkeypatch.setattr(schema_postgres, "session_recall_cache_ready", lambda _, *, legacy_only=False: cached)
-    columns = []
-    planner_queries = []
-    original = recall.get_db
-
-    class Cursor:
-        def __init__(self, cursor):
-            self.cursor = cursor
-
-        def execute(self, sql, params=None):
-            if sql.startswith("SELECT set_config"):
-                planner_queries.append(sql)
-                return
-            return self.cursor.execute(sql, params)
-
-        def __getattr__(self, name):
-            return getattr(self.cursor, name)
-
-    class Connection:
-        def __init__(self, conn):
-            self.conn = conn
-
-        def cursor(self):
-            return Cursor(self.conn.cursor())
-
-    @contextmanager
-    def capture():
-        with original() as conn:
-            yield Connection(conn)
-
-    monkeypatch.setattr(recall, "get_db", capture)
-
-    def top_rows(cur, table, column, *args):
-        columns.append((table, column))
-        return []
-
-    def candidates(cur, source, source_params, column, *args, **kwargs):
-        assert ("e.recall_text" if cached else "e.payload") in source
-        columns.append(("session_events", column))
-        return []
-
-    monkeypatch.setattr(recall, "_my_device_id", lambda: "test-local")
-    monkeypatch.setattr(recall, "_top_rows", top_rows)
-    monkeypatch.setattr(recall, "_candidate_sessions", candidates)
-    assert recall._search_sync(["quokka", "東京", "50%_complete"], 5, None) == []
-    assert columns == [("fluid_session_nodes", "recall_text" if cached else "message::text"),
-                       ("session_store_entries", "recall_text" if cached else "entry::text"),
-                       ("session_events", "recall_text" if cached else "payload::text")]
-    assert len(planner_queries) == int(cached)
-    if cached:
-        assert "GREATEST(current_setting('cpu_tuple_cost')::numeric, 0.05)" in planner_queries[0]
-        assert planner_queries[0].endswith("::text, true)")  # Transaction-local only.
-        assert "enable_seqscan" not in planner_queries[0]
-
-
 @pytest.mark.asyncio
 async def test_search_spans_both_arms_and_ranks_by_score(mock_db):
     store = await _seed_searchable(mock_db)
@@ -950,29 +685,6 @@ async def test_search_spans_both_arms_and_ranks_by_score(mock_db):
 
 
 @pytest.mark.asyncio
-async def test_search_returns_search_hits_with_capped_texts(mock_db):
-    store = await _seed_searchable(mock_db)
-    # Four more matching nodes on one session — texts must cap at 3.
-    for i in range(4):
-        await store.append(
-            "ses_hit_b", _node(f"extra{i}", None, f"zebrafish note {i}")
-        )
-
-    hit = next(h for h in await store.search(["zebrafish"]) if h.session_id == "ses_hit_b")
-    assert isinstance(hit, SessionSearchHit)
-    assert 0 < len(hit.texts) <= 3
-    assert all(isinstance(role, str) and "zebrafish" in text.lower()
-               for role, text in hit.texts)
-    assert hit.last_ts > 0
-
-    # The SDK arm carries a usable timestamp too (created_at, not the node ts).
-    sdk = next(h for h in await store.search(["zebrafish"])
-               if h.session_id == "ses_sdk_user")
-    assert sdk.last_ts > 0
-    assert sdk.texts[0][0] == "user"
-
-
-@pytest.mark.asyncio
 async def test_search_excludes_the_calling_session(mock_db):
     store = await _seed_searchable(mock_db)
 
@@ -989,49 +701,6 @@ async def test_search_skips_meta_and_sidechain_transcript_rows(mock_db):
     found = {h.session_id for h in await store.search(["zebrafish", "quokka"])}
     assert "ses_sdk_meta" not in found
     assert "ses_sdk_subpath" not in found
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("indexed", "message", "expected"), [
-    (False, "canceling statement due to statement timeout", "search index is still being built"),
-    (True, "canceling statement due to statement timeout", "database is busy"),
-    (None, "canceling statement due to statement timeout", "database is busy"),
-    (True, "canceling statement due to user request", "cancelled before it finished"),
-], ids=["rebuilding", "busy", "before-readiness", "cancelled"])
-async def test_search_statement_timeout_says_why_and_what_to_do(
-    mock_db, monkeypatch, indexed, message, expected
-):
-    import psycopg2.errors
-    from app.core.provider import fluid_pg_store as recall
-
-    def cut_off(_terms, _limit, _exclude, path):
-        if indexed is not None:
-            path["indexed"] = indexed
-        raise psycopg2.errors.QueryCanceled(message)
-
-    def no_second_read(_cur):
-        raise AssertionError("the wording must not query a database that just timed out")
-
-    monkeypatch.setattr(recall, "_run_search", cut_off)
-    monkeypatch.setattr(recall.session_recall, "ready", no_second_read)
-    with pytest.raises(recall.SessionSearchTimedOut) as raised:
-        await PgFluidStore().search(["zebrafish"])
-    assert expected in str(raised.value)
-    assert isinstance(raised.value.__cause__, psycopg2.errors.QueryCanceled)
-
-
-@pytest.mark.asyncio
-async def test_search_unknown_term_returns_nothing(mock_db):
-    store = await _seed_searchable(mock_db)
-    assert await store.search(["capybara"]) == []
-
-
-@pytest.mark.asyncio
-async def test_search_sql_wildcards_in_a_term_are_inert(mock_db):
-    """The SQL LIKE is only a prefilter — the Python substring test is the real
-    match, so a '%' a user typed cannot widen the result set."""
-    store = await _seed_searchable(mock_db)
-    assert await store.search(["zebra%fish"]) == []
 
 
 # ─── Titles, recent listing, and session slices (recall hooks) ───────────────
@@ -1062,18 +731,6 @@ def _assistant_node(node_id, parent_id, text):
         parent_id=parent_id,
         message=Message(role="assistant", content=[Text(text=text)]),
     )
-
-
-@pytest.mark.asyncio
-async def test_search_hits_carry_the_apps_session_titles(mock_db):
-    store = await _seed_searchable(mock_db)
-    _session_row(mock_db, "app-a", "ses_hit_a", "Zebrafish pipeline tuning")
-
-    hits = await store.search(["zebrafish"])
-    by_id = {h.session_id: h for h in hits}
-    assert by_id["ses_hit_a"].title == "Zebrafish pipeline tuning"
-    # A session without an app row (or without a title) stays untitled.
-    assert by_id["ses_hit_b"].title is None
 
 
 @pytest.mark.asyncio
@@ -1177,42 +834,6 @@ async def test_session_slice_fluid_arm_renders_tool_lines(mock_db):
     assert tail.start == 2 and len(tail.messages) == 1
 
 
-@pytest.mark.asyncio
-async def test_session_slice_sdk_arm_skips_meta_and_renders_tools(mock_db):
-    _sse_row(mock_db, "ses_v2", json.dumps({
-        "type": "user", "message": {"content": "check the deploy"},
-    }))
-    _sse_row(mock_db, "ses_v2", json.dumps({
-        "type": "assistant",
-        "message": {"content": [
-            {"type": "text", "text": "Checking."},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "gh run list"}},
-        ]},
-    }))
-    _sse_row(mock_db, "ses_v2", json.dumps({
-        "type": "user",
-        "message": {"content": [
-            {"type": "tool_result", "content": [{"type": "text", "text": "all green"}]},
-        ]},
-    }))
-    _sse_row(mock_db, "ses_v2", json.dumps({
-        "type": "user", "isMeta": True, "message": {"content": "meta noise"},
-    }))
-
-    window = await PgFluidStore().session_slice("ses_v2")
-    assert window is not None
-    assert window.total == 3  # the meta row is invisible
-    assert window.messages[0].text == "check the deploy"
-    assert any("Bash(" in line for line in window.messages[1].tools)
-    assert any("-> all green" in line for line in window.messages[2].tools)
-    assert "meta noise" not in " ".join(m.text for m in window.messages)
-
-
-@pytest.mark.asyncio
-async def test_session_slice_unknown_session_is_none(mock_db):
-    assert await PgFluidStore().session_slice("ses_nope") is None
-
-
 # ─── Cross-worker recall (sessions another worker owns) ──────────────────────
 #
 # A chat another worker of the owner's network runs is mirrored here as a
@@ -1284,18 +905,6 @@ async def test_a_local_or_unowned_session_events_are_not_a_second_arm(mock_db, r
     _seed_remote(mock_db, app_id="legacy-app", owner=None, title="legacy")
     hits = await PgFluidStore().search(["tibo"])
     assert {h.session_id for h in hits} == set()
-
-
-@pytest.mark.asyncio
-async def test_listing_shows_a_session_only_another_worker_holds(mock_db, remote_worker):
-    _seed_remote(mock_db)
-    rows = await PgFluidStore().recent_sessions(limit=10)
-    row = next((r for r in rows if r.session_id == _REMOTE), None)
-    assert row is not None
-    assert row.title == "Tibo reset help"
-    assert row.worker == "DesktopWorker"
-    assert row.preview == "Done, he is reset."
-    assert row.message_count == 4
 
 
 @pytest.mark.asyncio

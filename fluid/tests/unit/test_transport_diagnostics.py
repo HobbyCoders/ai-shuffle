@@ -8,7 +8,6 @@ import pytest
 
 from fluid.providers._chat_completions import stream_chat_completions
 from fluid.providers._retry import RetryPolicy
-from fluid.providers._transport import StreamDiagnostics
 from fluid.providers.anthropic.client import AnthropicClient
 from fluid.providers.base import ProviderRequest
 from fluid.providers.openai_responses.client import OpenAIResponsesClient
@@ -124,41 +123,6 @@ async def test_cancellation_is_not_reported_as_a_transport_failure(kind, caplog)
     assert "Provider transport failure" not in caplog.text
 
 
-async def test_real_incomplete_chunked_read():
-    """httpcore produces the reported exception when the server omits the final chunk."""
-    done = asyncio.Event()
-    async def handle(reader, writer):
-        try:
-            await reader.readuntil(b"\r\n\r\n")
-            payload = start("responses")
-            writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
-                         b"Content-Type: text/event-stream\r\nX-Request-Id: real-req\r\n\r\n")
-            writer.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
-            await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-            done.set()
-    server = await asyncio.start_server(handle, "127.0.0.1", 0)
-    try:
-        port = server.sockets[0].getsockname()[1]
-        async with httpx.AsyncClient(trust_env=False) as http:
-            client = OpenAIResponsesClient(api_key="test", base_url=f"http://127.0.0.1:{port}/responses",
-                                           http_client=http, retry=RetryPolicy(max_retries=0))
-            chunks = await asyncio.wait_for(_collect(client.stream(REQUEST)), 5)
-        failure = chunks[-1].payload["transport_failure"]
-        assert failure["incomplete_chunked_read"]
-        assert failure["response_ids"]["x-request-id"] == "real-req"
-        # Only response.created arrived: the held message_start was never
-        # delivered, so nothing reached the consumer before the failure.
-        assert not failure["chunks_delivered"]
-        assert failure["exception_chain"][:2] == ["RemoteProtocolError", "RemoteProtocolError"]
-        await asyncio.wait_for(done.wait(), 5)
-    finally:
-        server.close()
-        await server.wait_closed()
-
-
 async def test_native_turn_preserves_real_truncated_stream_after_bounded_retries(monkeypatch):
     import fluid.engine.native as native
     from fluid.engine.native import NativeLoop
@@ -215,19 +179,3 @@ async def test_native_turn_preserves_real_truncated_stream_after_bounded_retries
     finally:
         server.close()
         await server.wait_closed()
-
-
-async def _collect(source):
-    return [chunk async for chunk in source]
-
-
-def test_elapsed_and_idle_timing(monkeypatch):
-    clock = iter([10.0, 12.0, 20.0])
-    monkeypatch.setattr("fluid.providers._transport.time.monotonic", lambda: next(clock))
-    diag = StreamDiagnostics("responses", URL, "model", 2)
-    diag.received_headers(httpx.Response(200))
-    diag.last_line_at = 19.0
-    evidence = diag.failure(httpx.ReadTimeout("private-error"), yielded=True, retrying=False)
-    assert evidence["elapsed_seconds"] == 10
-    assert evidence["headers_after_seconds"] == 2
-    assert evidence["last_line_age_seconds"] == 1

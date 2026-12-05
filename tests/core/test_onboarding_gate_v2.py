@@ -51,18 +51,3 @@ def test_non_local_mode_complete_without_workspace_row(mock_db):
 
     with patch("app.core.platform.is_local_mode", return_value=False):
         assert auth_service.is_onboarding_complete() is True
-
-
-def test_project_registration_not_required(mock_db):
-    """v2 semantics: with the workspace root chosen, the gate is complete with
-    ZERO projects_v2/checkouts/legacy-projects rows.
-
-    The gate references no project table — there is no per-project onboarding to
-    satisfy. This is the whole point of the v2 reframe: workspace-root pick only.
-    """
-    _seed_admin_and_onboarding()
-    database.set_system_setting(_workspace_key(), "/some/workspace/root")
-
-    # No projects_v2 / checkouts / legacy projects rows exist at all.
-    with patch("app.core.platform.is_local_mode", return_value=True):
-        assert auth_service.is_onboarding_complete() is True

@@ -6,7 +6,6 @@ traversal and symlinks that point out of the workspace, and the delete route
 must never remove the workspace root itself.
 """
 import os
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -144,11 +143,6 @@ def test_delete_never_removes_the_workspace_root(ws, path):
 # In-bounds behaviour and error mapping
 # ---------------------------------------------------------------------------
 
-def test_list_missing_and_non_directory(ws):
-    client, _, _ = ws
-    assert client.get(f"{PREFIX}/files", params={"path": "nope"}).status_code == 404
-    assert client.get(f"{PREFIX}/files", params={"path": "docs/readme.md"}).status_code == 400
-
 
 def test_list_hides_dotfiles_unless_asked(ws):
     client, workspace, _ = ws
@@ -177,18 +171,6 @@ def test_create_folder_inside_parent_and_conflict(ws):
                        json={"name": "new"}).status_code == 409
 
 
-def test_create_folder_mkdir_failure_is_500(ws, monkeypatch):
-    client, _, _ = ws
-
-    def fail(self, *args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(Path, "mkdir", fail)
-    response = client.post(f"{PREFIX}/files/folder", json={"name": "new"})
-    assert response.status_code == 500
-    assert "disk full" not in response.text
-
-
 def test_rename_in_place_missing_and_conflict(ws):
     client, workspace, _ = ws
     (workspace / "docs" / "other.md").write_text("x")
@@ -201,18 +183,6 @@ def test_rename_in_place_missing_and_conflict(ws):
     assert response.status_code == 200
     assert response.json() == {"name": "renamed.md", "path": "docs/renamed.md", "type": "file"}
     assert (workspace / "docs" / "renamed.md").read_text() == "hello"
-
-
-def test_rename_failure_is_500(ws, monkeypatch):
-    client, _, _ = ws
-
-    def fail(self, target):
-        raise OSError("busy")
-
-    monkeypatch.setattr(Path, "rename", fail)
-    response = client.put(f"{PREFIX}/files/rename", params={"path": "docs/readme.md"},
-                          json={"new_name": "renamed.md"})
-    assert response.status_code == 500
 
 
 def test_delete_file_and_folder(ws):

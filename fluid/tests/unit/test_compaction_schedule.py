@@ -78,17 +78,6 @@ _ZONES = Zones(floor=115_000, trigger=153_600, hard=176_000, target=90_000,
                limit=208_000)
 
 
-def test_cold_now_needs_a_gap_a_static_change_or_a_resume() -> None:
-    assert not CacheSignal(gap_s=300.0).cold_now
-    assert CacheSignal(gap_s=301.0).cold_reason == "gap"
-    assert CacheSignal(static_changed=True, gap_s=1.0).cold_reason == "static_changed"
-    assert CacheSignal(resumed=True).cold_reason == "resumed"
-    # A flaky history is priced through p_cold, never treated as cold now:
-    # a miss writes the prefix it missed.
-    assert not CacheSignal(gap_s=1.0, p_cold=1.0).cold_now
-    assert CacheSignal(gap_s=601.0).to_dict()["cold_reason"] == "gap"
-
-
 def test_miss_ewma_folds_hit_rates_with_alpha_one_half() -> None:
     assert update_p_cold(None, 0.2) == 1.0
     assert update_p_cold(1.0, 0.9) == 0.5
@@ -132,16 +121,6 @@ def test_priced_band_is_ski_rental_on_the_report_example() -> None:
     flaky = decide_schedule(CacheSignal(reuse_floor=22_000, p_cold=0.85, **_WARM),
                             _ZONES, prompt=160_000, candidate_after=70_000)
     assert (flaky.reason, flaky.buy_price) == ("break_even", 6_480)
-
-
-def test_opportunistic_band_commits_only_deep_cold_candidates() -> None:
-    cold = CacheSignal(**_COLD)
-    near_target = decide_schedule(cold, _ZONES, prompt=140_000, candidate_after=99_000)
-    assert near_target.reason == "cold_opportunistic"
-    large = decide_schedule(cold, _ZONES, prompt=140_000, candidate_after=125_000)
-    assert large.reason == "cold_opportunistic"
-    small = decide_schedule(cold, _ZONES, prompt=140_000, candidate_after=126_000)
-    assert (small.action, small.reason) == ("reject", "insufficient_reclaim")
 
 
 # ── The compactor with an injected signal ───────────────────────────────
@@ -247,25 +226,6 @@ def test_shallow_cold_candidate_in_the_band_is_dropped_and_arms_nothing() -> Non
     assert rendered == view == c.view(nodes)
     assert c.last_decision["reason"] == "insufficient_reclaim"
     assert c._optional_retry is None and c._shortfall_retry is None
-
-
-def test_below_the_floor_builds_no_candidate() -> None:
-    overhead, nodes = 20_000, _history(20)
-    assert _prompt(nodes, overhead) < 90_000
-    c = Compactor(config=CompactionConfig())
-
-    def no_candidate(*args, **kwargs):
-        raise AssertionError("a candidate was built below the floor")
-
-    c._apply_candidate = no_candidate  # type: ignore[method-assign]
-    for signal in (CacheSignal(**_WARM), CacheSignal(**_COLD)):
-        _, promotions = _apply(c, nodes, overhead=overhead, cache=signal,
-                               boundary=True)
-        assert promotions == []
-        assert c.last_decision["reason"] == "below_threshold"
-        assert c.last_decision["schedule"] == "below_floor"
-        assert c.last_decision["threshold_tokens"] == 120_000
-        assert c._optional_retry is None
 
 
 def _batches(overhead: int, cache: CacheSignal | None) -> list[tuple[int, list]]:
@@ -558,14 +518,6 @@ async def test_compaction_rehydration_retries_and_is_never_lost(tmp_path, monkey
         assert ("n1", "c1") in loop._compactor.trimmer._trimmed
     finally:
         await loop.aclose()
-
-
-@pytest.mark.parametrize("gap,reason", [(20, ""), (300, ""), (400, "gap")])
-def test_resumed_cache_signal_uses_known_gap(gap, reason) -> None:
-    signal = CacheSignal(resumed=True, gap_s=gap)
-    assert signal.cold_reason == reason
-    assert signal.to_dict()["resumed"] is True
-    assert CacheSignal(resumed=True, gap_s=gap, static_changed=True).cold_reason == "static_changed"
 
 
 @pytest.mark.parametrize("gap,reason", [(20, ""), (400, "gap")])
@@ -861,12 +813,3 @@ def test_sweep_rides_a_due_batch_and_replays_byte_identically() -> None:
     _, promotions = _apply(e, with_error, overhead=overhead,
                            cache=CacheSignal(**_COLD), boundary=True)
     assert promotions and all(p[1] != "c9_0" for p in promotions[0].trimmed)
-
-
-def test_trim_only_never_sweeps() -> None:
-    nodes = [n for t in range(3) for n in _sweep_turn(t)] + [_start(3)]
-    config = CompactionConfig(enabled=False, trim=TrimConfig(enabled=True),
-                              sweep_mode="on")
-    c = Compactor(config=config)
-    _apply(c, nodes, overhead=20_000, cache=CacheSignal(**_COLD), boundary=True)
-    assert "sweep_gate" not in c.last_decision

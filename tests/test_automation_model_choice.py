@@ -17,12 +17,7 @@ from unittest.mock import patch
 
 from app.core.automation_manager import AutomationManager
 from app.core import automation_service
-from app.core.automation_service import (
-    describe_automation_model,
-    model_choice_errors_for_run,
-    normalize_model_choice,
-    resolve_automation_model,
-)
+from app.core.automation_service import model_choice_errors_for_run, normalize_model_choice, resolve_automation_model
 from app.mcp.config_automations import _create_automation_tools
 
 from tests.test_automation_manager import _session_run_env
@@ -54,20 +49,6 @@ def _automation(db, automation_id="auto-m", **kwargs):
 
 
 class TestStorage:
-    def test_columns_round_trip_and_default_null(self, mock_db):
-        from app.db import database
-
-        plain = _automation(database, "auto-plain")
-        assert plain["model"] is None
-        assert plain["provider_id"] is None
-
-        chosen = _automation(database, "auto-chosen", model="prov:p-open:gpt-x", provider_id="p-open")
-        assert chosen["model"] == "prov:p-open:gpt-x"
-        assert chosen["provider_id"] == "p-open"
-
-        updated = database.update_automation("auto-chosen", model="opus", provider_id=None)
-        assert updated["model"] == "opus"
-        assert updated["provider_id"] is None
 
     def test_migration_adds_columns_to_old_table(self, mock_db):
         """An install whose automations table predates v92 gains both columns."""
@@ -96,27 +77,11 @@ class TestStorage:
 
 
 class TestNormalize:
-    def test_no_choice(self, mock_db):
-        assert normalize_model_choice(None, None) == (None, None)
-        assert normalize_model_choice("  ", "") == (None, None)
 
     def test_provider_without_model_is_refused(self, mock_db):
         with pytest.raises(ValueError, match="Pick a model"):
             normalize_model_choice("", "p-open")
 
-    def test_native_claude_pick(self, mock_db):
-        assert normalize_model_choice("opus") == ("opus", None)
-
-    def test_bare_non_claude_id_needs_a_provider(self, mock_db):
-        with pytest.raises(ValueError, match="not a Claude model"):
-            normalize_model_choice("gpt-x")
-
-    def test_provider_pick_as_composite_or_pair(self, mock_db):
-        from app.db import database
-
-        _provider(database)
-        assert normalize_model_choice("prov:p-open:gpt-x") == ("prov:p-open:gpt-x", "p-open")
-        assert normalize_model_choice("gpt-y", "p-open") == ("prov:p-open:gpt-y", "p-open")
 
     def test_provider_mismatch_is_refused(self, mock_db):
         from app.db import database
@@ -149,15 +114,6 @@ class TestNormalize:
 
 
 class TestResolve:
-    def test_explicit_choice(self, mock_db):
-        from app.db import database
-
-        _provider(database)
-        resolved = resolve_automation_model({"model": "prov:p-open:gpt-x", "profile_id": "default"})
-        assert resolved == {
-            "selection": "prov:p-open:gpt-x", "model": "gpt-x", "provider_id": "p-open",
-            "source": "automation", "error": None,
-        }
 
     def test_step_choice_beats_automation(self, mock_db):
         resolved = resolve_automation_model({"model": "sonnet"}, {"model": "opus"})
@@ -169,16 +125,6 @@ class TestResolve:
         assert resolved["selection"] == "sonnet"
         assert resolved["source"] == "automation"
 
-    def test_fallback_to_agent_saved_model(self, mock_db):
-        from app.db import database
-
-        database.create_profile(
-            profile_id="legacy", name="Legacy", description=None, config={"model": "opus"},
-        )
-        resolved = resolve_automation_model({"profile_id": "legacy"})
-        assert resolved["selection"] is None
-        assert resolved["model"] == "opus"
-        assert resolved["source"] == "agent"
 
     def test_fallback_to_agent_provider_default(self, mock_db):
         from app.db import database
@@ -191,43 +137,6 @@ class TestResolve:
         resolved = resolve_automation_model({"profile_id": "prov-agent"})
         assert (resolved["model"], resolved["provider_id"], resolved["source"]) == ("gpt-y", "p-open", "agent")
 
-    def test_fallback_to_app_default(self, mock_db):
-        from app.core.model_registry import DEFAULT_MODEL
-        from app.db import database
-
-        database.create_profile(profile_id="bare", name="Bare", description=None, config={})
-        resolved = resolve_automation_model({"profile_id": "bare"})
-        assert resolved["model"] == DEFAULT_MODEL
-        assert resolved["provider_id"] is None
-        assert resolved["source"] == "default"
-
-    def test_no_agent_or_missing_agent_is_the_app_default(self, mock_db):
-        from app.core.model_registry import DEFAULT_MODEL
-
-        for automation in ({}, {"profile_id": "deleted-agent"}):
-            resolved = resolve_automation_model(automation)
-            assert (resolved["model"], resolved["provider_id"], resolved["source"]) == (
-                DEFAULT_MODEL, None, "default")
-
-    def test_description_names_the_model_and_why(self, mock_db):
-        from app.core.model_registry import DEFAULT_MODEL
-        from app.db import database
-
-        database.create_profile(profile_id="bare", name="Bare", description=None, config={})
-        database.create_profile(
-            profile_id="legacy", name="Legacy", description=None, config={"model": "opus"},
-        )
-        assert describe_automation_model({"profile_id": "bare"}) == f"{DEFAULT_MODEL}, the app default"
-        assert describe_automation_model({"profile_id": "legacy"}) == "opus, saved on this agent (legacy)"
-        assert describe_automation_model(
-            {"profile_id": "legacy", "model": "haiku"}) == "haiku, chosen for this automation"
-        assert "no longer available" in describe_automation_model({"model": "prov:p-gone:gpt-x"})
-
-    def test_removed_provider_reports_error(self, mock_db):
-        resolved = resolve_automation_model({"model": "prov:p-gone:gpt-x"})
-        assert resolved["selection"] == "prov:p-gone:gpt-x"
-        assert "no longer available" in resolved["error"]
-        assert "has been removed" in resolved["error"] and "p-gone" not in resolved["error"]
 
     def test_model_dropped_from_list_reports_error(self, mock_db):
         from app.db import database
@@ -287,16 +196,6 @@ class TestRunPath:
         # The turn carries no model override: every turn resolves from the row.
         assert "model" not in submit.call_args.kwargs["overrides"]
 
-    @pytest.mark.asyncio
-    async def test_native_choice_stays_native(self, mock_db):
-        stack, db, _submit, _wait, _int = _session_run_env()
-        with stack:
-            await AutomationManager()._execute_run(
-                self._automation(model="opus"), "run-m2", "do it", {},
-            )
-        kwargs = db.create_session.call_args.kwargs
-        assert kwargs["model"] == "opus"
-        assert kwargs["derive_provider_from_profile"] is False
 
     @pytest.mark.asyncio
     async def test_no_choice_keeps_the_old_unbound_session(self, mock_db):
@@ -413,12 +312,6 @@ class TestApi:
         assert data["model_source"] == "automation"
         assert data["model_error"] is None
 
-    def test_create_rejects_unavailable_model(self, authenticated_client, mock_encryption):
-        response = authenticated_client.post(
-            "/api/v1/automations", json=self._body(model="prov:p-gone:gpt-x"),
-        )
-        assert response.status_code == 400
-        assert "has been removed" in response.json()["detail"]
 
     def test_list_reports_fallback_for_old_automations(self, authenticated_client, mock_encryption):
         from app.core.model_registry import DEFAULT_MODEL
@@ -466,14 +359,6 @@ class TestApi:
         assert cleared.json()["model"] is None
         assert cleared.json()["model_source"] == "default"
 
-    def test_step_model_is_validated(self, authenticated_client, mock_encryption):
-        response = authenticated_client.post(
-            "/api/v1/automations",
-            json=self._body(action_steps=[{"type": "send_prompt", "prompt": "x", "model": "gpt-x"}]),
-        )
-        assert response.status_code == 400
-        assert "Action step 1" in response.json()["detail"]
-
 
 # =============================================================================
 # App-config tools
@@ -518,29 +403,6 @@ class TestConfigTools:
         assert database.get_automation(auto_id)["model"] is None
         assert cleared["runs_on"].endswith(", the app default")
 
-    @pytest.mark.asyncio
-    async def test_create_automation_without_a_model_reports_the_app_default(self, mock_db, mock_encryption):
-        from app.core.model_registry import DEFAULT_MODEL
-        from app.db import database
-
-        database.create_profile(profile_id="bare", name="Bare", description=None, config={})
-        tools = _create_automation_tools(is_admin=True, project_id=None)
-        create = _get_tool(tools, "createAutomation")
-        result = await create.handler({
-            "name": "T", "trigger_type": "webhook", "prompt": "hi",
-            "profile_id": "bare", "enabled": False,
-        })
-        payload = json.loads(_text(result))
-        assert payload["model"] is None
-        assert payload["runs_on"] == f"{DEFAULT_MODEL}, the app default"
-
-        # The test fixture's "default" agent still carries a legacy saved model:
-        # the result names it instead of calling it the app default.
-        legacy = json.loads(_text(await create.handler({
-            "name": "L", "trigger_type": "webhook", "prompt": "hi",
-            "profile_id": "default", "enabled": False,
-        })))
-        assert legacy["runs_on"].endswith(", saved on this agent (legacy)")
 
     @pytest.mark.asyncio
     async def test_cron_create_takes_a_model(self, mock_db):

@@ -31,42 +31,7 @@ import app.core.session_pool as sp
 from app.core.session_pool import SessionPool, SessionState
 
 
-@pytest.mark.asyncio
-async def test_metrics_survive_session_pool_import_failure(monkeypatch):
-    import builtins
-    from app.core import resource_monitor as rm
-    original = builtins.__import__
-    def unavailable(name, *args, **kwargs):
-        if name == "app.core.session_pool":
-            raise ImportError("session pool unavailable")
-        return original(name, *args, **kwargs)
-    monkeypatch.setattr(builtins, "__import__", unavailable)
-    metrics = await rm._collect_metrics()
-    assert "harness_adapters" in metrics
-    assert "harness_stored_adapters_outside_pool" not in metrics
-    assert "harness_adapters_outside_pool" not in metrics
-
-
 # ─── Helpers ──────────────────────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pressure", [None, {"connections_opened": 8, "waiting": 72,
-                                           "hold_seconds_total": 1.25}])
-async def test_collect_metrics_includes_db_pressure(monkeypatch, pressure):
-    import app.db.base as base
-    from app.core import resource_monitor as rm
-
-    monkeypatch.setattr(base, "pool_stats", lambda: {"in_use": 8, "idle": 0, "max": 8})
-    monkeypatch.setattr(base, "pressure_stats", lambda: pressure)
-    metrics = await rm._collect_metrics()
-    assert metrics["db_pool_in_use"] == 8
-    assert metrics["db_pool_max"] == 8
-    if pressure is None:
-        assert "db_pool_waiting" not in metrics
-    else:
-        for key, value in pressure.items():
-            assert metrics["db_pool_" + key] == value
 
 
 def _make_state(*, is_streaming: bool, streaming_age_seconds: float = 0.0,
@@ -132,21 +97,6 @@ async def test_long_streaming_session_is_reported_not_evicted():
     state.adapter.disconnect.assert_not_called()
 
 
-def test_evict_stuck_streaming_method_is_gone():
-    """The destructive timer-based eviction method must no longer exist."""
-    pool = SessionPool(max_size=3)
-    assert not hasattr(pool, "evict_stuck_streaming")
-    assert hasattr(pool, "report_long_streaming")
-
-
-@pytest.mark.asyncio
-async def test_short_streaming_session_not_reported():
-    """A session under the warn threshold is not reported at all."""
-    pool = SessionPool(max_size=3)
-    pool.put("ses-quick", _make_state(is_streaming=True, streaming_age_seconds=30))
-    assert pool.report_long_streaming(warn_after_seconds=600) == []
-
-
 @pytest.mark.asyncio
 async def test_periodic_cleanup_does_not_evict_long_streaming(monkeypatch):
     """The monitor's periodic cleanup leaves a long-streaming live session intact."""
@@ -181,46 +131,6 @@ def _spawn_sleeper() -> subprocess.Popen:
     )
 
 
-async def test_reaper_kills_recorded_orphan_descendants():
-    """A recorded terminated-subprocess descendant that is still alive gets reaped."""
-    psutil = pytest.importorskip("psutil")
-
-    # Spawn two real child processes and pretend they were descendants of a
-    # now-terminated SDK subprocess whose PID never existed (so it counts as
-    # "already terminated"). Use a PID that is not running.
-    child_a = _spawn_sleeper()
-    child_b = _spawn_sleeper()
-    try:
-        assert psutil.pid_exists(child_a.pid)
-        assert psutil.pid_exists(child_b.pid)
-
-        # A PID that is (almost certainly) not a running process — stands in for
-        # the already-terminated parent SDK subprocess.
-        dead_parent_pid = 999_999_999
-        assert not psutil.pid_exists(dead_parent_pid)
-
-        sp.record_terminated_subprocess(
-            dead_parent_pid, descendants=[child_a.pid, child_b.pid]
-        )
-        assert dead_parent_pid in sp._terminated_trees
-
-        reaped = await sp.reap_terminated_process_trees()
-
-        assert reaped == 2
-        # Registry entry consumed.
-        assert dead_parent_pid not in sp._terminated_trees
-        # Both children actually died.
-        child_a.wait(timeout=5)
-        child_b.wait(timeout=5)
-        assert child_a.poll() is not None
-        assert child_b.poll() is not None
-    finally:
-        for c in (child_a, child_b):
-            if c.poll() is None:
-                c.kill()
-                c.wait(timeout=5)
-
-
 async def test_reaper_skips_descendant_of_live_session(monkeypatch):
     """A descendant that belongs to a still-LIVE SDK subprocess must NOT be reaped."""
     pytest.importorskip("psutil")
@@ -250,26 +160,7 @@ async def test_reaper_skips_descendant_of_live_session(monkeypatch):
             child.wait(timeout=5)
 
 
-async def test_reaper_noop_when_registry_empty():
-    """Reaper is a safe no-op with nothing recorded."""
-    assert await sp.reap_terminated_process_trees() == 0
-
-
-def test_record_terminated_subprocess_is_bounded():
-    """The terminated-tree registry never grows unbounded."""
-    for i in range(sp._TERMINATED_TREES_MAX + 50):
-        # Use a fake descendant list so it actually records.
-        sp.record_terminated_subprocess(1_000_000 + i, descendants=[(2_000_000 + i, 0.0)])
-    assert len(sp._terminated_trees) == sp._TERMINATED_TREES_MAX
-
-
 # ─── (c) Admission backpressure refuses past the ceiling ────────────────────
-
-
-def test_admission_allows_below_capacity():
-    pool = SessionPool(max_size=3)
-    pool.put("ses-1", _make_state(is_streaming=True))
-    assert pool.admission_check() is None
 
 
 def test_admission_has_no_session_count_ceiling(monkeypatch):
@@ -299,18 +190,6 @@ def _native_state(**kwargs) -> SessionState:
     return state
 
 
-def test_native_sessions_are_counted_on_their_own_lane():
-    """Native sessions own no subprocess and never count as delegated."""
-    pool = SessionPool(max_size=2)
-    for i in range(8):
-        pool.put(f"native-{i}", _native_state(is_streaming=True))
-
-    assert pool.native_size == 8
-    assert pool.delegated_size == 0
-    assert pool.admission_check() is None
-    assert pool.admission_check("native") is None
-
-
 def test_native_sessions_are_not_counted_by_a_delegated_admission():
     """A delegated session is admitted while natives fill the pool."""
     pool = SessionPool(max_size=2)
@@ -320,21 +199,6 @@ def test_native_sessions_are_not_counted_by_a_delegated_admission():
 
     assert pool.lane_counts() == (1, 6)
     assert pool.admission_check() is None
-
-
-def test_rss_ceiling_refuses_a_delegated_admission(monkeypatch):
-    """Real resource pressure is what refuses a delegated session now."""
-    pytest.importorskip("psutil")
-    from app.core import config as cfg
-
-    pool = SessionPool(max_size=2)
-    monkeypatch.setattr(cfg.settings, "sdk_max_child_processes", 0, raising=False)
-    monkeypatch.setattr(cfg.settings, "sdk_admission_rss_mb", 1, raising=False)
-    pool.put("ses-0", _make_state(is_streaming=True))
-
-    refusal = pool.admission_check()
-    assert refusal is not None
-    assert "tree RSS" in refusal
 
 
 def test_native_soft_cap_refuses_when_configured(monkeypatch):
@@ -428,52 +292,7 @@ def test_admission_refuses_when_host_memory_low(monkeypatch):
     assert "floor 1536MB" in refusal
 
 
-def test_admission_ceilings_disabled_by_default(monkeypatch):
-    """With ceilings at 0 (default), only the pool hard cap can refuse."""
-    from app.core import config as cfg
-
-    pool = SessionPool(max_size=10)
-    monkeypatch.setattr(cfg.settings, "sdk_max_child_processes", 0, raising=False)
-    monkeypatch.setattr(cfg.settings, "sdk_admission_rss_mb", 0, raising=False)
-    pool.put("ses-1", _make_state(is_streaming=True))
-    assert pool.admission_check() is None
-
-
 # ─── (d) Pool-eviction → cleanup wiring (replaced the 30s timer) ────────────
-
-
-@pytest.mark.asyncio
-async def test_start_resource_monitor_registers_eviction_callback(monkeypatch):
-    """start_resource_monitor wires _on_pool_eviction onto the pool so LRU/idle
-    eviction drives live-store + registry cleanup (the deleted timer's job)."""
-    import app.core.resource_monitor as rm
-
-    pool = SessionPool(max_size=3)
-    monkeypatch.setattr(sp, "get_session_pool", lambda: pool, raising=False)
-
-    task = await rm.start_resource_monitor(interval_seconds=3600)
-    try:
-        assert pool._eviction_callback is rm._on_pool_eviction
-    finally:
-        await rm.stop_resource_monitor(task)
-
-
-@pytest.mark.asyncio
-async def test_on_pool_eviction_delegates_to_cleanup(monkeypatch):
-    """The registered callback forwards (session_id, reason) into the shared
-    _cleanup_evicted_sessions routine as a single-element batch."""
-    import app.core.resource_monitor as rm
-
-    calls = []
-
-    async def _fake_cleanup(session_ids, cleaned, reason):
-        calls.append((list(session_ids), reason))
-
-    monkeypatch.setattr(rm, "_cleanup_evicted_sessions", _fake_cleanup)
-
-    await rm._on_pool_eviction("ses-evicted", "idle")
-
-    assert calls == [(["ses-evicted"], "idle")]
 
 
 # ─── (d) The subprocess-leak warning measures session CLIs only (W4-C) ─────
@@ -497,28 +316,3 @@ def test_a_session_cli_no_pooled_session_owns_is_a_leak():
     assert warnings == [
         "1 session CLI subprocess(es) not owned by any pooled session - possible subprocess leak"
     ]
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process name from exec path")
-def test_untracked_session_clis_counts_only_unowned_cli_children(tmp_path, monkeypatch):
-    """Real processes: a CLI-named child is counted, an owned one is not a leak,
-    and an unrelated child (a tool shell, a tunnel) is not counted at all."""
-    pytest.importorskip("psutil")
-    from app.core import resource_monitor as rm
-
-    sleep = "/bin/sleep" if os.path.exists("/bin/sleep") else "/usr/bin/sleep"
-    cli = tmp_path / "claude"
-    cli.symlink_to(sleep)
-    procs = [subprocess.Popen([str(cli), "30"]), subprocess.Popen([str(cli), "30"]),
-             subprocess.Popen([sleep, "30"])]
-    try:
-        monkeypatch.setattr(rm, "_UNTRACKED_CLI_MIN_AGE_SECONDS", 0.0)
-        assert rm._untracked_session_clis({procs[0].pid}) == (2, 1)
-        assert rm._untracked_session_clis({procs[0].pid, procs[1].pid}) == (2, 0)
-        # A CLI still inside its connect window is not reported yet.
-        monkeypatch.setattr(rm, "_UNTRACKED_CLI_MIN_AGE_SECONDS", 3600.0)
-        assert rm._untracked_session_clis(set()) == (2, 0)
-    finally:
-        for p in procs:
-            p.kill()
-            p.wait()

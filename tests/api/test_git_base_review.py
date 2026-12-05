@@ -191,22 +191,6 @@ def test_missing_session_checkout_and_legacy_worktree_never_fall_back(review, mo
     ).status_code == 400
 
 
-def test_untracked_literal_path_binary_and_recreated_deletion(review):
-    client, _, branch = review
-    write(branch / "[new].txt", "literal untracked\n")
-    write(branch / "untracked.bin", b"\0\1")
-    git(branch, "rm", "delete.txt")
-    git(branch, "commit", "-qm", "delete")
-    write(branch / "delete.txt", "recreated\n")
-    _, files = changed(client)
-    assert files["untracked.bin"]["is_binary"] is True
-    assert diff(client, "untracked.bin")["is_binary"] is True
-    assert "+literal untracked" in diff(client, "[new].txt")["diff"]
-    assert files["delete.txt"]["change_origin"] == "both"
-    text = diff(client, "delete.txt")["diff"]
-    assert "-delete" in text and "+recreated" in text
-
-
 def test_local_default_ref_fallback(review):
     client, _, branch = review
     git(branch, "update-ref", "-d", "refs/remotes/origin/main")

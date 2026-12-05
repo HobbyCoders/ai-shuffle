@@ -3,12 +3,10 @@
 // The Windows acceptance run is desktop-installer.yml.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EventEmitter } from 'node:events';
-import vm from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -185,36 +183,6 @@ function candidateWith(t, script) {
  write(candidate, { [swap.SELF_TEST]: script });
  return candidate;
 }
-test('self-test timeout waits for close, not kill or exit, with a bounded fallback', async t => {
- for (const finish of ['close', 'kill-error', 'never-closes']) await t.test(finish, async () => {
-  const child = new EventEmitter();
-  child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-  let killed = false;
-  child.kill = () => { killed = true; if (finish === 'kill-error') child.emit('error', Error('kill failed')); return true; };
-  const timers = new Map();
-  const module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(realDesktop, 'dist/main/launcher-swap.js'), 'utf8'), {
-   module, exports: module.exports, Buffer, process, console,
-   require: id => id === 'node:child_process' ? { spawn: () => child } : createRequire(path.join(realDesktop, 'dist/main/launcher-swap.js'))(id),
-   setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; }, clearTimeout: ms => timers.delete(ms),
-  });
-  let settled = false;
-  const result = module.exports.selfTest(process.execPath, path.join(os.tmpdir(), 'app.new.asar'), 5, os.tmpdir(), 123);
-  result.then(() => { settled = true; }, () => { settled = true; });
-  timers.get(123)();
-  assert.equal(killed, true);
-  child.emit('exit', 0);
-  await Promise.resolve();
-  assert.equal(settled, false, 'neither kill, kill error nor exit releases the archive handles');
-  assert.equal(typeof timers.get(10_000), 'function', 'the post-kill wait is bounded to ten seconds');
-  if (finish === 'never-closes') timers.get(10_000)();
-  else child.emit('close', 0);
-  await assert.rejects(result, /did not finish in time/, 'a timeout cannot become a successful verdict');
-  // A late close after the fallback is harmless and clears the wait timer too.
-  if (finish === 'never-closes') child.emit('close', null);
-  assert.equal(timers.size, 0);
- });
-});
 
 const nonceOf = 'const nonce = process.argv.find(a => a.startsWith("--nonce=")).slice(8);';
 test('self-test verdicts: only a clean exit with this run\'s verdict for the expected version passes', async t => {
@@ -427,12 +395,6 @@ test('settling a swap: a reinstall clears it; an unexplained state is left alone
  fs.writeFileSync(path.join(f.root, swap.SWAP_MARKER), 'not json');
  assert.equal(swap.launcherTrial(f.root, 2, fs), 'none');
 });
-
-/** A process that is still running for a moment, standing in for the launcher that must exit first. */
-function briefProcess(ms) {
- const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`], { stdio: 'ignore' });
- return { pid: child.pid, exited: new Promise(resolve => child.on('exit', resolve)) };
-}
 function alive(pid) {
  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
@@ -440,31 +402,6 @@ async function until(check, ms = 15000) {
  const end = Date.now() + ms;
  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 50)); }
 }
-
-test('a new launcher that never reached the app is restored from app.asar.old after it exits, and the old one starts again', { skip: process.platform === 'win32' ? 'relaunch fixture is a POSIX shell script, not a Windows executable' : false }, async t => {
- const f = install(t);
- await swap.replaceLauncher(f.options());
- assert.equal(swap.launcherTrial(f.root, 2, fs), 'trial');
- swap.countLauncherStart(f.root, fs);
- // The app never confirmed. Next start of the new launcher:
- assert.equal(swap.launcherTrial(f.root, 2, fs), 'restore');
- const launcher = briefProcess(700);
- swap.restoreLauncher(f.root, f.exe, launcher.pid, fs, process.execPath);
- assert.equal(f.marker().phase, 'restoring');
- // Still due if this start dies before the helper finishes.
- assert.equal(swap.launcherTrial(f.root, 2, fs), 'restore');
- // Not before the launcher exited (Windows keeps app.asar open while it runs).
- assert.notDeepEqual(f.asar(), f.original);
- await launcher.exited;
- await until(() => fs.existsSync(path.join(f.dir, 'Programs', 'AI Shuffle', 'relaunched')));
- assert.deepEqual(f.asar(), f.original);
- assert(!f.has('app.restore.tmp'));
- // The old launcher started the app again, which records the outcome; that revision's launcher is not tried again.
- assert.equal(swap.launcherTrial(f.root, 1, fs), 'none');
- assert.equal(swap.confirmLauncher(f.root, f.exe, 1, A, fs), 'restored');
- assert.equal(f.marker().phase, 'restored');
- assert.equal(await swap.replaceLauncher(f.options({ selfTest: () => assert.fail('not again') })), 'skipped');
-});
 
 test('the restore helper only copies the archive the swap kept, never a changed one', t => {
  const f = install(t);

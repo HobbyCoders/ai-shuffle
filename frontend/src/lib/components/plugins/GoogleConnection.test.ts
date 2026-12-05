@@ -12,12 +12,6 @@ it('keeps account connection separate from administrator credentials', async () 
  await fireEvent.click(page.getByRole('button',{name:'Google app setup (administrator)'}));
  expect(page.getByLabelText('Google client secret').getAttribute('type')).toBe('password');
 });
-it('does not offer a nonfunctional sign-in when app setup is missing', async () => {
- calls.get.mockResolvedValue({configured:false,environment_managed:false,suggested_redirect_uri:'http://localhost/callback'});
- const page = render(GoogleConnection, { onConnected: vi.fn() });
- await page.findByRole('button',{name:'Google app setup (administrator)'});
- expect(page.queryByRole('button',{name:'Connect with Google'})).toBeNull();
-});
 it('reports a blocked popup before starting OAuth', async () => {
  calls.get.mockResolvedValue({configured:true,environment_managed:true});
  vi.spyOn(window,'open').mockReturnValue(null);

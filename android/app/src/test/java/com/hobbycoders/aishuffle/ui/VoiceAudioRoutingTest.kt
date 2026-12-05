@@ -17,10 +17,6 @@ class VoiceAudioRoutingTest {
         assertEquals(3, VoiceRoutePolicy.choose(listOf(speaker, earpiece, wired)))
         assertNull(VoiceRoutePolicy.choose(listOf(speaker, earpiece)))
     }
-    @Test fun bluetoothConnectAndDisconnectFollowTheHeadset() {
-        assertEquals(4, VoiceRoutePolicy.choose(listOf(speaker, bluetooth)))
-        assertNull(VoiceRoutePolicy.choose(listOf(speaker)))
-    }
     @Test fun wiredWinsOverBluetoothAndBleAndUsbAreSupported() {
         assertEquals(3, VoiceRoutePolicy.choose(listOf(bluetooth, wired)))
         assertEquals(5, VoiceRoutePolicy.choose(listOf(speaker, device(5, AudioDeviceInfo.TYPE_BLE_HEADSET))))

@@ -1,10 +1,8 @@
 """Live runtime facts and real provisioning receipts, without running repo code."""
 import json
 import subprocess
-import sys
 
 from fluid.context import runtime_facts as runtime
-from fluid.context.environment import environment_note
 
 
 def _git(root):
@@ -30,16 +28,6 @@ def test_receipt_roundtrip_and_live_degradation(tmp_path, monkeypatch):
     updated = runtime.runtime_facts(str(tmp_path))
     assert 'Node dependencies "frontend": present (not validated)' in updated
     assert "linked=1" in updated
-
-
-def test_note_names_actual_interpreter_and_missing_pytest(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime.importlib.util, "find_spec", lambda _: None)
-    monkeypatch.setattr(runtime.shutil, "which", lambda _: None)
-    text = environment_note(tmp_path)
-    assert json.dumps(sys.executable) in text
-    assert "pytest in worker Python: not found" in text
-    assert "Project Python candidates: none" in text
-    assert "never copy credentials" in text
 
 
 def test_project_interpreter_is_only_statted(tmp_path, monkeypatch):

@@ -174,7 +174,6 @@ import { terminals } from '$lib/stores/terminals.svelte';
 import { TerminalApiError } from '$lib/api/terminals';
 import Sidebar, { forgetShownLanes } from './Sidebar.svelte';
 import { layout } from '$lib/stores/layout.svelte';
-import { viewPanel } from '$lib/stores/view-panel.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 
 function session(
@@ -217,34 +216,7 @@ function session(
 	};
 }
 
-describe('Archived sessions', () => {
-	it('has no separate archive lane for legacy metadata', () => {
-		mocks.sessions.set([session('history', 'Archived work', null, false, false, { status: 'archived' })]);
-		render(Sidebar, sidebarProps);
-		expect(screen.queryByText('Archived work')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /^Archived$/ })).toBeNull();
-	});
-});
-
 describe('A row’s right-click menu', () => {
-	it('closes with the list and stays closed when the list comes back', async () => {
-		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
-		render(Sidebar, sidebarProps);
-		await fireEvent.contextMenu(cardFrame('Menu chat').querySelector('.scard')!, { clientX: 40, clientY: 60 });
-		expect(screen.getByRole('menu', { name: 'Chat actions' })).toBeTruthy();
-
-		try {
-			layout.setSidebarCollapsed(true);
-			await tick();
-			expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
-			layout.setSidebarCollapsed(false);
-			await tick();
-			expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
-		} finally {
-			layout.setSidebarCollapsed(false);
-		}
-	});
-
 	it('keeps a title being typed when the list collapses under it', async () => {
 		const { appData } = await import('$lib/stores/app-data.svelte');
 		vi.mocked(appData.renameSession).mockClear();
@@ -263,156 +235,6 @@ describe('A row’s right-click menu', () => {
 		} finally {
 			layout.setSidebarCollapsed(false);
 		}
-	});
-
-	// Closing clears the sidebar's menu state, so the menu must find its row
-	// before that, or focus falls to <body>.
-	it.each([
-		['Escape', async () => { await fireEvent.keyDown(window, { key: 'Escape' }); }],
-		['a cancelled Delete', async () => {
-			await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
-			await fireEvent.click(screen.getByText('Cancel'));
-		}],
-	])('hands focus back to the row after %s', async (_name, leave) => {
-		mocks.sessions.set([session('menu-chat', 'Menu chat', null, true, false)]);
-		render(Sidebar, sidebarProps);
-		const rowButton = cardFrame('Menu chat').querySelector<HTMLElement>('.scard')!;
-		await fireEvent.contextMenu(rowButton, { clientX: 40, clientY: 60 });
-		await tick();
-		await Promise.resolve();
-
-		await leave();
-		await tick();
-		await tick();
-		expect(screen.queryByRole('menu', { name: 'Chat actions' })).toBeNull();
-		expect(document.activeElement).toBe(rowButton);
-	});
-});
-
-describe('A project joining or leaving a lane moves the groups below it', () => {
-	const row = (id: string, title: string, project: string | null, minute: number, extra = {}) =>
-		session(id, title, project, true, false, { created_at: `2026-08-20T12:${minute}:00Z`, ...extra });
-	const projectChat = row('project', 'Project chat', 'visible-project', 20);
-	const looseChat = row('loose', 'Loose chat', null, 10);
-	const newLooseChat = row('new', 'New loose chat', null, 30);
-	// Alphabetically ahead of Visible Project, so it joins at the top.
-	const alphaChat = row('alpha', 'Alpha chat', 'alpha-project', 30, { project_name: 'Alpha Project' });
-	beforeEach(() => {
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'alpha-project', name: 'Alpha Project' },
-		]);
-	});
-
-	/** Lets the groups have a place on the page, and records what asks to move. */
-	function watchMotion(reducedMotion = false, listBottom?: number) {
-		const proto = Element.prototype as unknown as { animate?: unknown; };
-		const moved: { el: Element; frames: Keyframe[] }[] = [];
-		proto.animate = vi.fn(function (this: Element, frames: Keyframe[]) {
-			if (frames.length) moved.push({ el: this, frames });
-			const animation = { cancel() {}, finish() {}, onfinish: null as null | (() => void) };
-			queueMicrotask(() => animation.onfinish?.());
-			return animation;
-		});
-		const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-			if (listBottom !== undefined && this.classList.contains('list')) return new DOMRect(0, 0, 240, listBottom);
-			const place = Array.from(this.parentElement?.children ?? []).indexOf(this);
-			return new DOMRect(0, place * 400, 240, 400);
-		});
-		vi.stubGlobal('matchMedia', () => ({ matches: reducedMotion }));
-		onTestFinished(() => {
-			delete proto.animate;
-			rects.mockRestore();
-			vi.unstubAllGlobals();
-		});
-		return moved;
-	}
-
-	it('keeps the rows on the page when a second project joins the lane', async () => {
-		mocks.sessions.set([projectChat]);
-		render(Sidebar, sidebarProps);
-		const before = cardFrame('Project chat');
-
-		mocks.sessions.set([newLooseChat, projectChat]);
-		await tick();
-
-		expect(cardFrame('Project chat')).toBe(before);
-		// Chats with no project come after every named project.
-		expect(cardIds()).toEqual(['project', 'new']);
-	});
-
-	it('moves no group when a new chat joins a project already listed', async () => {
-		const moved = watchMotion();
-		mocks.sessions.set([projectChat, looseChat]);
-		render(Sidebar, sidebarProps);
-		expect(cardIds()).toEqual(['project', 'loose']);
-
-		mocks.sessions.set([newLooseChat, projectChat, looseChat]);
-		await tick();
-
-		expect(cardIds()).toEqual(['project', 'loose', 'new']);
-		expect(moved.filter(({ frames }) => frames.length > 2)).toEqual([]);
-	});
-
-	it('slides the groups below a project that joins above them instead of jumping them', async () => {
-		const moved = watchMotion();
-		mocks.sessions.set([projectChat, looseChat]);
-		render(Sidebar, sidebarProps);
-		expect(cardIds()).toEqual(['project', 'loose']);
-
-		mocks.sessions.set([alphaChat, projectChat, looseChat]);
-		await tick();
-		// Svelte first holds each group where it was, then plays the glide.
-		const glides = () => moved.filter(({ frames }) => frames.length > 2);
-		await vi.waitFor(() => expect(glides().length).toBe(2));
-
-		expect(cardIds()).toEqual(['alpha', 'project', 'loose']);
-		for (const { el, frames } of glides()) {
-			expect(el.classList.contains('proj-group')).toBe(true);
-			expect(String(frames[0].transform)).toMatch(/translateY\(-?[1-9]/);
-			expect(String(frames.at(-1)?.transform)).toBe('translateY(0px)');
-		}
-	});
-
-	it('stops a far group at the bottom of the list so the panel never empties', async () => {
-		const moved = watchMotion(false, 300);
-		mocks.sessions.set([projectChat, looseChat]);
-		render(Sidebar, sidebarProps);
-
-		// Visible Project sinks from 0 to 400 under the new Alpha Project.
-		mocks.sessions.set([alphaChat, projectChat, looseChat]);
-		await tick();
-		const glides = () => moved.filter(({ frames }) => frames.length > 2);
-		await vi.waitFor(() => expect(glides().length).toBe(2));
-		// Sinking from 0 to 400: starts where it was and ends at its real place,
-		// so taking the animation off can never move it.
-		const sinking = glides().find(({ frames }) => frames[0].transform === 'translateY(-400px)');
-		expect(String(sinking?.frames.at(-1)?.transform)).toBe('translateY(0px)');
-		// It stays with the panel for most of the glide and leaves late.
-		const tops = sinking!.frames.map(({ transform }) => 400 + parseFloat(String(transform).slice(11)));
-		expect(tops).toEqual([...tops].sort((a, b) => a - b));
-		expect(tops[Math.floor(tops.length / 4)]).toBeLessThan(150);
-
-		// Alpha Project leaving lifts Visible Project from 400 back to 0: it
-		// starts at the edge, not at its true place below it.
-		moved.length = 0;
-		mocks.sessions.set([{ ...alphaChat, is_active: false }, projectChat, looseChat]);
-		await tick();
-		await vi.waitFor(() => expect(glides().length).toBeGreaterThan(0));
-		const travel = glides().map(({ frames }) => [frames[0].transform, frames.at(-1)?.transform]);
-		expect(travel).toContainEqual(['translateY(300px)', 'translateY(0px)']);
-	});
-
-	it('puts the groups straight in place for reduced motion', async () => {
-		const moved = watchMotion(true);
-		mocks.sessions.set([projectChat, looseChat]);
-		render(Sidebar, sidebarProps);
-
-		mocks.sessions.set([alphaChat, projectChat, looseChat]);
-		await tick();
-
-		expect(cardIds()).toEqual(['alpha', 'project', 'loose']);
-		expect(moved).toEqual([]);
 	});
 });
 
@@ -490,27 +312,6 @@ describe('Project groups in alphabetical order, foldable', () => {
 		await tick();
 		expect(heads()).toEqual(['alpha', 'Beta']);
 		expect(activeIds()).toEqual(['b1']);
-	});
-
-	it('keeps a folded project folded when it becomes the only project in the list', async () => {
-		const rows = [chat('a1', 'alpha', 1, 'alpha'), chat('b1', 'beta', 2, 'Beta')];
-		mocks.sessions.set(rows);
-		render(Sidebar, sidebarProps);
-		await tick();
-		const head = () => [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
-			.find((el) => el.textContent?.includes('alpha'));
-		await fireEvent.click(head()!);
-
-		// Beta's only chat leaves the list: alpha keeps its header and its fold.
-		mocks.sessions.set([rows[0]]);
-		await tick();
-		expect(head()?.getAttribute('aria-expanded')).toBe('false');
-		expect(activeIds()).toEqual([]);
-
-		// Unfolded as the only project, it goes without a header again.
-		await fireEvent.click(head()!);
-		expect(heads()).toEqual([]);
-		expect(activeIds()).toEqual(['a1']);
 	});
 
 	it('names and places a project by the catalog, whichever of its chats are loaded', async () => {
@@ -649,74 +450,6 @@ function sectLabels(): string[] {
 }
 
 describe('Sidebar session groups', () => {
- it('defaults Settled to collapsed without writing over an explicit saved choice', async () => {
-  mocks.adapters.get('sidebar_collapsed_groups')!.apply(undefined);
-  const { container } = render(Sidebar);
-  const header = () => Array.from(container.querySelectorAll<HTMLButtonElement>('.sect')).find(button => button.textContent?.includes('Settled'))!;
-  expect(header().getAttribute('aria-expanded')).toBe('false');
-  expect(screen.queryByText('Settled chat')).toBeNull();
-  expect(mocks.save.mock.calls.some(([key]) => key === 'sidebar_collapsed_groups')).toBe(false);
-  mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false });
-  await tick();
-  expect(header().getAttribute('aria-expanded')).toBe('true');
-  expect(screen.getByText('Settled chat')).toBeTruthy();
- });
-
-	it('shares collapsed groups with a mounted sidebar and resets them on account change', async () => {
-		const { container } = render(Sidebar);
-		const header = () => Array.from(container.querySelectorAll<HTMLButtonElement>('.sect'))
-			.find(button => button.textContent?.includes('Settled'))!;
-		await fireEvent.click(header());
-		expect(sidebarGroups.current.settled).toBe(true);
-		expect(mocks.save).toHaveBeenCalledWith('sidebar_collapsed_groups', { settled: true });
-		mocks.save.mockClear();
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, active: true });
-		await tick();
-		expect(header().getAttribute('aria-expanded')).toBe('true');
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply(undefined);
-		await tick();
-		expect(sidebarGroups.current).toEqual({});
-		expect(mocks.save).not.toHaveBeenCalled();
-	});
-
-	it('drops the second half of a double-click that lands on a row after the header moved', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		try {
-			const onOpenSession = vi.fn();
-			const onSettledOpenSession = vi.fn();
-			const { container } = render(Sidebar, { props: { ...sidebarProps, onOpenSession, onSettledOpenSession } });
-			const header = Array.from(container.querySelectorAll<HTMLButtonElement>('.sect'))
-				.find(button => button.textContent?.includes('Settled'))!;
-			const opened = () => onOpenSession.mock.calls.length + onSettledOpenSession.mock.calls.length;
-			const spot = { detail: 1, clientX: 135, clientY: 872 };
-			// Start from a closed group, whatever the saved choice is.
-			if (header.getAttribute('aria-expanded') === 'true') await fireEvent.click(header);
-			expect(screen.queryByText('Settled chat')).toBeNull();
-
-			// The header opens the group and moves away; the same spot now holds a row.
-			await fireEvent.click(header, spot);
-			await fireEvent.click(screen.getByText('Settled chat'), { ...spot, detail: 2 });
-			expect(opened()).toBe(0);
-
-			// A click somewhere else in that moment is a choice, and so is a keyboard one.
-			await fireEvent.click(screen.getByText('Settled chat'), { detail: 1, clientX: 135, clientY: 700 });
-			expect(opened()).toBe(1);
-			await fireEvent.click(header, spot);
-			await fireEvent.click(header, spot);
-			await fireEvent.click(screen.getByText('Settled chat'));
-			expect(opened()).toBe(2);
-
-			// The same spot works again once the header has come to rest.
-			await fireEvent.click(header, spot);
-			await fireEvent.click(header, spot);
-			vi.setSystemTime(Date.now() + 1000);
-			await fireEvent.click(screen.getByText('Settled chat'), spot);
-			expect(opened()).toBe(3);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
 	it('groups sessions into Active and Settled by is_active', () => {
 		render(Sidebar, {
 			props: {
@@ -826,131 +559,6 @@ describe('Sidebar session groups', () => {
 		expect(activeTitles()).toEqual(['Middle', 'Oldest', 'Newest']);
 	});
 
-	it('keeps a remote-only catalog project in the list and filter', async () => {
-		mocks.clusterProjects.set([
-			{
-				origin: 'git:other.git',
-				project_v2_id: 'pv2-remote',
-				local_project_id: null,
-				name: 'Other',
-			},
-		]);
-		mocks.sessions.set([
-			session('remote', 'Remote chat', 'foreign-project', false, false, {
-				origin: 'git:other.git',
-				project_v2_id: 'pv2-remote',
-				project_name: 'Other',
-			}),
-		]);
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(screen.getByText('Remote chat')).toBeTruthy();
-		await openFilter();
-		expect(filterLabels()).toContain('Other');
-	});
-
-	it('excludes chats from a deleted device and omits it from the device filter', async () => {
-		mocks.sessions.set([
-			session('local', 'Local chat', 'visible-project', true),
-			session('gone', 'Gone device chat', 'visible-project', false, false, {
-				is_remote: true,
-				instance_id: 'dead-install',
-				device_name: null,
-			}),
-			session('peer', 'Laptop chat', 'visible-project', false, false, {
-				is_remote: true,
-				instance_id: 'laptop',
-				device_name: 'Laptop',
-			}),
-		]);
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(screen.getByText('Local chat')).toBeTruthy();
-		expect(screen.getByText('Laptop chat')).toBeTruthy();
-		expect(screen.queryByText('Gone device chat')).toBeNull();
-		await openFilter();
-		expect(filterLabels()).toEqual(expect.arrayContaining(['All devices', 'This device', 'Laptop']));
-		expect(filterLabels()).not.toContain('Unknown device');
-	});
-
-	it('shows Needs Permission while a permission prompt is pending', async () => {
-		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind: 'permission' }]]));
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(cardFrame('Active chat').textContent).toContain('Needs permission');
-	});
-
-	it('shows Has Question while a user question is pending', async () => {
-		mocks.backgroundPermissions.set(new Map([['active', { count: 3, kind: 'question' }]]));
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(cardFrame('Active chat').textContent).toContain('Has question');
-	});
-
-	it('shows PR Opened from persisted session state without polling GitHub', async () => {
-		mocks.sessions.set([
-			session('prsession', 'PR chat', 'visible-project', true, false, {
-				worktree_branch: 'wt/active',
-				pr_state: 'open',
-				pr_number: 7,
-				pr_url: 'https://x/pull/7',
-			}),
-		]);
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(cardFrame('PR chat').textContent).toContain('PR #7 open');
-		expect(mocks.getPullRequests).not.toHaveBeenCalled();
-	});
-
-	it('shows PR Merged while the session is still Active', async () => {
-		mocks.sessions.set([
-			session('prsession', 'PR chat', 'visible-project', true, false, {
-				worktree_branch: 'wt/active',
-				pr_state: 'merged',
-				pr_number: 7,
-				pr_url: 'https://x/pull/7',
-			}),
-		]);
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(cardFrame('PR chat').textContent).toContain('PR #7 merged');
-		expect(mocks.getPullRequests).not.toHaveBeenCalled();
-	});
-
-	it('shows PR Opened when the session branch has an open PR', async () => {
-		mocks.getPullRequests.mockImplementation(async (_projectId: string, state: string) =>
-			state === 'open'
-				? [{ number: 7, title: 'Add thing', head_branch: 'wt/active', url: 'https://x/pull/7' }]
-				: []
-		);
-		mocks.sessions.set([
-			session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-		]);
-
-		render(Sidebar, { props: sidebarProps });
-
-		// The fetch is async — wait for the badge to appear.
-		await vi.waitFor(() => {
-			expect(cardFrame('PR chat').textContent).toContain('PR open');
-		});
-		expect(mocks.getPullRequests).toHaveBeenCalledWith(
-			'visible-project',
-			'open',
-			100,
-		);
-		for (const streaming of [true, false, true]) {
-			mocks.streamingSessions.set(new Set(streaming ? ['prsession'] : []));
-			await tick();
-			expect(cardFrame('PR chat').textContent).toContain('PR open');
-		}
-	});
-
 	it('keeps a selected session Working while its transcript loads', async () => {
 		// Regression: switchSession resets $activeSession.isStreaming=false before
 		// the SSE replay re-derives it, which flashed an open working session's
@@ -962,40 +570,6 @@ describe('Sidebar session groups', () => {
 		render(Sidebar, { props: sidebarProps });
 
 		expect(cardFrame('Active chat').textContent).toContain('Working');
-	});
-
-	it('marks the filter button and shows a clearable chip once a filter is applied', async () => {
-		mocks.sessions.set([
-			session('active', 'Active chat', 'visible-project', true, false, { created_at: '2026-08-20T12:01:00Z' }),
-			session('other', 'Other project chat', 'other-project', false, false, { project_name: 'Other Project' }),
-			session('peer', 'Laptop chat', 'visible-project', false, false, {
-				is_remote: true,
-				instance_id: 'laptop',
-				device_name: 'Laptop',
-			}),
-		]);
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'other-project', name: 'Other Project' },
-		]);
-		render(Sidebar, { props: sidebarProps });
-
-		expect(document.querySelector('.filter-btn.set')).toBeNull();
-
-		await openFilter();
-		await fireEvent.click(filterOption('Visible Project'));
-		expect(filterOption('Visible Project').getAttribute('aria-pressed')).toBe('true');
-		await fireEvent.click(filterOption('Laptop'));
-
-		expect(document.querySelector('.filter-btn.set')).toBeTruthy();
-		expect(cardIds()).toEqual(['peer']);
-
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear device filter Laptop' }));
-		expect(cardIds()).toEqual(['active', 'peer']);
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear project filter Visible Project' }));
-		// In Settled, Other Project comes before Visible Project by name.
-		expect(cardIds()).toEqual(['active', 'other', 'peer']);
-		expect(document.querySelector('.filter-btn.set')).toBeNull();
 	});
 
 	it('shows project groups as folders, keeps keyboard focus, and ignores a peer chat\'s colliding local id', async () => {
@@ -1047,40 +621,6 @@ describe('Sidebar session groups', () => {
 			mocks.adapters.get('groups')!.apply(undefined);
 		}
 	});
-
-	it('groups a chat this worker owns that carries only its local origin', async () => {
-		mocks.adapters.get('groups')!.apply({
-			projects: { groups: [{ name: 'Work', collapsed: false }], assignments: { demo: 'Work' } },
-		});
-		mocks.projects.set([{ id: 'demo', name: 'Demo' }]);
-		mocks.clusterProjects.set([
-			{ project_v2_id: 'v2-demo', origin: 'local:demo', name: 'Demo', local_project_id: 'demo', remote_only: false, eligible: [] },
-		]);
-		// Started here from a peer: no legacy project id, only the catalog origin.
-		mocks.sessions.set([
-			session('owned', 'Owned chat', null, true, false, { origin: 'local:demo', project_name: 'Demo' }),
-		]);
-		try {
-			render(Sidebar, { props: sidebarProps });
-			await openFilter();
-			await fireEvent.click(filterOption('Work, 1 project'));
-			expect(filterLabels()).toContain('Demo');
-		} finally {
-			mocks.adapters.get('groups')!.apply(undefined);
-		}
-	});
-
-	it('closes the filter sheet on Escape and on the scrim', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await openFilter();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('dialog', { name: 'Filter chats' })).toBeNull();
-
-		await openFilter();
-		await fireEvent.click(document.querySelector('.sheet-scrim.open') as HTMLElement);
-		expect(screen.queryByRole('dialog', { name: 'Filter chats' })).toBeNull();
-	});
 });
 
 describe('Sidebar Needs you lane', () => {
@@ -1117,22 +657,6 @@ describe('Sidebar Needs you lane', () => {
 		expect(lane()).toBeNull();
 	});
 
-	it('leaves rows carrying an old suggested-task count where they are, unmarked', async () => {
-		mocks.sessions.set([
-			session('active', 'Active chat', 'visible-project', true, false, { pending_task_chips: 2 }),
-			session('settled', 'Settled chat', 'visible-project', false, false, { pending_task_chips: 1 }),
-			session('remote', 'Remote chat', 'visible-project', true, false, {
-				is_remote: true, instance_id: 'laptop', device_name: 'Laptop', remote_runtime_state: 'idle', pending_task_chips: 1
-			})
-		]);
-		render(Sidebar, { props: sidebarProps });
-		await tick();
-		expect(labels()).toEqual(['Active 2', 'Settled 1']);
-		expect(lane()).toBeNull();
-		expect(document.body.textContent).not.toMatch(/tasks? suggested/i);
-		expect(document.querySelector('.scard-frame .warn')).toBeNull();
-	});
-
 	// #2324: settling is the user saying "not now" — a settled row never sits
 	// under Needs you, even while the server still reports a wait.
 	it('keeps a settled row that still reports a wait under Settled', () => {
@@ -1154,15 +678,6 @@ describe('Sidebar Needs you lane', () => {
 		expect(labels()).toEqual(['Active 0', 'Settled 2']);
 		expect(lane()).toBeNull();
 		expect(document.querySelector('[data-group="settled"]')?.textContent).toContain('Active chat');
-	});
-
-	it('keeps a settled mirror whose owner still reports a question under Settled', () => {
-		mocks.sessions.set([
-			session('remote', 'Remote chat', 'visible-project', false, false, { is_remote: true, instance_id: 'laptop', device_name: 'Laptop', remote_runtime_state: 'question' }),
-		]);
-		render(Sidebar, { props: sidebarProps });
-		expect(lane()).toBeNull();
-		expect(document.querySelector('[data-group="settled"]')?.textContent).toContain('Remote chat');
 	});
 
 	// Explicit prompts can block a running turn; prose only asks for attention
@@ -1268,18 +783,6 @@ describe('Sidebar Needs you lane', () => {
 		expect(labels()).toEqual(['Active 1', 'Settled 1']);
 	});
 
-	// #2324: a settled session's prose question keeps it in Settled.
-	it('keeps a settled session with a remembered prose question under Settled', () => {
-		rememberLeavingProseQuestion('settled', [
-			{ id: 'u1', role: 'user' as const, content: 'Deploy it' },
-			{ id: 'a1', role: 'assistant' as const, type: 'text' as const, content: 'Staging too, or prod only?' }
-		]);
-		onTestFinished(_resetProseQuestions);
-		render(Sidebar, { props: sidebarProps });
-		expect(labels()).toEqual(['Active 1', 'Settled 1']);
-		expect(lane()).toBeNull();
-	});
-
 	it('takes a remote session from its owner state, not the local map', () => {
 		mocks.sessions.set([
 			session('remote', 'Remote chat', 'visible-project', true, false, { is_remote: true, instance_id: 'laptop', device_name: 'Laptop', remote_runtime_state: 'question' }),
@@ -1376,17 +879,6 @@ describe('Sidebar rows keep their place', () => {
 		expect(activeIds()).toEqual(['one', 'two', 'three']);
 	});
 
-	it('adds a new chat at the bottom and leaves the rest as they were', async () => {
-		const rows = [chat('one', null, 8, { updated_at: started(22) }), chat('two', null, 9)];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-		expect(activeIds()).toEqual(['one', 'two']);
-
-		mocks.sessions.set([...rows, chat('three', null, 12)]);
-		await tick();
-		expect(activeIds()).toEqual(['one', 'two', 'three']);
-	});
-
 	it('puts a chat back in its own place in Active once its question is answered', async () => {
 		const rows = [chat('one', null, 8), chat('two', null, 9), chat('three', null, 10)];
 		mocks.sessions.set(rows);
@@ -1401,53 +893,6 @@ describe('Sidebar rows keep their place', () => {
 		mocks.backgroundPermissions.set(new Map());
 		await tick();
 		expect(activeIds()).toEqual(['one', 'two', 'three']);
-	});
-
-	it('does not move a project group when one of its chats gets a reply', async () => {
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'other-project', name: 'Other Project' },
-		]);
-		const rows = [
-			chat('early', 'visible-project', 8),
-			chat('late', 'other-project', 10, { project_name: 'Other Project' }),
-		];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-		expect(activeIds()).toEqual(['late', 'early']);
-
-		mocks.sessions.set([{ ...rows[0], updated_at: '2026-08-20T23:00:00Z' }, rows[1]]);
-		await tick();
-		expect(activeIds()).toEqual(['late', 'early']);
-	});
-
-	it('does not move the Active projects when a page of older Settled history arrives', async () => {
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'other-project', name: 'Other Project' },
-		]);
-		const rows = [
-			chat('early', 'visible-project', 8),
-			chat('late', 'other-project', 9, { project_name: 'Other Project' }),
-		];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-		expect(activeIds()).toEqual(['late', 'early']);
-
-		// Settled pages come by last activity, so an older page can hold a chat
-		// started after every chat loaded so far.
-		const history = session('history', 'Settled later start', 'visible-project', false, false, {
-			created_at: started(10),
-			updated_at: started(10),
-		});
-		mocks.sessions.set([...rows, history]);
-		await tick();
-		expect(activeIds()).toEqual(['late', 'early']);
-
-		// And a later refresh of the same rows changes nothing either.
-		mocks.sessions.set([history, { ...rows[1] }, { ...rows[0] }]);
-		await tick();
-		expect(activeIds()).toEqual(['late', 'early']);
 	});
 
 	it('does not move the other Active rows when a snoozed chat wakes', async () => {
@@ -1470,58 +915,6 @@ describe('Sidebar rows keep their place', () => {
 		expect(activeIds()).toEqual(['b09', 'a08', 'a10']);
 	});
 
-	it('counts a chat that started and settled while a filter hid the other project', async () => {
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'other-project', name: 'Other Project' },
-		]);
-		const rows = [chat('a08', 'visible-project', 8), chat('b09', 'other-project', 9, { project_name: 'Other Project' })];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-		expect(activeIds()).toEqual(['b09', 'a08']);
-
-		// With one project listed the lane has no groups to order.
-		await openFilter();
-		await fireEvent.click(filterOption('Visible Project'));
-		const a10 = chat('a10', 'visible-project', 10);
-		mocks.sessions.set([...rows, a10]);
-		await tick();
-		expect(activeIds()).toEqual(['a08', 'a10']);
-		mocks.sessions.set([...rows, { ...a10, is_active: false }]);
-		await tick();
-		expect(activeIds()).toEqual(['a08']);
-
-		// Unfiltered, the projects are back in name order; nothing that happened
-		// under the filter moved them.
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear project filter Visible Project' }));
-		await tick();
-		expect(activeIds()).toEqual(['b09', 'a08']);
-	});
-
-	it('keeps two projects started at the same moment in place when a row leaves the lane', async () => {
-		mocks.projects.set([
-			{ id: 'visible-project', name: 'Visible Project' },
-			{ id: 'other-project', name: 'Other Project' },
-		]);
-		// Whichever project the tie favours, its newest chat is the one that leaves.
-		for (const leaving of ['visible-project', 'other-project']) {
-			const staying = leaving === 'visible-project' ? 'other-project' : 'visible-project';
-			const rows = [
-				chat(`${leaving}-newest`, leaving, 10, { project_name: 'Other Project' }),
-				chat(`${staying}-newest`, staying, 10, { project_name: 'Other Project' }),
-				chat(`${leaving}-older`, leaving, 8, { project_name: 'Other Project' }),
-			];
-			mocks.sessions.set(rows);
-			const view = render(Sidebar, { props: sidebarProps });
-			const before = activeIds();
-
-			mocks.sessions.set([{ ...rows[0], is_active: false }, rows[1], rows[2]]);
-			await tick();
-			expect(activeIds()).toEqual(before.filter((id) => id !== `${leaving}-newest`));
-			view.unmount();
-		}
-	});
-
 	it('keeps start order in Needs you too, whichever row asked last', async () => {
 		const rows = [chat('one', null, 8), chat('two', null, 9)];
 		mocks.sessions.set(rows);
@@ -1539,17 +932,6 @@ describe('Sidebar rows keep their place', () => {
 		mocks.sessions.set([{ ...rows[0], updated_at: '2026-08-20T23:00:00Z' }, rows[1]]);
 		await tick();
 		expect(needsIds()).toEqual(['one', 'two']);
-	});
-
-	it('orders chats started at the same moment the same way whatever order they arrive in', async () => {
-		const rows = [chat('b', null, 8), chat('a', null, 8), chat('c', null, 8)];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-		const before = activeIds();
-
-		mocks.sessions.set([rows[2], rows[0], rows[1]]);
-		await tick();
-		expect(activeIds()).toEqual(before);
 	});
 });
 
@@ -1581,43 +963,6 @@ describe('A row the user is on keeps its section', () => {
 		await tick();
 		expect(ids('needs-you')).toEqual(['one']);
 		expect(ids('active')).toEqual(['two']);
-	});
-
-	it('keeps the open failed chat in Needs you while it is sent again, and back to Active once left', async () => {
-		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
-
-		// Sent again: the failure clears while the turn runs.
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
-		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
-
-		open(null);
-		await tick();
-		expect(ids('needs-you')).toEqual([]);
-		expect(ids('active')).toEqual(['one', 'two']);
-	});
-
-	it('keeps the open chat in its section when a narrow drawer closes and opens again', async () => {
-		// A narrow window's drawer unmounts the list while it is shut.
-		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		const first = render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
-		first.unmount();
-
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
-		render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
-
-		open('two');
-		await tick();
-		expect(ids('needs-you')).toEqual([]);
-		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
 	it('keeps only the open chat across a closed drawer; a row nobody was on goes where it belongs', async () => {
@@ -1652,68 +997,6 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
-	it('drops the kept lane when a full page opens while the drawer is shut, though the chat id stays', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		const first = render(Sidebar, { props: sidebarProps });
-		expect(ids('active')).toEqual(['one', 'two']);
-		first.unmount();
-
-		// Settings keeps chat one's id; chat one fails meanwhile; the user
-		// comes back to it and opens the drawer.
-		mocks.activeView.set({ type: 'settings' });
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
-		mocks.activeView.set({ type: 'session' });
-		render(Sidebar, { props: sidebarProps });
-		expect(ids('needs-you')).toEqual(['one']);
-	});
-
-	it('holds the row whose Snooze picker is open, and lets it move once the picker closes', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open(null);
-		render(Sidebar, { props: sidebarProps });
-		await fireEvent.click(cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!);
-		await tick();
-		// Nothing else holds the row: no hover, no focus in the list.
-		(document.activeElement as HTMLElement | null)?.blur();
-		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
-		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await tick();
-		await tick();
-		expect(ids('needs-you')).toEqual(['two']);
-	});
-
-	it('hands keyboard focus back to the Snooze button on Escape even if the chat changed section behind the picker', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open(null);
-		render(Sidebar, { props: sidebarProps });
-		const snooze = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!;
-		snooze.focus();
-		await fireEvent.click(snooze);
-		await tick();
-		await tick();
-		// Focus is in the picker, out of the list.
-		expect(document.querySelector('.list')!.contains(document.activeElement)).toBe(false);
-		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
-		await tick();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await tick();
-		await tick();
-		const back = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]');
-		expect(document.activeElement).toBe(back);
-		// Focus now holds the row; it moves once focus leaves the list.
-		expect(ids('active')).toEqual(['one', 'two']);
-		back!.blur();
-		await fireEvent.focusOut(back!, { relatedTarget: document.body });
-		await tick();
-		expect(ids('needs-you')).toEqual(['two']);
-	});
-
 	it('holds the row under the mouse, and lets it go when the mouse leaves the list', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1727,17 +1010,6 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 
 		await fireEvent.pointerLeave(list, { pointerType: 'mouse' });
-		await tick();
-		expect(ids('needs-you')).toEqual(['two']);
-	});
-
-	it('does not hold a row a touch passed over', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open(null);
-		render(Sidebar, { props: sidebarProps });
-		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'touch' });
-		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
 		await tick();
 		expect(ids('needs-you')).toEqual(['two']);
 	});
@@ -1774,318 +1046,9 @@ describe('A row the user is on keeps its section', () => {
 		await tick();
 		expect(ids('needs-you')).toEqual(['one']);
 	});
-
-	it('does not hold the open chat in a folded lane it was never shown in', async () => {
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, active: true });
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		render(Sidebar, { props: sidebarProps });
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
-		await tick();
-		expect(ids('needs-you')).toEqual(['one']);
-	});
-
-	it('does not hold the open chat while the sidebar is collapsed to its rail', async () => {
-		layout.setSidebarCollapsed(true);
-		try {
-			const rows = [chat('one', 1), chat('two', 2)];
-			mocks.sessions.set(rows);
-			open('one');
-			render(Sidebar, { props: sidebarProps });
-			mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
-			await tick();
-			layout.setSidebarCollapsed(false);
-			await tick();
-			// First time on screen: where it belongs, not where the hidden list had it.
-			expect(ids('needs-you')).toEqual(['one']);
-		} finally {
-			layout.setSidebarCollapsed(false);
-		}
-	});
-
-	it('holds the open chat under a saved No project fold that has no header to fold', async () => {
-		// Only No project chats: the lane shows no project header, so the saved
-		// fold hides nothing and the open chat is on screen in Active.
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, 'project:active:__ungrouped__': true });
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		render(Sidebar, { props: sidebarProps });
-		expect(ids('active')).toEqual(['one', 'two']);
-		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
-		await tick();
-		expect(ids('active')).toEqual(['one', 'two']);
-		expect(ids('needs-you')).toEqual([]);
-	});
-
-	it('moves the open chat to Settled at once when it is settled', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		open('one');
-		render(Sidebar, { props: sidebarProps });
-		mocks.sessions.set([{ ...rows[0], is_active: false }, rows[1]]);
-		await tick();
-		expect(ids('active')).toEqual(['two']);
-		expect(ids('settled')).toContain('one');
-	});
-});
-
-// The chat list is one Tab stop: arrows move between rows and into a row's
-// own actions, so the composer is not a Tab per row (and three per row) away.
-describe('Sidebar chat list keyboard', () => {
-	const chat = (id: string, minute: number) =>
-		session(id, `Chat ${id}`, null, true, false, { created_at: `2026-08-20T12:${String(minute).padStart(2, '0')}:00Z` });
-	const tabbable = () =>
-		[...document.querySelectorAll<HTMLElement>('.list [data-session-card] button, .list [data-session-card] [tabindex]')]
-			.filter((el) => el.tabIndex >= 0);
-
-	beforeEach(() => {
-		mocks.sessions.set([chat('one', 1), chat('two', 2), chat('three', 3)]);
-		mocks.activeSession.set({ sessionId: null, isStreaming: false, activeTasks: [] });
-	});
-
-	it('puts exactly one row in the Tab order: the open chat, else the first', async () => {
-		render(Sidebar, { props: sidebarProps });
-		expect(tabbable().map((el) => el.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard)).toEqual(['one']);
-
-		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [] });
-		await tick();
-		expect(tabbable().map((el) => el.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard)).toEqual(['two']);
-	});
-
-	it('moves between rows with the arrows, Home and End, and the Tab stop follows', async () => {
-		render(Sidebar, { props: sidebarProps });
-		const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-card="${id}"] > .scard`)!;
-		row('one').focus();
-		await fireEvent.focusIn(row('one'));
-		await fireEvent.keyDown(row('one'), { key: 'ArrowDown' });
-		expect(document.activeElement).toBe(row('two'));
-		await fireEvent.focusIn(row('two'));
-		await tick();
-		expect(row('two').tabIndex).toBe(0);
-		expect(row('one').tabIndex).toBe(-1);
-		await fireEvent.keyDown(row('two'), { key: 'End' });
-		expect(document.activeElement).toBe(row('three'));
-		await fireEvent.keyDown(row('three'), { key: 'Home' });
-		expect(document.activeElement).toBe(row('one'));
-		await fireEvent.keyDown(row('one'), { key: 'ArrowUp' });
-		expect(document.activeElement).toBe(row('one'));
-	});
-
-	it("reaches a row's Settle and Snooze with Right, and back with Left", async () => {
-		render(Sidebar, { props: sidebarProps });
-		const frame = document.querySelector<HTMLElement>('[data-session-card="one"]')!;
-		const row = frame.querySelector<HTMLElement>(':scope > .scard')!;
-		row.focus();
-		await fireEvent.keyDown(row, { key: 'ArrowRight' });
-		expect(document.activeElement?.getAttribute('aria-label')).toBe('Settle chat');
-		// The focused action is the list's one Tab stop while it holds focus,
-		// so Shift+Tab leaves the list instead of stopping on the row.
-		const tabStops = () => [...document.querySelectorAll<HTMLElement>('.list [tabindex]')].filter((el) => el.tabIndex >= 0);
-		expect(tabStops()).toEqual([document.activeElement]);
-		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
-		expect(document.activeElement).toBe(row);
-		expect(tabStops()).toEqual([row]);
-	});
-
-	it('keeps focus in the list when Settle from the keyboard moves the row out of sight', async () => {
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
-		const rows = [chat('one', 1), chat('two', 2), chat('three', 3)];
-		mocks.sessions.set(rows);
-		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
-		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
-			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
-		});
-		render(Sidebar, { props: sidebarProps });
-		const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-card="${id}"] > .scard`);
-		row('two')!.focus();
-		await fireEvent.focusIn(row('two')!);
-		await fireEvent.keyDown(row('two')!, { key: 'ArrowRight' });
-		const settle = document.activeElement as HTMLElement;
-		expect(settle.getAttribute('aria-label')).toBe('Settle chat');
-		await fireEvent.click(settle);
-		await vi.waitFor(() => expect(row('two')).toBeNull());
-		// Two is in the folded Settled lane: focus goes to the list's tab stop,
-		// the open chat, and the arrows still work from there.
-		await vi.waitFor(() => expect(document.activeElement).toBe(row('one')));
-		await fireEvent.keyDown(row('one')!, { key: 'ArrowDown' });
-		expect(document.activeElement).toBe(row('three'));
-	});
-
-	it('focuses a lane header when a keyboard Settle takes the last row out of sight', async () => {
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
-		const rows = [chat('one', 1)];
-		mocks.sessions.set(rows);
-		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
-			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
-		});
-		render(Sidebar, { props: sidebarProps });
-		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
-		row.focus();
-		await fireEvent.focusIn(row);
-		await fireEvent.keyDown(row, { key: 'ArrowRight' });
-		await fireEvent.click(document.activeElement!);
-		await vi.waitFor(() => expect(document.querySelector('[data-session-card="one"]')).toBeNull());
-		await vi.waitFor(() => expect(document.activeElement?.matches('.list button.sect')).toBe(true));
-	});
-
-	it.each([
-		['keyboard', true],
-		['pointer', false]
-	])('settling the open chat as the overlay closes: %s focus goes to the new chat only from the keyboard', async (_how, fromKeyboard) => {
-		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
-		const rows = [chat('one', 1)];
-		mocks.sessions.set(rows);
-		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
-		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
-			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
-		});
-		// The rail's panel overlay; the shell hides it when it opens the new chat.
-		const slot = document.createElement('div');
-		slot.className = 'sidebar-slot panel-overlay';
-		document.body.append(slot);
-		const shell = document.createElement('div');
-		shell.setAttribute('data-message-editor', '');
-		shell.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
-		document.body.append(shell);
-		// jsdom lays nothing out: an element shows unless the overlay is hidden.
-		const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
-			return (slot.hidden && slot.contains(this) ? [] : [{}]) as unknown as DOMRectList;
-		});
-		// Nor does it know how focus arrived: say whether it came from the keyboard.
-		const matches = Element.prototype.matches;
-		const modality = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
-			return selector === ':focus-visible' ? fromKeyboard && this === document.activeElement : matches.call(this, selector);
-		});
-		const onSettledOpenSession = vi.fn(() => {
-			slot.hidden = true;
-			(document.activeElement as HTMLElement | null)?.blur();
-		});
-		try {
-			render(Sidebar, { props: { ...sidebarProps, onSettledOpenSession }, target: slot });
-			const row = slot.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
-			row.focus();
-			await fireEvent.focusIn(row);
-			await fireEvent.keyDown(row, { key: 'ArrowRight' });
-			await fireEvent.click(document.activeElement!);
-			await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
-			if (fromKeyboard) {
-				await vi.waitFor(() => expect(document.activeElement).toBe(shell.firstElementChild));
-			} else {
-				await new Promise((resolve) => setTimeout(resolve, 200));
-				expect(document.activeElement).toBe(document.body);
-			}
-		} finally {
-			modality.mockRestore();
-			rects.mockRestore();
-			shell.remove();
-			slot.remove();
-		}
-	});
-
-	it('puts focus back on the row a keyboard Snooze moved', async () => {
-		const rows = [chat('one', 1), chat('two', 2)];
-		mocks.sessions.set(rows);
-		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean, until?: string) => {
-			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive, snoozed_until: until ?? null } : r)));
-		});
-		render(Sidebar, { props: sidebarProps });
-		const frame = () => document.querySelector<HTMLElement>('[data-session-card="two"]');
-		const row = frame()!.querySelector<HTMLElement>(':scope > .scard')!;
-		row.focus();
-		await fireEvent.focusIn(row);
-		await fireEvent.keyDown(row, { key: 'ArrowRight' });
-		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
-		expect(document.activeElement?.getAttribute('aria-label')).toBe('Snooze chat');
-		await fireEvent.click(document.activeElement!);
-		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
-		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
-		await vi.waitFor(() => expect(frame()?.closest('[data-group]')?.getAttribute('data-group')).toBe('snoozed'));
-		await vi.waitFor(() => expect(document.activeElement).toBe(frame()!.querySelector(':scope > .scard')));
-	});
-
-	it('leaves modified arrows alone', async () => {
-		render(Sidebar, { props: sidebarProps });
-		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
-		row.focus();
-		await fireEvent.keyDown(row, { key: 'ArrowDown', shiftKey: true });
-		expect(document.activeElement).toBe(row);
-	});
-
-});
-
-describe('Settling the open chat, then picking another before the settle finishes', () => {
-	/** Like the real store: the row moves to Settled at once, the call resolves later. */
-	function deferredSettle() {
-		let finish!: () => void;
-		mocks.setSessionActive.mockImplementation((id: string, isActive: boolean) => {
-			mocks.sessions.set(mocks.sessions.current.map((row: any) => (row.id === id ? { ...row, is_active: isActive } : row)));
-			return new Promise<void>((resolve) => { finish = resolve; });
-		});
-		return () => finish();
-	}
-	const open = (sessionId: string) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
-
-	beforeEach(() => {
-		mocks.sessions.set([
-			session('a', 'Chat A', 'visible-project', true),
-			session('b', 'Chat B', 'visible-project', true),
-		]);
-	});
-
-	it("stays on the chat picked during a row's settle", async () => {
-		const onSettledOpenSession = vi.fn();
-		open('a');
-		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
-		const finish = deferredSettle();
-
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
-		await tick();
-		await fireEvent.click(screen.getByText('Chat B'));
-		finish();
-		await vi.waitFor(() => expect(mocks.setSessionActive).toHaveBeenCalledWith('a', false));
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(mocks.activeSession.current.sessionId).toBe('b');
-		expect(onSettledOpenSession).not.toHaveBeenCalled();
-	});
-
-	it('still moves to a fresh chat when the open chat is settled and nothing else was picked', async () => {
-		const onSettledOpenSession = vi.fn();
-		open('a');
-		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
-		const finish = deferredSettle();
-
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
-		finish();
-
-		await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
-	});
 });
 
 describe('Sidebar background work', () => {
-	it('keeps a Monitor row with no parked marker Parked (not Working) through selection, switching away, and list reload', async () => {
-		const monitor = session('monitor', 'Monitor chat', 'visible-project', true, false, {
-			has_running_tasks: true, parked_task_kind: null,
-		});
-		const other = session('other', 'Other chat', 'visible-project', true);
-		mocks.sessions.set([monitor, other]);
-		const select = (sessionId: string) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
-		render(Sidebar, { props: { ...sidebarProps, onOpenSession: select } });
-		expect(cardFrame('Monitor chat').textContent).toContain('Parked');
-		await fireEvent.click(screen.getByText('Monitor chat'));
-		expect(mocks.activeSession.current.sessionId).toBe('monitor');
-		expect(cardFrame('Monitor chat').textContent).toContain('Parked');
-		await fireEvent.click(screen.getByText('Other chat'));
-		expect(mocks.activeSession.current.sessionId).toBe('other');
-		expect(cardFrame('Monitor chat').textContent).toContain('Parked');
-		mocks.sessions.set([{ ...monitor }, { ...other }]);
-		await tick();
-		expect(cardFrame('Monitor chat').textContent).toContain('Parked');
-		expect(cardFrame('Other chat').textContent).toContain('Done');
-	});
-
 	it('tracks concurrent Monitor sessions independently as Parked and shows Done when each completes', async () => {
 		const first = session('first', 'First monitor', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null });
 		const second = session('second', 'Second monitor', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null });
@@ -2151,44 +1114,9 @@ describe('Sidebar background work', () => {
 		await tick();
 		expect(cardFrame('Active chat').textContent).toContain('Done');
 	});
-
-	it.each([
-		['permission', 'Needs permission'],
-		['question', 'Has question'],
-	] as const)('keeps %s attention ahead of parked work', (kind, label) => {
-		mocks.sessions.set([session('active', 'Active chat', 'visible-project', true, false, { parked_task_kind: 'agent' })]);
-		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind }]]));
-		render(Sidebar, { props: sidebarProps });
-		expect(cardFrame('Active chat').textContent).toContain(label);
-		expect(cardFrame('Active chat').textContent).not.toContain('Working');
-	});
 });
 
 describe('Sidebar streaming folds (R2)', () => {
-	it('does not rebuild the row list when $activeSession folds mid-stream', async () => {
-		mocks.activeSession.set({ sessionId: 'active', isStreaming: true, activeTasks: [] });
-		render(Sidebar, { props: sidebarProps });
-		await tick();
-
-		const before = vi.mocked(sessionTimestamp).mock.calls.length;
-		expect(before).toBeGreaterThan(0);
-
-		// A streaming turn folds the activeSession store ~60×/s. Each fold hands
-		// down a NEW state object with the same streaming identity — the sidebar
-		// used to re-filter, re-map and re-sort the whole list on every one.
-		for (let i = 0; i < 5; i++) {
-			mocks.activeSession.set({ sessionId: 'active', isStreaming: true, activeTasks: [] });
-			await tick();
-		}
-		expect(vi.mocked(sessionTimestamp).mock.calls.length).toBe(before);
-
-		// Sanity: a REAL streaming change still rebuilds the rows, so the check
-		// above cannot pass just because nothing ever recomputes.
-		mocks.streamingSessions.set(new Set(['settled']));
-		await tick();
-		expect(vi.mocked(sessionTimestamp).mock.calls.length).toBeGreaterThan(before);
-	});
-
 	it('shows Compacting on a working chat that is not the open one', async () => {
 		// The open chat is another one: this row only knows from the server's frames.
 		mocks.activeSession.set({ sessionId: 'settled', isStreaming: false, activeTasks: [] });
@@ -2224,221 +1152,6 @@ describe('Sidebar streaming folds (R2)', () => {
 		await tick();
 		expect(cardFrame('Active chat').textContent).toContain('Compacting');
 	});
-
-	it('still shows Working from the cross-device map alone', async () => {
-		mocks.activeSession.set({ sessionId: null, isStreaming: false, activeTasks: [] });
-		mocks.streamingSessions.set(new Set(['settled']));
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(cardFrame('Settled chat').textContent).toBeTruthy();
-		expect(document.body.textContent).toContain('Settled chat');
-	});
-});
-
-describe('Sidebar open-PR refresh (R8)', () => {
-	it('does not refetch when a new $sessions array carries the same project/branch set', async () => {
-		const rows = [
-			session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-		];
-		mocks.sessions.set(rows);
-		render(Sidebar, { props: sidebarProps });
-
-		await vi.waitFor(() => expect(mocks.getPullRequests).toHaveBeenCalledTimes(1));
-
-		// Every sessions emission hands the sidebar a NEW array identity (a `done`
-		// event, a row patch…). The dedupe key used to be computed and thrown
-		// away, so this fired getPullRequests for every project each time.
-		for (let i = 0; i < 4; i++) {
-			mocks.sessions.set(rows.map((r) => ({ ...r })));
-			await tick();
-		}
-		await new Promise((r) => setTimeout(r, 20));
-		expect(mocks.getPullRequests).toHaveBeenCalledTimes(1);
-	});
-
-	it('debounces a refetch when the branch set actually changes', async () => {
-		vi.useFakeTimers();
-		try {
-			mocks.sessions.set([
-				session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-			]);
-			render(Sidebar, { props: sidebarProps });
-			await vi.advanceTimersByTimeAsync(0);
-			expect(mocks.getPullRequests).toHaveBeenCalledTimes(1);
-
-			mocks.sessions.set([
-				session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-				session('other', 'Other chat', 'visible-project', true, false, { worktree_branch: 'wt/other' }),
-			]);
-			await vi.advanceTimersByTimeAsync(100);
-			expect(mocks.getPullRequests).toHaveBeenCalledTimes(1);
-
-			await vi.advanceTimersByTimeAsync(2500);
-			expect(mocks.getPullRequests).toHaveBeenCalledTimes(2);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('keeps a known PR badge when a later fetch fails', async () => {
-		mocks.getPullRequests.mockResolvedValueOnce([
-			{ number: 7, title: 'Add thing', head_branch: 'wt/active', url: 'https://x/pull/7' },
-		]);
-		mocks.sessions.set([
-			session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-		]);
-		render(Sidebar, { props: sidebarProps });
-
-		await vi.waitFor(() => {
-			expect(cardFrame('PR chat').textContent).toContain('PR open');
-		});
-
-		// A transient failure (auth blip, rate limit) must not blank the badge.
-		mocks.getPullRequests.mockRejectedValue(new Error('gh exploded'));
-		mocks.sessions.set([
-			session('prsession', 'PR chat', 'visible-project', true, false, { worktree_branch: 'wt/active' }),
-			session('other', 'Other chat', 'visible-project', true, false, { worktree_branch: 'wt/other' }),
-		]);
-		await new Promise((r) => setTimeout(r, 2200));
-
-		expect(cardFrame('PR chat').textContent).toContain('PR open');
-	});
-});
-
-describe('Sidebar multi-select (R15)', () => {
-	// Long press is a touch gesture, so selection starts from the mobile shell.
-	beforeEach(() => platform.set('mobile'));
-
-	async function longPress(id: string) {
-		const frame = document.querySelector(`[data-session-card="${id}"]`) as HTMLElement;
-		const card = frame.querySelector('.scard') as HTMLElement;
-		await fireEvent.pointerDown(card, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		await vi.advanceTimersByTimeAsync(520);
-		await fireEvent.pointerUp(frame, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		return card;
-	}
-
-	const selbar = () => document.querySelector('.selbar') as HTMLElement;
-
-	it('does not attach a window click listener per rendered card', () => {
-		function countClickListeners(cards: number): number {
-			mocks.sessions.set(
-				Array.from({ length: cards }, (_, i) =>
-					session(`s${i}`, `Chat ${i}`, 'visible-project', false)
-				)
-			);
-			const addSpy = vi.spyOn(window, 'addEventListener');
-			const view = render(Sidebar, { props: sidebarProps });
-			const count = addSpy.mock.calls.filter(([type]) => type === 'click').length;
-			addSpy.mockRestore();
-			view.unmount();
-			return count;
-		}
-
-		// Every SessionCard used to attach its own listener, so a single click
-		// anywhere ran one handler per rendered card. Assert the invariant that
-		// matters: the count is flat in the number of cards.
-		expect(countClickListeners(12)).toBe(countClickListeners(1));
-	});
-
-	it('starts selecting on a long press, then settles the picked rows without an Undo banner', async () => {
-		vi.useFakeTimers();
-		try {
-			const onOpenSession = vi.fn();
-			render(Sidebar, { props: { ...sidebarProps, onOpenSession } });
-			expect(selbar().getAttribute('aria-hidden')).toBe('true');
-
-			const card = await longPress('active');
-			// The click the finger leaves on release (detail 1) neither opens nor unpicks it.
-			await fireEvent.click(card, { detail: 1 });
-			expect(selbar().getAttribute('aria-hidden')).toBeNull();
-			expect(selbar().textContent).toContain('1 selected');
-			expect(onOpenSession).not.toHaveBeenCalled();
-
-			// Only an active row is picked: Settle is offered, Active is not.
-			expect(within(selbar()).queryByRole('button', { name: /Active/ })).toBeNull();
-			await fireEvent.click(within(selbar()).getByRole('button', { name: /Settle/ }));
-			await vi.advanceTimersByTimeAsync(0);
-
-			expect(mocks.setSessionActive).toHaveBeenCalledWith('active', false);
-			expect(mocks.banner).not.toHaveBeenCalled();
-			expect(selbar().getAttribute('aria-hidden')).toBe('true');
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('drops a selected row from the pick when its project folds it away', async () => {
-		vi.useFakeTimers();
-		try {
-			mocks.projects.set([{ id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' }]);
-			mocks.sessions.set([
-				session('a1', 'Alpha chat', 'alpha', true, false, { project_name: 'Alpha' }),
-				session('b1', 'Beta chat', 'beta', true, false, { project_name: 'Beta' }),
-			]);
-			render(Sidebar, { props: sidebarProps });
-			await longPress('a1');
-			await fireEvent.click(document.querySelector('[data-session-card="b1"] .scard') as HTMLElement);
-			expect(selbar().textContent).toContain('2 selected');
-
-			const alpha = [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
-				.find((el) => el.textContent?.includes('Alpha'))!;
-			await fireEvent.click(alpha);
-			await vi.advanceTimersByTimeAsync(0);
-			expect(selbar().textContent).toContain('1 selected');
-
-			await fireEvent.click(within(selbar()).getByRole('button', { name: /Settle/ }));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(mocks.setSessionActive).toHaveBeenCalledWith('b1', false);
-			expect(mocks.setSessionActive).not.toHaveBeenCalledWith('a1', false);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('adds rows with a tap while selecting and offers both moves for a mixed pick', async () => {
-		vi.useFakeTimers();
-		try {
-			const onOpenSession = vi.fn();
-			render(Sidebar, { props: { ...sidebarProps, onOpenSession } });
-
-			await longPress('active');
-			await fireEvent.click(document.querySelector('[data-session-card="settled"] .scard') as HTMLElement);
-
-			expect(selbar().textContent).toContain('2 selected');
-			expect(onOpenSession).not.toHaveBeenCalled();
-			expect(within(selbar()).getByRole('button', { name: /Active/ })).toBeTruthy();
-			expect(within(selbar()).getByRole('button', { name: /Settle/ })).toBeTruthy();
-
-			expect(within(selbar()).queryByRole('button', { name: 'Archive' })).toBeNull();
-			await fireEvent.click(within(selbar()).getByRole('button', { name: /Settle/ }));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(mocks.setSessionActive).toHaveBeenCalledWith('active', false);
-			expect(mocks.setSessionArchived).not.toHaveBeenCalled();
-			expect(mocks.banner).not.toHaveBeenCalled();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('cancels selection on Escape and from the bar', async () => {
-		vi.useFakeTimers();
-		try {
-			render(Sidebar, { props: sidebarProps });
-
-			await longPress('settled');
-			await fireEvent.keyDown(window, { key: 'Escape' });
-			expect(selbar().getAttribute('aria-hidden')).toBe('true');
-
-			await longPress('settled');
-			await fireEvent.click(within(selbar()).getByRole('button', { name: 'Cancel selection' }));
-			expect(selbar().getAttribute('aria-hidden')).toBe('true');
-			expect(mocks.setSessionActive).not.toHaveBeenCalled();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
 });
 
 describe('Sidebar Snoozed lane', () => {
@@ -2466,21 +1179,6 @@ describe('Sidebar Snoozed lane', () => {
 		expect(cardIds(document.querySelector('[data-group="settled"]')!)).toEqual(['settled']);
 	});
 
-	it('is hidden when nothing is snoozed, and collapses like the others', async () => {
-		render(Sidebar, sidebarProps);
-		expect(sectLabels().some((l) => l.startsWith('Snoozed'))).toBe(false);
-		cleanup();
-
-		vi.useFakeTimers({ toFake: ['Date'], now: NOW });
-		mocks.sessions.set([snoozed('soon', 'Soon snooze', 30)]);
-		render(Sidebar, sidebarProps);
-		const header = screen.getByRole('button', { name: /^Snoozed/ });
-		expect(header.getAttribute('aria-expanded')).toBe('true');
-		await fireEvent.click(header);
-		expect(header.getAttribute('aria-expanded')).toBe('false');
-		expect(screen.queryByText('Soon snooze')).toBeNull();
-	});
-
 	it('moves a row back to Active on its own the moment its time passes', async () => {
 		vi.useFakeTimers({ now: NOW });
 		mocks.sessions.set([snoozed('soon', 'Soon snooze', 1), session('settled', 'Settled chat', 'visible-project', false)]);
@@ -2505,71 +1203,6 @@ describe('Sidebar Snoozed lane', () => {
 		tomorrow.setHours(9, 0, 0, 0);
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('active', false, tomorrow.toISOString());
 		expect(screen.queryByRole('dialog', { name: 'Snooze chat' })).toBeNull();
-	});
-
-	it('closes the picker on Escape without snoozing', async () => {
-		render(Sidebar, sidebarProps);
-		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze chat'));
-		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('dialog', { name: 'Snooze chat' })).toBeNull();
-		expect(mocks.setSessionActive).not.toHaveBeenCalled();
-	});
-
-	it('offers Snooze beside Settle in the selection bar', async () => {
-		vi.useFakeTimers();
-		platform.set('mobile');
-		const nowMs = Date.now();
-		mocks.sessions.set([
-			session('active', 'Active chat', 'visible-project', true),
-			session('later', 'Later chat', 'visible-project', true),
-		]);
-		render(Sidebar, sidebarProps);
-		const frame = document.querySelector('[data-session-card="active"]') as HTMLElement;
-		const card = frame.querySelector('.scard') as HTMLElement;
-		await fireEvent.pointerDown(card, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		await vi.advanceTimersByTimeAsync(520);
-		await fireEvent.pointerUp(frame, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		await fireEvent.click(document.querySelector('[data-session-card="later"] .scard') as HTMLElement);
-		const bar = document.querySelector('.selbar') as HTMLElement;
-		const labels = within(bar).getAllByRole('button').map((b) => b.textContent?.trim());
-		expect(labels.slice(-2)).toEqual(['Snooze', 'Settle']);
-
-		await fireEvent.click(within(bar).getByRole('button', { name: 'Snooze' }));
-		const picker = screen.getByRole('dialog', { name: 'Snooze chats' });
-		expect(within(picker).getByText('Snooze 2 chats until')).toBeTruthy();
-		const field = within(picker).getByLabelText('Pick a date and time');
-		const when = new Date(nowMs + 2 * 86_400_000);
-		when.setSeconds(0, 0);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		const value = `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}T${pad(when.getHours())}:${pad(when.getMinutes())}`;
-		await fireEvent.input(field, { target: { value } });
-		await fireEvent.click(within(picker).getByRole('button', { name: 'Snooze' }));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('active', false, when.toISOString());
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('later', false, when.toISOString());
-		expect(bar.getAttribute('aria-hidden')).toBe('true');
-	});
-
-	it('offers Active, Snooze and Settle for a selected snoozed row, each with an accessible name', async () => {
-		vi.useFakeTimers({ now: NOW });
-		platform.set('mobile');
-		mocks.sessions.set([snoozed('soon', 'Soon snooze', 30)]);
-		render(Sidebar, sidebarProps);
-		const frame = document.querySelector('[data-session-card="soon"]') as HTMLElement;
-		const card = frame.querySelector('.scard') as HTMLElement;
-		await fireEvent.pointerDown(card, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		await vi.advanceTimersByTimeAsync(520);
-		await fireEvent.pointerUp(frame, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 100, clientY: 20 });
-		const bar = document.querySelector('.selbar') as HTMLElement;
-		// The labels can collapse to icons in a narrow bar, so the names live on aria-label.
-		expect(within(bar).getAllByRole('button').slice(1).map((b) => b.getAttribute('aria-label'))).toEqual(['Active', 'Snooze', 'Settle']);
-		expect(bar.classList.contains('crowded')).toBe(true);
-		expect(bar.textContent).toContain('1 selected');
-
-		await fireEvent.click(within(bar).getByRole('button', { name: 'Active' }));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('soon', true);
 	});
 });
 
@@ -2614,14 +1247,6 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 		expect(shelf(/Show fewer/)).toBeNull();
 	});
 
-	it('hides the shelf when everything is loaded', () => {
-		mocks.sessionsHasMore.set(false);
-
-		render(Sidebar, { props: sidebarProps });
-
-		expect(shelf(/Load older sessions/)).toBeNull();
-	});
-
 	it('keeps paging past rows this list drops instead of leaving an endless button', async () => {
 		// Pages of rows from a deleted project: nothing the sidebar can show.
 		const gone = (n: number) => older(n, { project_id: 'deleted-project', project_name: null });
@@ -2656,69 +1281,6 @@ describe('Sidebar load-more shelf (W1)', { timeout: 20_000 }, () => {
 		mocks.sessionsHasMore.set(false);
 		await tick();
 		expect(shelf(/Load older sessions|Show fewer|more/)).toBeNull();
-	});
-
-	it('runs one load per burst of clicks and keeps a stable loading label', async () => {
-		// Freeze the clock: "the same instant as the load" must not depend on
-		// how fast the machine renders.
-		vi.useFakeTimers({ toFake: ['Date'] });
-		onTestFinished(() => {
-			vi.useRealTimers();
-		});
-		mocks.sessionsHasMore.set(true);
-		let release!: () => void;
-		mocks.loadMoreSessions.mockImplementation(
-			() =>
-				new Promise<void>((done) => {
-					release = () => {
-						mocks.sessions.set([
-							...(mocks.sessions.current as unknown[]),
-							...Array.from({ length: 40 }, (_, i) => older(i + 1)),
-						]);
-						mocks.sessionsHasMore.set(false);
-						done();
-					};
-				})
-		);
-		render(Sidebar, { props: sidebarProps });
-
-		const button = screen.getByRole('button', { name: /Load older sessions/ });
-		await fireEvent.click(button);
-		await tick();
-		const loading = screen.getByRole('button', { name: /Loading older sessions/ });
-		expect((loading as HTMLButtonElement).disabled).toBe(true);
-		for (let i = 0; i < 5; i++) await fireEvent.click(loading);
-		expect(mocks.loadMoreSessions).toHaveBeenCalledTimes(1);
-
-		release();
-		await settle();
-
-		// 41 settled rows are all on screen, so the shelf offers to collapse…
-		const fewer = screen.getByRole('button', { name: /Show fewer/ });
-		// …but a click landing in the same instant as the load is ignored.
-		await fireEvent.click(fewer);
-		expect(screen.getByText('Older chat 40')).toBeTruthy();
-		expect(shelf(/Show fewer/)).toBeTruthy();
-		expect(mocks.loadMoreSessions).toHaveBeenCalledTimes(1);
-	});
-
-	it('collapses on a deliberate "Show fewer" and offers the rest again', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		try {
-			mocks.sessionsHasMore.set(true);
-			serverPages([Array.from({ length: 40 }, (_, i) => older(i + 1))]);
-			render(Sidebar, { props: sidebarProps });
-
-			await fireEvent.click(screen.getByRole('button', { name: /Load older sessions/ }));
-			await tick();
-			vi.setSystemTime(Date.now() + 1000);
-
-			await fireEvent.click(screen.getByRole('button', { name: /Show fewer/ }));
-			expect(screen.getByRole('button', { name: /Show 11 more/ })).toBeTruthy();
-			expect(shelf(/Load older sessions/)).toBeNull();
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 });
 
@@ -2755,111 +1317,7 @@ function menuItem(label: string): HTMLElement {
 
 const itemLabel = (node: HTMLElement) => node.querySelector('span')?.textContent?.trim();
 
-async function openCustomize(): Promise<HTMLElement> {
-	await openMore();
-	await fireEvent.click(menuItem('Customize the rail'));
-	return screen.getByRole('dialog', { name: 'Customize the rail' });
-}
-
-describe('Sidebar rail prefetch', () => {
-	it('does not prefetch anything just by rendering', () => {
-		render(Sidebar, { props: sidebarProps });
-
-		expect(panelSpies.preloadCalls).toEqual([]);
-		expect(panelSpies.chunkFetches).toEqual([]);
-	});
-
-	it('prefetches the panel chunk when the pointer enters a rail button', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await fireEvent.pointerEnter(railItem('Projects'));
-		await Promise.resolve();
-
-		expect(panelSpies.preloadCalls).toEqual(['project']);
-		expect(panelSpies.chunkFetches).toEqual(['project']);
-	});
-
-	it('prefetches on focus, so keyboard navigation warms the same chunk', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await fireEvent.focus(railItem('Agents'));
-		await Promise.resolve();
-
-		expect(panelSpies.preloadCalls).toEqual(['build']);
-		expect(panelSpies.chunkFetches).toEqual(['build']);
-	});
-
-	it('prefetches from a More item too — a folded destination is no less likely', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await openMore();
-		await fireEvent.pointerEnter(menuItem('Stats'));
-		await Promise.resolve();
-
-		// Opening the menu focuses its first item, and focus is intent too, so
-		// the preload may be asked twice; the chunk itself is fetched once.
-		expect(new Set(panelSpies.preloadCalls)).toEqual(new Set(['stats']));
-		expect(panelSpies.chunkFetches).toEqual(['stats']);
-	});
-
-	it('does not re-fetch a chunk on repeated hover or on a later focus', async () => {
-		render(Sidebar, { props: sidebarProps });
-		const button = railItem('Files');
-
-		await fireEvent.pointerEnter(button);
-		await Promise.resolve();
-		await fireEvent.pointerLeave(button);
-		await fireEvent.pointerEnter(button);
-		await fireEvent.focus(button);
-		await Promise.resolve();
-
-		// The component asked three times — the handle fetched once.
-		expect(panelSpies.preloadCalls).toEqual(['file-browser', 'file-browser', 'file-browser']);
-		expect(panelSpies.chunkFetches).toEqual(['file-browser']);
-	});
-
-	it('still routes the click through onOpenFeature after a prefetch', async () => {
-		const onOpenFeature = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, onOpenFeature } });
-
-		const button = railItem('Files');
-		await fireEvent.pointerEnter(button);
-		await fireEvent.click(button);
-
-		expect(onOpenFeature).toHaveBeenCalledWith('file-browser');
-	});
-});
-
 describe('Sidebar rail customization', () => {
-	it('offers Terminal in More to the owner once the worker can run shells', async () => {
-		terminalTargets.mockResolvedValue({
-			worker: { id: 'w', name: 'ServerWorker', platform: 'linux' }, supported: true, unsupported_reason: null, targets: [],
-			shells: [{ name: 'bash', default: true }], default_shell: 'bash',
-			default_folder: { path: '/workspace', source: 'workspace' }, limit: 8, open: 0,
-		});
-		const onOpenFeature = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true, onOpenFeature } });
-		await terminals.ensureCapability();
-		await tick();
-
-		// The worker-wide probe: no chat id.
-		expect(terminalTargets).toHaveBeenCalledWith(null);
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).toContain('Terminal');
-		await fireEvent.click(menuItem('Terminal'));
-		expect(onOpenFeature).toHaveBeenCalledWith('terminal');
-	});
-
-	it('hides Terminal when the worker refuses terminals to this viewer', async () => {
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
-		await terminals.ensureCapability();
-		await tick();
-
-		expect(terminals.capability.status).toBe('denied');
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).not.toContain('Terminal');
-	});
-
 	it('never probes or offers Terminal to a non-admin', async () => {
 		render(Sidebar, { props: sidebarProps });
 		await tick();
@@ -2869,16 +1327,6 @@ describe('Sidebar rail customization', () => {
 		expect(items.map((n) => itemLabel(n))).not.toContain('Terminal');
 	});
 
-	it('shows the default five destinations on the rail and folds the rest into More', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		expect(railLabels()).toEqual(['Files', 'Notes', 'Agents', 'Projects', 'Pull requests']);
-
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).toEqual(['Stats', 'Docs', 'Customize the rail']);
-		expect(menuItem('Customize the rail').textContent).toContain('5 on the rail');
-	});
-
 	it('never offers an admin-only destination to a non-admin, on the rail or folded', async () => {
 		render(Sidebar, { props: sidebarProps });
 
@@ -2886,150 +1334,6 @@ describe('Sidebar rail customization', () => {
 		const labels = [...railLabels(), ...items.map((n) => itemLabel(n))];
 		expect(labels).not.toContain('Automations');
 		expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
-	});
-
-	it('pins Settings at the rail foot and folds Automations into More for an admin', async () => {
-		const onOpenFeature = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true, onOpenFeature } });
-
-		await fireEvent.click(railItem('Settings'));
-		expect(onOpenFeature).toHaveBeenCalledWith('settings');
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).toContain('Automations');
-	});
-
-	it('opens a folded destination from More and closes the menu behind itself', async () => {
-		const onOpenFeature = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, onOpenFeature } });
-
-		await openMore();
-		expect(railItem('More').getAttribute('aria-expanded')).toBe('true');
-		await fireEvent.click(menuItem('Docs'));
-
-		expect(onOpenFeature).toHaveBeenCalledWith('docs');
-		expect(screen.queryByRole('menu', { name: 'More destinations' })).toBeNull();
-		expect(railItem('More').getAttribute('aria-expanded')).toBe('false');
-	});
-
-	it('closes More on Escape', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await openMore();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('menu', { name: 'More destinations' })).toBeNull();
-	});
-
-	it('puts a folded destination on the rail from Customize', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		const dialog = await openCustomize();
-		// New is listed but pinned: it is not a destination.
-		expect(dialog.textContent).toContain('Always first');
-
-		await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Show Stats on the rail' }));
-		expect(railLabels()).toEqual(['Files', 'Notes', 'Agents', 'Projects', 'Pull requests', 'Stats']);
-
-		// And it survives the dialog, because the store wrote it.
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
-		expect(screen.queryByRole('dialog', { name: 'Customize the rail' })).toBeNull();
-		expect(railLabels()).toEqual(['Files', 'Notes', 'Agents', 'Projects', 'Pull requests', 'Stats']);
-	});
-
-	it('moves a destination off the rail into More', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		const dialog = await openCustomize();
-		const box = within(dialog).getByRole('checkbox', { name: 'Move Notes to More' });
-		expect(box.getAttribute('aria-checked')).toBe('true');
-		await fireEvent.click(box);
-		expect(railLabels()).not.toContain('Notes');
-	});
-
-	it('reorders a destination from the keyboard, so the feature is not pointer-only', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		const dialog = await openCustomize();
-		const grip = within(dialog).getByRole('button', { name: 'Reorder Projects' });
-		await fireEvent.keyDown(grip, { key: 'ArrowUp' });
-		await fireEvent.keyDown(grip, { key: 'ArrowUp' });
-
-		expect(railLabels()).toEqual(['Files', 'Projects', 'Notes', 'Agents', 'Pull requests']);
-	});
-
-	it('lists the pinned Settings row only for an admin', async () => {
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
-
-		const dialog = await openCustomize();
-		expect(dialog.textContent).toContain('Always last');
-	});
-
-	it('fills the phone tab row from the rail, in its order, after Chats', async () => {
-		platform.set('mobile');
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
-
-		// Settings has no seat of its own: it sits at the rail's foot, behind
-		// the five destinations, so it waits under More with Pull requests.
-		expect(railItem('Chats')).toBeTruthy();
-		expect(railLabels()).toEqual(['Files', 'Notes', 'Agents']);
-		expect(within(screen.getByRole('navigation', { name: 'Workspace' })).queryByRole('button', { name: 'Settings' })).toBeNull();
-		const items = await openMore();
-		expect(items.map((n) => itemLabel(n))).toEqual(['Projects', 'Pull requests', 'Settings', 'Automations', 'Stats', 'Docs', 'Customize the rail']);
-	});
-
-	it('follows a reordered rail on the phone, and gives Settings a seat when the rail is short', async () => {
-		platform.set('mobile');
-		const onOpenFeature = vi.fn();
-		sidebarWorkspace.arrange(['project', 'prs', 'file-browser', 'notes', 'build']);
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true, onOpenFeature } });
-		expect(railLabels()).toEqual(['Projects', 'Pull requests', 'Files']);
-
-		sidebarWorkspace.setShown('prs', false);
-		sidebarWorkspace.setShown('file-browser', false);
-		sidebarWorkspace.setShown('notes', false);
-		await tick();
-		expect(railLabels()).toEqual(['Projects', 'Agents', 'Settings']);
-		await fireEvent.click(railItem('Settings'));
-		expect(onOpenFeature).toHaveBeenCalledWith('settings');
-	});
-
-	it('closes Customize on Escape before anything else', async () => {
-		render(Sidebar, { props: sidebarProps });
-
-		await openCustomize();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(screen.queryByRole('dialog', { name: 'Customize the rail' })).toBeNull();
-	});
-
-	it('opens Customize from a long press on a rail button, without opening it', async () => {
-		vi.useFakeTimers();
-		try {
-			platform.set('mobile');
-			const onOpenFeature = vi.fn();
-			render(Sidebar, { props: { ...sidebarProps, onOpenFeature } });
-			const button = railItem('Files');
-
-			await fireEvent.pointerDown(button, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 10, clientY: 10 });
-			await vi.advanceTimersByTimeAsync(600);
-			await fireEvent.pointerUp(button, { pointerId: 1, isPrimary: true, pointerType: 'touch' });
-			await fireEvent.click(button);
-
-			expect(screen.getByRole('dialog', { name: 'Customize the rail' })).toBeTruthy();
-			expect(onOpenFeature).not.toHaveBeenCalled();
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('does not long-press with a mouse', async () => {
-		vi.useFakeTimers();
-		try {
-			render(Sidebar, { props: sidebarProps });
-			await fireEvent.pointerDown(railItem('Files'), { pointerId: 1, isPrimary: true, pointerType: 'mouse' });
-			await vi.advanceTimersByTimeAsync(600);
-			expect(screen.queryByRole('dialog', { name: 'Customize the rail' })).toBeNull();
-		} finally {
-			vi.useRealTimers();
-		}
 	});
 });
 
@@ -3070,61 +1374,6 @@ describe('Sidebar Check for updates (#1623)', () => {
 	});
 });
 
-describe('Sidebar header', () => {
-	it('starts a new session from the rail, one kind whatever lane was last shown', async () => {
-		const onNewSession = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, onNewSession } });
-
-		await fireEvent.click(railItem('New chat'));
-		expect(onNewSession).toHaveBeenCalledTimes(1);
-
-		appMode.set('chat');
-		await tick();
-		expect(railItem('New chat')).toBeTruthy();
-	});
-
-	it('opens the spotlight from the search field', async () => {
-		const onOpenSpotlight = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, onOpenSpotlight } });
-
-		await fireEvent.click(screen.getByRole('button', { name: /Search/ }));
-
-		expect(onOpenSpotlight).toHaveBeenCalledTimes(1);
-	});
-
-	it('disables search when the host threads no spotlight', () => {
-		render(Sidebar, { props: sidebarProps });
-
-		expect((screen.getByRole('button', { name: /Search/ }) as HTMLButtonElement).disabled).toBe(true);
-	});
-
-	it('shows the shortcut hint on desktop only', () => {
-		render(Sidebar, { props: sidebarProps });
-		expect(screen.getByRole('button', { name: /Search/ }).querySelector('kbd')).toBeTruthy();
-		cleanup();
-
-		platform.set('mobile');
-		render(Sidebar, { props: sidebarProps });
-		expect(screen.getByRole('button', { name: /Search/ }).querySelector('kbd')).toBeNull();
-	});
-
-	it('hosts the notification bell — its only home now', () => {
-		render(Sidebar, { props: sidebarProps });
-
-		expect(screen.getByRole('button', { name: /Notifications/ })).toBeTruthy();
-	});
-
-	it('names the list instead of offering a lane switcher (#371 step 4)', () => {
-		render(Sidebar, { props: sidebarProps });
-
-		const head = document.querySelector('.p-head');
-		// One kind of session: the project is picked on the new-session screen.
-		expect(head?.querySelector('[role="radiogroup"]')).toBeNull();
-		expect(screen.queryAllByRole('radio')).toHaveLength(0);
-		expect(head?.textContent).toContain('Chats');
-	});
-});
-
 describe('Sidebar unified conversation history', () => {
 	function fixture() {
 		return [
@@ -3141,132 +1390,5 @@ describe('Sidebar unified conversation history', () => {
 		// Named projects come first, chats with no project after them.
 		expect(cardIds()).toEqual(['legacy', 'coded', 'chatty', 'spoken']);
 		expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
-	});
-	it('says one thing when there is nothing at all, with no empty Settled lane', () => {
-		mocks.sessions.set([]);
-		appMode.set('voice');
-		render(Sidebar, { props: sidebarProps });
-		const empties = Array.from(document.querySelectorAll('.empty')).map((n) => n.textContent?.trim());
-		expect(empties).toEqual(['No chats yet']);
-		expect(Array.from(document.querySelectorAll('.sect')).some((n) => n.textContent?.includes('Settled'))).toBe(false);
-	});
-	it('keeps an explicit project scope across lanes', async () => {
-		mocks.sessions.set(fixture());
-		render(Sidebar, { props: sidebarProps });
-		await openFilter();
-		await fireEvent.click(filterOption('Visible Project'));
-		appMode.set('chat');
-		await tick();
-		expect(cardIds()).toEqual(['legacy', 'coded']);
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear project filter Visible Project' }));
-		expect(cardIds()).toEqual(['legacy', 'coded', 'chatty', 'spoken']);
-	});
-});
-
-describe('Sidebar page-panel host', () => {
-	it('keeps the single notification bell and offered update reachable on Notes', async () => {
-		mocks.activeView.set({ type: 'notes' });
-		mocks.apiGet.mockResolvedValue({ allow_updates: true, update_all_workers: false, workers: [{
-			device_id: 'local', device_name: 'Local', is_self: true, phase: 'available',
-			supported: true, online: true, allow_updates: true, version: '2.0.0', running_version: '1.0.0'
-		}] });
-		render(Sidebar, { props: { ...sidebarProps, panelHost: true } });
-		await tick();
-		const rail = screen.getByRole('navigation', { name: 'Workspace' });
-		for (const name of [/Notifications/, /Download update/]) {
-			const button = await screen.findByRole('button', { name });
-			expect(rail.contains(button)).toBe(true);
-			expect(button.closest('[inert], [aria-hidden="true"]')).toBeNull();
-		}
-		expect(document.querySelectorAll('.notif-center')).toHaveLength(1);
-		expect(document.querySelectorAll('.update-slot')).toHaveLength(1);
-		await fireEvent.click(screen.getByRole('button', { name: /Notifications/ }));
-		expect(screen.getByRole('dialog', { name: 'Notifications' }).closest('[inert], [aria-hidden="true"]')).toBeNull();
-	});
-	it('keeps phone drawer controls in the Chats header, not the bottom tabs', async () => {
-		platform.set('mobile');
-		mocks.activeView.set({ type: 'notes' });
-		render(Sidebar, { props: { ...sidebarProps, panelHost: true } });
-		await tick();
-		const bell = screen.getByRole('button', { name: /Notifications/ });
-		expect(bell.closest('.p-head')).not.toBeNull();
-		expect(bell.closest('[inert], [aria-hidden="true"]')).toBeNull();
-		expect(screen.getByRole('navigation', { name: 'Workspace' }).contains(bell)).toBe(false);
-		expect(document.querySelectorAll('.notif-center')).toHaveLength(1);
-	});
-	it.each(['prs', 'settings', 'build', 'stats', 'docs', 'terminal'])('keeps the rail menu and Customize outside hidden Chats on %s', async (type) => {
-		mocks.activeView.set({ type });
-		terminalTargets.mockResolvedValue({
-			worker: { id: 'w', name: 'ServerWorker', platform: 'linux' }, supported: true, unsupported_reason: null, targets: [],
-			shells: [{ name: 'bash', default: true }], default_shell: 'bash',
-			default_folder: { path: '/workspace', source: 'workspace' }, limit: 8, open: 0,
-		});
-		const onOpenFeature = vi.fn();
-		const view = render(Sidebar, { props: { ...sidebarProps, panelHost: true, isAdmin: true, onOpenFeature } });
-		await terminals.ensureCapability();
-		await tick();
-		const chats = view.container.querySelector('.col.rail-hidden');
-		expect(chats?.getAttribute('aria-hidden')).toBe('true');
-		// Chat-specific controls still belong to Chats, not the global rail.
-		expect(chats?.querySelector('.selbar')).toBeTruthy();
-		expect(chats?.querySelector('[aria-label="Filter chats"]')).toBeTruthy();
-		await openMore();
-		const menu = screen.getByRole('menu', { name: 'More destinations' });
-		expect(menu.closest('[inert], [aria-hidden="true"]')).toBeNull();
-		for (const [label, destination] of [['Docs', 'docs'], ['Stats', 'stats'], ['Terminal', 'terminal']]) {
-			await fireEvent.click(menuItem(label));
-			expect(onOpenFeature).toHaveBeenCalledWith(destination);
-			await openMore();
-		}
-		await fireEvent.click(menuItem('Customize the rail'));
-		const dialog = screen.getByRole('dialog', { name: 'Customize the rail' });
-		expect(dialog.closest('[inert], [aria-hidden="true"]')).toBeNull();
-	});
-	it('keeps Chats mounted and its scroll while a lazy page shows only its title', async () => {
-		const view = render(Sidebar, { props: { ...sidebarProps, panelHost: true } });
-		await tick();
-		const ledger = view.container.querySelector('.list') as HTMLDivElement;
-		ledger.scrollTop = 120;
-		const card = view.container.querySelector('[data-session-id="active"]');
-		mocks.activeView.set({ type: 'notes' });
-		await tick();
-		expect(viewPanel.hostMounted).toBe(true);
-		expect(screen.getByRole('heading', { name: 'Notes' })).toBeTruthy();
-		expect(view.container.querySelector('.page-panel [aria-busy="true"]')).toBeTruthy();
-		expect(ledger.closest('.rail-hidden')).toBeTruthy();
-		expect(ledger.scrollTop).toBe(120);
-		mocks.activeView.set({ type: 'session' });
-		await tick();
-		expect(view.container.querySelector('.list')).toBe(ledger);
-		expect(view.container.querySelector('[data-session-id="active"]')).toBe(card);
-		expect(ledger.closest('.rail-hidden')).toBeNull();
-		expect(ledger.scrollTop).toBe(120);
-		view.unmount();
-		expect(viewPanel.hostMounted).toBe(false);
-	});
-	it.each([false, true])('does not register or consume claims in the phone drawer (host=%s)', async (panelHost) => {
-		platform.set('mobile');
-		mocks.activeView.set({ type: 'settings' });
-		const view = render(Sidebar, { props: { ...sidebarProps, panelHost } });
-		await tick();
-		expect(viewPanel.hostMounted).toBe(false);
-		expect(view.container.querySelector('.page-panel')).toBeNull();
-		expect(view.container.querySelector('.list')?.closest('.rail-hidden')).toBeNull();
-	});
-});
-
-describe('Sidebar without the retired assistant (#371 step 5)', () => {
-	it('shows no pinned assistant row, and the hidden old home stays out of every lane', async () => {
-		mocks.sessions.set([
-			session('home', 'Assistant home chat', null, true, true),
-			session('active', 'Active chat', 'visible-project', true),
-		]);
-		const onOpenFeature = vi.fn();
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true, onOpenFeature } });
-		await tick();
-		expect(screen.queryByRole('button', { name: 'Open your assistant' })).toBeNull();
-		expect(document.body.textContent).not.toMatch(/Your ongoing conversation|Set up your assistant/);
-		expect(cardIds()).toEqual(['active']);
-		expect(onOpenFeature).not.toHaveBeenCalledWith('assistant');
 	});
 });

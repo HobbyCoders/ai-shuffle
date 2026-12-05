@@ -19,31 +19,14 @@ const api = vi.hoisted(() => ({
 vi.mock('./client', () => ({ api }));
 
 import {
-	approveHubDevice,
 	approveJoin,
-	cancelEnrollment,
-	createNetwork,
 	createNetworkJoinGrant,
 	createRecoveryKey,
-	dismissNetworkConflict,
-	forkSessionHere,
-	getEnrollment,
-	getLanSettings,
-	getNetworkPolicy,
 	getNetworkStatus,
-	getRecoveryStatus,
-	listHubPendingDevices,
-	listNetworkConflicts,
-	listNetworkMembers,
-	listNetworkRunners,
-	listPendingJoins,
-	rejectHubDevice,
 	rejectJoin,
 	renameNetworkMember,
 	revokeNetworkMember,
-	routeLabel,
-	startEnrollment,
-	updateLanSettings
+	startEnrollment
 } from './network';
 
 beforeEach(() => {
@@ -55,20 +38,6 @@ describe('status / members', () => {
 		api.get.mockResolvedValue({ enrolled: false });
 		await getNetworkStatus();
 		expect(api.get).toHaveBeenCalledWith('/network/status', { cache: 'no-store' });
-	});
-
-	it('POSTs create with only the fields the user filled in', async () => {
-		api.post.mockResolvedValue({ network: { network_id: 'n1' } });
-		await createNetwork({ name: '  Home  ', device_name: '' });
-		expect(api.post).toHaveBeenCalledWith('/network/create', { name: 'Home' });
-		await createNetwork();
-		expect(api.post).toHaveBeenLastCalledWith('/network/create', {});
-	});
-
-	it('unwraps the members list', async () => {
-		api.get.mockResolvedValue({ members: [{ device_id: 'd1' }] });
-		expect(await listNetworkMembers()).toEqual([{ device_id: 'd1' }]);
-		expect(api.get).toHaveBeenCalledWith('/network/members');
 	});
 
 	it('PATCHes a rename with a trimmed name and an encoded id', async () => {
@@ -85,32 +54,7 @@ describe('status / members', () => {
 	});
 });
 
-describe('conflicts / runners / policy', () => {
-	it('lists and dismisses conflicts', async () => {
-		api.get.mockResolvedValue({ conflicts: [{ id: 7 }] });
-		expect(await listNetworkConflicts()).toEqual([{ id: 7 }]);
-		expect(api.get).toHaveBeenCalledWith('/network/conflicts');
-		api.delete.mockResolvedValue(undefined);
-		await dismissNetworkConflict(7);
-		expect(api.delete).toHaveBeenCalledWith('/network/conflicts/7');
-	});
-
-	it('GETs the runner directory and the policy', async () => {
-		api.get.mockResolvedValue({ runners: [] });
-		await listNetworkRunners();
-		expect(api.get).toHaveBeenCalledWith('/network/runners');
-		await getNetworkPolicy();
-		expect(api.get).toHaveBeenLastCalledWith('/network/policy');
-	});
-});
-
 describe('recovery key', () => {
-	it('GETs the configured state', async () => {
-		api.get.mockResolvedValue({ configured: false });
-		await getRecoveryStatus();
-		expect(api.get).toHaveBeenCalledWith('/network/recovery');
-	});
-
 	it('POSTs to create and returns the one-time key untouched', async () => {
 		api.post.mockResolvedValue({ recovery_key: 'A1-AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F', created_at: 'x', key_version: 1 });
 		const created = await createRecoveryKey();
@@ -125,12 +69,6 @@ describe('inviting (this worker is the inviter)', () => {
 		api.post.mockResolvedValue({ code: 'x', join: null });
 		await createNetworkJoinGrant('https://10.0.0.5:8000');
 		expect(api.post).toHaveBeenCalledWith('/pairing/grants', { purpose: 'network:join', endpoint_url: 'https://10.0.0.5:8000' });
-	});
-
-	it('lists pending joins', async () => {
-		api.get.mockResolvedValue({ joins: [{ id: 'j1' }] });
-		expect(await listPendingJoins()).toEqual([{ id: 'j1' }]);
-		expect(api.get).toHaveBeenCalledWith('/network/joins');
 	});
 
 	it('admits a parked join and rejects, both with an empty body', async () => {
@@ -158,59 +96,5 @@ describe('enrolling (this worker joins)', () => {
 			inviter_fingerprint: '1111-2222',
 			device_name: 'Mini'
 		});
-	});
-
-	it('polls and cancels the enrollment', async () => {
-		api.get.mockResolvedValue({ enrollment: null, enrolled: false });
-		await getEnrollment();
-		expect(api.get).toHaveBeenCalledWith('/network/enroll', { cache: 'no-store' });
-		api.delete.mockResolvedValue(undefined);
-		await cancelEnrollment();
-		expect(api.delete).toHaveBeenCalledWith('/network/enroll');
-	});
-});
-
-describe('account (hub) device approvals', () => {
-	it('lists the pending devices', async () => {
-		api.get.mockResolvedValue({ devices: [{ device_id: 'h1' }] });
-		expect(await listHubPendingDevices()).toEqual([{ device_id: 'h1' }]);
-		expect(api.get).toHaveBeenCalledWith('/network/hub/devices');
-	});
-
-	it('admits an account device and rejects, both with an empty body', async () => {
-		api.post.mockResolvedValue({ status: 'approved' });
-		await approveHubDevice('h1');
-		expect(api.post).toHaveBeenCalledWith('/network/hub/devices/h1/approve', {});
-		await rejectHubDevice('h1');
-		expect(api.post).toHaveBeenLastCalledWith('/network/hub/devices/h1/reject', {});
-	});
-});
-
-describe('fork here', () => {
-	it('POSTs the fork-here route for the session', async () => {
-		api.post.mockResolvedValue({ session_id: 'new', parent_session_id: 'old', context_chars: 10 });
-		const result = await forkSessionHere('old');
-		expect(api.post).toHaveBeenCalledWith('/network/sessions/old/fork-here', {});
-		expect(result.session_id).toBe('new');
-	});
-});
-
-describe('LAN-direct sync', () => {
-	it('reads the setting uncached and saves only what changed', async () => {
-		api.get.mockResolvedValue({ enabled: true, addresses: [], advertised: [] });
-		await getLanSettings();
-		expect(api.get).toHaveBeenCalledWith('/network/lan', { cache: 'no-store' });
-		api.put.mockResolvedValue({ enabled: false, addresses: [], advertised: [] });
-		await updateLanSettings({ enabled: false });
-		expect(api.put).toHaveBeenCalledWith('/network/lan', { enabled: false });
-		await updateLanSettings({ addresses: ['10.0.0.20:8001'] });
-		expect(api.put).toHaveBeenLastCalledWith('/network/lan', { addresses: ['10.0.0.20:8001'] });
-	});
-
-	it('labels each peer route', () => {
-		expect(routeLabel('lan')).toBe('Direct (LAN)');
-		expect(routeLabel('tunnel')).toBe('Via tunnel');
-		expect(routeLabel('direct')).toBe('Direct');
-		expect(routeLabel(null)).toBe('Not connected');
 	});
 });

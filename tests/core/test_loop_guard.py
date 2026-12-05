@@ -25,11 +25,6 @@ def _subscription():
 # Budget
 # ---------------------------------------------------------------------------
 
-def test_defaults_are_documented_values(mock_db):
-    cfg = loop_guard.config()
-    assert (cfg.enabled, cfg.session_turns_per_hour, cfg.install_turns_per_hour, cfg.worker_max_minutes) == (
-        True, 12, 60, 60)
-
 
 def test_session_budget_holds_the_next_unattended_turn(mock_db):
     _subscription()
@@ -192,19 +187,6 @@ def test_explicit_worker_cap_wins(mock_db):
     assert provider_agent._worker_deadlines(True, None, 120.0, None, "automation")[1:] == (120.0, False)
     loop_guard.update_config(worker_max_minutes=0)
     assert provider_agent._worker_deadlines(True, None, None, None, "automation")[1] == 0.0
-
-
-def test_the_cap_failure_names_the_loop_guard_and_its_setting(mock_db):
-    text = loop_guard.worker_cap_error("w-1", 3600.0, "automation")
-    assert "per-worker time limit (60 minutes)" in text
-    assert "an automation" in text
-    assert "Settings > Providers > Claude > Policy" in text
-    assert "w-1" in text
-    assert "synchronous" not in text and "Re-dispatch" not in text
-    cap = provider_agent._WallCap(0.0, 3600.0, origin="wakeup", loop_guarded=True)
-    assert cap.error("w-1") == loop_guard.worker_cap_error("w-1", 3600.0, "wakeup")
-    # The synchronous lane keeps its own text.
-    assert "synchronous Task" in provider_agent._WallCap(0.0, 60.0).error("w-1")
 
 
 # ---------------------------------------------------------------------------

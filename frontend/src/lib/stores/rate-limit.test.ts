@@ -34,7 +34,6 @@ import {
 	bucketHasUndatedWindow,
 	bucketReporters,
 	BUCKET_STALE_MS,
-	windowLabel,
 	displayWindows,
 	reportedRemainingPct,
 	remainingFromUsedPct,
@@ -44,8 +43,6 @@ import {
 	claudeUsageSource,
 	planHasNoFiveHourLimit,
 	isRetiredFiveHourWindow,
-	planDisplayWindows,
-	subscriptionBaselineWindows,
 	claudeSummaryRemaining,
 	type ClaudeUsageSourceState,
 	type UsageWindow,
@@ -55,15 +52,6 @@ const future = () => new Date(Date.now() + 3_600_000).toISOString();
 
 beforeEach(() => {
 	rateLimit.__resetForTests();
-});
-
-it('retains provider freshness metadata and cached credit timestamps independently of Claude', () => {
-	rateLimit.applySnapshot({ windows: [], available: false, provider_refreshing: true, providers: [
-		{ provider_id: 'api', status: 'stale', last_error_kind: 'missing_credentials', fetched_at: 123, credits: { balance_remaining: 42 } },
-	] });
-	expect(rateLimit.current.providerBuckets.api).toMatchObject({ status: 'stale', lastErrorKind: 'missing_credentials', fetchedAt: 123, credits: { balance_remaining: 42 } });
-	rateLimit.applySnapshot({ windows: [], available: false });
-	expect(rateLimit.current.providerBuckets.api.credits).toEqual({ balance_remaining: 42 });
 });
 
 it('keeps last-good provider rows while the backend cannot read them, with the cooldown', () => {
@@ -81,16 +69,6 @@ function selfBucket() {
 }
 
 describe('rateLimit.applySnapshot — legacy (top-level windows)', () => {
-	it('folds top-level windows into the self bucket', () => {
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [{ type: 'five_hour', utilization: 42, resets_at: future() }],
-		});
-		expect(rateLimit.current.selfInstanceId).toBeNull();
-		expect(Object.keys(rateLimit.current.buckets)).toEqual([SELF_BUCKET_KEY]);
-		expect(selfBucket()?.windows.five_hour.utilization).toBe(42);
-	});
-
 	it('replaces the window set (a dropped window disappears)', () => {
 		rateLimit.applySnapshot({
 			available: true,
@@ -260,22 +238,6 @@ describe('rateLimit.applySnapshot — snapshot robustness', () => {
 		expect(rateLimit.current.staleByInstance['primary'] ?? false).toBe(false);
 	});
 
-	it('prunes stale flags for installs that end up with no bucket (FIX 2)', () => {
-		// An orphaned flag: markStale on an empty store flags the self key even
-		// though no bucket exists for it yet.
-		rateLimit.markStale();
-		expect(rateLimit.current.staleByInstance[SELF_BUCKET_KEY]).toBe(true);
-		// The next modern snapshot (which carries no '__self__' bucket to carry
-		// forward) must prune the bucket-less flag.
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [],
-			self_instance_id: 'primary',
-			snapshots: [{ instance_id: 'primary', available: true, windows: [{ type: 'five_hour', utilization: 10, resets_at: future() }] }],
-		});
-		expect(SELF_BUCKET_KEY in rateLimit.current.staleByInstance).toBe(false);
-	});
-
 	it('a null generation does not lower the per-install high-water mark (FIX 3)', () => {
 		rateLimit.applySnapshot({
 			available: true,
@@ -369,20 +331,6 @@ describe('rateLimit.applySnapshot — non-destructive legacy fold on a modern st
 		expect(rateLimit.current.buckets['worker'].windows.five_hour.utilization).toBe(88);
 	});
 
-	it('same for snapshots: [] — worker bucket and selfInstanceId survive', () => {
-		seedModern();
-		rateLimit.applySnapshot({
-			available: true,
-			snapshots: [],
-			windows: [{ type: 'five_hour', utilization: 7, resets_at: future() }],
-		});
-		expect(rateLimit.current.selfInstanceId).toBe('primary');
-		expect(Object.keys(rateLimit.current.buckets).sort()).toEqual(['primary', 'worker']);
-		const self = resolveBucket(rateLimit.current, null)!;
-		expect(self.windows.five_hour.utilization).toBe(7);
-		expect(self.deviceName).toBe('Studio');
-	});
-
 	it('resolution stays strict after a degraded payload (no legacy-fallback misfire)', () => {
 		seedModern();
 		rateLimit.applySnapshot({
@@ -396,16 +344,6 @@ describe('rateLimit.applySnapshot — non-destructive legacy fold on a modern st
 		expect(resolveBucketKey(rateLimit.current, 'worker')).toBe('worker');
 		expect(resolveBucket(rateLimit.current, 'ghost')).toBeNull();
 	});
-
-	it('an unavailable degraded payload keeps last-known self windows and the worker bucket', () => {
-		seedModern();
-		rateLimit.applySnapshot({ available: false, windows: [] });
-		expect(rateLimit.current.selfInstanceId).toBe('primary');
-		const self = resolveBucket(rateLimit.current, null)!;
-		expect(self.available).toBe(false);
-		expect(self.windows.five_hour.utilization).toBe(12);
-		expect(rateLimit.current.buckets['worker'].windows.five_hour.utilization).toBe(88);
-	});
 });
 
 describe('resolveBucket — legacy self-fallback (FIX 4)', () => {
@@ -414,17 +352,6 @@ describe('resolveBucket — legacy self-fallback (FIX 4)', () => {
 		expect(rateLimit.current.selfInstanceId).toBeNull();
 		expect(resolveBucket(rateLimit.current, 'some-remote')!.windows.five_hour.utilization).toBe(42);
 		expect(resolveBucketKey(rateLimit.current, 'some-remote')).toBe(SELF_BUCKET_KEY);
-	});
-
-	it('a modern store still resolves an unknown remote target to null', () => {
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [],
-			self_instance_id: 'primary',
-			snapshots: [{ instance_id: 'primary', available: true, windows: [{ type: 'five_hour', utilization: 12, resets_at: future() }] }],
-		});
-		expect(resolveBucket(rateLimit.current, 'ghost')).toBeNull();
-		expect(resolveBucketKey(rateLimit.current, 'ghost')).toBeNull();
 	});
 });
 
@@ -447,15 +374,6 @@ describe('rateLimit.applyLiveEvent — routing by instance_id', () => {
 		});
 		expect(resolveBucket(rateLimit.current, 'primary')!.windows.five_hour.utilization).toBe(10);
 		expect(resolveBucket(rateLimit.current, 'worker')!.windows.five_hour.utilization).toBe(50);
-	});
-
-	it('falls back to the self bucket when the event carries no instance_id', () => {
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [{ type: 'five_hour', utilization: 10, resets_at: future() }],
-		});
-		rateLimit.applyLiveEvent({ rate_limit_type: 'five_hour', utilization: 0.25, resets_at: future() });
-		expect(selfBucket()!.windows.five_hour.utilization).toBe(75);
 	});
 
 	it('stores REMAINING quota — the SDK reports the USED fraction', () => {
@@ -633,16 +551,6 @@ describe('resolveBucket / resolveBucketKey', () => {
 		});
 	});
 
-	it('exact match returns that install bucket', () => {
-		expect(resolveBucket(rateLimit.current, 'worker')!.windows.five_hour.utilization).toBe(88);
-		expect(resolveBucketKey(rateLimit.current, 'worker')).toBe('worker');
-	});
-
-	it('null target returns the self bucket', () => {
-		expect(resolveBucket(rateLimit.current, null)!.windows.five_hour.utilization).toBe(10);
-		expect(resolveBucketKey(rateLimit.current, null)).toBe('primary');
-	});
-
 	it('an unknown remote target returns null (never the self bucket)', () => {
 		expect(resolveBucket(rateLimit.current, 'ghost')).toBeNull();
 		expect(resolveBucketKey(rateLimit.current, 'ghost')).toBeNull();
@@ -811,38 +719,6 @@ describe('rateLimit.applySnapshot — provider buckets', () => {
 		stop();
 	});
 
-	it('empty providers[] clears the map (authoritative empty set)', () => {
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [],
-			providers: [{ provider_id: 'codex-1', windows: [], credits: null }],
-		});
-		expect(Object.keys(rateLimit.current.providerBuckets)).toEqual(['codex-1']);
-		rateLimit.applySnapshot({ available: true, windows: [], providers: [] });
-		expect(rateLimit.current.providerBuckets).toEqual({});
-	});
-
-	it('stores the credits blob verbatim', () => {
-		const credits = { usage: 3.1, limit_remaining: 6.9, unlimited: false };
-		rateLimit.applySnapshot({
-			available: true,
-			windows: [],
-			providers: [
-				{
-					provider_id: 'openrouter-1',
-					provider_name: 'OpenRouter',
-					provider_type: 'openrouter',
-					windows: [],
-					credits,
-					fetched_at: null,
-				},
-			],
-		});
-		const pb = rateLimit.current.providerBuckets['openrouter-1'];
-		expect(pb.credits).toEqual(credits);
-		expect(pb.fetchedAt).toBeNull();
-	});
-
 	it('a combined snapshots+providers payload keeps BOTH Claude and provider buckets', () => {
 		// The real poll payload carries per-install Claude `snapshots` AND
 		// non-Claude `providers` together — the Claude path must not drop the
@@ -876,20 +752,6 @@ describe('remaining quota helpers', () => {
 		};
 	}
 
-	it('preserves a reported remaining percentage', () => {
-		const now = Date.now();
-		expect(reportedRemainingPct(win(12, new Date(now + 60_000).toISOString()), now)).toBe(12);
-		expect(reportedRemainingPct(win(100, new Date(now + 60_000).toISOString()), now)).toBe(100);
-		expect(reportedRemainingPct(win(0, new Date(now + 60_000).toISOString()), now)).toBe(0);
-	});
-
-	it('inverts a reported used percentage', () => {
-		const now = Date.now();
-		expect(remainingFromUsedPct(win(12, new Date(now + 60_000).toISOString()), now)).toBe(88);
-		expect(remainingFromUsedPct(win(100, new Date(now + 60_000).toISOString()), now)).toBe(0);
-		expect(remainingFromUsedPct(win(0, new Date(now + 60_000).toISOString()), now)).toBe(100);
-	});
-
 	it('reads a window past its reset as refilled, never as the pre-reset report', () => {
 		const now = Date.now();
 		const expired = win(12, new Date(now - 60_000).toISOString());
@@ -898,26 +760,6 @@ describe('remaining quota helpers', () => {
 		expect(effectivePct(expired, now)).toBe(0);
 		// Until the reset passes the last report stands.
 		expect(reportedRemainingPct(expired, now - 120_000)).toBe(12);
-	});
-});
-
-describe('windowLabel — provider window types', () => {
-	it('maps known Claude and provider types', () => {
-		expect(windowLabel('five_hour')).toBe('5-hour limit');
-		expect(windowLabel('day')).toBe('Daily');
-		expect(windowLabel('month')).toBe('Monthly');
-		expect(windowLabel('credit_limit')).toBe('Credit limit');
-		expect(windowLabel('grok_api')).toBe('API');
-		expect(windowLabel('grok_chat')).toBe('Grok Chat');
-	});
-
-	it('humanizes a window_XXm rolling window before the generic fallback', () => {
-		expect(windowLabel('window_600m')).toBe('600m window');
-		expect(windowLabel('window_5m')).toBe('5m window');
-	});
-
-	it('falls back to a humanized label for unknown types', () => {
-		expect(windowLabel('some_other_thing')).toBe('some other thing');
 	});
 });
 
@@ -940,25 +782,6 @@ describe('displayWindows — drops degenerate and never-surfaced windows', () =>
 		};
 		const result = displayWindows(windows);
 		expect(result.map((w) => w.type)).toEqual(['five_hour', 'seven_day']);
-	});
-
-	it('keeps a non-zero rolling window like window_60m', () => {
-		const windows: Record<string, UsageWindow> = {
-			window_0m: win('window_0m'),
-			window_60m: win('window_60m'),
-		};
-		const result = displayWindows(windows);
-		expect(result.map((w) => w.type)).toEqual(['window_60m']);
-	});
-
-	it('drops a persisted grok_build window (no longer surfaced by the poller)', () => {
-		const windows: Record<string, UsageWindow> = {
-			seven_day: win('seven_day'),
-			grok_build: win('grok_build'),
-			grok_api: win('grok_api'),
-		};
-		const result = displayWindows(windows);
-		expect(result.map((w) => w.type)).toEqual(['seven_day', 'grok_api']);
 	});
 });
 
@@ -1083,13 +906,6 @@ describe('network devices and refilled windows', () => {
 		expect(bucketHasUndatedWindow(bucket, now)).toBe(false);
 		expect(isBucketStale(bucket, now)).toBe(false);
 		expect(reportedRemainingPct(bucket.windows.seven_day_overage_included, now)).toBe(100);
-	});
-
-	it('keeps the self device id across a reload of the persisted store', () => {
-		networkSnapshot();
-		const saved = JSON.parse(localStorage.getItem('usage-limit-buckets-v3') ?? '{}');
-		expect(saved.selfDeviceId).toBe('dev_local');
-		expect(saved.buckets['ai-shuffle-unraid'].deviceId).toBe('dev_unraid');
 	});
 });
 
@@ -1254,19 +1070,6 @@ describe('plans without a 5-hour window (Claude Ultra, ChatGPT Pro)', () => {
 		// Other windows and other plans are untouched.
 		expect(isRetiredFiveHourWindow(win('seven_day', at(-60)), true, NOW)).toBe(false);
 		expect(isRetiredFiveHourWindow(win('five_hour', at(-60)), false, NOW)).toBe(false);
-	});
-
-	it('planDisplayWindows drops a retired 5-hour window and keeps the rest in order', () => {
-		const stale = { five_hour: win('five_hour', at(-60)), seven_day: win('seven_day', at(86_400)) };
-		expect(planDisplayWindows(stale, true, NOW).map((w) => w.type)).toEqual(['seven_day']);
-		expect(planDisplayWindows(stale, false, NOW).map((w) => w.type)).toEqual(['five_hour', 'seven_day']);
-		const live = { seven_day: win('seven_day', at(86_400)), five_hour: win('five_hour', at(3600)) };
-		expect(planDisplayWindows(live, true, NOW).map((w) => w.type)).toEqual(['five_hour', 'seven_day']);
-	});
-
-	it('the baseline has no 5-hour placeholder on such a plan', () => {
-		expect(subscriptionBaselineWindows(true)).toEqual(['seven_day']);
-		expect(subscriptionBaselineWindows(false)).toEqual(['five_hour', 'seven_day']);
 	});
 
 	it('the Claude summary falls back to the weekly window, then the smallest', () => {

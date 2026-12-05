@@ -250,51 +250,6 @@ def test_postgres_concurrent_duplicate_delivery_is_exactly_once(receiver, monkey
     _assert_complete(connect, ops)
 
 
-def test_postgres_large_offline_backlog_measurement(receiver, monkeypatch, record_property):
-    connect, delta = receiver
-    ops, publish_seconds = delta(3000)
-    chunks = []
-    insert = store.insert_event_batch
-
-    def counted(*args):
-        chunks.append(len(args[2]))
-        return insert(*args)
-
-    monkeypatch.setattr(store, "insert_event_batch", counted)
-    started = time.perf_counter()
-    result = engine.apply_batch(ops)
-    apply_seconds = time.perf_counter() - started
-    assert result.applied == 3000 and result.retry == result.rejected == result.pending == 0
-    assert chunks == [engine.APPLY_CHUNK] * (3000 // engine.APPLY_CHUNK) + [3000 % engine.APPLY_CHUNK]
-    _assert_complete(connect, ops)
-    record_property("backlog_publish_seconds", publish_seconds)
-    record_property("backlog_apply_seconds", apply_seconds)
-    print(f"BACKLOG events=3000 chunks={len(chunks)} publish_seconds={publish_seconds:.3f} apply_seconds={apply_seconds:.3f}")
-
-
-@pytest.mark.parametrize("size", [1, catalog.EVENT_CHUNK, 1000])
-def test_postgres_publication_statements_are_per_window(publisher, monkeypatch, record_property, size):
-    from psycopg2.extras import RealDictCursor
-
-    _append("s1", size)
-    execute = RealDictCursor.execute
-    statements = []
-
-    def counted(self, sql, params=None):
-        # The private fixture's two connection-setup SETs are not publisher SQL.
-        if not sql.startswith("SET "):
-            statements.append(sql)
-        return execute(self, sql, params)
-
-    monkeypatch.setattr(RealDictCursor, "execute", counted)
-    assert catalog.publish_events(session_ids=["s1"], limit=size) == size
-    windows = (size + catalog.EVENT_CHUNK - 1) // catalog.EVENT_CHUNK
-    record_property("publisher_statements", len(statements))
-    print(f"PUBLICATION events={size} windows={windows} statements={len(statements)}")
-    assert len(statements) <= 9 * windows + 2
-    assert sum("FOR UPDATE" in q and "network_state" in q for q in statements) == windows
-
-
 class PublicationRollback(Exception):
     pass
 

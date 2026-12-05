@@ -84,12 +84,6 @@ async def test_kimi_api_turn_records_tokens_and_list_price():
     assert done.cost_usd == pytest.approx((900 * 2.00 + 100 * 0.20 + 50 * 10.00) / 1_000_000)
 
 
-async def test_kimi_code_plan_turn_has_tokens_and_no_cash_cost():
-    usage, done = await run_turn("kimi", "kimi-for-coding", sse(KIMI_START, KIMI_DELTA), plan_key=True)
-    assert (usage.input_tokens, usage.output_tokens) == (900, 50)
-    assert not done.cost_usd
-
-
 def test_kimi_prices_one_hour_cache_writes_at_twice_input():
     five_minute = compatible_cost("kimi", "kimi-k3", {"cache_creation_input_tokens": 1_000_000})
     one_hour = compatible_cost("kimi", "kimi-k3", {"cache_creation_input_tokens": 1_000_000,

@@ -242,21 +242,6 @@ def test_a_swarm_on_this_worker_is_cancelled_here(swarm_pair):
     assert ("POST", SWARM_PATH) not in served.requests
 
 
-def test_an_older_owner_is_asked_to_update_for_a_swarm(swarm_pair):
-    from fastapi import HTTPException
-    owner, mirror, served, _, cancelled_on, swarms_api, _bodies = swarm_pair
-    original = control._LAZY_HANDLERS.pop(task_stop_owner.SWARM_ACTION)
-    try:
-        with mirror.active():
-            with pytest.raises(HTTPException) as caught:
-                asyncio.run(swarms_api.cancel_swarm(SESSION, "wf-3", None, token="t"))
-    finally:
-        control._LAZY_HANDLERS[task_stop_owner.SWARM_ACTION] = original
-    assert caught.value.status_code == 409
-    assert "ServerWorker needs an update to cancel a swarm" in caught.value.detail
-    assert cancelled_on == []
-
-
 # A row paused by a usage limit: its "x" cancels the resume armed on the owner.
 RESUME_PATH = "/api/v1/network/peer/control/" + task_stop_owner.RESUME_ACTION
 

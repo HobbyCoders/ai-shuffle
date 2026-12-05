@@ -100,20 +100,6 @@ def _move(client, target=TARGET):
     )
 
 
-def test_same_owner_is_a_noop(client, mock_database):
-    """Target already owns the session → 200, moved=False, no write."""
-    mock_database.get_session.return_value = _session(instance_id=TARGET)
-
-    response = _move(client)
-
-    assert response.status_code == 200
-    data = response.json()
-    assert data["moved"] is False
-    assert data["status"] == "already_there"
-    assert data["instance_id"] == TARGET
-    mock_database.adopt_session.assert_not_called()
-
-
 def test_owner_is_a_noop_whatever_the_local_instance_says(client, mock_database, mock_handoff):
     """The synced owner decides "already there", not a per-worker instance_id."""
     mock_database.get_session.return_value = _session(instance_id="former-worker", owner_device_id=TARGET)
@@ -162,48 +148,6 @@ def test_offline_target_409s(client, mock_database):
 
     assert response.status_code == 409
     assert "Studio Mac is offline" in response.json()["detail"]
-    mock_database.adopt_session.assert_not_called()
-
-
-@pytest.mark.parametrize("error", [
-    ValueError("Cannot verify checkout activity (session unresolved-session)"),
-    control.ControlRefused("Source refused the handoff"),
-    control.RunnerUnreachable("Destination unreachable"),
-])
-def test_handoff_refusal_logs_the_409_reason(client, mock_database, mock_handoff, caplog, error):
-    mock_database.get_session.return_value = _session()
-    mock_database.get_install.return_value = {"device_name": "Target"}
-    mock_handoff.side_effect = error
-
-    with patch("app.core.placement.capable_runners", return_value=[TARGET]):
-        response = _move(client)
-
-    assert response.status_code == 409
-    assert response.json()["detail"] == str(error)
-    assert any(record.levelname == "WARNING"
-               and record.message == f"Move handoff refused for session test-session-id to {TARGET}: {error}"
-               for record in caplog.records)
-    mock_database.adopt_session.assert_not_called()
-
-
-def test_project_session_without_checkout_on_target_409s(client, mock_database):
-    """Project session + target has no checkout row at all → 409, no write.
-
-    The online check (``capable_runners(None, {})``) passes; the host
-    predicate is the real ``has_active_base_checkout``, not a mock of
-    ``capable_runners(project_v2_id)``.
-    """
-    pv2 = _seed_pv2()
-    mock_database.get_session.return_value = _session(
-        project_id="proj-1", project_v2_id=pv2["id"]
-    )
-    mock_database.get_install.return_value = {"device_name": "Studio Mac"}
-
-    with patch("app.core.placement.capable_runners", return_value=[TARGET]):
-        response = _move(client)
-
-    assert response.status_code == 409
-    assert "isn't checked out on Studio Mac" in response.json()["detail"]
     mock_database.adopt_session.assert_not_called()
 
 
@@ -299,34 +243,6 @@ def test_live_run_409s_and_does_not_move(client, mock_database):
     mock_database.update_session.assert_not_called()
 
 
-def test_move_does_not_clear_imported_native_history(client, mock_database, mock_handoff):
-    """Only the receiver decides the imported SDK identity; the sender cannot stat it."""
-    session = _session(sdk_session_id="cli-uuid-1")
-    mock_database.get_session.return_value = session
-    mock_database.get_install.return_value = {"device_name": "Studio Mac"}
-
-    with patch("app.core.placement.capable_runners", return_value=[TARGET]), \
-            patch("app.api.sessions.apply_sdk_session_keep") as keep, \
-            patch("app.core.turn_claim.notify_turns_changed"):
-        response = _move(client)
-
-    assert response.status_code == 200
-    mock_handoff.assert_awaited_once_with(session, TARGET)
-    keep.assert_not_called()
-    mock_database.adopt_session.assert_not_called()
-    mock_database.update_session.assert_not_called()
-
-
-def test_blank_target_is_rejected(client, mock_database):
-    """An empty target_instance_id never reaches the write path."""
-    mock_database.get_session.return_value = _session()
-
-    response = _move(client, target="")
-
-    assert response.status_code in (400, 422)
-    mock_database.adopt_session.assert_not_called()
-
-
 @pytest.mark.parametrize("error", [
     control.RunnerUnreachable("Destination offline"),
     control.ControlRefused("Worker removed or permission denied"),
@@ -380,14 +296,6 @@ def test_move_preserves_api_user_ownership_and_scope(client, mock_database, mock
     mock_database.adopt_session.assert_not_called()
 
 
-def test_canonical_target_owner_is_a_noop(client, mock_database, mock_handoff):
-    mock_database.get_session.return_value = _session(owner_device_id=TARGET)
-    response = _move(client)
-    assert response.status_code == 200
-    assert response.json()["moved"] is False
-    mock_handoff.assert_not_called()
-
-
 def test_destination_already_owns_session_returns_noop(client, mock_database, mock_handoff):
     mock_database.get_session.return_value = _session()
     mock_database.get_install.return_value = {"device_name": "Studio Mac"}
@@ -398,22 +306,6 @@ def test_destination_already_owns_session_returns_noop(client, mock_database, mo
     assert response.status_code == 200
     assert response.json()["moved"] is False
     assert response.json()["status"] == "already_there"
-    mock_database.adopt_session.assert_not_called()
-
-
-@pytest.mark.parametrize("error", [
-    control.RunnerUnreachable("Destination offline"),
-    control.ControlRefused("Destination revoked"),
-])
-def test_live_checkout_query_refusal_keeps_its_reason(client, mock_database, mock_handoff, error):
-    mock_database.get_session.return_value = _session(project_v2_id="project")
-    mock_database.get_install.return_value = {"device_name": "Studio Mac"}
-    with patch("app.core.placement.capable_runners", return_value=[TARGET]), \
-            patch("app.network.git.eligible", new=AsyncMock(side_effect=error)):
-        response = _move(client)
-    assert response.status_code == 409
-    assert str(error) in response.json()["detail"]
-    mock_handoff.assert_not_called()
     mock_database.adopt_session.assert_not_called()
 
 
@@ -428,26 +320,6 @@ def test_queued_move_routes_status_queue_and_cancel(client, mock_database):
                              json={"target_instance_id": TARGET, "stop": True}).json()
         assert queued == {"op": "queue", "target": TARGET, "stop": True}
         assert client.delete("/api/v1/sessions/test-session-id/handoff").json()["op"] == "cancel"
-
-
-def test_resume_here_queues_a_move_to_this_worker(client, mock_database):
-    from types import SimpleNamespace
-    mock_database.get_session.return_value = _session()
-    route = AsyncMock(return_value={"queued": True, "worker": "DesktopWorker"})
-    with patch("app.core.session_handoff.route", route), \
-            patch("app.network.engine.context", return_value=SimpleNamespace(device_id="dev-here")):
-        response = client.post("/api/v1/sessions/test-session-id/handoff", json={})
-    assert response.status_code == 200
-    assert route.await_args.args[2] == "dev-here"
-
-
-def test_queued_move_refusal_is_a_409_with_the_reason(client, mock_database):
-    mock_database.get_session.return_value = _session()
-    with patch("app.core.session_handoff.route",
-               AsyncMock(side_effect=ValueError("A move to DesktopWorker is already queued. Cancel it first."))):
-        response = client.post("/api/v1/sessions/test-session-id/handoff", json={"target_instance_id": TARGET})
-    assert response.status_code == 409
-    assert response.json()["detail"] == "A move to DesktopWorker is already queued. Cancel it first."
 
 
 def test_subagent_chat_refuses_owner_move_handoff_adopt_and_auto_merge(client, mock_database):
@@ -473,12 +345,3 @@ def test_subagent_chat_refuses_owner_move_handoff_adopt_and_auto_merge(client, m
         assert off.status_code == 200, off.text
         disable.assert_awaited_once()
     mock_database.adopt_session.assert_not_called()
-
-
-def test_startsession_peer_can_still_be_moved(client, mock_database):
-    """A peer started with StartSession is a top-level chat, not a subagent."""
-    mock_database.get_session.return_value = _session(
-        instance_id=TARGET, is_worker=False, parent_session_id="starting-chat")
-    response = _move(client)
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "already_there"

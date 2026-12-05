@@ -57,20 +57,6 @@ describe('draft manager — ephemeral state', () => {
 		expect(h.state.pendingRestoreUploadPaths).toEqual(['/uploads/one.png', '/uploads/two.png']);
 	});
 
-	it('clears an attachments-only restore as well as its empty text', () => {
-		const h = harness();
-		h.dm.setPendingRestorePrompt('', ['/uploads/proof.png']);
-		h.dm.clearPendingRestorePrompt();
-		expect(h.state.pendingRestorePrompt).toBeNull();
-		expect(h.state.pendingRestoreUploadPaths).toBeUndefined();
-	});
-	it('clearing an absent restore prompt keeps the same state object', () => {
-		const h = harness();
-		const before = h.state;
-		h.dm.clearPendingRestorePrompt();
-		expect(h.state).toBe(before);
-	});
-
 	it('clearError also drops the fork offer; clearWorktreeError is separate', () => {
 		const h = harness({ error: 'Session is locked', forkOfferSessionId: 'S0', worktreeError: 'dirty tree' } as Partial<ActiveSessionState>);
 		h.dm.clearError();
@@ -126,18 +112,6 @@ describe('draft manager — reload and takeover', () => {
 		expect(h.deps.update).not.toHaveBeenCalled();
 	});
 
-	it('the kill switch restores the opening replay without changing explicit reloads', () => {
-		vi.stubEnv('VITE_PERF_KEEP_MIRROR_CACHE', '0');
-		try {
-			const h = harness();
-			h.dm.reloadSession(false, 'mirror-caught-up');
-			h.dm.reloadSession();
-			expect(h.deps.feedRestart).toHaveBeenCalledTimes(2);
-		} finally {
-			vi.unstubAllEnvs();
-		}
-	});
-
 	it('reloadSession restarts the feed only when a session is bound', () => {
 		const h = harness();
 		h.dm.reloadSession();
@@ -145,13 +119,6 @@ describe('draft manager — reload and takeover', () => {
 		const none = harness({ sessionId: null });
 		none.dm.reloadSession();
 		expect(none.deps.feedRestart).not.toHaveBeenCalled();
-	});
-
-	it('rewindToMessage is a no-op (truncation arrives over SSE)', () => {
-		const h = harness();
-		h.dm.rewindToMessage('m1');
-		expect(h.deps.update).not.toHaveBeenCalled();
-		expect(h.deps.feedRestart).not.toHaveBeenCalled();
 	});
 
 	it('takeover unlocks, sends a forced load and resumes the feed without a reset', () => {

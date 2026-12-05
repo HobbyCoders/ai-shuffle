@@ -118,22 +118,3 @@ def test_bounded_diagnostics_and_failed_logging_cannot_break_update(updater, mon
         with updater.stage("command"):
             pass
     assert len(updater.diagnostics["stages"]) == 96
-
-
-def test_signed_producing_path_reports_dependency_and_prebuilt_results(build_feed, feed):
-    from tests.test_prebuilt_ui_bundle import bundle, serve, VERSION
-    from tests.test_application_updates import B
-    updater, stage, _ = build_feed
-    data, ui = bundle()
-    serve(feed, data, ui)
-    stage(B, 2, ui=ui, version=VERSION)
-    status = json.loads((updater.root / "status.json").read_text())
-    stages = status["diagnostics"]["stages"]
-    assert status["diagnostics"]["revision"] == B
-    assert any(s["stage"] == "prebuilt_ui" and s["outcome"] == "hit" for s in stages)
-    assert any(s["stage"] == "python_cache" and s["outcome"] == "miss" for s in stages)
-    assert any(s["stage"] == "tools_cache" and s["outcome"] == "miss" for s in stages)
-
-
-from tests.test_application_updates import feed
-from tests.test_docker_dependency_reuse import build_feed

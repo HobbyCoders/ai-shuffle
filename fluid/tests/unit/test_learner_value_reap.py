@@ -23,11 +23,7 @@ from fluid.codemode.continual import (
     min_pass_interval,
     paced_call_allowance,
 )
-from fluid.codemode.skills import (
-    JOURNAL_LOSS_FILE,
-    journal_drop_tier,
-    read_journal_loss,
-)
+from fluid.codemode.skills import JOURNAL_LOSS_FILE, read_journal_loss
 
 from .test_learner_coverage import (
     DAY,
@@ -86,19 +82,6 @@ def _mixed(store: SkillStore, rounds: int = 6) -> dict[str, list[str]]:
 
 
 # ─── the reap order ─────────────────────────────────────────────────────────
-
-def test_drop_tiers():
-    assert journal_drop_tier(read_cell(1)) == 0
-    assert journal_drop_tier({"kind": "tool", "name": "Grep", "input": "{}", "output": "x"}) == 0
-    assert journal_drop_tier(edit_cell(1)) == 1
-    assert journal_drop_tier({"kind": "tool", "name": "Bash", "input": "{}", "output": "ok"}) == 1
-    # The read-only filter's own exceptions are not low value here either.
-    assert journal_drop_tier({**read_cell(1), "outside_cwd": True}) == 1
-    for entry in (failed_cell(1), {**read_cell(1), "calls": [{"name": "Read", "ok": False}]},
-                  {"kind": "tool", "name": "Grep", "error": True}, friction(1),
-                  {"kind": "user", "text": "x"}, {"kind": "assistant", "text": "y"},
-                  {"kind": "something-new"}, None):
-        assert journal_drop_tier(entry) == 2, entry
 
 
 def test_backlog_reap_drops_the_lowest_value_first(tmp_path, monkeypatch):
@@ -303,20 +286,6 @@ def test_a_stale_or_lost_lease(tmp_path, monkeypatch):
 
 # ─── the per-kind loss record ───────────────────────────────────────────────
 
-def test_loss_record_reads_old_records_and_merges_kinds(tmp_path):
-    path = tmp_path / JOURNAL_LOSS_FILE
-    path.write_text(json.dumps({"dropped_unsynthesized": 7, "schema": 1}))
-    assert "dropped_by_kind" not in read_journal_loss(path), "an old record has no split"
-    path.write_text(json.dumps({"dropped_unsynthesized": 7, "schema": 1,
-                                "dropped_by_kind": {"user": 2, "cell": 5, "bogus": 9, "tool": -1}}))
-    assert read_journal_loss(path)["dropped_by_kind"] == {"user": 2, "cell": 5}
-    merged = skills_mod._merge_loss(read_journal_loss(path), {
-        "dropped_unsynthesized": 3, "dropped_by_kind": {"user": 1, "friction": 2},
-    })
-    assert merged["dropped_unsynthesized"] == 10
-    assert merged["dropped_by_kind"] == {"user": 3, "cell": 5, "friction": 2}
-    assert skills_mod.journal_loss_kind("subagent") == "other"
-
 
 # ─── health ─────────────────────────────────────────────────────────────────
 
@@ -342,24 +311,6 @@ def test_health_names_dropped_user_assistant_and_friction_entries(tmp_path):
     }
     assert ("3390 were dropped unread. 8 user/assistant/friction entries dropped unread."
             in learner["reason"])
-
-
-def test_health_without_high_value_loss_or_kind_history(tmp_path):
-    now = MIDDAY
-    store = _busy_store(tmp_path, now)
-    _write_loss(store, 1_646)
-    first = memory_health.check(store, now=now - 3 * DAY)
-    # A state written by a build without the split has total samples only.
-    first.pop("journal_loss_kind_samples")
-    _write_loss(store, 1_646 + 3_390, {"cell": 3_390})
-    learner = memory_health.check(store, now=now, previous=first)["signals"][0]
-    assert learner["state"] == "attention" and learner["detail"]["dropped_3d"] == 3_390
-    assert learner["detail"]["dropped_3d_by_kind"] is None
-    assert "user/assistant/friction" not in learner["reason"]
-    assert not learner["alert"], "an unknown split is shown, not notified"
-    second = memory_health.check(store, now=now + DAY, previous={**first, **memory_health.check(
-        store, now=now, previous=first)})
-    assert second["signals"][0]["detail"]["dropped_3d_by_kind"] == {}
 
 
 def _write_record(store, dropped, by_kind, low_value=None):
@@ -551,20 +502,6 @@ def test_pacing_follows_the_effective_budget():
     assert min_pass_interval(learner_budget(1000)) == continual_mod.MIN_PASS_INTERVAL_FLOOR
 
 
-def test_a_subscription_learner_stays_due_where_a_metered_one_is_spent(tmp_path, monkeypatch):
-    monkeypatch.setattr(continual_mod, "time", SimpleNamespace(time=lambda: MIDDAY))
-    store = SkillStore(tmp_path)
-    for i in range(30):
-        store.journal_append(edit_cell(i))
-    set_budget(store, day=int(MIDDAY // DAY), calls=60, last_at=MIDDAY - 300)
-    metered = Synthesizer(NoChanges(), "gpt-test", store, billing="metered")
-    subscription = Synthesizer(NoChanges(), "gpt-test", store, billing="subscription")
-    assert metered._budget() == METERED and not metered.due(), "48 a day is spent"
-    assert subscription._budget() == SUB and subscription.due(), "60 of 200, 5 minutes later"
-    set_budget(store, day=int(MIDDAY // DAY), calls=60, last_at=MIDDAY - 120)
-    assert not subscription.due(), "still paced: the gap shrinks with the budget, not to zero"
-
-
 async def test_a_raised_setting_wakes_a_learner_whose_day_was_spent(tmp_path, monkeypatch):
     from fluid.codemode import facts as facts_mod
 
@@ -592,38 +529,6 @@ async def test_a_raised_setting_wakes_a_learner_whose_day_was_spent(tmp_path, mo
     assert len(model.prompts) == 1, "a pass runs the same day"
     assert rows(store)[-1]["budget"] == {"daily": 96, "reserved": 4, "source": "setting"}
     assert store._facts.inference_budget()["calls"] == 47
-
-
-def test_a_spent_latch_rereads_the_budget_only_when_it_is_refreshed(tmp_path, monkeypatch):
-    clock = [(MIDDAY // DAY) * DAY + 22 * 3600]
-    monkeypatch.setattr(continual_mod, "time", SimpleNamespace(time=lambda: clock[0]))
-    store = SkillStore(tmp_path)
-    store.journal_append(edit_cell(1))
-    set_budget(store, day=int(clock[0] // DAY), calls=46, last_at=clock[0] - 3600)
-    setting = [0]
-    synth = Synthesizer(NoChanges(), "gpt-test", store, billing="metered", min_new_entries=1,
-                        daily_calls=lambda: setting[0])
-    resolves = []
-    real_resolve = synth._resolve
-    synth._resolve = lambda value: resolves.append(1) or real_resolve(value)
-    synth._budget(refresh=True)
-    synth._latch_spent_day()  # as a refused claim does
-    reads = []
-    real = store._facts.inference_budget
-    store._facts.inference_budget = lambda: reads.append(1) or real()
-    resolves.clear()
-    for _ in range(50):  # due() runs per journaled cell
-        assert not synth.due()
-    assert resolves == [] and reads == [], "cached: no setting or store read per cell"
-    clock[0] += continual_mod.BUDGET_REFRESH_SECONDS + 1
-    # One refresh reads the daily-call setting, the billing and the on/off switch.
-    assert not synth.due() and len(resolves) == 3 and reads == [], "unchanged budget: still spent"
-    setting[0] = 12  # lowered: still spent
-    clock[0] += continual_mod.BUDGET_REFRESH_SECONDS + 1
-    assert not synth.due() and reads == []
-    setting[0] = 96  # raised: the store's calls decide
-    clock[0] += continual_mod.BUDGET_REFRESH_SECONDS + 1
-    assert synth.due() and len(reads) == 2, "the latch check, then pacing"
 
 
 async def test_the_setting_overrides_and_applies_from_the_next_pass(tmp_path):

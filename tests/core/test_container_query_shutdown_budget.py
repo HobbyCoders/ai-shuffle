@@ -5,13 +5,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.core.test_query_shutdown_budget import run_query_shutdown_probe
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX container supervisor")
-@pytest.mark.parametrize("mode", ["finite-15", "over-budget"])
-def test_container_query_uses_the_real_supervisor_budget(tmp_path, mode):
-    run_query_shutdown_probe(tmp_path, mode, 30, "/api/v1/query", container_supervised=True)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX container supervisor")

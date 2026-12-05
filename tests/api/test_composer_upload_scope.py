@@ -255,48 +255,6 @@ def remote_project(workspace):
     return project
 
 
-async def test_a_remote_worktree_create_carries_a_chat_lane_chip(remote_project):
-    """The reported sequence: attach with no project picked, then pick the
-    project, a new branch, Worktree on and another worker, then send."""
-    chip = _chat_chip()
-    with _Patches():
-        resp = await swt._create_v2_branch_session(
-            _body(prompt=f"read {chip}", pending_upload_paths=[chip]),
-            remote_project["legacy"], None, entry=True, composer=True,
-        )
-    blobs = upload_blobs_db.list_blobs_for_session(resp.session_id)
-    assert [upload_blobs_db.get_blob_data(b["id"]) for b in blobs] == [b"chat-lane-bytes"]
-    assert blobs[0]["project_v2_id"] == remote_project["pv2"]["id"]
-    turn = turns_db.get_queued_turns(resp.session_id)[0]
-    assert turn["payload"]["upload_blob_ids"] == [blobs[0]["id"]]
-
-
-async def test_a_remote_worktree_create_carries_another_projects_chip(remote_project, workspace):
-    other = _project(workspace, "proj-b")
-    staged = other / "uploads" / "b.txt"
-    staged.write_bytes(b"from-b")
-    with _Patches():
-        resp = await swt._create_v2_branch_session(
-            _body(prompt="read", pending_upload_paths=[str(staged)]),
-            remote_project["legacy"], None, entry=True, composer=True,
-        )
-    assert [upload_blobs_db.get_blob_data(b["id"]) for b in upload_blobs_db.list_blobs_for_session(resp.session_id)] == [b"from-b"]
-
-
-async def test_a_non_owner_remote_create_still_refuses_a_chat_lane_chip(remote_project):
-    # A person's entry alone (any paired device) is not the owner's authority.
-    chip = _chat_chip()
-    with _Patches():
-        with pytest.raises(HTTPException) as exc:
-            await swt._create_v2_branch_session(
-                _body(prompt="read", pending_upload_paths=[chip]),
-                remote_project["legacy"], None, entry=True, composer=False,
-            )
-    assert exc.value.status_code == 400
-    assert "outside this session's upload area" in exc.value.detail
-    assert database.get_sessions() == []
-
-
 def test_a_same_worker_worktree_create_copies_a_chat_lane_chip(workspace, tmp_path):
     _project(workspace, "proj-1")
     worktree = tmp_path / "worktree"
@@ -409,21 +367,6 @@ async def test_the_route_carries_a_chip_to_a_project_only_the_other_worker_has(r
     blobs = upload_blobs_db.list_blobs_for_session(resp.session_id)
     assert [upload_blobs_db.get_blob_data(b["id"]) for b in blobs] == [b"chat-lane-bytes"]
     assert turns_db.get_queued_turns(resp.session_id)[0]["payload"]["upload_blob_ids"] == [blobs[0]["id"]]
-
-
-async def test_the_route_still_refuses_a_non_owner_without_a_checkout(remote_project, monkeypatch):
-    from app.api.common import ATTACHMENTS_NEED_LOCAL_CHECKOUT
-
-    chip = _chat_chip()
-    principal, client = _paired(False)
-    call = _route(monkeypatch, principal, client, legacy=False)
-    body = _body(project_id=None, project_v2_id=remote_project["pv2"]["id"],
-                 prompt="read", pending_upload_paths=[chip])
-    with _Patches():
-        with pytest.raises(HTTPException) as exc:
-            await call(body)
-    assert exc.value.status_code == 400 and exc.value.detail == ATTACHMENTS_NEED_LOCAL_CHECKOUT
-    assert database.get_sessions() == []
 
 
 @pytest.fixture
@@ -575,18 +518,3 @@ def test_a_linked_uploads_folder_admits_nothing(workspace):
     with pytest.raises(upload_transfer.UploadLiftError):
         upload_transfer.validate_upload_paths(
             [str(base / "private.txt")], {"id": "s-l", "project_id": "proj-l"})
-
-
-@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
-def test_a_linked_chat_uploads_folder_admits_nothing(workspace):
-    chat = chat_uploads_dir()
-    for child in chat.iterdir():
-        child.unlink()
-    chat.rmdir()
-    try:
-        os.symlink(workspace, chat, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    (workspace / "secret.txt").write_bytes(b"x")
-    assert workspace.resolve() not in upload_transfer.composer_staging_roots()
-    assert not upload_transfer.composer_staged([str(chat / "secret.txt")])

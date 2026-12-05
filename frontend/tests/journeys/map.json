@@ -83,22 +83,6 @@
 			]
 		},
 		{
-			"why": "Antigravity's grouped quota reply passes through the real parser and usage API to its ordered meters",
-			"journeys": ["antigravity-usage"],
-			"globs": [
-				"frontend/tests/journeys/antigravity-usage.journey.mjs",
-				"scripts/devloop/fake_agy.py",
-				"scripts/devloop/seed.py",
-				"app/core/antigravity.py",
-				"app/core/provider_usage.py",
-				"app/api/usage.py",
-				"frontend/src/lib/stores/rate-limit.ts",
-				"frontend/src/lib/components/chat/ContextUsageBar.svelte",
-				"frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte",
-				"frontend/src/lib/components/settings/providers/AntigravityDetail.svelte"
-			]
-		},
-		{
 			"why": "the Away for all chats switch, its always-on band and the per-chat control it locks: real taps, a real layout and a second browser are what these depend on",
 			"journeys": [
 				"away-all-chats"
@@ -115,40 +99,14 @@
 			]
 		},
 		{
-			"why": "owner-local per-turn clocks and real background wakes must be visible in outgoing requests",
-			"journeys": ["time-awareness"],
-			"globs": ["frontend/tests/journeys/time-awareness.journey.mjs", "frontend/src/lib/stores/timezonePreference.svelte.ts", "app/core/time_awareness.py", "fluid/fluid/context/time_awareness.py", "scripts/verify_time_context_devloop.py"]
-		},
-		{
-			"why": "the real-editor input driver must preserve literal multiline text without command or mention completion submitting early",
-			"journeys": ["composer-helper"],
-			"globs": ["frontend/tests/journeys/composer-helper.journey.mjs", "frontend/src/lib/components/CommandAutocomplete.svelte", "frontend/src/lib/components/FileAutocomplete.svelte"]
-		},
-		{
 			"why": "Shift+Enter with a menu open, Ctrl+N from the editor, New chat right after Send, Back after a sidebar switch are keyboard and navigation paths only a real browser walks",
 			"journeys": ["keyboard-nav"],
 			"globs": ["frontend/tests/journeys/keyboard-nav.journey.mjs", "frontend/src/lib/components/CommandAutocomplete.svelte", "frontend/src/lib/components/FileAutocomplete.svelte", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/services/message-editor-key.ts", "frontend/src/lib/services/keyboard.ts", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/send-destination.ts", "frontend/src/lib/stores/session/message-sender.ts"]
 		},
 		{
-			"why": "steer admission, cancellation and mirror routing must not strand a pending bubble",
-			"journeys": ["steer-lifecycle"],
-			"globs": ["frontend/tests/journeys/steer-lifecycle.journey.mjs", "frontend/src/lib/stores/session/pending-queue.ts", "frontend/src/lib/stores/session/message-sender.ts", "frontend/src/lib/stores/session/ws-message-handlers.ts", "frontend/src/lib/components/chat/PendingMessages.svelte", "frontend/src/lib/components/chat/PendingStatusAnnouncer.svelte", "app/core/session_handoff.py", "app/api/chat_ws_handler.py", "app/core/message_admission.py", "app/core/turn_manager.py", "app/network/control.py"]
-		},
-		{
 			"why": "a refused send clears Stop and hands the words back, in the orderings only a reordered socket and feed show: the auto-worktree fallback and a socket start ahead of the feed",
 			"journeys": ["refused-send"],
 			"globs": ["frontend/tests/journeys/refused-send.journey.mjs", "frontend/src/lib/stores/session/message-sender.ts", "frontend/src/lib/stores/session/ws-message-handlers.ts", "frontend/src/lib/stores/session/v2/feed-controller.ts", "frontend/src/lib/stores/session/v2/sse-feed.ts", "app/api/sessions_worktree.py", "app/api/chat_ws_handler.py"]
-		},
-		{
-			"why": "an image click inside an inline HTML preview goes to the page that handles it, or else to the lightbox",
-			"journeys": ["html-preview-image-click"],
-			"globs": [
-				"frontend/src/lib/utils/htmlPreview.ts",
-				"frontend/src/lib/components/chat/HtmlPreview.svelte",
-				"frontend/src/lib/components/chat/HtmlArtifactFrame.svelte",
-				"frontend/src/lib/components/chat/MediaLightbox.svelte",
-				"frontend/tests/journeys/html-preview-image-click.journey.mjs"
-			]
 		},
 		{
 			"why": "structured Plan event snapshots stay compact, honest and readable across reloads",
@@ -157,11 +115,6 @@
 				"frontend/src/lib/components/PlanDisplay.svelte",
 				"frontend/tests/journeys/session-plan.journey.mjs"
 			]
-		},
-		{
-			"why": "shared Settings titles and the medium desktop frame retain their geometry",
-			"journeys": ["shell-geometry"],
-			"globs": ["frontend/tests/journeys/shell-geometry.journey.mjs", "frontend/src/lib/components/settings/shell/PageTitle.svelte", "frontend/src/lib/components/settings/shell/PreferencePage.svelte", "frontend/src/lib/components/settings/shell/CollectionPage.svelte", "frontend/src/lib/components/layout/view/PanelToggle.svelte", "frontend/src/lib/components/layout/AppLayout.svelte"]
 		},
 		{
 			"why": "a Settings collection too narrow for list and detail shows one pane, keeps a way back and shows list actions' results",
@@ -194,11 +147,6 @@
 			"globs": ["frontend/tests/journeys/desktop-startup.journey.mjs", "frontend/src/lib/components/settings/pages/DesktopStartup.svelte", "frontend/src/lib/components/settings/pages/GeneralPage.svelte", "frontend/src/lib/settings/entries/general.ts", "frontend/src/lib/settings/search.ts", "frontend/src/lib/services/desktop.ts"]
 		},
 		{
-			"why": "Settings pages keep their loaded row shapes while a reload waits for the worker",
-			"journeys": ["settings-reload"],
-			"globs": ["frontend/tests/journeys/settings-reload.journey.mjs", "frontend/src/lib/components/settings/pages/SecurityPage.svelte", "frontend/src/lib/components/settings/pages/AgentsPage.svelte", "frontend/src/lib/components/settings/pages/load-failure.ts", "frontend/src/lib/components/settings/pages/editors/SecurityInstructionsEditor.svelte", "frontend/src/lib/components/settings/pages/SpendingRows.svelte", "frontend/src/lib/components/settings/pages/UsagePage.svelte", "frontend/src/lib/components/settings/rows/ExpandToggle.svelte"]
-		},
-		{
 			"why": "Settings > Memory > Memory health: healthy stays quiet, a warning shows on the list row and in the detail, a late answer keeps the row in place",
 			"journeys": ["settings-memory-health"],
 			"globs": ["frontend/tests/journeys/settings-memory-health.journey.mjs", "frontend/src/lib/components/settings/memory/MemoryHealthDetail.svelte", "frontend/src/lib/components/settings/memory/MemoryCollection.svelte", "frontend/src/lib/components/settings/pages/memory-health.ts", "frontend/src/lib/components/settings/pages/editors/MemoryHealthList.svelte", "frontend/src/lib/stores/memory-health.svelte.ts"]
@@ -212,17 +160,6 @@
 			"why": "Settings deep links show the requested phone detail and preserve both Back steps",
 			"journeys": ["settings-detail-link"],
 			"globs": ["frontend/tests/journeys/settings-detail-link.journey.mjs", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/BackRow.svelte", "frontend/src/lib/components/settings/shell/CollectionPage.svelte"]
-		},
-		{
-			"why": "provider settings show built-in brand artwork in the list and Antigravity detail",
-			"journeys": ["provider-artwork"],
-			"globs": [
-				"frontend/tests/journeys/provider-artwork.journey.mjs",
-				"frontend/src/lib/components/settings/ProviderGlyph.svelte",
-				"frontend/src/lib/components/settings/provider-artwork/**",
-				"frontend/src/lib/components/settings/providers/ProviderTile.svelte",
-				"frontend/src/lib/components/settings/providers/providers-model.ts"
-			]
 		},
 		{
 			"why": "the model picker panel: rows inside the pane it opens in, keyboard focus on open and Escape, closing when Settings is hidden",
@@ -240,33 +177,13 @@
 			]
 		},
 		{
-			"why": "content-first data destinations keep their shared phone header, ranges, states and filters reachable",
-			"journeys": ["data-pages"],
-			"globs": ["frontend/tests/journeys/data-pages.journey.mjs", "frontend/src/lib/components/deck/cards/StatsCard.svelte", "frontend/src/lib/components/deck/cards/PrInboxCard.svelte", "frontend/src/lib/components/settings/shell/DetailPane.svelte", "frontend/src/lib/components/settings/shell/PreferencePage.svelte", "frontend/src/lib/components/settings/rows/ListItem.svelte", "frontend/src/lib/components/deck/cards/ProjectWorkersTab.svelte"]
-		},
-		{
 			"why": "note writing, autosave, Preview and moved actions remain reachable in responsive and native shells",
 			"journeys": ["notes-writing"],
 			"globs": ["frontend/src/lib/components/deck/cards/NotesCard.svelte", "frontend/tests/journeys/notes-writing.journey.mjs"]
 		},
 		{
-			"why": "short inline code stays one chip that never clips, even when 40 wide characters can't fit a narrow column",
-			"journeys": ["inline-code-fit"],
-			"globs": ["frontend/tests/journeys/inline-code-fit.journey.mjs", "frontend/src/lib/utils/inline-code*"]
-		},
-		{
-			"why": "automation authoring, search, detail tabs and responsive Back use the shared panel grammar",
-			"journeys": ["automations"],
-			"globs": ["frontend/src/lib/components/deck/cards/AutomationsCard.svelte", "frontend/src/lib/components/deck/cards/automations/**", "frontend/src/lib/components/layout/view/TextAreaField.svelte"]
-		},
-		{
-			"why": "responsive feature details keep one usable browser Back step across repeated desktop/stacked transitions",
-			"journeys": ["view-shell-back"],
-			"globs": ["frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/components/deck/cards/ProfileCard.svelte", "frontend/src/lib/components/deck/cards/ProjectCard.svelte", "frontend/src/lib/components/deck/cards/ProjectSettingsTab.svelte"]
-		},
-		{
 			"why": "every history entry the app writes (chats, Settings, the sidebar drawer, the phone sheet, feature details) goes through one history service, so every journey that presses Back depends on it",
-			"journeys": ["back-navigation", "keyboard-nav", "settings-draft-save-back", "settings-vault", "settings-memory", "worker-machine-settings", "view-shell-back", "attach-project", "docs-viewer"],
+			"journeys": ["back-navigation", "keyboard-nav", "settings-draft-save-back", "settings-vault", "settings-memory", "attach-project", "docs-viewer"],
 			"globs": ["frontend/src/lib/navigation/**"]
 		},
 		{
@@ -281,53 +198,13 @@
 		},
 		{
 			"why": "Settings navigation and its history (the page and item on screen, the address, Back, reload) decide what every journey that opens Settings sees: a change to them runs every one of those journeys on the pull request, not only after the merge (#2121 went red on main through journeys the map left out)",
-			"journeys": ["antigravity-usage", "away-all-chats", "back-navigation", "claude-account-switch", "claude-api-models", "claude-cli-models", "data-pages", "desktop-startup", "keyboard-nav", "model-picker", "model-picker-provider-artwork", "model-tuning-speed", "provider-account-switch", "provider-artwork", "queue-while-busy", "rewind-transcript", "settings-address", "settings-detail-link", "settings-draft-save-back", "settings-learned-behaviour", "settings-memory", "settings-memory-health", "settings-narrow-collection", "settings-reload", "settings-vault", "shell-geometry", "side-panels", "touch-targets", "update-runtime", "view-shell-back", "worker-machine-settings"],
+			"journeys": ["away-all-chats", "back-navigation", "claude-account-switch", "claude-api-models", "claude-cli-models", "desktop-startup", "keyboard-nav", "model-picker", "model-picker-provider-artwork", "model-tuning-speed", "provider-account-switch", "queue-while-busy", "rewind-transcript", "settings-address", "settings-detail-link", "settings-draft-save-back", "settings-learned-behaviour", "settings-memory", "settings-memory-health", "settings-narrow-collection", "settings-vault", "side-panels"],
 			"globs": ["frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/SettingsIndex.svelte", "frontend/src/lib/components/layout/view/ViewPanel.svelte", "frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/stores/view-panel.svelte.ts", "frontend/src/lib/stores/layout.svelte.ts"]
 		},
 		{
 			"why": "Docs: \"On this page\" on every open with unique heading anchors, a reload reopens the document, Docs adds no history entry, every search result opened marks its phrase, and a phrase match ranks first in the Docs panel and in Spotlight",
 			"journeys": ["docs-viewer"],
 			"globs": ["app/core/docs_content.py", "frontend/src/lib/components/docs/DocsCard.svelte", "frontend/src/lib/components/docs/DocsContent.svelte", "frontend/src/lib/components/docs/DocsSearch.svelte", "frontend/src/lib/docs/markdown.ts", "frontend/src/lib/docs/search.ts"]
-		},
-		{
-			"why": "the rail's notification history opens inside the Sidebar, and the composer holds no empty Stop seat",
-			"journeys": ["rail-popover-composer-inset"],
-			"globs": ["frontend/src/lib/components/NotificationCenter.svelte", "frontend/src/lib/components/layout/Sidebar.svelte"]
-		},
-		{
-			"why": "rail-owned More and Customize stay reachable while a feature owns the Chats panel, including the real phone drawer",
-			"journeys": ["rail-more"],
-			"globs": ["frontend/src/lib/components/layout/Sidebar.svelte", "frontend/src/lib/components/layout/sidebar/SidebarRail.svelte", "frontend/src/lib/components/layout/sidebar/SidebarSheet.svelte", "frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte"]
-		},
-		{
-			"why": "the drawer rail, Settings > Providers' Add account and Replace, and the Context and usage hide button answer a finger's 44px on a phone and keep their desktop size (#1528)",
-			"journeys": ["touch-targets"],
-			"globs": [
-				"frontend/tests/journeys/touch-targets.journey.mjs",
-				"frontend/src/lib/components/layout/sidebar/SidebarRail.svelte",
-				"frontend/src/lib/components/layout/sidebar/DesktopUpdateButton.svelte",
-				"frontend/src/lib/components/NotificationCenter.svelte",
-				"frontend/src/lib/components/settings/providers/AddKindMenu.svelte",
-				"frontend/src/lib/components/settings/providers/SavedSecretRow.svelte",
-				"frontend/src/lib/components/settings/shell/settings.css",
-				"frontend/src/lib/components/chat/ContextUsageBar.svelte"
-			]
-		},
-		{
-			"why": "update details stay inside the open sidebar and installer actions stay in the notification dock",
-			"journeys": ["desktop-update-popup"],
-			"globs": ["frontend/tests/journeys/desktop-update-popup.journey.mjs", "frontend/src/lib/components/layout/sidebar/DesktopUpdateButton.svelte", "frontend/src/lib/components/layout/Sidebar.svelte"]
-		},
-		{
-			"why": "resident updater identity and preparation timings stay separate from app version, and refresh is connected-worker only",
-			"journeys": ["update-runtime"],
-			"globs": [
-				"frontend/tests/journeys/update-runtime.journey.mjs",
-				"frontend/src/lib/components/settings/pages/SystemPage.svelte",
-				"frontend/src/lib/components/settings/pages/updates-state.svelte.ts",
-				"frontend/src/lib/components/settings/pages/editors/UpdateRuntimeDetails.svelte",
-				"frontend/src/lib/components/settings/pages/editors/UpdateCheckResults.svelte"
-			]
 		},
 		{
 			"why": "Fluid file and installed plugin discovery must agree with composer selection, details and actual prompt expansion on native and Claude chats",
@@ -341,17 +218,6 @@
 				"fluid/fluid/context/instructions.py",
 				"fluid/fluid/context/plugins.py",
 				"app/core/plugin_install.py"
-			]
-		},
-		{
-			"why": "which worker a chat is on when its local record and its owner disagree: the row's marker, the worker filter and the Move menu",
-			"journeys": ["sidebar-worker-owner"],
-			"globs": [
-				"frontend/tests/journeys/sidebar-worker-owner.journey.mjs",
-				"frontend/src/lib/components/layout/SessionCard*",
-				"frontend/src/lib/components/layout/session-card-data*",
-				"frontend/src/lib/components/chat/ContextPillBar.svelte",
-				"app/api/sessions_helpers.py"
 			]
 		},
 		{
@@ -373,7 +239,7 @@
 		},
 		{
 			"why": "what a sidebar row says is true: one row's failed change undoes only that change, a failed turn reads Failed on every producer, a project is listed once in the Filter",
-			"journeys": ["sidebar-truth", "sidebar-truth-2"],
+			"journeys": ["sidebar-truth"],
 			"globs": [
 				"frontend/src/lib/stores/app-data*",
 				"frontend/src/lib/components/layout/Sidebar.svelte",
@@ -405,23 +271,13 @@
 			]
 		},
 		{
-			"why": "first-copy notice priority and focus when transcript downloads complete",
-			"journeys": ["transcript-copy-completion-focus"],
-			"globs": [
-				"frontend/src/lib/components/FirstCopyBanner.svelte",
-				"frontend/src/lib/components/layout/AppLayout.svelte",
-				"frontend/tests/journeys/transcript-copy-completion-focus.journey.mjs"
-			]
-		},
-		{
 			"why": "bounded transcript windows and live text selection",
-			"journeys": ["transcript-reader", "transcript-boundary"],
+			"journeys": ["transcript-reader"],
 			"globs": [
 				"frontend/src/lib/components/chat/transcript-window*",
 				"frontend/src/lib/components/chat/MessageArea.svelte",
 				"frontend/src/lib/components/chat/BoundedTranscriptRows.svelte",
-				"frontend/tests/journeys/transcript-reader.journey.mjs",
-				"frontend/tests/journeys/transcript-boundary.journey.mjs"
+				"frontend/tests/journeys/transcript-reader.journey.mjs"
 			]
 		},
 		{
@@ -436,17 +292,6 @@
 			]
 		},
 		{
-			"why": "typed per-worker machine settings and the Devices detail panel",
-			"journeys": ["worker-machine-settings"],
-			"globs": [
-				"frontend/src/lib/components/settings/devices/WorkerMachineSettings.svelte",
-				"frontend/src/lib/components/settings/devices/machine-settings.svelte.ts",
-				"frontend/src/lib/api/worker-settings.ts",
-				"app/core/worker_settings.py",
-				"app/api/settings_workers.py"
-			]
-		},
-		{
 			"why": "the browser makes its own ids on a plain-HTTP address, where it has no crypto.randomUUID",
 			"journeys": ["insecure-context-ids"],
 			"globs": [
@@ -454,20 +299,6 @@
 				"frontend/src/routes/pair/+page.svelte",
 				"frontend/src/lib/services/first-agent-run.ts",
 				"frontend/src/lib/utils/id.ts"
-			]
-		},
-		{
-			"why": "a long unbroken agent name saves and duplicates within the id limit, and truncates in the Subagents tab and the new-chat agent word",
-			"journeys": ["agent-long-name"],
-			"globs": [
-				"frontend/tests/journeys/agent-long-name.journey.mjs",
-				"frontend/src/lib/components/deck/cards/ProfileCard.svelte",
-				"frontend/src/lib/components/deck/cards/profiles/agentList.ts",
-				"frontend/src/lib/components/deck/cards/profiles/AgentProfileTab.svelte",
-				"frontend/src/lib/components/deck/cards/profiles/AgentSubagentsTab.svelte",
-				"frontend/src/lib/components/chat/ProfileSelector.svelte",
-				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
-				"app/api/agents.py"
 			]
 		},
 		{
@@ -495,7 +326,7 @@
 				"app/api/rewind_owner.py"
 			]
 		},
-			{
+		{
 				"why": "attaching a project to a chat with no project: a rewound attachment resends after it, and the sheet belongs to the chat it was opened in",
 				"journeys": ["attach-project"],
 				"globs": [
@@ -508,7 +339,7 @@
 					"app/core/session_runtime.py"
 				]
 			},
-			{
+		{
 				"why": "a worktree chat's first message with an attachment: the prompt keeps the words and the chip apart, and the branch and chat title come from the typed words only (#1654)",
 				"journeys": ["new-worktree-session"],
 				"globs": [
@@ -519,7 +350,7 @@
 					"frontend/src/lib/stores/session/message-sender.ts"
 				]
 			},
-			{
+		{
 				"why": "a rewound sent message comes back whole: its words after a reload and its attachments as chips",
 				"journeys": ["rewind-restore"],
 				"globs": [
@@ -535,7 +366,7 @@
 					"app/api/commands.py"
 				]
 			},
-			{
+		{
 				"why": "a failed turn's error shown once (its Error row; the banner steps aside, #1341) and what clears it: a rewind past it, a later clean turn",
 				"journeys": ["turn-error-banner"],
 				"globs": [
@@ -623,40 +454,8 @@
 			]
 		},
 		{
-			"why": "the new-chat row holds still: the Worktree switch stays under the pointer and the branch word settles once",
-			"journeys": ["new-chat-row"],
-			"globs": [
-				"frontend/tests/journeys/new-chat-row.journey.mjs",
-				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
-				"frontend/src/lib/components/layout/ExecutionModeBar.svelte",
-				"frontend/src/lib/components/chat/BranchSelector.svelte",
-				"frontend/src/lib/stores/session/message-sender.ts"
-			]
-		},
-		{
-			"why": "a cold reload paints the composer where the chat will settle",
-			"journeys": ["composer-reload"],
-			"globs": [
-				"frontend/tests/journeys/composer-reload.journey.mjs",
-				"frontend/src/lib/stores/session/empty-chat-memory*"
-			]
-		},
-		{
-			"why": "typing before boot finishes: the composer draft survives boot's New Chat",
-			"journeys": ["type-at-boot"],
-			"globs": [
-				"frontend/tests/journeys/type-at-boot.journey.mjs",
-				"frontend/src/lib/components/chat/composer-*"
-			]
-		},
-		{
-			"why": "HTML inline lexer state and stable streamed media (#1627)",
-			"journeys": ["streaming-inline-html"],
-			"globs": ["frontend/tests/journeys/streaming-inline-html.journey.mjs", "frontend/src/lib/utils/chat-markdown*", "frontend/src/lib/components/chat/AssistantMessage*", "frontend/src/lib/components/chat/ThinkingBlock*"]
-		},
-		{
 			"why": "sending, streaming and rendering a reply",
-			"journeys": ["chat-send-stream", "send-during-init", "stop-midstream", "queue-while-busy", "queue-while-busy-2", "queue-while-busy-3", "stop-holds-the-reader", "reload-midstream"],
+			"journeys": ["chat-send-stream", "send-during-init", "stop-midstream", "queue-while-busy", "reload-midstream"],
 			"globs": [
 				"frontend/src/lib/components/chat/AssistantMessage*",
 				"frontend/src/lib/components/chat/UserMessage*",
@@ -723,13 +522,8 @@
 			]
 		},
 		{
-			"why": "the live thinking estimate reaches the working line, keeps climbing and never lands in the transcript, across the real stream and a reload",
-			"journeys": ["thinking-progress"],
-			"globs": ["frontend/tests/journeys/thinking-progress.journey.mjs", "frontend/src/lib/components/chat/TurnActivity.svelte", "app/core/system_message_filter.py", "scripts/devloop/fake_claude/scenarios/long-think.json"]
-		},
-		{
 			"why": "stopping a turn",
-			"journeys": ["stop-midstream", "chat-send-stream", "stop-holds-the-reader", "stop-with-queued-messages", "stop-with-queued-messages-2"],
+			"journeys": ["stop-midstream", "chat-send-stream", "stop-with-queued-messages"],
 			"globs": ["frontend/src/lib/components/chat/StopButton*"]
 		},
 		{
@@ -739,7 +533,7 @@
 		},
 		{
 			"why": "queued (pending) messages",
-			"journeys": ["queue-while-busy", "queue-while-busy-2", "queue-while-busy-3", "stop-holds-the-reader", "stop-with-queued-messages", "stop-with-queued-messages-2", "queue-over-running-tasks"],
+			"journeys": ["queue-while-busy", "stop-with-queued-messages"],
 			"globs": ["frontend/src/lib/components/chat/Pending*", "frontend/src/lib/components/chat/pending-*", "frontend/src/lib/utils/not-sent-hold*"]
 		},
 		{
@@ -775,7 +569,7 @@
 		},
 		{
 			"why": "opening and switching chats (sidebar, new-session screen, reading position)",
-			"journeys": ["switch-chats", "chat-switch-frames", "open-unloaded-chat", "cleared-chat", "parked-timer"],
+			"journeys": ["switch-chats", "chat-switch-frames", "open-unloaded-chat", "cleared-chat"],
 			"globs": [
 				"frontend/src/lib/components/layout/Sidebar*",
 				"frontend/src/lib/components/layout/sidebar/**",
@@ -786,17 +580,6 @@
 				"frontend/src/lib/components/layout/SessionBreadcrumbs*",
 				"frontend/src/lib/components/chat/scroll-*",
 				"frontend/src/lib/stores/device-id*"
-			]
-		},
-		{
-			"why": "the chat's Terminal side panel: its header, tabs and actions at desktop and phone widths",
-			"journeys": ["terminal-tabs"],
-			"globs": [
-				"frontend/tests/journeys/terminal-tabs.journey.mjs",
-				"frontend/src/lib/components/terminal/**",
-				"frontend/src/lib/stores/terminals*",
-				"frontend/src/lib/terminal/**",
-				"frontend/src/lib/api/terminals.ts"
 			]
 		},
 		{
@@ -821,9 +604,8 @@
 		},
 		{
 			"why": "the composer's text editor: typed, filled and pasted text, large and newline-heavy input",
-			"journeys": ["composer-large-input", "phone-composer", "chat-send-stream"],
+			"journeys": ["phone-composer", "chat-send-stream"],
 			"globs": [
-				"frontend/tests/journeys/composer-large-input.journey.mjs",
 				"frontend/src/lib/components/chat/TiptapEditor.svelte",
 				"frontend/src/lib/components/chat/tiptap/**"
 			]
@@ -932,7 +714,7 @@
 		},
 		{
 			"why": "Claude Code compaction: the card, the context meter, the work fold that holds mid-turn cards, and the delegated leg and mod that turn the CLI's compaction frames into them",
-			"journeys": ["compaction", "compaction-live"],
+			"journeys": ["compaction"],
 			"globs": [
 				"frontend/src/lib/components/SystemMessage.svelte",
 				"frontend/src/lib/utils/work-log.ts",
@@ -951,41 +733,9 @@
 			]
 		},
 		{
-			"why": "stopping removes the inline task row without moving the line being read",
-			"journeys": ["stop-holds-the-reader"],
-			"globs": ["frontend/src/lib/components/chat/MessageArea.svelte", "frontend/src/lib/components/chat/MessageArea.follow-floor.test.ts", "frontend/src/lib/components/chat/RunningTasksList.svelte"]
-		},
-		{
 			"why": "per-frame transcript/composer stability regression cases",
-			"journeys": ["chat-position-stability", "chat-position-stability-2", "chat-position-stability-3"],
+			"journeys": ["chat-position-stability"],
 			"globs": ["frontend/tests/journeys/chat-position-stability*", "scripts/devloop/scenarios/tool-run-fold.json"]
-		},
-		{
-			"why": "sending a draft that changes the composer's height keeps the turn rail still",
-			"journeys": ["send-turn-rail"],
-			"globs": [
-				"frontend/src/lib/components/chat/TurnNavigator.svelte",
-				"frontend/tests/journeys/send-turn-rail.journey.mjs"
-			]
-		},
-		{
-			"why": "a chat the parent started shows as a row in the running-tasks list, not beside the composer",
-			"journeys": ["send-turn-rail"],
-			"globs": [
-				"frontend/src/lib/components/chat/RunningTasksList.svelte",
-				"frontend/src/lib/components/chat/running-tasks.ts",
-				"frontend/src/lib/utils/background-work.ts",
-				"scripts/devloop/scenarios/tool-start-running-child.json"
-			]
-		},
-		{
-			"why": "native harness context: the once-per-segment scratch reminder and the compactor's fold that keeps it",
-			"journeys": ["native-scratch-context"],
-			"globs": [
-				"app/core/provider/harness_adapter.py",
-				"fluid/fluid/engine/native.py",
-				"fluid/fluid/context/compaction.py"
-			]
 		},
 		{
 			"why": "voice calls: the call button, call dock and client, and the server's call transports, bridge and hand-off to the chat agent",
@@ -998,17 +748,6 @@
 				"app/api/voice*.py",
 				"app/core/voice_*.py",
 				"app/core/preview_access.py"
-			]
-		},
-		{
-			"why": "sends from the composer and from a panel reach one chat in the order they were made (#1444)",
-			"journeys": ["send-order"],
-			"globs": [
-				"frontend/src/lib/components/chat/ChatInput.svelte",
-				"frontend/src/lib/components/chat/GenerationChoiceCard.svelte",
-				"frontend/src/lib/components/browser/BrowserPanel.svelte",
-				"frontend/src/lib/components/layout/git-resolve-with-agent*",
-				"frontend/src/lib/components/git/GitHeaderActions*"
 			]
 		},
 		{
@@ -1029,44 +768,29 @@
 			"globs": ["frontend/src/lib/docs/content/**"]
 		},
 		{
-			"why": "queued bubbles stay below the running-task row when a long turn has paged its own prompt out of the mounted rows",
-			"journeys": ["queue-over-running-tasks"],
-			"globs": ["frontend/tests/journeys/queue-over-running-tasks.journey.mjs", "frontend/src/lib/components/chat/RunningTasksList*", "scripts/devloop/scenarios/tool-background-heavy.json"]
-		},
-		{
 			"why": "the queue-while-busy cases, split across three journey files",
-			"journeys": ["queue-while-busy", "queue-while-busy-2", "queue-while-busy-3"],
+			"journeys": ["queue-while-busy"],
 			"globs": ["frontend/tests/journeys/queue-while-busy*"]
 		},
 		{
 			"why": "the sidebar-truth cases, which two journey files run in halves",
-			"journeys": ["sidebar-truth", "sidebar-truth-2"],
+			"journeys": ["sidebar-truth"],
 			"globs": ["frontend/tests/journeys/sidebar-truth*"]
 		},
 		{
 			"why": "how a preference choice is kept and synced: sidebar-truth's project-choice-survives reads the composer's remembered project (#2130 changed this and its pull request never ran sidebar-truth)",
-			"journeys": ["sidebar-truth", "sidebar-truth-2"],
+			"journeys": ["sidebar-truth"],
 			"globs": ["frontend/src/lib/services/preference-sync.ts", "frontend/src/lib/services/live-sync.ts"]
 		},
 		{
 			"why": "the stop-with-queued-messages cases, which two journey files run in halves",
-			"journeys": ["stop-with-queued-messages", "stop-with-queued-messages-2"],
+			"journeys": ["stop-with-queued-messages"],
 			"globs": ["frontend/tests/journeys/stop-with-queued-messages*"]
 		},
 		{
 			"why": "a journey file itself",
 			"journeys": ["$self"],
 			"globs": ["frontend/tests/journeys/*.journey.mjs"]
-		},
-		{
-			"why": "the Agents page card: data-pages opens Agents and checks an agent's header, shell-geometry opens an agent's detail and the collapsed list",
-			"journeys": ["data-pages", "shell-geometry"],
-			"globs": ["frontend/src/lib/components/deck/cards/ProfileCard.svelte"]
-		},
-		{
-			"why": "Settings > Cloud: shell-geometry checks its title and content gap and its slow-licence loading state",
-			"journeys": ["shell-geometry"],
-			"globs": ["frontend/src/lib/components/settings/pages/CloudPage.svelte"]
 		}
 	]
 }

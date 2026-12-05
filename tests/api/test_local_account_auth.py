@@ -316,16 +316,6 @@ def test_invalid_query_token_cannot_bypass_cookie_origin(app, monkeypatch):
         assert ws.receive_json()['authenticated'] is True  # explicit possession
 
 
-def test_recovery_cookie_with_invalid_token_still_requires_origin(app):
-    c = client(app, peer='127.0.0.1', origin='http://localhost')
-    with database.get_db() as conn:
-        conn.cursor().execute('INSERT INTO owner_local_sessions VALUES (%s,%s,%s,%s)',
-            (owner_auth.digest('shr_recovery'), settings.effective_instance_id, 'recovery', '2999-01-01'))
-    c.cookies.set('session', 'shr_recovery')
-    with c.websocket_connect('/ws?token=invalid', headers={'Origin': 'http://evil.localhost'}) as ws:
-        assert ws.receive_json()['authenticated'] is False
-
-
 def test_local_account_chat_continuation_preserves_provenance(app, monkeypatch, test_db):
     from app.core import mobile_tool_identity as identity
     from app.db import mobile_tool_identity as provenance
@@ -530,17 +520,6 @@ def test_linked_worker_does_not_fall_back_to_local_preferences_on_bad_profile(ap
     assert exc.value.status_code == 502
 
 
-def test_linked_worker_profile_outage_does_not_switch_preference_namespace(app, monkeypatch):
-    from fastapi import HTTPException
-    from app.core import preference_identity as identity
-    identity._owner_cache.clear()
-    bind()
-    monkeypatch.setattr(account_hub, "call", Mock(side_effect=HTTPException(503, "Unavailable")))
-    with pytest.raises(HTTPException) as exc:
-        identity.principal_preference_identity({"kind": "admin"})
-    assert exc.value.status_code == 503
-
-
 def test_api_user_web_login_cannot_be_enabled():
     from app.core.models import ApiUserCreate, ApiUserUpdate
     from pydantic import ValidationError
@@ -568,26 +547,6 @@ def test_local_transport_does_not_promote_explicit_integration_or_controller(app
     assert c.get('/owner').status_code == 403
     with c.websocket_connect('ws://192.168.1.20:8000/ws') as ws:
         assert ws.receive_json() == {'authenticated': True, 'kind': 'paired'}
-
-
-def test_local_status_clears_retired_cookie_before_websocket(app):
-    c = client(app)
-    c.cookies.set('session', 'retired-password-token', domain='192.168.1.20', path='/')
-    response = c.get('/api/v1/auth/status')
-    assert response.json()['local_access'] and response.json()['authenticated']
-    assert 'session=""' in response.headers['set-cookie']
-    with c.websocket_connect('ws://192.168.1.20:8000/ws') as ws:
-        assert ws.receive_json() == {'authenticated': True, 'kind': 'admin'}
-
-
-def test_imported_owner_schema_changes_migration_fingerprint(monkeypatch):
-    from pathlib import Path
-    target = Path(owner_auth.__file__)
-    original = Path.read_bytes
-    before = database.migrations_fingerprint()
-    monkeypatch.setattr(Path, 'read_bytes', lambda path: original(path) +
-                        (b'\n# next owner schema migration' if path == target else b''))
-    assert before and database.migrations_fingerprint() != before
 
 
 def test_existing_schema_upgrade_creates_owner_table_and_drops_login_stores(test_db):

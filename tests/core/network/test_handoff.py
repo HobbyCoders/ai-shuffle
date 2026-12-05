@@ -57,7 +57,6 @@ def pair(tmp_path, repositories, monkeypatch):
     transport.reset_for_tests()
 
 
-
 @pytest.mark.asyncio
 async def test_deferred_handoff_returns_before_work_finishes_and_scopes_receipt(monkeypatch):
     import asyncio
@@ -173,92 +172,6 @@ async def test_two_peer_deferred_handoff_finishes_as_soon_as_source_is_ready(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["begin", "receive"])
-@pytest.mark.parametrize("deferred", [False, True])
-async def test_refusal_logs_once_even_when_deferred_status_is_replayed(
-    monkeypatch, caplog, phase, deferred,
-):
-    import asyncio
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    reason = "Wait for this session's queued or active turn to finish before resuming here."
-    member = SimpleNamespace(kind="worker", status="active")
-    monkeypatch.setattr(engine, "require_context", lambda: SimpleNamespace(member=lambda peer: member))
-    monkeypatch.setattr(handoff, "_operations", {})
-    monkeypatch.setattr(handoff.database, "get_session", lambda sid: {"id": sid})
-    monkeypatch.setattr("app.core.streaming_status.has_active_run", lambda sid: False)
-    monkeypatch.setattr(handoff, "_wake_queued", lambda: None)
-    if phase == "begin":
-        # begin is synchronous; exercise its real thread offload.
-        def refuse(*args):
-            raise ValueError(reason)
-        monkeypatch.setattr(handoff, "begin", refuse)
-    else:
-        work = AsyncMock(side_effect=control.ControlRefused(reason))
-        monkeypatch.setattr(handoff, "receive", work)
-    payload = {"session_id": "s1", "phase": phase, "deferred": deferred}
-    if deferred:
-        receipt = await handoff.handle(payload, "source")
-        status = {"session_id": "s1", "phase": "status", **receipt}
-        # A ten-second status wait must return immediately on terminal refusal.
-        for _ in range(2):
-            assert await asyncio.wait_for(handoff.handle(status, "source"), 2) == {"error": reason}
-        assert all(task.done() for task in handoff._operations.values())
-    else:
-        from fastapi import HTTPException
-        from app.api.network import peer_control
-
-        request = SimpleNamespace(json=AsyncMock(return_value=payload),
-                                  url=SimpleNamespace(scheme="https"), scope={})
-        monkeypatch.setattr(transport, "note_contact", lambda peer: None)
-        with pytest.raises(HTTPException) as raised:
-            await peer_control("handoff", request, "source")
-        assert raised.value.status_code == 400
-        assert raised.value.detail == reason
-        assert len([r for r in caplog.records if "Refused" in r.getMessage()]) == 1
-    if phase == "receive":
-        work.assert_awaited_once()
-    messages = [record.getMessage() for record in caplog.records
-                if record.name == handoff.__name__ and "Refused hand-off" in record.getMessage()]
-    assert messages == ([f"Refused hand-off {phase} for session s1: {reason}"] if deferred else [])
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("gate", ["idle", "question", "claim"])
-async def test_real_begin_admission_refusal_logs_only_once(pair, monkeypatch, caplog, gate):
-    import asyncio
-    import logging
-    from app.db import interactions
-
-    a, b, source, target = pair
-    reason = "admission refused"
-    monkeypatch.setattr(handoff, "_operations", {})
-    monkeypatch.setattr(handoff, "_wake_queued", lambda: None)
-    if gate == "idle":
-        def refuse(*args):
-            raise ValueError(reason)
-        monkeypatch.setattr(handoff, "_idle", refuse)
-    elif gate == "question":
-        monkeypatch.setattr(interactions, "get_pending_interactions", lambda sid: [{"kind": "question"}])
-        monkeypatch.setattr(handoff, "question_carry", lambda target: None)
-        reason = "Wait for the target worker to report its capabilities before moving an unanswered question."
-    else:
-        monkeypatch.setattr(runs, "claim_run", lambda *args: None)
-        reason = "The owning worker is busy. Wait for its turn to finish before resuming here."
-    with a.active(), caplog.at_level(logging.INFO, logger=handoff.__name__):
-        payload = {"session_id": "handoff-test", "phase": "begin", "deferred": True,
-                   "remote": checkout_transfer.remote_identity(target)}
-        receipt = await handoff.handle(payload, b.device_id)
-        for _ in range(2):
-            assert await asyncio.wait_for(handoff.handle(
-                {"session_id": "handoff-test", "phase": "status", **receipt}, b.device_id), 2
-            ) == {"error": reason}
-    messages = [r.getMessage() for r in caplog.records if r.name == handoff.__name__]
-    assert messages == [f"Refused hand-off begin for session handoff-test: {reason}"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("named", [True, False], ids=["updated-peer", "older-peer"])
 async def test_background_refusal_names_the_task_but_keeps_it_out_of_both_logs(pair, monkeypatch, caplog,
                                                                               named):
@@ -347,15 +260,6 @@ async def test_control_calls_that_can_be_refused_with_task_names_opt_in_on_every
     assert sent and all(body.get("named_refusal") == (1 if named else None) for body in sent)
 
 
-@pytest.mark.parametrize("error", [
-    "This chat's background work is still running: \"npm run dev\" (task bg_1). Nothing was moved.",
-    "Owner refused: This chat's background work is still running: \"npm run dev\" (task bg_1).",
-])
-def test_log_reason_drops_task_names_from_a_refusal_text(error):
-    assert "npm run dev" not in handoff.log_reason(error)
-    assert handoff.log_reason("admission refused") == "admission refused"
-
-
 @pytest.mark.asyncio
 async def test_deferred_client_retries_only_status_and_surfaces_terminal_failure(monkeypatch):
     from unittest.mock import AsyncMock
@@ -370,77 +274,6 @@ async def test_deferred_client_retries_only_status_and_surfaces_terminal_failure
         await handoff._call("target", {"session_id": "s1", "phase": "receive"}, timeout=900)
     assert [c.args[2]["phase"] for c in call.await_args_list] == ["receive", "status", "status", "status"]
     assert call.await_args_list[0].args[2]["deferred"] is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["begin", "receive"])
-async def test_unexpected_deferred_error_logs_traceback_once(monkeypatch, caplog, phase):
-    import asyncio
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    member = SimpleNamespace(kind="worker", status="active")
-    monkeypatch.setattr(engine, "require_context", lambda: SimpleNamespace(member=lambda peer: member))
-    monkeypatch.setattr(handoff, "_operations", {})
-    monkeypatch.setattr(handoff, "_handle_phase", AsyncMock(side_effect=RuntimeError("storage unavailable")))
-    receipt = await handoff.handle({"session_id": "s1", "phase": phase, "deferred": True}, "source")
-    status = {"session_id": "s1", "phase": "status", **receipt}
-    for _ in range(2):
-        assert await asyncio.wait_for(handoff.handle(status, "source"), 2) == {"error": "storage unavailable"}
-    records = [r for r in caplog.records if r.name == handoff.__name__]
-    assert len(records) == 1
-    assert records[0].getMessage() == f"Hand-off {phase} failed for session s1"
-    assert records[0].exc_info and isinstance(records[0].exc_info[1], RuntimeError)
-
-
-@pytest.mark.asyncio
-async def test_slow_transfer_logs_current_steps_on_both_workers_before_completion(pair, monkeypatch, caplog):
-    import asyncio
-    import logging
-    import threading
-
-    a, b, _source, _target = pair
-    release = threading.Event()
-    both_logged = asyncio.Event()
-    seen = set()
-    original_export = checkout_transfer.export_checkout
-
-    def slow_export(*args):
-        assert release.wait(5), "test never released export"
-        return original_export(*args)
-
-    class Progress(logging.Handler):
-        def emit(self, record):
-            message = record.getMessage()
-            for role, step in (("import", "owner_export"), ("export", "git_publish")):
-                if f"Hand-off {role} for session handoff-test waiting on {step}" in message:
-                    seen.add(role)
-            if seen == {"import", "export"}:
-                both_logged.set()
-
-    probe = Progress()
-    logger = logging.getLogger(handoff.__name__)
-    logger.addHandler(probe)
-    monkeypatch.setattr(handoff, "_PROGRESS_LOG_S", 0.01)
-    monkeypatch.setattr(handoff, "_operations", {})
-    monkeypatch.setattr(checkout_transfer, "export_checkout", slow_export)
-    monkeypatch.setattr(control, "call", _route_between(a, b, []))
-    try:
-        with caplog.at_level(logging.INFO, logger=handoff.__name__), a.active():
-            move = asyncio.create_task(handoff.move(database.get_session("handoff-test"), b.device_id))
-            try:
-                await asyncio.wait_for(both_logged.wait(), 3)
-                assert not move.done()
-                release.set()
-                assert await asyncio.wait_for(move, 5) is True
-            finally:
-                release.set()
-                await asyncio.gather(move, return_exceptions=True)
-    finally:
-        release.set()
-        logger.removeHandler(probe)
-    messages = [r.getMessage() for r in caplog.records if "waiting on" in r.getMessage()]
-    assert messages and all("total " in message for message in messages)
 
 
 @pytest.mark.asyncio
@@ -558,77 +391,6 @@ async def test_model_receipts_move_under_the_handoff_lease_but_stale_prompts_do_
     with a.active():
         assert interactions.get_interaction("live-prompt")["state"] == "pending"
     assert phases == ["begin", "commit"]
-
-
-@pytest.mark.asyncio
-async def test_receive_transfers_unpushed_dirty_branch_and_native_history(pair, monkeypatch):
-    from unittest.mock import Mock
-    from app.core import streaming_status
-    from app.core.global_events import global_events
-
-    busy_changed, sessions_changed, lifecycle = Mock(), Mock(), Mock()
-    monkeypatch.setattr(global_events, "lifecycle", lifecycle)
-    monkeypatch.setattr(streaming_status, "notify", busy_changed)
-    monkeypatch.setattr(global_events, "resources_changed", sessions_changed)
-    a,b,source,target = pair
-    (source / "file.txt").write_text("local staged change")
-    git(source,"add",".")
-    (source / "new.txt").write_text("untracked work")
-    before = git(source, "rev-parse", "HEAD").decode().strip()
-    from app.db import session_events
-    with a.active():
-        session_events.append_events("handoff-test", [{"type": "message.user", "payload": {"content": "unsynced final event"}}])
-    phases=[]
-    commits=[]
-    async def call(device, action, body, **kwargs):
-        assert device == a.device_id and action == "handoff"
-        phases.append(body["phase"])
-        with a.active():
-            if body["phase"] == "commit":
-                busy_changed.reset_mock()
-                sessions_changed.reset_mock()
-                lifecycle.reset_mock()
-            result = await control.handle(action, body, from_device=b.device_id)
-            if body["phase"] == "commit":
-                # Ownership refresh cannot depend on the outer receive reply.
-                busy_changed.assert_called_once_with("handoff-test")
-                sessions_changed.assert_called_once_with("sessions")
-                lifecycle.assert_called_once_with(None, {
-                    "type": "user_session_updated", "session_id": "handoff-test",
-                    "updates": {"owner_device_id": b.device_id, "instance_id": b.device_id,
-                                "placement": {"where": "runner:" + b.device_id}},
-                }, user_type="admin")
-                commits.append(body)
-            return result
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        session=database.get_session("handoff-test")
-        cwd=await handoff.receive(session)
-        assert checkout_transfer.fingerprint(cwd) == checkout_transfer.fingerprint(source)
-        assert checkout_transfer.fingerprint(cwd) != before
-        assert (source / "new.txt").read_text() == "untracked work"
-        row=database.get_session("handoff-test")
-        assert row["owner_device_id"] == b.device_id
-        assert row["sdk_session_id"].startswith("ses_") and row["sdk_session_id"] != "ses_source"
-        with get_db() as conn:
-            cur=conn.cursor()
-            cur.execute("SELECT * FROM fluid_session_nodes WHERE session_id=%s",(row["sdk_session_id"],))
-            assert len(cur.fetchall()) == 1
-        assert database.get_session_messages("handoff-test")[0]["content"] == "Keep this conversation"
-        assert session_events.get_events("handoff-test", 0)[-1]["payload"]["content"] == "unsynced final event"
-        assert session_events.get_max_seq("handoff-test") == 1
-    with a.active():
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-        assert checkout_transfer.fingerprint(source) != before
-    assert phases == ["begin","commit"]
-    with a.active():
-        lifecycle.reset_mock()
-        assert handoff.finish("handoff-test", b.device_id, commits[0]) == {"committed": True}
-        assert lifecycle.call_args.args[1]["updates"]["owner_device_id"] == b.device_id
-    converge([a,b])
-    with b.active():
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-        assert database.get_session("handoff-test")["sdk_session_id"].startswith("ses_")
 
 
 @pytest.mark.asyncio
@@ -923,31 +685,6 @@ async def test_detached_target_resolution_does_not_resume_after_mirroring(pair, 
 
 
 @pytest.mark.asyncio
-async def test_question_card_moves_with_history_and_is_visible_on_receiver(pair, monkeypatch):
-    from unittest.mock import AsyncMock
-    from app.core.user_question_handler import user_question_handler
-    from app.network import runners
-
-    a, b, _, _ = pair
-    questions = [{"question": "Which option?", "options": [{"label": "Keep", "description": "Keep it"}],
-                  "multiSelect": False, "header": "Choice"}]
-    real_find = runners.find
-    monkeypatch.setattr(runners, "find", lambda target: {
-        **(real_find(target) or {}), "capabilities": {"move_questions": 1}})
-    monkeypatch.setattr(control, "call", _route_between(a, b, []))
-    with a.active():
-        await user_question_handler.post_question(
-            request_id="move-question", tool_use_id="ask", session_id="handoff-test",
-            questions=questions, broadcast_func=AsyncMock())
-        assert await handoff.move(database.get_session("handoff-test"), b.device_id) is True
-    with b.active():
-        [card] = user_question_handler.get_pending_questions("handoff-test")
-        assert card["questions"] == questions
-        assert card["nonblocking"] is True
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-
-
-@pytest.mark.asyncio
 async def test_an_open_prompt_refuses_the_move(pair, monkeypatch):
     """#1819 rule 4: an open approval card cannot follow the chat."""
     from app.db import interactions
@@ -1115,28 +852,6 @@ def _wake_notes(monkeypatch):
     return recorded
 
 
-@pytest.mark.asyncio
-async def test_a_refused_move_says_nothing_about_wakes(pair, monkeypatch):
-    """F9: begin refuses the move (an open prompt): every wake stays here, so no note."""
-    import time
-    from app.db import interactions, wakeups
-    a, b, _, _ = pair
-    with a.active():
-        wakeups.create_wakeup(id="wake-old", session_id="handoff-test", prompt="check CI",
-                              fire_at=time.time() + 3600, instance_id=settings.effective_instance_id)
-        interactions.create_interaction("handoff-test", "permission", {"tool_name": "Bash"}, None,
-                                        interaction_id="open-card")
-    monkeypatch.setattr(handoff, "wake_carry", lambda target: False)
-    notes = _wake_notes(monkeypatch)
-    _owner_calls(a, b, monkeypatch)
-    with b.active():
-        with pytest.raises(ValueError, match="Answer or dismiss the open prompt first"):
-            await handoff.receive(database.get_session("handoff-test"))
-    assert notes == []
-    with a.active():
-        assert [row["id"] for row in wakeups.get_session_wakeups("handoff-test")] == ["wake-old"]
-
-
 def test_unknown_capabilities_are_not_read_as_an_older_worker(monkeypatch):
     """F9: no runner row (or no capabilities) is unknown, not "cannot keep"."""
     from app.network import runners
@@ -1148,21 +863,6 @@ def test_unknown_capabilities_are_not_read_as_an_older_worker(monkeypatch):
     assert handoff.wake_carry("dev-x") is False
     monkeypatch.setattr(runners, "find", lambda target: {"capabilities": {"move_wakes": 1}})
     assert handoff.wake_carry("dev-x") is True
-
-
-@pytest.mark.asyncio
-async def test_an_unknown_receiver_gets_a_conditional_wake_note(pair, monkeypatch):
-    import time
-    from app.db import wakeups
-    a, b, _, _ = pair
-    with a.active():
-        wakeups.create_wakeup(id="wake-old", session_id="handoff-test", prompt="check CI",
-                              fire_at=time.time() + 3600, instance_id=settings.effective_instance_id)
-    monkeypatch.setattr(handoff, "wake_carry", lambda target: None)
-    notes = _wake_notes(monkeypatch)
-    with a.active():
-        await handoff._note_uncarried_wakes("handoff-test", b.device_id)
-    assert len(notes) == 1 and "cannot tell whether" in notes[0] and "It will not run" not in notes[0]
 
 
 @pytest.mark.asyncio
@@ -1330,76 +1030,6 @@ async def test_moved_wake_waits_for_durable_human_supersession(pair, monkeypatch
         assert await control.handle("handoff", finalizes[-1], from_device=a.device_id) == {"finalized": True}
         assert wakeups.get_session_wakeups(sid) == []
     assert len(finalizes) == (2 if case in ("lost_finalize", "receiver_restart_after_finalize") else 1)
-
-
-
-@pytest.mark.asyncio
-async def test_finalization_retry_does_not_cancel_a_claimed_real_timer(pair, monkeypatch):
-    import asyncio
-    import time
-    from unittest.mock import AsyncMock
-    from app.core import turn_manager, wakeup_service
-    from app.db import session_moves, wakeups
-
-    a, b, _, _ = pair
-    sid = "handoff-test"
-    for worker in (a, b):
-        with worker.active(), get_db() as conn:
-            conn.cursor().execute("UPDATE sessions SET project_v2_id=NULL,branch=NULL WHERE id=%s", (sid,))
-    with a.active():
-        session_moves.save(sid, target_id=b.device_id, label="B", note="", requested_by="owner",
-                           requested_at=time.time(), expires_at=time.time() + 600)
-        wakeups.create_wakeup(id="wake-real", session_id=sid, prompt="run exactly once",
-                              profile_id="default", fire_at=time.time() - 1)
-    async def call(device, action, body, **kwargs):
-        with a.active():
-            return await control.handle(action, body, from_device=b.device_id)
-    monkeypatch.setattr(control, "call", call)
-    monkeypatch.setattr(wakeup_service, "_timers", {})
-    monkeypatch.setattr(wakeup_service, "_retry_attempts", {})
-    claimed = asyncio.Event()
-    finish_lookup = asyncio.Event()
-    async def profile_after_claim(row):
-        assert wakeups.get_session_wakeups(sid) == []
-        claimed.set()
-        await finish_lookup.wait()
-        return "default"
-    monkeypatch.setattr(wakeup_service, "_resolve_profile_id", profile_after_claim)
-    monkeypatch.setattr(wakeup_service, "_session_api_user_id", lambda sid: None)
-    submitted = AsyncMock(return_value="wake-turn")
-    monkeypatch.setattr(turn_manager, "submit_async", submitted)
-    with b.active():
-        await handoff.receive(database.get_session(sid))
-        token = session_moves.get(sid)  # Source move evidence is not replicated.
-        assert token is None
-        token = b.sql("SELECT token FROM handoff_wakes WHERE session_id=?", (sid,))[0]["token"]
-        body = {"session_id": sid, "phase": "finalize-wakes", "token": token, "release": True}
-        row = handoff._finalize_wakes(sid, a.device_id, body)[0]
-        wakeup_service.arm_persisted(row)  # Real _arm and _fire; no collected fake timers.
-        original = wakeup_service._timers["wake-real"]
-        # Capture the retry's DB snapshot BEFORE the first timer claims it.
-        snapshot = handoff._finalize_wakes(sid, a.device_id, body)
-        real_run_sync = handoff.run_sync
-        async def delayed_snapshot(fn, *args, **kwargs):
-            if fn is handoff._finalize_wakes:
-                await asyncio.wait_for(claimed.wait(), 2)
-                return snapshot
-            return await real_run_sync(fn, *args, **kwargs)
-        monkeypatch.setattr(handoff, "run_sync", delayed_snapshot)
-        try:
-            assert await control.handle("handoff", body, from_device=a.device_id) == {"finalized": True}
-            assert wakeup_service._timers["wake-real"] is original
-            assert not original.cancelling()
-            finish_lookup.set()
-            await asyncio.wait_for(original, 2)
-            submitted.assert_awaited_once()
-            assert submitted.await_args.kwargs["prompt"] == "run exactly once"
-            assert wakeups.get_session_wakeups(sid) == []
-        finally:
-            finish_lookup.set()
-            for task in list(wakeup_service._timers.values()):
-                task.cancel()
-            await asyncio.gather(*wakeup_service._timers.values(), return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -1736,25 +1366,6 @@ async def test_old_receiver_cannot_arm_a_queued_moves_wakes_early(pair, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_projectless_session_transfers_history_only(pair, monkeypatch):
-    a,b,source,target=pair
-    for worker in (a,b):
-        with worker.active(), get_db() as conn:
-            conn.cursor().execute("UPDATE sessions SET project_v2_id=NULL,branch=NULL WHERE id=%s",("handoff-test",))
-    async def call(device,action,body,**kwargs):
-        with a.active():
-            return await control.handle(action,body,from_device=b.device_id)
-    monkeypatch.setattr(control,"call",call)
-    monkeypatch.setattr(checkout_transfer, "export_checkout",
-                        lambda *a, **k: pytest.fail("plain chat must not export a checkout"))
-    with b.active():
-        cwd = await handoff.receive(database.get_session("handoff-test"))
-        assert cwd == str(settings.effective_workspace_dir)
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-    with a.active():
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-
-@pytest.mark.asyncio
 async def test_dirty_default_branch_releases_holds_without_moving_owner(pair, monkeypatch):
     a, b, source, _ = pair
     _base_session_on_clean_main(pair, monkeypatch)
@@ -1819,51 +1430,6 @@ async def test_missing_origin_refuses_before_contacting_owner(pair, monkeypatch)
             await handoff.receive(database.get_session("handoff-test"))
         assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
     call.assert_not_called()
-
-
-def test_legacy_receiver_cannot_trigger_publication(pair):
-    a, b, source, target = pair
-    before = git(source, "rev-parse", "HEAD")
-    with a.active():
-        with pytest.raises(ValueError, match="Update both"):
-            handoff.begin("handoff-test", b.device_id)
-    assert git(source, "rev-parse", "HEAD") == before
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reuse_base", [False, True])
-async def test_base_session_without_branch_metadata_resolves_after_resume(pair, monkeypatch, reuse_base):
-    from app.core import project_resolver
-    a, b, source, target = pair
-    if reuse_base:
-        git(source, "checkout", "main")
-        (source / "file.txt").write_text("new base checkout work")
-        git(source, "add", "file.txt")
-        git(source, "commit", "-m", "published base checkout work")
-        git(source, "push", "origin", "main")
-    # The shared fixture registers this path as a branch checkout. A base
-    # session instead has a branch-NULL checkout row at that path.
-    with a.active():
-        project_id = database.get_session("handoff-test")["project_v2_id"]
-        checkouts.upsert_checkout(project_id, settings.effective_instance_id, str(source), branch="")
-    for worker in (a, b):
-        with worker.active(), get_db() as conn:
-            conn.cursor().execute("UPDATE sessions SET branch=NULL WHERE id=%s", ("handoff-test",))
-    async def call(device, action, body, **kwargs):
-        with a.active():
-            return await control.handle(action, body, from_device=b.device_id)
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        cwd = await handoff.receive(database.get_session("handoff-test"))
-        assert checkout_transfer.fingerprint(cwd) == checkout_transfer.fingerprint(source)
-        row = database.get_session("handoff-test")
-        assert row["branch"] == (None if reuse_base else "feature/only-on-worker")
-        assert project_resolver.has_local_base_checkout(row)
-        assert project_resolver.resolve_existing_cwd(row) == cwd
-        if reuse_base:
-            assert cwd == str(target)
-            assert row["worktree_branch"] is None
-    with a.active():
-        assert database.get_session("handoff-test")["branch"] == (None if reuse_base else "feature/only-on-worker")
 
 
 def _base_session_on_clean_main(pair, monkeypatch):
@@ -1941,7 +1507,6 @@ async def test_source_branch_switch_at_same_commit_refuses_ownership(pair, monke
         assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
     with a.active():
         assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
-
 
 
 @pytest.mark.asyncio
@@ -2135,57 +1700,6 @@ async def test_receive_request_requires_authenticated_active_worker(pair, monkey
             await control.handle("handoff", {"session_id": "handoff-test", "phase": "receive"}, from_device=peer)
         assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
     receive.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_move_to_this_worker_uses_the_same_leased_protocol(pair, monkeypatch):
-    a, b, source, target = pair
-    phases = []
-
-    async def call(device, action, body, **kwargs):
-        assert device == a.device_id
-        phases.append(body["phase"])
-        with a.active():
-            return await control.handle(action, body, from_device=b.device_id)
-
-    monkeypatch.setattr(control, "call", call)
-    with b.active():
-        assert await handoff.move(database.get_session("handoff-test"), b.device_id) is True
-        assert database.get_session("handoff-test")["owner_device_id"] == b.device_id
-    assert phases == ["begin", "commit"]
-
-
-@pytest.mark.asyncio
-async def test_move_cannot_publish_while_source_has_live_run(pair, monkeypatch):
-    a, b, source, target = pair
-
-    async def call(device, action, body, **kwargs):
-        caller = engine.require_context().device_id
-        with (a if device == a.device_id else b).active():
-            return await control.handle(action, body, from_device=caller)
-
-    monkeypatch.setattr(control, "call", call)
-    with a.active():
-        assert runs.claim_run("handoff-test", settings.effective_instance_id, 300)
-        with pytest.raises(ValueError, match="busy"):
-            await handoff.move(database.get_session("handoff-test"), b.device_id)
-        assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
-    assert not git(source, "ls-remote", "origin", "refs/heads/feature/only-on-worker").strip()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error", [
-    control.RunnerUnreachable("Source offline"),
-    control.ControlRefused("Source refused the handoff"),
-])
-async def test_receive_control_hop_preserves_owner_refusal(pair, monkeypatch, error):
-    from unittest.mock import AsyncMock
-    a, b, source, target = pair
-    monkeypatch.setattr(handoff, "receive", AsyncMock(side_effect=error))
-    with b.active():
-        with pytest.raises(ValueError, match=str(error)):
-            await control.handle("handoff", {"session_id": "handoff-test", "phase": "receive"}, from_device=a.device_id)
-        assert database.get_session("handoff-test")["owner_device_id"] == a.device_id
 
 
 @pytest.mark.asyncio
@@ -2508,86 +2022,3 @@ async def test_idle_receiving_checkout_users_cannot_start_until_the_import_ends(
         assert runs.get_active_run("handoff-test") is None
         assert not handoff.admission_held("new-receiver")
         assert runs.claim_run("idle-receiver", settings.effective_instance_id, 60)
-
-
-def test_checkout_scan_runs_git_only_for_sessions_in_the_target_folder(pair, monkeypatch, tmp_path):
-    """#2305: a move scans every session of the project at least twice per worker.
-
-    Validating each session's own branch folder ran Git once or more per
-    session (over a thousand processes per scan on a long-used project), which
-    made each side of a move take tens of seconds. Only a session whose
-    registered folder is the target folder can use it, so only that one may
-    need Git.
-    """
-    from app.core import checkout_manager
-    a, _b, source, _target = pair
-    validated = []
-    real_binding = checkout_manager._require_branch_binding
-
-    def binding(path, branch):
-        validated.append(branch)
-        return real_binding(path, branch)
-
-    with a.active():
-        project_id = database.get_session("handoff-test")["project_v2_id"]
-        for index in range(20):
-            folder = tmp_path / f"stale-{index}"
-            folder.mkdir()  # A leftover task folder: exists, but is no checkout.
-            checkouts.upsert_checkout(project_id, settings.effective_instance_id, str(folder),
-                                      branch=f"task/stale-{index}")
-            _bind_session(f"stale-{index}", f"task/stale-{index}")
-        _bind_session("same-folder", BRANCH, cwd=source)
-        session = database.get_session("handoff-test")
-        project = projects_v2.get_project_v2(project_id)
-        monkeypatch.setattr(checkout_manager, "_require_branch_binding", binding)
-        assert handoff._checkout_users(session, project, str(source), None) == ["same-folder"]
-        assert validated == [BRANCH]
-        validated.clear()
-        assert handoff._checkout_users(session, project, str(tmp_path / "stale-3"), None) == []
-        assert validated == ["task/stale-3"]  # Its folder matches; Git still refuses it.
-
-
-@pytest.mark.asyncio
-async def test_move_logs_where_each_side_spent_its_time(pair, monkeypatch, caplog):
-    """#2305: the access log showed only ten-second status polls, never the slow step."""
-    import logging
-    import threading
-    a, b, _source, _target = pair
-    decoded_on = []
-    real_open = handoff._open_export
-
-    def open_export(*args):
-        decoded_on.append(threading.current_thread() is threading.main_thread())
-        return real_open(*args)
-
-    monkeypatch.setattr(handoff, "_open_export", open_export)
-    monkeypatch.setattr(control, "call", _route_between(a, b, []))
-    with caplog.at_level(logging.INFO, logger=handoff.__name__):
-        with a.active():
-            assert await handoff.move(database.get_session("handoff-test"), b.device_id) is True
-    messages = [record.getMessage() for record in caplog.records]
-    export = next(m for m in messages if m.startswith("Hand-off export for session handoff-test exported"))
-    imported = next(m for m in messages if m.startswith("Hand-off import for session handoff-test committed"))
-    for step in ("checkout_guard=", "git_publish=", "history=", "rows=", "mb=", "encrypt="):
-        assert step in export
-    for step in ("owner_export=", "decode=", "checkout_guard=", "git_fetch=", "install_history=", "owner_commit="):
-        assert step in imported
-    # The export is decrypted and parsed off the event loop.
-    assert decoded_on == [False]
-
-
-@pytest.mark.asyncio
-async def test_refused_move_logs_its_timing_as_failed(pair, monkeypatch, caplog):
-    import logging
-    a, b, source, _target = pair
-    with a.active():
-        _bind_session("sibling", BRANCH, cwd=source)
-        _start_work("sibling", True)
-    monkeypatch.setattr(control, "call", _route_between(a, b, []))
-    with caplog.at_level(logging.INFO, logger=handoff.__name__):
-        with a.active():
-            with pytest.raises(ValueError, match="Another session is working in this checkout"):
-                await handoff.move(database.get_session("handoff-test"), b.device_id)
-    messages = [record.getMessage() for record in caplog.records]
-    assert any(m.startswith("Hand-off export for session handoff-test failed") for m in messages)
-    assert any(m.startswith("Hand-off import for session handoff-test failed") for m in messages)

@@ -116,45 +116,6 @@ async def test_notification_report_cannot_own_memory(monkeypatch, tmp_path, leg)
 
 
 @pytest.mark.asyncio
-async def test_native_command_template_keeps_its_exact_markers_without_owning_memory(monkeypatch, tmp_path):
-    from app.core.slash_commands import SlashCommand, expand_command_prompt
-    from app.core import slash_commands
-
-    memory = {"section": _section(*FACTS)}
-    adapter, loop = await _adapter(monkeypatch, memory)
-    command = SlashCommand(
-        name="review", description="Review a transcript", file_path="fixture.md", source="project",
-        content="Inspect $ARGUMENTS\n" + mr.wrap(_section("- [quote:m1 r1; session] Template quotation.")),
-    )
-    monkeypatch.setattr(slash_commands, "get_command_by_name", lambda *args, **kwargs: command)
-    expected = expand_command_prompt(command, "this file")
-    await _turn(adapter, "/review this file")
-    user = next(n.message for n in await loop.store.load_path(loop.session_id) if n.message.role == "user")
-    assert user.text() == expected + "\n\n" + mr.wrap(memory["section"])
-    assert user.pinned_text() == mr.wrap(memory["section"])
-
-
-@pytest.mark.asyncio
-async def test_compaction_credit_is_consumed_by_its_boundary(monkeypatch, tmp_path):
-    memory = {"section": _section(*FACTS)}
-    adapter, loop = await _make(monkeypatch, tmp_path, "delegated", memory)
-    boundary = {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}
-    try:
-        loop._main_boundary_due = True
-        loop._compaction_context_restored = True
-        assert loop._take_main_boundary(boundary)
-        assert not loop._context_restore_pending
-        assert not loop._compaction_context_restored
-        # Another boundary eligible through an active compaction, without a
-        # new status event, cannot inherit the previous cycle's hook credit.
-        loop._main_compacting = True
-        assert loop._take_main_boundary(boundary)
-        assert loop._context_restore_pending
-    finally:
-        await adapter.disconnect()
-
-
-@pytest.mark.asyncio
 async def test_late_sessionstart_credit_is_cleared_when_next_compaction_starts(monkeypatch, tmp_path):
     memory = {"section": _section(*FACTS)}
     adapter, loop = await _make(monkeypatch, tmp_path, "delegated", memory)

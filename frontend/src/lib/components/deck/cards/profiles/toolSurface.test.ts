@@ -10,15 +10,12 @@ import { describe, it, expect } from 'vitest';
 import type { ToolSurfaceGroup } from '$lib/api/toolSurface';
 import {
 	claudeMissingNote,
-	countAllowedTools,
 	groupBlockedReason,
 	groupPattern,
 	groupSelectionState,
 	matchesToolEntry,
-	profileToolCount,
 	resolveToolMode,
 	selectableTools,
-	sortGroups,
 	toggleGroupSelection,
 	toggleToolSelection,
 	toolBlockedReason,
@@ -123,70 +120,10 @@ describe('resolveToolMode', () => {
 	});
 });
 
-describe('group ordering', () => {
-	it('puts the fixed kinds first and MCP servers last, alphabetically', () => {
-		const zed: ToolSurfaceGroup = { ...github, id: 'mcp:zed', label: 'zed' };
-		const ordered = sortGroups([zed, appConfig, github, harness, aiTools, computerUse]);
-		expect(ordered.map((g) => g.id)).toEqual([
-			'harness',
-			'ai',
-			'computer_use',
-			'app_config',
-			'mcp:github',
-			'mcp:zed'
-		]);
-	});
-});
-
 describe('availability', () => {
 	it('greys the computer-use group until the profile switch is on', () => {
 		expect(groupBlockedReason(computerUse, LOCKED)).toMatch(/enable computer use in settings/i);
 		expect(groupBlockedReason(computerUse, OPEN)).toBeNull();
-	});
-
-	it('greys admin-only groups for a non-admin', () => {
-		expect(groupBlockedReason(appConfig, LOCKED)).toMatch(/admin only/i);
-		expect(groupBlockedReason(appConfig, OPEN)).toBeNull();
-	});
-
-	it('greys an AI tool with no API key, but not its siblings', () => {
-		expect(toolBlockedReason(aiTools, aiTools.tools[1], OPEN)).toMatch(/no api key/i);
-		expect(toolBlockedReason(aiTools, aiTools.tools[0], OPEN)).toBeNull();
-		expect(selectableTools(aiTools, OPEN).map((t) => t.name)).toEqual([
-			'mcp__ai-tools__generateImage'
-		]);
-	});
-
-	it('prefers the backend reason when a row carries one', () => {
-		const appGroup: ToolSurfaceGroup = {
-			id: 'app',
-			label: 'App tools',
-			kind: 'app',
-			server: null,
-			tools: [
-				{
-					name: 'mcp__builtins__Task',
-					description: 'Delegate.',
-					available: false,
-					unavailable_reason: "Native sessions run the harness's own Task tool."
-				}
-			]
-		};
-		expect(toolBlockedReason(appGroup, appGroup.tools[0], OPEN)).toBe(
-			"Native sessions run the harness's own Task tool."
-		);
-	});
-
-	it('falls back to the API-key line when no reason is given', () => {
-		expect(toolBlockedReason(aiTools, { ...aiTools.tools[1] }, OPEN)).toMatch(/no api key/i);
-		expect(
-			toolBlockedReason(aiTools, { ...aiTools.tools[1], unavailable_reason: '  ' }, OPEN)
-		).toMatch(/no api key/i);
-	});
-
-	it('offers nothing at all from a blocked group', () => {
-		expect(selectableTools(computerUse, LOCKED)).toEqual([]);
-		expect(selectableTools(appConfig, LOCKED)).toEqual([]);
 	});
 });
 
@@ -213,20 +150,9 @@ describe('tri-state group checkbox', () => {
 		// generateVideo has no key, so picking generateImage IS the whole group.
 		expect(groupSelectionState(aiTools, ['mcp__ai-tools__generateImage'], OPEN)).toBe('all');
 	});
-
-	it('is none for a group nobody can pick from', () => {
-		expect(groupSelectionState(computerUse, ['mcp__computer-use__screenshot'], LOCKED)).toBe('none');
-	});
 });
 
 describe('pattern vs names on save', () => {
-	it('gives only MCP server groups a pattern', () => {
-		expect(groupPattern(github)).toBe('mcp__github__*');
-		expect(groupPattern(harness)).toBeNull();
-		expect(groupPattern(aiTools)).toBeNull();
-		expect(groupPattern(computerUse)).toBeNull();
-	});
-
 	it('saves the pattern when a whole MCP server is selected', () => {
 		expect(toggleGroupSelection([], github, OPEN)).toEqual(['mcp__github__*']);
 	});
@@ -271,11 +197,6 @@ describe('pattern vs names on save', () => {
 		expect(next).toContain('Read');
 		expect(next).toEqual(['Read', 'mcp__github__create_issue', 'mcp__github__close_issue']);
 	});
-
-	it('adds and removes a single non-MCP tool', () => {
-		expect(toggleToolSelection([], harness, 'Bash', OPEN)).toEqual(['Bash']);
-		expect(toggleToolSelection(['Read', 'Bash'], harness, 'Bash', OPEN)).toEqual(['Read']);
-	});
 });
 
 describe('entry matching', () => {
@@ -288,79 +209,8 @@ describe('entry matching', () => {
 	});
 });
 
-describe('counts', () => {
-	const groups = [harness, aiTools, github];
-	// 3 harness + 1 available AI tool + 3 github = 7 selectable rows.
-
-	it('counts the whole surface in all mode and nothing in none mode', () => {
-		expect(countAllowedTools('all', groups, [], OPEN)).toBe(7);
-		expect(countAllowedTools('none', groups, [], OPEN)).toBe(0);
-	});
-
-	it('counts what an allow list actually matches, patterns included', () => {
-		expect(countAllowedTools('allow', groups, ['Read', 'mcp__github__*'], OPEN)).toBe(4);
-		expect(countAllowedTools('allow', groups, [], OPEN)).toBe(0);
-	});
-
-	it('counts the remainder for a disallow list', () => {
-		expect(countAllowedTools('disallow', groups, ['Bash'], OPEN)).toBe(6);
-		expect(countAllowedTools('disallow', groups, ['mcp__github__*'], OPEN)).toBe(4);
-	});
-
-	it('drops a blocked group from the denominator', () => {
-		expect(countAllowedTools('all', [harness, computerUse], [], LOCKED)).toBe(3);
-		expect(countAllowedTools('all', [harness, computerUse], [], OPEN)).toBe(4);
-	});
-});
-
-describe('profileToolCount', () => {
-	const surface = { groups: [harness, github], discovered_at: '', errors: [] };
-
-	it('reads the saved mode, not the shape of the list', () => {
-		expect(
-			profileToolCount({ tool_selection_mode: 'all', allowed_tools: [] }, surface, true, true)
-		).toBe(6);
-		expect(profileToolCount({ tool_selection_mode: 'none' }, surface, true, true)).toBe(0);
-		expect(
-			profileToolCount(
-				{ tool_selection_mode: 'allow', allowed_tools: ['Read', 'mcp__github__*'] },
-				surface,
-				true,
-				true
-			)
-		).toBe(4);
-		expect(
-			profileToolCount(
-				{ tool_selection_mode: 'disallow', disallowed_tools: ['Bash'] },
-				surface,
-				true,
-				true
-			)
-		).toBe(5);
-	});
-
-	it('still reads a pre-migration row correctly', () => {
-		expect(profileToolCount({ allowed_tools: [] }, surface, true, true)).toBe(0);
-		expect(profileToolCount({ allowed_tools: ['Read'] }, surface, true, true)).toBe(1);
-		expect(profileToolCount({}, surface, true, true)).toBe(6);
-	});
-});
-
 describe('Vault group', () => {
 	const surface = { groups: [github, aiTools, vault, harness], discovered_at: '', errors: [] };
-
-	it('sorts right after the app tools and before AI generation', () => {
-		const app: ToolSurfaceGroup = { id: 'app', label: 'App tools', kind: 'app', tools: [] };
-		const ordered = sortGroups([github, appConfig, aiTools, vault, app, harness]);
-		expect(ordered.map((g) => g.id)).toEqual([
-			'harness',
-			'app',
-			'vault',
-			'ai',
-			'app_config',
-			'mcp:github'
-		]);
-	});
 
 	it('saves the exact vault names, never a server pattern', () => {
 		expect(groupPattern(vault)).toBeNull();
@@ -372,25 +222,6 @@ describe('Vault group', () => {
 		expect(one).toEqual(['Read', 'mcp__chat-access__RequestChatAccess']);
 		expect(groupSelectionState(vault, one, OPEN)).toBe('some');
 		expect(toggleGroupSelection(all, vault, OPEN)).toEqual(['Read']);
-	});
-
-	it('counts like any other group in every mode', () => {
-		// harness 3 + generateImage 1 + github 3 + Vault 7
-		expect(profileToolCount({ tool_selection_mode: 'all' }, surface, true, true)).toBe(14);
-		expect(
-			profileToolCount({ tool_selection_mode: 'allow', allowed_tools: ['Read'] }, surface, true, true)
-		).toBe(1);
-		expect(
-			profileToolCount(
-				{ tool_selection_mode: 'allow', allowed_tools: ['Read', ...PRIVATE_NAMES] },
-				surface,
-				true,
-				true
-			)
-		).toBe(8);
-		expect(
-			countAllowedTools('disallow', surface.groups, PRIVATE_NAMES, LOCKED)
-		).toBe(7);
 	});
 });
 

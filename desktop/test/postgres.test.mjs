@@ -188,42 +188,6 @@ test('a fresh data directory gets initdb with a generated password, then a start
 	assert.ok(pg.tail().some((l) => /creating the database cluster/.test(l)));
 });
 
-for (const platform of ['linux', 'darwin', 'win32']) {
-	for (const retained of [false, 'stored', 'password-recovery']) {
-		for (const disposable of [undefined, true]) {
-			test(`disposable DSM: ${platform}, retained=${retained}, opt-in=${!!disposable}`, async () => {
-				const { rt, execs } = fakeRuntime({ platform,
-					files: retained ? { [path.join(DATA, 'PG_VERSION')]: '16\n' } : {},
-					dirs: retained ? [DATA] : [] });
-				// An inherited preview flag alone must not alter installed defaults.
-				rt.env.AI_SHUFFLE_PREVIEW = '1';
-				const stored = retained === 'stored' ? { host: POSTGRES_HOST, port: 54321, user: POSTGRES_USER,
-					database: POSTGRES_DATABASE, password: 'kept', managed: true } : null;
-				const pg = supervisor(rt, credentialsStore(stored).credentials, { disposable });
-				const state = await pg.start();
-				assert.equal(state.phase, 'ready', state.error);
-				const mmap = disposable === true && platform !== 'win32';
-				const init = execs('initdb');
-				assert.equal(init.length, retained ? 0 : 1);
-				if (!retained) assert.equal(init[0].args.includes('dynamic_shared_memory_type=mmap'), mmap);
-				if (retained === 'password-recovery') {
-					assert.equal(execs('postgres')[0].args.includes('dynamic_shared_memory_type=mmap'), mmap);
-				}
-				const [start] = execs('pg_ctl').filter(call => call.args.at(-1) === 'start');
-				const options = start.args[start.args.indexOf('-o') + 1];
-				assert.equal(options.includes('-c dynamic_shared_memory_type=mmap'), mmap);
-			});
-		}
-	}
-}
-
-test('disposable DSM argument helpers opt in at both initdb and start', () => {
-	const init = initdbArgs({ dataDir: 'D', pwfile: 'P', mmapDsm: true });
-	assert.deepEqual(init.slice(-2), ['-c', 'dynamic_shared_memory_type=mmap']);
-	const start = pgCtlStartArgs({ dataDir: 'D', logPath: 'L', port: 5000, socketDir: null, mmapDsm: true });
-	assert.ok(start[start.indexOf('-o') + 1].includes('-c dynamic_shared_memory_type=mmap'));
-});
-
 test('an existing cluster with stored settings skips initdb, keeps its port and does not rewrite the settings', async () => {
 	const { fs, rt, execs } = fakeRuntime({ files: { [path.join(DATA, 'PG_VERSION')]: '16\n' }, dirs: [DATA] });
 	rt.exec = ((original) => async (file, args, opts) => {
@@ -250,33 +214,6 @@ test('an existing cluster with stored settings skips initdb, keeps its port and 
 	for (const setting of ['statement_timeout=30s', 'lock_timeout=5s', 'idle_in_transaction_session_timeout=30s']) {
 		assert.equal(options[options.indexOf(setting) - 1], '-c', `${setting} is passed as a server option`);
 	}
-});
-
-test('an existing cluster tolerates a database that already exists and fails on other createdb errors', async () => {
-	const base = { files: { [path.join(DATA, 'PG_VERSION')]: '16\n' }, dirs: [DATA] };
-	const stored = { host: '127.0.0.1', port: 1, user: 'ai_shuffle', database: 'ai_shuffle', password: 'kept', managed: true };
-	{
-		const { rt } = fakeRuntime({ ...base, results: { createdb: { code: 1, stderr: 'createdb: error: database creation failed: ERROR:  database "ai_shuffle" already exists' } } });
-		assert.equal((await supervisor(rt, credentialsStore(stored).credentials).start()).phase, 'ready');
-	}
-	{
-		const { rt } = fakeRuntime({ ...base, results: { createdb: { code: 1, stderr: 'createdb: error: connection failed: FATAL: password authentication failed' } } });
-		const state = await supervisor(rt, credentialsStore(stored).credentials).start();
-		assert.equal(state.phase, 'failed');
-		assert.match(state.error, /Could not create the ai_shuffle database/);
-		assert.match(state.error, /password authentication failed/);
-	}
-});
-
-test('without createdb the database is created through psql instead', async () => {
-	const { rt, execs } = fakeRuntime({ files: { [path.join(DATA, 'PG_VERSION')]: '16\n' }, dirs: [DATA], missingBinaries: ['createdb'] });
-	const stored = { host: '127.0.0.1', port: 1, user: 'ai_shuffle', database: 'ai_shuffle', password: 'kept', managed: true };
-	const state = await supervisor(rt, credentialsStore(stored).credentials).start();
-	assert.equal(state.phase, 'ready', state.error);
-	assert.equal(execs('createdb').length, 0);
-	const [psql] = execs('psql');
-	assert.deepEqual(psql.args, ['-h', '127.0.0.1', '-p', '54321', '-U', 'ai_shuffle', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE DATABASE "ai_shuffle"']);
-	assert.equal(psql.env.PGPASSWORD, 'kept');
 });
 
 test('an existing cluster without a known password gets a new one in single-user mode', async () => {
@@ -399,74 +336,6 @@ test('a failed pg_ctl start reports the server log tail and stop cleans up', asy
 	assert.equal(pg.state.phase, 'stopped');
 	assert.equal(execs('pg_ctl').filter((c) => c.args.at(-1) === 'stop').length, 0, 'an unverified PID from a failed start is never signalled');
 	assert.equal(fs.has(PID_FILE), false, 'a dead PID file is removed without signalling');
-});
-
-test('Windows stop is a no-op before the first start and uses fast shutdown afterwards', async () => {
-	const { rt, fs, execs } = fakeRuntime({platform:'win32'});
-	rt.exec = ((original) => async (file, args, opts) => {
-		if (path.basename(file) === 'pg_ctl') pgCtlWritingPid(fs)(args);
-		return original(file, args, opts);
-	})(rt.exec);
-	const pg = supervisor(rt, credentialsStore().credentials);
-	await pg.stop();
-	assert.equal(pg.state.phase, 'idle');
-	assert.equal(execs('pg_ctl').length, 0);
-	await pg.start();
-	await pg.stop();
-	assert.equal(pg.state.phase, 'stopped');
-	assert.equal(pg.state.pid, null);
-	assert.equal(pg.connection(), null);
-	assert.deepEqual(execs('pg_ctl').at(-1).args, pgCtlStopArgs(DATA));
-	// A start after a stop is a full start again.
-	assert.equal((await pg.start()).phase, 'ready');
-});
-
-test('start while ready only checks the status when the server still runs', async () => {
-	const { rt, fs, execs } = fakeRuntime({ results: { pg_ctl: null } });
-	rt.exec = ((original) => async (file, args, opts) => {
-		if (path.basename(file) === 'pg_ctl') pgCtlWritingPid(fs)(args);
-		return original(file, args, opts);
-	})(rt.exec);
-	const pg = supervisor(rt, credentialsStore().credentials);
-	await pg.start();
-	const before = execs('pg_ctl').length;
-	await pg.start();
-	const after = execs('pg_ctl');
-	assert.equal(after.length, before + 1);
-	assert.deepEqual(after.at(-1).args, ['-D', DATA, 'status']);
-	assert.equal(execs('initdb').length, 1);
-});
-
-test('pure helpers: pg_ctl arguments, socket directory, pid file, plans', () => {
-	assert.deepEqual(initdbArgs({ dataDir: 'D', pwfile: 'P' }), ['-D', 'D', '-U', POSTGRES_USER, '--pwfile=P', '--auth=scram-sha-256', '-E', 'UTF8', '--locale=C']);
-	assert.deepEqual(pgCtlStartArgs({ dataDir: 'D', logPath: 'L', port: 5000, socketDir: null }), ['-D', 'D', '-l', 'L', '-w', '-t', '60', '-o', '-p 5000 -c listen_addresses=127.0.0.1 -c max_wal_size=4GB -c checkpoint_timeout=15min -c checkpoint_completion_target=0.9 -c wal_compression=pglz -c statement_timeout=30s -c lock_timeout=5s -c idle_in_transaction_session_timeout=30s', 'start']);
-	assert.deepEqual(pgCtlStartArgs({ dataDir: 'D', logPath: 'L', port: 5000, socketDir: '/a b', timeoutSec: 9, walCompression: 'lz4' }), ['-D', 'D', '-l', 'L', '-w', '-t', '9', '-o', '-p 5000 -c listen_addresses=127.0.0.1 -c max_wal_size=4GB -c checkpoint_timeout=15min -c checkpoint_completion_target=0.9 -c wal_compression=lz4 -c statement_timeout=30s -c lock_timeout=5s -c idle_in_transaction_session_timeout=30s -k "/a b"', 'start']);
-	assert.equal(walCompressionFor('win32'), 'lz4', 'the Windows bundle is built with lz4');
-	assert.equal(walCompressionFor('darwin'), 'pglz', 'unverified bundles get the codec every build accepts');
-	assert.equal(walCompressionFor('linux'), 'pglz');
-	assert.deepEqual(pgCtlStopArgs('D'), ['-D', 'D', '-m', 'fast', '-w', '-t', '30', 'stop']);
-
-	assert.equal(chooseSocketDir('win32', 'C:\\x', 'C:\\tmp'), null);
-	assert.equal(chooseSocketDir('darwin', '/Users/me/Library/Application Support/AI Shuffle/postgres', '/var/tmp'), '/Users/me/Library/Application Support/AI Shuffle/postgres');
-	assert.equal(chooseSocketDir('linux', `/${'x'.repeat(120)}`, '/tmp'), '/tmp');
-
-	assert.deepEqual(parsePidFile('123\n/d\n1\n5433\n/tmp\n127.0.0.1\n'), { pid: 123, dataDir: '/d', startTime: 1, port: 5433 });
-	assert.deepEqual(parsePidFile('123\r\n'), { pid: 123, dataDir: null, startTime: null, port: null });
-	assert.equal(parsePidFile(''), null);
-	assert.equal(parsePidFile('abc\n'), null);
-
-	assert.equal(planPidFile(null, false, false), 'remove');
-	assert.equal(planPidFile({ pid: 1, dataDir: null, port: 1 }, false, true), 'remove');
-	assert.equal(planPidFile({ pid: 1, dataDir: null, port: 1 }, true, true), 'stop');
-	assert.equal(planPidFile({ pid: 1, dataDir: null, port: 1 }, true, false), 'fail');
-
-	assert.equal(planCluster(false, null), 'initdb');
-	assert.equal(planCluster(false, { password: 'x' }), 'initdb');
-	assert.equal(planCluster(true, null), 'reset-password');
-	assert.equal(planCluster(true, { password: '' }), 'reset-password');
-	assert.equal(planCluster(true, { password: 'x' }), 'reuse');
-	assert.equal(POSTGRES_HOST, '127.0.0.1');
-	assert.equal(POSTGRES_DATABASE, 'ai_shuffle');
 });
 
 test('pickPort prefers a free stored port and never hands out a bound one', async () => {

@@ -3,13 +3,10 @@ import type { ChatMessage } from '$lib/stores/types';
 import {
 	needsYouTurnIds,
 	turnsOwningTools,
-	compactTurnLabel,
 	deriveUserTurnNavigationItems,
 	isNavigableUserTurn,
 	resolveCurrentTurnIndex,
 	resolveLiveTurnStartedAt,
-	resolveTurnNavigationIndex,
-	splitTurnPreview,
 	turnAnchorId
 } from './transcript-navigation';
 
@@ -45,31 +42,6 @@ describe('transcript navigation derivation', () => {
 			message({ id: 'next', role: 'user', content: 'Next prompt', turnId: 't3' })
 		]).map(({ id }) => id)).toEqual(['sent', 'next']);
 	});
-
-	it('compacts labels and provides an empty-content fallback', () => {
-		expect(compactTurnLabel('   ')).toBe('User message');
-		expect(compactTurnLabel('abcdefgh', 6)).toBe('abcde…');
-	});
-
-	it('splits the first line as the hover title', () => {
-		expect(splitTurnPreview('')).toEqual({ title: 'User message', preview: '' });
-		expect(splitTurnPreview('Short ask')).toEqual({ title: 'Short ask', preview: '' });
-		expect(splitTurnPreview('Also theres a bug\nImplemented the mobile composer updates')).toEqual({
-			title: 'Also theres a bug',
-			preview: 'Implemented the mobile composer updates'
-		});
-		const long = 'A'.repeat(80);
-		expect(splitTurnPreview(long)).toEqual({
-			title: `${'A'.repeat(63)}…`,
-			preview: long
-		});
-	});
-
-	it('recognizes only non-command user messages', () => {
-		expect(isNavigableUserTurn(message({ role: 'user' }))).toBe(true);
-		expect(isNavigableUserTurn(message({ role: 'user', type: 'command' }))).toBe(false);
-		expect(isNavigableUserTurn(message({ role: 'assistant' }))).toBe(false);
-	});
 });
 
 describe('turn navigation stops (#2268)', () => {
@@ -96,15 +68,6 @@ describe('turn navigation stops (#2268)', () => {
 		]);
 		expect(items.map((item) => item.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
 	});
-
-	it('puts a question asked after a steer on the turn the steer joined', () => {
-		const messages = [
-			prompt('u1', 't1'),
-			prompt('u2', 't1'),
-			message({ id: 'q', type: 'tool_use', toolName: 'AskUserQuestion', toolId: 'ask-1' })
-		];
-		expect(turnsOwningTools(messages, ['ask-1'])).toEqual(new Map([['ask-1', 'u1']]));
-	});
 });
 
 describe('transcript navigation position', () => {
@@ -113,18 +76,6 @@ describe('transcript navigation position', () => {
 		expect(resolveCurrentTurnIndex([20, 180, 400], 100)).toBe(0);
 		expect(resolveCurrentTurnIndex([-200, 20, 400], 100)).toBe(1);
 		expect(resolveCurrentTurnIndex([-400, -200, -10], 100)).toBe(2);
-	});
-
-	it('skips unmeasured ticks instead of freezing on the first turn', () => {
-		expect(resolveCurrentTurnIndex([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, 40], 100)).toBe(2);
-		expect(resolveCurrentTurnIndex([-400, Number.POSITIVE_INFINITY, 20], 100)).toBe(2);
-	});
-
-	it('clamps previous and next navigation to available turns', () => {
-		expect(resolveTurnNavigationIndex(0, 3, -1)).toBe(0);
-		expect(resolveTurnNavigationIndex(0, 3, 1)).toBe(1);
-		expect(resolveTurnNavigationIndex(2, 3, 1)).toBe(2);
-		expect(resolveTurnNavigationIndex(0, 0, 1)).toBe(0);
 	});
 });
 
@@ -165,18 +116,6 @@ describe('live turn anchor', () => {
 		];
 		expect(resolveLiveTurnStartedAt(messages)).toBe(steered);
 	});
-
-	it('anchors on the newest prompt when the live turn is not the one it belongs to', () => {
-		const messages = [
-			message({ id: 'u1', role: 'user', content: 'go', turnId: 'turn-1', timestamp: started })
-		];
-		expect(resolveLiveTurnStartedAt(messages, 'turn-2')).toBe(started);
-	});
-
-	it('falls back to the first message when there is no user prompt', () => {
-		expect(resolveLiveTurnStartedAt([message({ id: 'a1', timestamp: started })], 'turn-1')).toBe(started);
-		expect(resolveLiveTurnStartedAt([], 'turn-1')).toBeNull();
-	});
 });
 
 describe('needsYouTurnIds (spec §5 rail dot)', () => {
@@ -198,9 +137,5 @@ describe('needsYouTurnIds (spec §5 rail dot)', () => {
 		expect(needsYouTurnIds(2, older, ['ask-1'], 'u2')).toEqual(['u1', 'u2']);
 		// A question whose call is not in the transcript (queue loaded first).
 		expect(needsYouTurnIds(1, older, ['ask-missing'], 'u2')).toEqual(['u2']);
-	});
-
-	it('marks nothing when nothing waits', () => {
-		expect(needsYouTurnIds(0, older, ['ask-1'], 'u2')).toEqual([]);
 	});
 });

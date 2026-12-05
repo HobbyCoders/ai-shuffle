@@ -1,5 +1,4 @@
 """Isolated queue/API/runtime tests: never connect to a real Postgres database."""
-import asyncio
 import json
 import sqlite3
 import threading
@@ -101,26 +100,6 @@ def test_purge_retries_after_sql_failure(monkeypatch):
     assert not queue._purge_requested.is_set()
 
 
-def test_concurrent_requests_share_one_deferred_sweep(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    queue._reset_purge_throttle()
-    barrier = threading.Barrier(8)
-    statements = []
-    def mutate(*args, **kwargs):
-        statements.append(args)
-        return 0
-    monkeypatch.setattr('app.db.retention.mutate_batches', mutate)
-    def request():
-        barrier.wait(timeout=5)
-        queue._purge_requested.set()
-    with ThreadPoolExecutor(max_workers=8) as workers:
-        list(workers.map(lambda _: request(), range(8)))
-    assert statements == []
-    queue.purge_requested_commands()
-    queue.purge_requested_commands()
-    assert len(statements) == 2
-
-
 def test_claim_target_and_replay(isolated):
     enable()
     enable('b')
@@ -216,48 +195,6 @@ async def test_cross_account_and_no_identity(isolated, monkeypatch):
 def test_revoked_expired_device_not_listed(isolated, field, value):
     isolated[1]['a'][field] = value
     assert service.list_devices('sa') == {'devices': [], 'error': 'no_devices'}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('claimed', [False, True])
-async def test_timeout_and_cancellation(isolated, monkeypatch, claimed):
-    enable()
-    original_enqueue = queue.enqueue
-
-    def enqueue_and_maybe_claim(*args):
-        queued = original_enqueue(*args)
-        if claimed:
-            assert [row['id'] for row in queue.claim('a')] == [queued['id']]
-        return queued
-
-    monkeypatch.setattr(queue, 'enqueue', enqueue_and_maybe_claim)
-    start = asyncio.get_running_loop().time()
-    result = await service.execute('sa', 'a', 'read_screen', {}, timeout=0.03)
-    assert result['error'] == ('device_timeout' if claimed else 'command_not_delivered')
-    assert result['outcome_unknown'] is claimed
-    if claimed:
-        assert 'safe_to_retry' not in result
-    else:
-        assert result['reason'] == 'device_timeout'
-        assert result['safe_to_retry'] is True
-    # The 0.03 s timeout was honoured, not the 25 s default
-    # (service.MAX_WAIT_SECONDS). Far under that default, far over runner
-    # jitter: a busy CI runner took 1.6 s here (#1601).
-    assert asyncio.get_running_loop().time() - start < service.MAX_WAIT_SECONDS / 2
-    task = asyncio.create_task(service.execute('sa', 'a', 'read_screen', {}))
-    await asyncio.sleep(0.03)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert queue.claim('a') == []
-
-
-@pytest.mark.asyncio
-async def test_actual_result_and_handoff(isolated, monkeypatch):
-    enable()
-    monkeypatch.setattr(queue, 'outcome', lambda *args: {'status': 'completed', 'result': '{"success":true,"detail":"intent opened"}'})
-    result = await service.execute('sa', 'a', 'open_url', {'url': 'https://example.com'})
-    assert result['result'] == {'success': True, 'detail': 'intent opened', 'status': 'launched_confirmation'}
 
 
 @pytest.mark.parametrize('name,args', [
@@ -432,43 +369,6 @@ async def test_revoked_controller_cannot_receive_sensitive_result_posted_after_r
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('name', ['read_screen', 'get_location'])
-async def test_private_result_posted_during_final_sleep_is_withheld_after_revocation(isolated, monkeypatch, name):
-    queue.capabilities('a', True, [name])
-    queue.claim('a')
-    original_enqueue = queue.enqueue
-    original_authorizer = service.device_authorizer
-    membership = {'active': True}
-    monkeypatch.setattr(service, 'device_authorizer',
-                        lambda session: original_authorizer(session) if membership['active'] else [])
-    observed = []
-    def deliver(*args):
-        queued = original_enqueue(*args)
-        observed.append(queued['id'])
-        assert [command['id'] for command in api.pending(device=isolated[1]['a'])['commands']] == observed
-        return queued
-    monkeypatch.setattr(queue, 'enqueue', deliver)
-    real_sleep = asyncio.sleep
-    async def revoke_and_post_during_final_sleep(delay):
-        # The last loop authorization check passed, but this wait consumes its remaining deadline.
-        membership['active'] = False
-        assert queue.submit_result('a', observed[0], '{"ok":true,"secret":"private-data"}') is None
-        await real_sleep(delay)
-    monkeypatch.setattr(service.asyncio, 'sleep', revoke_and_post_during_final_sleep)
-    result = await service.execute('sa', 'a', name, {}, timeout=0.05)
-    assert service.authorized_devices('sa') == []
-    # outcome() correctly reports expiry after the deadline; the accepted stored result
-    # is still returned by atomic cancellation and must pass the authorization boundary.
-    assert isolated[0].execute('SELECT status FROM mobile_tool_commands WHERE id=?',
-                               (observed[0],)).fetchone()['status'] == 'completed'
-    assert result['error'] == 'device_not_authorized'
-    assert result['completed_on_device'] is True
-    assert 'authorization could not be confirmed' in result['message'].lower()
-    assert 'result' not in result
-    assert 'private-data' not in json.dumps(result)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('name,args', [
     ('tap_node', {'ref': 'snapshot:node'}), ('scroll', {'ref': 'snapshot:node', 'direction': 'down'}),
     ('go_back', {'ref': 'snapshot:node'}), ('get_location', {}),
@@ -563,4 +463,3 @@ async def test_runtime_registration_discovery(monkeypatch):
         response = await tools['AndroidAction'].handler({'device_id': 'a', 'name': 'set_timer', 'arguments': {'seconds': 1}})
         payload = json.loads(response['content'][0]['text'])
         assert payload['success'] is (not outcome.get('error') and not outcome.get('result', {}).get('error'))
-

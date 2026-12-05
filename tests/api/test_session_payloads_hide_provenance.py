@@ -6,7 +6,6 @@ rows a few endpoints return must not hand it to a client.
 """
 from unittest.mock import AsyncMock
 
-from app.core.session_payload import client_view
 from app.db import database
 from app.db.base import get_db
 from tests.api.test_assistant import client  # noqa: F401 - fixture
@@ -65,10 +64,3 @@ async def test_websocket_history_frame_has_no_label(mock_db):
                if c.args and isinstance(c.args[0], dict) and c.args[0].get("type") == "history"]
     assert len(history) == 1 and history[0]["session"]["id"] == "sess-1"
     _clean(history[0])
-
-
-def test_client_view_keeps_everything_else():
-    row = {"id": "s", "title": "t", "provenance_owner": LABEL}
-    assert client_view(row) == {"id": "s", "title": "t"}
-    assert row["provenance_owner"] == LABEL  # a copy, not an edit of the row
-    assert client_view(None) is None

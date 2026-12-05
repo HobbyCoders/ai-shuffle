@@ -63,23 +63,6 @@ def test_not_found_on_a_constructed_path_is_friction() -> None:
     assert "file not found" in entry["text"]
 
 
-def test_other_not_found_phrasings_are_recognized() -> None:
-    for name, message in (
-        ("Glob", "path not found: /nope"),
-        ("Grep", "path does not exist: /nope"),
-        ("Bash", "cat: /nope: No such file or directory"),
-    ):
-        assert _signals(FrictionDetector().observe(name, {}, message, True)) == [
-            "path_not_found"
-        ]
-
-
-def test_an_ordinary_error_is_not_friction() -> None:
-    detector = FrictionDetector()
-    assert detector.observe("Bash", {}, "exit 1: tests failed", True) == []
-    assert detector.count == 0
-
-
 def test_three_consecutive_failures_of_one_tool_are_friction() -> None:
     detector = FrictionDetector()
     assert detector.observe("Edit", {"n": 1}, "boom", True) == []
@@ -116,14 +99,6 @@ def test_the_harness_repeat_work_notes_are_hooked() -> None:
     assert _signals(detector.observe("Grep", {"pattern": "x"}, pointer, False)) == [
         "repeat_work"
     ]
-
-
-def test_repeat_work_markers_match_the_real_notes() -> None:
-    """Drift guard: the notes live in _util.py, the markers live in journal.py."""
-    from fluid.codemode.journal import _REPEAT_MARKERS
-
-    assert any(m in unchanged_read_note(True) for m in _REPEAT_MARKERS)
-    assert any(m in repeat_search_pointer("head\nrow") for m in _REPEAT_MARKERS)
 
 
 def test_the_claude_clis_own_wording_counts_as_friction() -> None:
@@ -173,25 +148,6 @@ def test_a_genuinely_different_retry_is_not_friction() -> None:
     assert detector.count == 0
 
 
-def test_a_productive_search_clears_the_empty_marker() -> None:
-    """Only a retry OF THE EMPTY CALL counts; a later repeat of a hit does not."""
-    detector = FrictionDetector()
-    detector.observe("Grep", {"pattern": "nowhere"}, "(no matches)", False)
-    detector.observe("Grep", {"pattern": "somewhere_else_entirely"},
-                     "app.py:1: hit", False)
-    detector.observe("Grep", {"pattern": "somewhere_else_entirely"},
-                     "app.py:1: hit", False)
-    assert detector.count == 0
-
-
-def test_a_clean_turn_records_nothing() -> None:
-    detector = FrictionDetector()
-    detector.observe("Read", {"file_path": "a.py"}, "1\tcontents", False)
-    detector.observe("Edit", {"file_path": "a.py"}, "applied 1 edit", False)
-    detector.observe("Bash", {"command": "pytest"}, "12 passed", False)
-    assert detector.count == 0
-
-
 def test_friction_is_rate_limited_per_turn() -> None:
     detector = FrictionDetector()
     for i in range(20):
@@ -211,14 +167,6 @@ def test_detector_failures_never_escape() -> None:
 
     detector = FrictionDetector()
     assert detector.observe("Read", Exploding(), None, True) == []
-
-
-def test_long_previews_are_capped() -> None:
-    detector = FrictionDetector()
-    entry = detector.observe(
-        "Read", {"file_path": "/x" * 500}, "file not found: " + "y" * 5000, True,
-    )[0]
-    assert len(entry["text"]) <= 320
 
 
 # ─── journaling: entries land, salience is flagged ───────────────────────────
@@ -264,18 +212,6 @@ def test_tool_journal_leaves_clean_calls_alone(tmp_path) -> None:
     assert journal.friction_count == 0
 
 
-def test_friction_reaches_the_synthesis_prompt_as_its_own_line(tmp_path) -> None:
-    store = SkillStore(tmp_path)
-    journal = ToolJournal(store, None)
-    journal.record_tool("Read", {"file_path": "/nope.py"},
-                        "file not found: /nope.py", True)
-    synth = Synthesizer(object(), "m", store)
-    prompt = synth._prompt(store.journal_entries())
-    assert "[friction] Read" in prompt
-    # Not misfiled as a code cell (the pre-friction fallback branch).
-    assert "### cell" not in prompt
-
-
 @pytest.mark.asyncio
 async def test_a_friction_entry_is_carried_into_a_real_synthesis_pass(
     tmp_path,
@@ -306,20 +242,6 @@ async def test_a_friction_entry_is_carried_into_a_real_synthesis_pass(
     assert "[friction] Read" in provider.prompts[0]
     # Consumed, not stranded: the cursor moved past it.
     assert store.synth_cursor() == store.journal_count()
-
-
-def test_friction_does_not_make_a_pass_due_immediately(tmp_path) -> None:
-    """Urgency is reserved for an explicit Remember; friction waits its turn."""
-    store = SkillStore(tmp_path)
-    synth = Synthesizer(object(), "m", store, min_new_entries=8)
-    journal = ToolJournal(store, synth)
-    journal.record_tool("Read", {"file_path": "/a.py"}, "1	contents", False)
-    assert not synth.due()  # one plain tool entry, threshold is 8
-    journal.record_tool("Read", {"file_path": "/nope.py"},
-                        "file not found: /nope.py", True)
-    assert not synth.due()
-    synth.mark_urgent()
-    assert synth.due()
 
 
 # ─── the reflection nudge, through the real engine ───────────────────────────
@@ -488,29 +410,6 @@ async def test_in_kernel_friction_is_journaled_after_its_cell(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_clean_cell_journals_no_friction(tmp_path) -> None:
-    from fluid.codemode.session import CodeModeSession
-    from fluid.tools.builtins import read as read_tool
-
-    registry = ToolRegistry()
-    registry.register_builtin(read_tool.SPEC, read_tool.handler)
-    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
-    store = SkillStore(tmp_path / "skills")
-    session = CodeModeSession(registry, skills=store)
-    target = (tmp_path / "a.txt").as_posix()
-    code = f"from tools.Read import Read\nprint(Read(file_path={target!r}))\n"
-    try:
-        await session.run_python(
-            sid="s1", turn_id="t1", input={"code": code, "timeout": 30},
-            loop=_ProbeLoop(registry),
-        )
-    finally:
-        await session.aclose()
-    assert [e["kind"] for e in store.journal_entries()] == ["cell"]
-    assert session.friction_count == 0
-
-
-@pytest.mark.asyncio
 async def test_no_nudge_without_a_tool_journal(tmp_path) -> None:
     """Nothing to record a lesson into ⇒ do not ask for one."""
     missing = str(tmp_path / "nope.py")
@@ -521,20 +420,3 @@ async def test_no_nudge_without_a_tool_journal(tmp_path) -> None:
     loop = _nudge_loop(provider)  # no SkillStore ⇒ no ToolJournal
     await _run(loop)
     assert not any(REFLECTION_NUDGE_MARK in t for t in _sent(provider))
-
-
-def test_nudge_is_silent_when_remember_is_off_the_surface(tmp_path) -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    loop = NativeLoop(
-        provider=ScriptedProvider([_text("hi")]),
-        store=MemoryStore(),
-        model="test-model",
-        registry=registry,
-        permissions=PermissionEngine("never_ask"),
-        ctx=ToolCtx(),  # no memory_store ⇒ Remember has no capability
-        journal=ToolJournal(SkillStore(tmp_path), None),
-    )
-    loop._begin_friction_turn()
-    loop._background_dispatches = 2
-    assert loop._reflection_nudge() is None

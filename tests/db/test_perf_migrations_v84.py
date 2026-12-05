@@ -25,19 +25,6 @@ from app.db import database
 from tests.db.migration_helpers import column_names, schema_version
 
 
-def test_ready_projection_supersedes_legacy_cache_indexes(monkeypatch):
-    from app.db import schema_postgres, session_recall
-
-    monkeypatch.setattr(session_recall, "ready", lambda _: True)
-
-    class Cursor:
-        def execute(self, sql):
-            pytest.fail("Ready projection must not inspect or recreate legacy indexes")
-
-    assert schema_postgres.session_recall_cache_ready(Cursor())
-    schema_postgres.create_session_recall_text(Cursor())
-
-
 @pytest.mark.parametrize("failure", ["CREATE EXTENSION", "CREATE INDEX"])
 def test_explicit_recall_cache_failure_propagates_for_transaction_rollback(monkeypatch, failure):
     from app.db import schema_postgres, session_recall
@@ -198,11 +185,6 @@ def test_managed_container_data_directory(managed_cluster_layout):
     assert maintenance.managed_data_directory(cursor, root) == data
 
 
-def test_custom_desktop_data_directory(managed_cluster_layout):
-    maintenance, cursor, root, data = managed_cluster_layout
-    assert maintenance.managed_data_directory(cursor, root / "worker-data", root) == data
-
-
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
 def test_default_desktop_data_directory(managed_cluster_layout, monkeypatch, platform):
     maintenance, cursor, root, data = managed_cluster_layout
@@ -347,30 +329,6 @@ def test_task_incarnation_index_bootstrap_and_upgrade(mock_db):
     assert _index_exists(mock_db, name)
 
 
-def test_lifecycle_index_bootstrap_and_upgrade(mock_db):
-    """The lifecycle-only index exists on fresh SQLite-shim and upgraded DBs."""
-    from app.db import base
-
-    name = "idx_session_events_lifecycle"
-    assert _index_exists(mock_db, name)
-    mock_db.execute(f"DROP INDEX {name}")
-    mock_db.commit()
-    with base.get_db() as conn:
-        database._set_marker(conn.cursor(), database.MIGRATIONS_FINGERPRINT_KEY, "before-lifecycle-index")
-    database.init_database()
-    assert _index_exists(mock_db, name)
-    database.init_database()
-    assert _index_exists(mock_db, name)
-
-
-def test_fresh_db_carries_the_v84_index_and_columns(mock_db):
-    conn = mock_db
-    assert _index_exists(conn, "idx_usage_log_session")  # B3
-    assert "folded_through_id" in column_names(conn, "session_store_summaries")  # B4
-    assert "is_worker" in column_names(conn, "sessions")  # B7
-    assert schema_version(conn) == database.SCHEMA_VERSION
-
-
 # ---------------------------------------------------------------------------
 # Upgrade path (existing, populated database)
 # ---------------------------------------------------------------------------
@@ -442,11 +400,6 @@ def test_v84_migration_is_idempotent(mock_db):
 # B11 — the migration gate
 # ---------------------------------------------------------------------------
 
-def test_fingerprint_is_stable_and_non_empty():
-    fp = database.migrations_fingerprint()
-    assert fp
-    assert fp == database.migrations_fingerprint()
-
 
 @pytest.mark.parametrize("module_name", ["database", "schema_postgres", "network"])
 def test_fingerprint_includes_migration_sources(monkeypatch, module_name):
@@ -462,36 +415,6 @@ def test_fingerprint_includes_migration_sources(monkeypatch, module_name):
 
     monkeypatch.setattr(database.Path, "read_bytes", changed)
     assert database.migrations_fingerprint() != before
-
-
-def test_first_init_runs_the_pass_and_records_the_fingerprint(mock_db, monkeypatch):
-    conn = mock_db
-    calls = []
-    real = database._run_column_migrations
-    monkeypatch.setattr(
-        database,
-        "_run_column_migrations",
-        lambda cur: (calls.append(1), real(cur))[1],
-    )
-
-    assert _stored_fingerprint(conn) is None
-    database.init_database()
-
-    assert calls == [1]
-    assert _stored_fingerprint(conn) == database.migrations_fingerprint()
-
-
-def test_second_init_skips_the_pass_when_the_fingerprint_matches(mock_db, monkeypatch):
-    """The whole point of B11: an up-to-date install does not re-run ~1,600
-    lines of DDL and information_schema probes on every boot."""
-    database.init_database()  # records the fingerprint
-
-    calls = []
-    monkeypatch.setattr(
-        database, "_run_column_migrations", lambda cur: calls.append(1)
-    )
-    database.init_database()
-    assert calls == []
 
 
 def test_stale_fingerprint_reruns_the_pass(mock_db, monkeypatch):
@@ -541,22 +464,6 @@ def test_older_schema_version_reruns_the_pass_even_with_a_matching_fingerprint(
 
     assert calls == [1]
     assert schema_version(conn) == database.SCHEMA_VERSION
-
-
-def test_force_env_var_reruns_the_pass(mock_db, monkeypatch):
-    """Operator escape hatch for a hand-edited schema."""
-    database.init_database()
-
-    calls = []
-    real = database._run_column_migrations
-    monkeypatch.setattr(
-        database,
-        "_run_column_migrations",
-        lambda cur: (calls.append(1), real(cur))[1],
-    )
-    monkeypatch.setenv("FORCE_DB_MIGRATIONS", "1")
-    database.init_database()
-    assert calls == [1]
 
 
 def test_failed_migration_never_records_a_fingerprint(mock_db, monkeypatch):

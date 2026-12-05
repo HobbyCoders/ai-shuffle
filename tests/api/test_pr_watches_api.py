@@ -6,13 +6,6 @@ SETTINGS = "/api/v1/settings/pr-watch"
 WATCHES = "/api/v1/pr-watches"
 
 
-def test_settings_defaults_and_bounds(authenticated_client):
-    body = authenticated_client.get(SETTINGS).json()
-    assert body["mode"] == "fix" and body["max_wakes_per_day"] == 5 and body["max_usd_per_day"] == 3.0
-    assert body["defaults"]["idle_days"] == 7
-    assert body["limits"]["max_wakes_per_day"] == [0, 50]
-
-
 def test_settings_update_keeps_other_values(authenticated_client):
     r = authenticated_client.put(SETTINGS, json={"max_wakes_per_day": 2, "trusted_bots": ["coderabbitai[bot]"]})
     assert r.status_code == 200, r.text

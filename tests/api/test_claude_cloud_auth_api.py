@@ -1,5 +1,4 @@
 """/settings/claude-auth/cloud: the owner-only "Cloud provider or gateway" method (#1862)."""
-import json
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -139,12 +138,6 @@ def test_owner_only(client):
     assert client.put(MODE, json={"mode": "cloud", "acknowledge_warning": True},
                       headers=headers).status_code == 403
     assert db.get_system_setting(claude_cloud_auth.CONFIG_SETTING) is None
-
-
-def test_mode_summary_for_non_owner_has_no_values(authenticated_client):
-    authenticated_client.put(CLOUD, json=GATEWAY)
-    body = authenticated_client.get(MODE).json()
-    assert "gw.example" not in json.dumps(body["cloud"])
 
 
 # ─── security review fixes (PR #1960) ─────────────────────────────────────

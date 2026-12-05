@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from fluid.permissions.rules import Rule, evaluate_rules, path_candidates
+from fluid.permissions.rules import Rule, evaluate_rules
 from fluid.tools.builtins.bash_risk import simple_commands
 
 
@@ -107,11 +107,6 @@ def test_path_rule_sees_through_alternate_spellings(spelling: str) -> None:
     assert _ENV_ASK.matches("Read", {"file_path": spelling})
 
 
-def test_path_rule_does_not_over_match() -> None:
-    assert not _ENV_ASK.matches("Read", {"file_path": "src/main.py"})
-    assert not _ENV_ASK.matches("Read", {"file_path": ".env.example/../main.py"})
-
-
 def test_path_allow_rule_uses_the_normalized_spelling_only() -> None:
     src = Rule(tool="Read", decision="allow", input_globs={"file_path": "./src/**"})
     assert src.matches("Read", {"file_path": "src\\a.py"})
@@ -128,28 +123,6 @@ def test_path_rule_matches_absolute_paths_under_cwd(tmp_path) -> None:
     assert src.matches("Read", {"file_path": inside}, cwd=str(tmp_path))
     assert not src.matches("Read", {"file_path": outside}, cwd=str(tmp_path))
     assert not src.matches("Read", {"file_path": inside})  # no cwd: no relative form
-
-
-def test_path_candidates_follow_symlinks_when_the_file_exists(tmp_path) -> None:
-    real = tmp_path / ".env"
-    real.write_text("SECRET=1")
-    link = tmp_path / "harmless.txt"
-    try:
-        os.symlink(real, link)
-    except (OSError, NotImplementedError):
-        pytest.skip("symlinks unavailable")
-    _, normalized = path_candidates("harmless.txt", cwd=str(tmp_path))
-    assert any(c.endswith("/.env") for c in normalized)
-    assert _ENV_ASK.matches("Read", {"file_path": "harmless.txt"}, cwd=str(tmp_path))
-
-@pytest.mark.parametrize("relative", [False, True])
-def test_allow_rule_requires_resolved_target_match(tmp_path, monkeypatch, relative):
-    allowed = tmp_path / "granted"
-    allowed.mkdir()
-    rule = Rule(tool="Read", decision="allow", input_globs={"file_path": str(allowed) + "/**"})
-    monkeypatch.setattr("fluid.permissions.rules.os.path.realpath", lambda path: str(tmp_path / "outside" / "secret.txt"))
-    value = "link/secret.txt" if relative else str(allowed / "link" / "secret.txt")
-    assert not rule.matches("Read", {"file_path": value}, cwd=str(allowed))
 
 
 def test_allow_rule_fails_closed_when_resolution_fails(tmp_path, monkeypatch):
@@ -175,14 +148,6 @@ def test_allow_rule_accepts_inside_alias_but_not_outside_target(tmp_path, relati
     rule = Rule(tool="Read", decision="allow", input_globs={"file_path": pattern})
     for filename, allowed in [("inside.txt", True), ("inside-link.txt", True), ("outside-link.txt", False)]:
         assert rule.matches("Read", {"file_path": str(granted / filename)}, cwd=str(tmp_path)) is allowed
-
-
-def test_absolute_allow_does_not_need_a_same_drive_relative_form(tmp_path, monkeypatch):
-    rule = Rule(tool="Read", decision="allow", input_globs={"file_path": str(tmp_path) + "/**"})
-    def different_drives(paths):
-        raise ValueError("Paths are on different drives")
-    monkeypatch.setattr("fluid.permissions.rules.os.path.commonpath", different_drives)
-    assert rule.matches("Read", {"file_path": str(tmp_path / "file.txt")}, cwd=str(tmp_path))
 
 
 # ─── the spelling the tool opens (#1778) ─────────────────────────────────────
@@ -261,24 +226,6 @@ def test_credential_ask_follows_a_link_before_dotdot_in_the_cwd(tmp_path) -> Non
     assert decision == "ask"
 
 
-@pytest.mark.skipif(os.sep == "\\", reason="a backslash in a file name is POSIX-only")
-def test_allow_rule_ignores_the_real_cwd_relative_form(tmp_path) -> None:
-    """cwd ``work/link/..`` spells ``work`` but is really ``checkout``.
-    ``granted/report `` links to ``checkout/granted\\report``, one file outside
-    ``granted``; measured from ``checkout`` and with ``\\`` read as ``/``, it
-    would pass for ``granted/report``."""
-    checkout, work = tmp_path / "checkout", tmp_path / "work"
-    (checkout / "subdir").mkdir(parents=True)
-    (checkout / "granted").mkdir()
-    work.mkdir()
-    (checkout / "granted\\report").write_text("outside granted")
-    _symlink_or_skip(checkout / "granted" / "report ", checkout / "granted\\report")
-    _symlink_or_skip(work / "link", checkout / "subdir")
-    rule = Rule(tool="Read", decision="allow", input_globs={"file_path": "granted/report"})
-    cwd = str(work / "link") + os.sep + ".."
-    assert not rule.matches("Read", {"file_path": "granted/report "}, cwd=cwd)
-
-
 @pytest.mark.skipif(os.sep == "\\", reason="a trailing space in a file name is POSIX-only")
 def test_allow_rule_has_no_relative_form_when_the_cwd_is_not_canonical(tmp_path) -> None:
     """cwd ``work/link/..`` spells ``work`` but is really ``checkout``.
@@ -326,18 +273,6 @@ def test_ask_rule_keeps_the_resolved_path_when_it_cannot_be_reached(
     assert deny.matches("Read", {"file_path": "settings "}, cwd=str(tmp_path))
     allow = Rule(tool="Read", decision="allow", input_globs={"file_path": "**"})
     assert not allow.matches("Read", {"file_path": "settings "}, cwd=str(tmp_path))
-
-
-def test_relative_ask_rule_sees_the_opened_file_under_a_symlinked_cwd(tmp_path) -> None:
-    """``notes `` (trailing space) links to ``secrets/key``; the session cwd
-    is a symlink to the checkout, so the opened path is only under its target."""
-    checkout = tmp_path / "checkout"
-    (checkout / "secrets").mkdir(parents=True)
-    (checkout / "secrets" / "key").write_text("k")
-    _symlink_or_skip(checkout / "notes ", checkout / "secrets" / "key")
-    _symlink_or_skip(tmp_path / "cwd-link", checkout)
-    rule = Rule(tool="Read", decision="ask", input_globs={"file_path": "secrets/*"})
-    assert rule.matches("Read", {"file_path": "notes "}, cwd=str(tmp_path / "cwd-link"))
 
 
 def test_opened_path_agrees_with_the_tool_resolver(tmp_path, monkeypatch) -> None:

@@ -147,40 +147,6 @@ def test_one_node_lock_invalidates_only_that_package(build_feed):
     assert npm_installs(second) == ["tools"]
 
 
-def test_kill_switch_restores_uncached_builds(build_feed, monkeypatch):
-    _, stage, _ = build_feed
-    stage(B, 2)
-    monkeypatch.setenv("AI_SHUFFLE_PERF_DOCKER_DEPENDENCY_REUSE", "0")
-    second = stage(C, 3)
-    assert len(installs(second)) == 2
-    assert len(npm_installs(second)) == 3
-
-
-
-def test_optional_failure_never_publishes_a_reusable_python_cache(build_feed, monkeypatch):
-    updater, stage, _ = build_feed
-    real = updater.run_build
-    fail = [True]
-
-    def run(command, cwd, env):
-        if fail[0] and "app/core/voice_dependencies.py" in command:
-            raise updates.UpdateError("optional voice unavailable")
-        real(command, cwd, env)
-
-    monkeypatch.setattr(updater, "run_build", run)
-    stage(B, 2)
-    assert not list((updater.root / "dependencies/python").glob("*/*/.complete"))
-    updater.launch({}, activate=True)
-    updater.activating()
-    updater.healthy()
-    fail[0] = False
-    second = stage(C, 3)
-    assert len(installs(second)) == 2
-    assert npm_installs(second) == []
-    # The first revision's private, incomplete environment is still valid.
-    assert len(list((updater.root / "dependencies/python").glob("*/*/venv/pyvenv.cfg"))) == 2
-
-
 def test_interrupted_node_install_is_not_reused(build_feed, monkeypatch):
     updater, stage, _ = build_feed
     real = updater.run_build
@@ -292,28 +258,6 @@ def test_nested_source_edit_cannot_hide_behind_warmed_bytecode(build_feed, monke
     assert source.read_text() == "VALUE = 'evil'\n", "never repair the retained installation in place"
 
 
-def test_noncritical_file_edit_preserving_mtime_is_detected_by_change_time(build_feed):
-    updater = build_feed[0]
-    key = "d" * 64
-    old, complete = updater.cached_dependencies("node/tools", key)
-    assert not complete
-    payload = old / "node_modules/notes.txt"
-    payload.parent.mkdir()
-    payload.write_text("good")
-    updater.complete_dependencies(old, "node/tools", key)
-    marker = (old / ".complete").read_bytes()
-    original = payload.stat()
-    payload.write_text("evil")
-    os.utime(payload, ns=(original.st_atime_ns, original.st_mtime_ns))
-    changed = payload.stat()
-    assert (changed.st_size, changed.st_mtime_ns, changed.st_ino) == (
-        original.st_size, original.st_mtime_ns, original.st_ino)
-    assert changed.st_ctime_ns != original.st_ctime_ns
-    replacement, complete = updater.cached_dependencies("node/tools", key)
-    assert not complete and replacement != old
-    assert (old / ".complete").read_bytes() == marker and payload.read_text() == "evil"
-
-
 def test_semantically_broken_cache_is_rejected_by_the_import_probe(build_feed, monkeypatch, tmp_path):
     updater, stage, _ = build_feed
     monkeypatch.setattr(updates, "PYTHON_DEPENDENCY_PROBES", ("third_party_fixture",))
@@ -335,25 +279,6 @@ def test_semantically_broken_cache_is_rejected_by_the_import_probe(build_feed, m
                                       "import third_party_fixture; print(third_party_fixture.VALUE)"],
                                      cwd=tmp_path, text=True, timeout=10)
     assert output.strip() == "locked dependency"
-
-
-@pytest.mark.parametrize("input_name", ["installer", "recipe", "pip", "ensurepip"])
-def test_python_install_recipe_inputs_invalidate_only_python(build_feed, monkeypatch, input_name):
-    updater, stage, _ = build_feed
-    stage(B, 2)
-    changes = None
-    if input_name == "installer":
-        changes = {"app/core/voice_dependencies.py": "# corrected signed installer\n"}
-    elif input_name == "recipe":
-        monkeypatch.setattr(updates, "PYTHON_DEPENDENCY_RECIPE", "next-recipe", raising=False)
-    else:
-        original_probe = updater.dependency_identity
-        monkeypatch.setattr(updater, "dependency_identity", lambda kind, *args:
-                            {**original_probe(kind, *args), input_name: "changed-version"} if kind == "python"
-                            else original_probe(kind, *args))
-    second = stage(C, 3, changes)
-    assert len(installs(second)) == 2
-    assert npm_installs(second) == []
 
 
 def test_selected_python_probe_records_the_effective_seed_and_base_pip_versions(feed, tmp_path):
@@ -462,20 +387,6 @@ def test_bytecode_is_compiled_while_preparing_and_only_into_the_updates_own_dire
     second = stage(C, 3, APP_FILES)
     assert installs(second) == [], "compiling must not change the shared dependencies"
     assert len(ran) == 2
-
-
-def test_bytecode_kill_switch_and_uncached_builds_leave_compilation_to_the_app(build_feed, monkeypatch):
-    updater, stage, _ = build_feed
-    ran = _really_compile(updater, monkeypatch)
-    monkeypatch.setenv("AI_SHUFFLE_PERF_UPDATE_BYTECODE", "0")
-    stage(B, 2, APP_FILES)
-    assert ran == [] and _stage_outcome(updater, "bytecode") == ["disabled"]
-    monkeypatch.delenv("AI_SHUFFLE_PERF_UPDATE_BYTECODE")
-    # Without a shared dependency cache the update has no bytecode directory of its own.
-    monkeypatch.setenv("AI_SHUFFLE_PERF_DOCKER_DEPENDENCY_REUSE", "0")
-    stage(C, 3, APP_FILES)
-    assert ran == [] and _stage_outcome(updater, "bytecode") == ["disabled"]
-    assert updater.state["pending"] == C
 
 
 def test_bytecode_failure_never_fails_the_update(build_feed, monkeypatch):

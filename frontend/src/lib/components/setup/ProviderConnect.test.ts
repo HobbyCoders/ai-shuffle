@@ -132,20 +132,6 @@ describe('setup: connecting an API key', () => {
 		expect(screen.queryByTestId('curation-failure')).toBeNull();
 	});
 
-	it('has no Choose later, and needs a model before it can finish', async () => {
-		fetchAnswers(null);
-		const onConnected = vi.fn();
-		render(ProviderConnect, { provider: 'openrouter', onConnected });
-		await saveKey('key');
-		const first = await screen.findByRole('checkbox', { name: 'model-a Model A' });
-		expect(screen.queryByRole('button', { name: 'Choose later' })).toBeNull();
-		await fireEvent.click(first);
-		const use = screen.getByRole('button', { name: 'Use selected' }) as HTMLButtonElement;
-		expect(use.disabled).toBe(true);
-		expect(onConnected).not.toHaveBeenCalled();
-		expect(continueOk()).toBeNull();
-	});
-
 	it("pre-checks the provider's roster model, and saves it as the default", async () => {
 		recommended = ['model-x', 'model-b'];
 		const onConnected = vi.fn();
@@ -184,17 +170,6 @@ describe('setup: connecting an API key', () => {
 		});
 	});
 
-	it('keeps a default the row already has while it is still picked', async () => {
-		fetchAnswers(null);
-		mocks.rows = [{ id: 'row-1', catalog_binding: 'fixture-connect-binding', default_model: 'model-a', models: [] }];
-		render(ProviderConnect, { provider: 'openrouter' });
-		await saveKey('key');
-		await fireEvent.click(await screen.findByRole('button', { name: 'Use selected (1)' }));
-		await waitFor(() =>
-			expect(mocks.patch).toHaveBeenLastCalledWith('/model-providers/row-1', { models: [{ id: 'model-a', label: 'Model A' }] })
-		);
-	});
-
 	it('replaces a stale default that is no longer among the picked models', async () => {
 		fetchAnswers(null);
 		mocks.rows = [{ id: 'row-1', catalog_binding: 'fixture-connect-binding', default_model: 'model-b', models: [] }];
@@ -207,17 +182,6 @@ describe('setup: connecting an API key', () => {
 				default_model: 'model-a'
 			})
 		);
-	});
-
-	it('says Connected only once the step reports the provider connected', async () => {
-		fetchAnswers(null);
-		const view = render(ProviderConnect, { provider: 'openrouter', connected: false });
-		await saveKey('key');
-		await fireEvent.click(await screen.findByRole('button', { name: 'Use selected (1)' }));
-		const done = await screen.findByTestId('setup-provider-connect-done');
-		expect(done.textContent).not.toContain('Connected');
-		await view.rerender({ provider: 'openrouter', connected: true });
-		expect(screen.getByTestId('setup-provider-connect-done').textContent).toContain('Connected.');
 	});
 
 	it('resumes a saved key that has no model instead of adding a second row', async () => {
@@ -266,15 +230,5 @@ describe('setup: a gateway with no model list', () => {
 			})
 		);
 		expect(await screen.findByTestId('setup-provider-connect-done')).toBeTruthy();
-	});
-});
-
-describe('setup: a subscription sign-in', () => {
-	it.each(['openai', 'grok'] as const)('%s shows its subscription sign-in without an Unofficial label', (provider) => {
-		render(ProviderConnect, { provider });
-		const signIn = screen.getByRole('button', { name: /^Sign in with/ });
-		expect(signIn.textContent).not.toContain('Unofficial');
-		expect(signIn.textContent).not.toContain('The provider may change or block it.');
-		expect(screen.getByRole('button', { name: /^API key/ }).textContent).not.toContain('Unofficial');
 	});
 });

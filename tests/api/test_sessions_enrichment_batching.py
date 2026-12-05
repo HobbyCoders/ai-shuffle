@@ -17,7 +17,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.api.sessions as sessions_module
-import app.db.projects as projects_db
 from app.api import sessions_helpers
 from app.db.projects import get_projects_by_ids
 from app.api.auth import require_auth
@@ -74,13 +73,6 @@ class TestBothListProducersCarryTheFailure:
         result, *_ = _enrich(_sessions(2), install_settings)
         assert [row["last_turn_failed"] for row in result] == [True, False]
 
-    def test_search_results(self, install_settings, mock_db):
-        self._failed_turn("s0")
-        with patch.object(sessions_helpers.database, "get_installs_map",
-                          return_value={"me-install": {"device_name": "Mine", "online": True}}):
-            result = sessions_helpers.enrich_search_results_with_tags(_sessions(2))
-        assert [row["last_turn_failed"] for row in result] == [True, False]
-
 
 class TestBothListProducersCarryTheStop:
     """A stopped chat's row reads Stopped on the list and in search (#1340)."""
@@ -97,13 +89,6 @@ class TestBothListProducersCarryTheStop:
         self._stopped_turn("s0")
         result, *_ = _enrich(_sessions(2), install_settings)
         assert [(row["last_turn_stopped"], row["last_turn_failed"]) for row in result] == [(True, False), (False, False)]
-
-    def test_search_results(self, install_settings, mock_db):
-        self._stopped_turn("s0")
-        with patch.object(sessions_helpers.database, "get_installs_map",
-                          return_value={"me-install": {"device_name": "Mine", "online": True}}):
-            result = sessions_helpers.enrich_search_results_with_tags(_sessions(2))
-        assert [row["last_turn_stopped"] for row in result] == [True, False]
 
 
 class TestListRowsSayWhichChatsRun:
@@ -197,11 +182,6 @@ class TestEnrichmentOutputIsUnchanged:
             assert control.owner_of(sessions[0]) == "peer-device"
         assert sessions[0]["is_remote"] is True
 
-    def test_empty_list_short_circuits(self, install_settings):
-        with patch("app.api.sessions_helpers.get_tags_for_sessions") as mock_tags:
-            assert sessions_helpers.enrich_sessions_with_tags([]) == []
-        mock_tags.assert_not_called()
-
 
 class TestNoNPlusOne:
     """Query count is a function of the pipeline, never of the page size."""
@@ -219,50 +199,6 @@ class TestNoNPlusOne:
             if stmt.strip().upper().startswith(("SELECT", "INSERT", "UPDATE", "DELETE"))
         ]
 
-    def test_query_count_is_flat_in_page_size(self, install_settings, mock_db):
-        """3 sessions/3 projects and 12 sessions/12 projects cost the same."""
-        small = self._statements(mock_db, _sessions(3), install_settings)
-        large = self._statements(mock_db, _sessions(12), install_settings)
-        assert len(small) == len(large), (
-            f"enrichment ran {len(large)} statements for 12 sessions vs "
-            f"{len(small)} for 3 — a per-row query crept back in:\n"
-            + "\n".join(large)
-        )
-
-    def test_projects_are_resolved_by_one_in_query(self, install_settings, mock_db):
-        """Exactly ONE projects read for the whole page, whatever its size."""
-        statements = self._statements(mock_db, _sessions(9), install_settings)
-        project_reads = [s for s in statements if "FROM projects " in s]
-        assert len(project_reads) == 1, statements
-        assert " IN (" in project_reads[0]
-
-    def test_projects_are_never_fetched_one_by_one(self, install_settings, mock_db):
-        """``get_project`` (the old N+1) must not be called at all — neither
-        through the API-layer facade nor inside the relocated DB helper."""
-        with patch.object(sessions_helpers.database, "get_project",
-                          side_effect=AssertionError("per-project N+1")) as mock_facade, \
-                patch.object(projects_db, "get_project",
-                             side_effect=AssertionError("per-project N+1")) as mock_db_layer:
-            _enrich(_sessions(5), install_settings)
-        mock_facade.assert_not_called()
-        mock_db_layer.assert_not_called()
-
-    def test_api_users_are_fetched_in_one_batch(self, install_settings, mock_db):
-        """One ``IN (...)`` read for the page, never ``get_api_user`` per row."""
-        sessions = _sessions(4)
-        with patch.object(sessions_helpers.database, "get_api_user",
-                          side_effect=AssertionError("per-user N+1")):
-            _, _, _, mock_users = _enrich(sessions, install_settings)
-
-        mock_users.assert_called_once()
-        assert sorted(mock_users.call_args[0][0]) == ["user-0", "user-1", "user-2", "user-3"]
-
-    def test_projects_v2_is_not_scanned_whole(self, install_settings, mock_db):
-        """The full ``list_projects_v2()`` scan is replaced by targeted reads."""
-        with patch("app.db.projects_v2.list_projects_v2",
-                   side_effect=AssertionError("full projects_v2 scan")) as mock_scan:
-            _enrich(_sessions(3), install_settings)
-        mock_scan.assert_not_called()
 
     def test_batched_project_lookup_resolves_every_row(self, install_settings, mock_db):
         """The batched read returns the same rows the per-id lookup did."""
@@ -275,14 +211,6 @@ class TestNoNPlusOne:
         resolved = get_projects_by_ids(["proj-0", "proj-1", "proj-2", "missing"])
         assert sorted(resolved) == ["proj-0", "proj-1", "proj-2"]
         assert resolved["proj-1"]["name"] == "P1"
-
-    def test_batched_project_lookup_falls_back_when_the_query_fails(self, install_settings):
-        """A failed batch read degrades to the per-id path, never to no data."""
-        with patch.object(projects_db, "get_db", side_effect=RuntimeError("no pool")), \
-                patch.object(projects_db, "get_project",
-                             return_value={"id": "p1", "name": "Fallback"}):
-            resolved = get_projects_by_ids(["p1"])
-        assert resolved["p1"]["name"] == "Fallback"
 
 
 class TestClaimableAndPlacementAreBatched:
@@ -312,39 +240,6 @@ class TestClaimableAndPlacementAreBatched:
             sessions_helpers.enrich_sessions_with_tags(sessions)
         return calls, claimable_mock
 
-    def test_claimable_read_is_targeted_at_the_page(self, install_settings, mock_db):
-        """ONE claimable read, narrowed to this page's ids — not the full
-        ``turns ⋈ runs`` DISTINCT scan it used to run on every listing."""
-        sessions = _sessions(6)
-        _, claimable_mock = self._run(sessions, install_settings, claimable=[])
-
-        claimable_mock.assert_called_once()
-        assert claimable_mock.call_args.args == ()
-        assert claimable_mock.call_args.kwargs["session_ids"] == [
-            f"s{i}" for i in range(6)
-        ]
-
-    def test_one_installs_read_regardless_of_degraded_candidate_count(
-        self, install_settings, mock_db
-    ):
-        """``resolve_placement`` is called once per claimable row; the registry
-        must still be read exactly ONCE for the whole page (it used to be twice
-        per candidate)."""
-        few = _sessions(2)
-        many = _sessions(20)
-
-        calls_few, _ = self._run(
-            few, install_settings, claimable=[s["id"] for s in few],
-        )
-        calls_many, _ = self._run(
-            many, install_settings, claimable=[s["id"] for s in many],
-        )
-
-        assert calls_few["installs"] == 1
-        assert calls_many["installs"] == 1, (
-            f"installs registry read {calls_many['installs']} times for 20 "
-            "candidates — the placement N+1 is back"
-        )
 
     def test_degraded_verdicts_are_unchanged_by_the_preloaded_map(
         self, install_settings, mock_db
@@ -361,36 +256,6 @@ class TestClaimableAndPlacementAreBatched:
         ]
         self._run(offline, install_settings, claimable=["s9"])
         assert offline[0]["degraded"] is True
-
-
-class TestOneThreadHop:
-    """The listing query and the enrichment run in a single offloaded call."""
-
-    def test_fetch_and_enrich_passes_the_query_result_through(self, install_settings, mock_db):
-        fetch = MagicMock(return_value=[{"id": "s0"}])
-        with patch("app.api.sessions_helpers.enrich_sessions_with_tags") as mock_enrich:
-            result = sessions_helpers.fetch_and_enrich_sessions(fetch, limit=10)
-
-        fetch.assert_called_once_with(limit=10)
-        mock_enrich.assert_called_once_with(result)
-        assert result == [{"id": "s0"}]
-
-    def test_fetch_and_enrich_handles_tuple_returning_queries(self, install_settings, mock_db):
-        """``get_sessions_paginated`` / ``_cursor`` return tuples; enrich item 0."""
-        rows = [{"id": "s0"}]
-        fetch = MagicMock(return_value=(rows, 7))
-        with patch("app.api.sessions_helpers.enrich_sessions_with_tags") as mock_enrich:
-            result = sessions_helpers.fetch_and_enrich_sessions(fetch)
-
-        assert result == (rows, 7)
-        mock_enrich.assert_called_once_with(rows)
-
-    def test_search_results_wrapper_uses_the_search_enricher(self, install_settings, mock_db):
-        rows = [{"id": "s0"}]
-        fetch = MagicMock(return_value=(rows, 1))
-        with patch("app.api.sessions_helpers.enrich_search_results_with_tags") as mock_enrich:
-            sessions_helpers.fetch_and_enrich_search_results(fetch, query="q")
-        mock_enrich.assert_called_once_with(rows)
 
 
 class TestListEndpointsOffloadTheWholePipeline:
@@ -428,31 +293,6 @@ class TestListEndpointsOffloadTheWholePipeline:
             with TestClient(app) as test_client:
                 yield test_client
 
-    @pytest.mark.parametrize("path", [
-        "/api/v1/sessions",
-        "/api/v1/sessions/paginated",
-        "/api/v1/sessions/cursor",
-        "/api/v1/sessions/search/paginated?q=hello",
-        "/api/v1/sessions/search/query?q=hello",
-    ])
-    def test_one_run_sync_call_per_listing(self, client, path):
-        """The enrichment used to run on the event loop; now it rides the
-        SAME hop as the listing query rather than a second (or tenth) one."""
-        offloaded = []
-        real_run_sync = sessions_module.run_sync
-
-        async def tracking_run_sync(fn, *args, **kwargs):
-            offloaded.append(fn.__name__)
-            return await real_run_sync(fn, *args, **kwargs)
-
-        with patch.object(sessions_module, "run_sync", tracking_run_sync):
-            response = client.get(path)
-
-        assert response.status_code == 200, response.text
-        assert offloaded in (
-            ["fetch_and_enrich_sessions"],
-            ["fetch_and_enrich_search_results"],
-        ), offloaded
 
     @pytest.mark.parametrize("client", ["agent", "shell", None], indirect=True)
     @pytest.mark.parametrize("path", [

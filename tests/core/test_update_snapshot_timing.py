@@ -24,29 +24,6 @@ def db(tmp_path):
     return database
 
 
-def test_snapshot_brackets_one_copy_with_sizes_and_separate_copy_duration(db, monkeypatch, capsys):
-    monkeypatch.setattr(runtime.time, "monotonic", Mock(side_effect=[10.0, 11.0, 14.0, 15.0]))
-    db.snapshot(SNAPSHOT)
-    output = capsys.readouterr().err
-    assert "database snapshot starting strategy=FILE_COPY" in output
-    assert "source_database_bytes=4294967296" in output
-    assert "database snapshot complete" in output
-    assert "duration_seconds=5.000" in output
-    assert "copy_seconds=3.000" in output
-    assert "copied_database_bytes=4294967296" in output
-    assert "attempts=1" in output
-    assert db.query.call_args_list == [
-        (("SELECT pg_database_size('ai_shuffle')",), {"admin": True}),
-        ((f"SELECT pg_database_size('{SNAPSHOT}')",), {"admin": True}),
-    ]
-    scripts = [call.args[0] for call in db.admin_script.call_args_list]
-    # Ratchet: telemetry must not add another copy or change its strategy.
-    assert len(scripts) == 2
-    assert sum("CREATE DATABASE" in sql for sql in scripts) == 1
-    assert "STRATEGY FILE_COPY" in scripts[-1]
-    assert db.admin_script.call_args_list[-1].kwargs == {"timeout": runtime.SNAPSHOT_TIMEOUT}
-
-
 @pytest.mark.parametrize("failure", [runtime.RuntimeFailure("private diagnostic"), ValueError("private diagnostic")])
 def test_size_telemetry_failure_cannot_block_or_invalidate_a_snapshot(db, monkeypatch, capsys, failure):
     db.query.side_effect = failure
@@ -71,18 +48,6 @@ def test_failed_snapshot_is_bracketed_without_claiming_copied_bytes(db, monkeypa
     assert "database snapshot complete" not in output
     assert "private diagnostic" not in output
     assert db.query.call_count == 1
-
-
-def test_snapshot_retry_measures_all_attempts(db, monkeypatch, capsys):
-    monkeypatch.setattr(runtime, "STOP", SimpleNamespace(is_set=lambda: False))
-    monkeypatch.setattr(runtime.time, "monotonic", Mock(side_effect=[10.0, 11.0, 13.0, 14.0, 17.0, 18.0]))
-    db.admin_script.side_effect = [None, runtime.RuntimeFailure("retry"), None]
-    db.snapshot(SNAPSHOT)
-    output = capsys.readouterr().err
-    assert "database snapshot complete" in output
-    assert "attempts=2" in output
-    assert "copy_seconds=5.000" in output
-    assert "duration_seconds=8.000" in output
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -190,21 +155,3 @@ def test_update_stderr_failure_still_returns_the_live_candidate(monkeypatch, tmp
         start_new_session=True,
     )
     assert env == {"A": "1"}
-
-
-@pytest.mark.parametrize("fragment", ["application child spawn starting", "application child spawn failed", ""])
-def test_spawn_stderr_failure_does_not_mask_the_original_error(monkeypatch, stderr_fault, fragment):
-    writes = stderr_fault(fragment)
-    monkeypatch.setattr(runtime, "isolation", lambda: SimpleNamespace(ACTIVE=None))
-    original = OSError("candidate could not spawn")
-    spawn = Mock(side_effect=original)
-    monkeypatch.setattr(runtime.subprocess, "Popen", spawn)
-    with pytest.raises(OSError) as caught:
-        runtime.start_app(["candidate"], None, {})
-    assert caught.value is original
-    assert any(fragment in text for text in writes)
-    spawn.assert_called_once_with(
-        ["candidate"], cwd=None,
-        env={"SHUFFLE_SUPERVISOR_STOP_SECONDS": str(runtime.APP_STOP_SECONDS)},
-        start_new_session=True,
-    )

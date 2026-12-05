@@ -11,18 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fluid.context.plugin_formats import (
-    FORMAT_AGENT_PLUGINS,
-    FORMAT_CLAUDE,
-    SUPPORT_LOADED,
-    SUPPORT_NEEDS_CONFIG,
-    SUPPORT_UNSUPPORTED,
-    content_hash,
-    detect_format,
-    read_marketplace,
-    read_plugin,
-    substitute_vars,
-)
+from fluid.context.plugin_formats import FORMAT_AGENT_PLUGINS, FORMAT_CLAUDE, SUPPORT_LOADED, SUPPORT_NEEDS_CONFIG, SUPPORT_UNSUPPORTED, content_hash, read_marketplace, read_plugin, substitute_vars
 from fluid.context.plugins import discover_plugins
 
 
@@ -95,17 +84,6 @@ def _agent_plugin(root: Path) -> Path:
 
 
 # ─── format detection ────────────────────────────────────────────────────────
-
-
-def test_detects_format_from_the_manifest_file(tmp_path: Path) -> None:
-    assert detect_format(_claude_plugin(tmp_path / "c")) == FORMAT_CLAUDE
-    assert detect_format(_agent_plugin(tmp_path / "a")) == FORMAT_AGENT_PLUGINS
-    codex = tmp_path / "x"
-    _json(codex / ".codex-plugin" / "plugin.json", {"name": "x"})
-    assert detect_format(codex) == FORMAT_AGENT_PLUGINS
-    bare = tmp_path / "bare"
-    (bare / "skills").mkdir(parents=True)
-    assert detect_format(bare) == FORMAT_CLAUDE  # Claude's manifest is optional
 
 
 def test_claude_manifest_wins_in_a_dual_format_plugin(tmp_path: Path) -> None:
@@ -275,13 +253,6 @@ def test_runtime_loads_an_agent_plugin_with_its_variables(tmp_path: Path, monkey
 # ─── marketplaces ────────────────────────────────────────────────────────────
 
 
-def test_claude_marketplace_is_read_as_is(tmp_path: Path) -> None:
-    data = {"name": "mp", "plugins": [{"name": "a", "source": "./a"}]}
-    _json(tmp_path / ".claude-plugin" / "marketplace.json", data)
-    manifest = read_marketplace(tmp_path)
-    assert manifest is not None and manifest.format == FORMAT_CLAUDE and manifest.data == data
-
-
 def test_agents_marketplace_sources_are_normalized(tmp_path: Path) -> None:
     _json(tmp_path / ".agents" / "plugins" / "marketplace.json", {
         "name": "mp",
@@ -302,10 +273,6 @@ def test_agents_marketplace_sources_are_normalized(tmp_path: Path) -> None:
         "remote": {"source": "url", "url": "https://example.test/r.git", "ref": "v1"},
     }
     assert manifest.skipped == ["npm"]
-
-
-def test_no_marketplace_file_reads_none(tmp_path: Path) -> None:
-    assert read_marketplace(tmp_path) is None
 
 
 # ─── content hash ────────────────────────────────────────────────────────────

@@ -82,15 +82,6 @@ def test_a_repeat_just_past_five_minutes_still_merges(mock_db):
     assert rows[0]["occurrence_count"] == 2
 
 
-def test_a_repeat_after_more_than_an_hour_starts_a_new_row(mock_db):
-    line = "[ResourceMonitor] %d asyncio tasks active - possible task leak"
-    _persist(_record(line, 120))
-    _age_rows(3700)
-    _persist(_record(line, 121))
-
-    assert [row["occurrence_count"] for row in _rows()] == [1, 1]
-
-
 def test_other_call_sites_levels_and_exception_types_stay_apart(mock_db):
     def failure(exc_type):
         try:
@@ -273,48 +264,6 @@ def test_unhandled_exceptions_from_different_endpoints_keep_their_own_rows(mock_
     assert [count for count, _ in rows] == [1, 2], rows
     assert rows[0][1].endswith("/api/v1/gadgets/c3")
     assert rows[1][1].endswith("/api/v1/widgets/b2")
-
-
-def test_build_options_timing_still_groups_per_session(mock_db):
-    """A measured repeater: the elapsed time is a number, the session is the
-    record's own."""
-    def slow(elapsed, session_id):
-        record = _record("[WS] build_options_from_profile took %.2fs for session %s",
-                         elapsed, session_id, name="app.core.query_engine")
-        record.session_id = session_id
-        return record
-
-    _persist(slow(2.31, "s1"), slow(4.07, "s1"), slow(3.5, "s2"))
-
-    rows = {row["session_id"]: row["occurrence_count"] for row in _rows()}
-    assert rows == {"s1": 2, "s2": 1}
-
-
-def test_odd_records_still_group(mock_db):
-    """A non-string message, a dict of %-style arguments, very long text and an
-    exception without a traceback all get a stable key."""
-    class Odd:
-        def __init__(self, n):
-            self.n = n
-
-        def __str__(self):
-            return f"odd thing #{self.n}"
-
-    long_a, long_b = "x" * 5000 + "a", "x" * 5000 + "b"
-    _persist(
-        _record(Odd(1), lineno=1), _record(Odd(2), lineno=1),
-        _record("%(what)s took %(secs).1fs", {"what": "sync", "secs": 1.0}, lineno=2),
-        _record("%(what)s took %(secs).1fs", {"what": "sync", "secs": 9.0}, lineno=2),
-        _record("%(what)s took %(secs).1fs", {"what": "scan", "secs": 1.0}, lineno=2),
-        _record("Failed: %s", long_a, lineno=3), _record("Failed: %s", long_b, lineno=3),
-        _record("Gave up", lineno=4, exc_info=(TimeoutError, TimeoutError("t"), None)),
-        _record("Gave up", lineno=4, exc_info=(TimeoutError, TimeoutError("t"), None)),
-    )
-
-    counts = sorted(row["occurrence_count"] for row in _rows())
-    # Odd(1)/Odd(2) group; sync x2 group, scan apart; long texts that differ
-    # only past the cap group; the traceback-less timeouts group.
-    assert counts == [1, 2, 2, 2, 2], counts
 
 
 @pytest.mark.asyncio

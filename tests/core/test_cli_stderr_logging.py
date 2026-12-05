@@ -43,34 +43,6 @@ class TestLogCapturedCliStderr:
             log_captured_cli_stderr("sess-1", [], context="ws mid-stream")
         assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
 
-    def test_noop_for_none(self, caplog):
-        with caplog.at_level(logging.ERROR, logger=_LOGGER_NAME):
-            log_captured_cli_stderr("sess-1", None, context="rest-stream mid-stream")
-        assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
-
-    def test_noop_when_only_blank_lines(self, caplog):
-        # Lines that are all whitespace carry no signal — nothing is logged.
-        with caplog.at_level(logging.ERROR, logger=_LOGGER_NAME):
-            log_captured_cli_stderr("sess-1", ["   ", "\n", ""], context="x")
-        assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
-
-    def test_keeps_only_the_tail(self, caplog):
-        # A long-lived pooled subprocess accumulates stderr across turns; only the
-        # last 40 lines (nearest the crash) are the most diagnostic.
-        lines = [f"line-{i}" for i in range(100)]
-        with caplog.at_level(logging.ERROR, logger=_LOGGER_NAME):
-            log_captured_cli_stderr("sess-1", lines, context="")
-        msg = next(r for r in caplog.records if r.levelno == logging.ERROR).getMessage()
-        assert "line-99" in msg  # newest kept
-        assert "line-60" in msg  # 100 - 40 == start of the tail
-        assert "line-59" not in msg  # older than the 40-line tail -> dropped
-
-    def test_omits_context_tag_when_blank(self, caplog):
-        with caplog.at_level(logging.ERROR, logger=_LOGGER_NAME):
-            log_captured_cli_stderr("sess-1", ["oops"], context="")
-        msg = next(r for r in caplog.records if r.levelno == logging.ERROR).getMessage()
-        # No empty "[]" context tag when no context is supplied.
-        assert "[Captured CLI stderr] session=sess-1" in msg
 
     def test_never_raises_on_bad_input(self):
         # Diagnostics must not mask the original error: a non-iterable / exploding

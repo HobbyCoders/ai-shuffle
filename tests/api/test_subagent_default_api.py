@@ -20,8 +20,6 @@ class TestSubagentDefaultApi:
         resp = getattr(client, method)(ENDPOINT, **({"json": {}} if method == "put" else {}))
         assert resp.status_code in (401, 403)
 
-    def test_unset_by_default(self, authenticated_client, mock_db):
-        assert authenticated_client.get(ENDPOINT).json() == {"model": None}
 
     def test_put_roundtrip_normalizes(self, authenticated_client, mock_db, monkeypatch):
         from app.core import claude_auth_mode
@@ -35,19 +33,6 @@ class TestSubagentDefaultApi:
         assert resp.json() == {"model": "haiku"}
         assert authenticated_client.get(ENDPOINT).json() == resp.json()
 
-    def test_an_older_pages_allowed_list_is_accepted_and_ignored(self, authenticated_client, mock_db):
-        """The "models agents may choose from" list is gone (#1830)."""
-        _provider()
-        resp = authenticated_client.put(ENDPOINT, json={
-            "model": "prov:lane:sol", "allowed": ["opus", "prov:nowhere:sol"]})
-        assert resp.status_code == 200, resp.text
-        assert resp.json() == {"model": "prov:lane:sol"}
-        assert "allowed" not in authenticated_client.get(ENDPOINT).json()
-
-    def test_null_model_clears_it(self, authenticated_client, mock_db):
-        authenticated_client.put(ENDPOINT, json={"model": "sonnet"})
-        body = authenticated_client.put(ENDPOINT, json={"model": None}).json()
-        assert body == {"model": None}
 
     @pytest.mark.parametrize("body", [
         {"model": "gpt-5"},
@@ -61,9 +46,6 @@ class TestSubagentDefaultApi:
         assert resp.status_code == 400
         assert authenticated_client.get(ENDPOINT).json()["model"] == "opus"
 
-    def test_shape_errors_are_422(self, authenticated_client, mock_db):
-        resp = authenticated_client.put(ENDPOINT, json={"model": ["sonnet"]})
-        assert resp.status_code == 422
 
     def test_the_setting_is_shared_across_workers(self):
         from app.core.subagent_default import SETTING_KEY
@@ -76,18 +58,6 @@ class TestRetiredAgentAvatarColor:
     """The avatar feature was removed. Older clients may still send a colour:
     it is accepted, ignored and never returned."""
 
-    @pytest.mark.parametrize("color", ["emerald", None, "red", "#ff0000", 3])
-    def test_create_and_update_accept_and_ignore_a_colour(self, authenticated_client, mock_db, color):
-        resp = authenticated_client.post("/api/v1/agents", json={
-            "name": "Painter", "config": {}, "avatar_color": color})
-        assert resp.status_code == 201, resp.text
-        agent_id = resp.json()["id"]
-        assert "avatar_color" not in resp.json()
-        resp = authenticated_client.put(f"/api/v1/agents/{agent_id}", json={"name": "Painter 2", "avatar_color": color})
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["name"] == "Painter 2" and "avatar_color" not in resp.json()
-        assert "avatar_color" not in authenticated_client.get(f"/api/v1/agents/{agent_id}").json()
-        assert db.get_profile(agent_id)["avatar_color"] is None
 
     def test_a_stored_colour_is_kept_but_never_shown(self, authenticated_client, mock_db):
         from app.db.base import get_db

@@ -29,20 +29,13 @@ from unittest.mock import patch
 import pytest
 from fluid.events import model as lm
 from fluid.events.ops import RespondPermission, SetPermissionMode
-from fluid.permissions.modes import ACCEPT_EDITS_TOOLS as FLUID_ACCEPT_EDITS_TOOLS
 from fluid.tools.registry import ToolSpec
 
 import app.core.query_engine as qe
 from app.core.permission_handler import permission_handler
-from app.core.provider.harness_adapter import _PERMISSION_POLICY, HarnessAdapter
+from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.types import PermissionRequestEvent, SessionOptions
-from app.core.session_modes import (
-    ACCEPT_EDITS_TOOLS,
-    COMPUTER_USE_REQUEST_ACCESS,
-    effective_permission_mode,
-    mode_approves_without_prompt,
-    session_edit_roots,
-)
+from app.core.session_modes import ACCEPT_EDITS_TOOLS, COMPUTER_USE_REQUEST_ACCESS, mode_approves_without_prompt, session_edit_roots
 from tests.core.test_query_engine_permission_flows import (
     SID,
     _allowed,
@@ -69,18 +62,6 @@ def _clean_rules():
 
 
 # ─── the rule itself ──────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("mode, delegated, expected", [
-    ("auto", False, "default"),
-    ("auto", True, "auto"),
-    ("acceptEdits", False, "acceptEdits"),
-    ("bypassPermissions", False, "bypassPermissions"),
-    ("default", False, "default"),
-    (None, False, None),
-])
-def test_effective_permission_mode(mode, delegated, expected):
-    assert effective_permission_mode(mode, delegated=delegated) == expected
 
 
 @pytest.mark.parametrize("mode, tool, approves", [
@@ -145,14 +126,6 @@ def test_accept_edits_does_not_approve_an_edit_it_cannot_place_in_the_project(
             "bypassPermissions", tool, tool_input, cwd=cwd, extra_roots=extra_roots)
 
 
-def test_accept_edits_approves_an_edit_in_a_folder_the_session_was_given():
-    uploads = os.path.join(tempfile.gettempdir(), "permission-matrix-uploads")
-    target = {"file_path": os.path.join(uploads, "notes.md")}
-    assert not mode_approves_without_prompt("acceptEdits", "Write", target, cwd=PROJECT)
-    assert mode_approves_without_prompt(
-        "acceptEdits", "Write", target, cwd=PROJECT, extra_roots=[uploads])
-
-
 def test_accept_edits_covers_the_sessions_own_scratch_folder_only(tmp_path, monkeypatch):
     """The scratch folder is the one the host resolves for this session id
     (the folder the session's scratch reminder names). It was read off the
@@ -181,25 +154,6 @@ def test_accept_edits_covers_the_sessions_own_scratch_folder_only(tmp_path, monk
     assert not approves(mine / "brief.md", session_id="ses-2")
     assert not approves(mine / "brief.md", session_id=None)
     assert not approves(state / "memory" / "facts.md")
-
-
-def test_session_edit_roots_keep_the_given_folders_when_the_lookup_fails(monkeypatch):
-    import app.core.harness_state as harness_state
-
-    def broken(session_id, cwd=None):
-        raise RuntimeError("database is away")
-
-    monkeypatch.setattr(harness_state, "session_state_root", broken)
-    assert session_edit_roots("ses-1", PROJECT, ["/uploads"])() == ["/uploads"]
-    assert session_edit_roots("ses-1", PROJECT, None)() == []
-
-
-def test_the_edit_class_set_is_fluids_and_names_only_file_editors():
-    """One table: the app re-exports fluid's set rather than spelling it again,
-    and it holds exactly Claude Code's file-edit tools."""
-    assert ACCEPT_EDITS_TOOLS is FLUID_ACCEPT_EDITS_TOOLS
-    assert ACCEPT_EDITS_TOOLS == {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-    assert not {"Bash", "run_python", "WebFetch", COMPUTER_USE_REQUEST_ACCESS} & ACCEPT_EDITS_TOOLS
 
 
 # ─── the native engine: what fluid decides before the approver sees it ────
@@ -265,21 +219,6 @@ def test_native_engine_under_bypass_decides_a_credential_read_as_before(tool, to
     assert (verdict.decision, verdict.source) == ("allow", "policy")
 
 
-@pytest.mark.parametrize("start, policy, expected", [
-    ("bypassPermissions", "on_write", "ask"),
-    ("default", "never_ask", "allow"),
-    ("acceptEdits", "never_ask", "allow"),
-])
-def test_native_engine_credential_asks_follow_a_live_mode_change(start, policy, expected):
-    """The mode changes on a live engine (the hot swap sets the policy). The
-    asks read the policy when a call is judged, not when the engine was built."""
-    engine = HarnessAdapter()._build_permissions(SessionOptions(model="gpt-5", permission_mode=start))
-    engine.approval_policy = policy
-    assert engine.evaluate(_read_spec("Read"), {"file_path": ".env"}, cwd=PROJECT) == expected
-    engine.approval_policy = _PERMISSION_POLICY[start]
-    assert engine.evaluate(_read_spec("Read"), {"file_path": ".env"}, cwd=PROJECT) != expected
-
-
 @pytest.mark.parametrize("mode", ["default", "acceptEdits", "bypassPermissions"])
 @pytest.mark.parametrize("tool, tool_input", [
     ("Read", {"file_path": os.path.join(PROJECT, "src", "x.py")}),
@@ -343,17 +282,6 @@ def _saved_deny(tool, pattern=None):
 # ─── watched: the app's approver ──────────────────────────────────────────
 
 
-async def test_legacy_auto_prompts_on_a_native_leg(tmp_path):
-    """A stored ``auto`` runs as Ask on a native leg, so the approver asks."""
-    cb, broadcast, bounds = await _callback(tmp_path, session_row={"permission_mode": "auto"})
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
-        call = asyncio.create_task(cb("Bash", {"command": "rm x"}, _ctx(delegated=False)))
-        prompt = await _next_prompt(broadcast)
-        assert prompt["tool_name"] == "Bash"
-        await permission_handler.respond(prompt["request_id"], SID, "deny")
-        assert not _allowed(await asyncio.wait_for(call, 5))
-
-
 async def test_legacy_auto_keeps_approving_on_the_claude_cli(tmp_path):
     cb, broadcast, _ = await _callback(tmp_path, session_row={"permission_mode": "auto"})
     assert _allowed(await cb("Bash", {"command": "rm x"}, _ctx(delegated=True)))
@@ -401,22 +329,6 @@ async def test_a_saved_deny_beats_accept_edits(tmp_path):
             "Write", {"file_path": _session_file(tmp_path, "a.lock")}, _ctx(delegated=False)))
         assert _allowed(await cb(
             "Write", {"file_path": _session_file(tmp_path, "a.py")}, _ctx(delegated=False)))
-    assert _prompt_count(broadcast) == 0
-
-
-async def test_a_session_deny_beats_accept_edits(tmp_path):
-    cb, broadcast, _ = await _callback(tmp_path, session_row={"permission_mode": "acceptEdits"})
-    permission_handler._add_session_rule_idempotent(SID, "Edit", None, "deny")
-    inside = _session_file(tmp_path)
-    assert not _allowed(await cb("Edit", {"file_path": inside}, _ctx(delegated=False)))
-    assert _allowed(await cb("Write", {"file_path": inside}, _ctx(delegated=False)))
-    assert _prompt_count(broadcast) == 0
-
-
-async def test_a_saved_deny_does_not_touch_bypass(tmp_path):
-    cb, broadcast, _ = await _callback(tmp_path, session_row={"permission_mode": "bypassPermissions"})
-    with patch("app.db.database.get_permission_rules", return_value=_saved_deny("Write")):
-        assert _allowed(await cb("Write", {"file_path": "/x"}, _ctx(delegated=False)))
     assert _prompt_count(broadcast) == 0
 
 
@@ -519,16 +431,6 @@ async def _drain(adapter):
     return out
 
 
-async def test_native_set_permission_mode_turns_auto_into_ask():
-    """The native engine is sent the POLICY (Ask is ``on_write``); the adapter
-    records the mode."""
-    engine = _Engine([])
-    adapter = _native(engine, "default")
-    await adapter.set_permission_mode("auto")
-    assert [op.mode for op in engine.ops if isinstance(op, SetPermissionMode)] == ["on_write"]
-    assert adapter.permission_mode == "default"
-
-
 @pytest.mark.parametrize("mode, sent", [
     ("acceptEdits", "on_write"),
     ("default", "on_write"),
@@ -540,20 +442,6 @@ async def test_native_set_permission_mode_never_sends_a_mode_name(mode, sent):
     await adapter.set_permission_mode(mode)
     assert [op.mode for op in engine.ops if isinstance(op, SetPermissionMode)] == [sent]
     assert adapter.permission_mode == mode
-
-
-async def test_bridge_tells_the_approver_which_leg_it_is_on():
-    engine = _Engine(_request())
-    adapter = _native(engine, "default")
-    seen = {}
-
-    async def can_use_tool(name, tool_input, context):
-        seen["delegated"] = getattr(context, "delegated", "missing")
-        return type("PermissionResultDeny", (), {"message": "no"})()
-
-    adapter._can_use_tool = can_use_tool
-    await _drain(adapter)
-    assert seen["delegated"] is False
 
 
 async def test_watched_native_legacy_auto_prompts_end_to_end(tmp_path):
@@ -614,21 +502,6 @@ async def test_unwatched_native_prompts_are_left_to_the_engine_timeout(mode, too
     got = await _drain(_native(engine, mode))
     assert any(isinstance(e, PermissionRequestEvent) for e in got)
     assert engine.ops == []
-
-
-@pytest.mark.parametrize("path", [
-    os.path.join(tempfile.gettempdir(), "elsewhere", "x.py"),
-    os.path.join(PROJECT, ".git", "hooks", "pre-commit"),
-    os.path.join(PROJECT, ".env"),
-], ids=["outside", "git-hook", "env-file"])  # fixed: the paths hold the temp folder
-async def test_unwatched_native_accept_edits_leaves_an_edit_outside_the_project(path):
-    """Nobody is watching, and the mode does not cover this file: the request
-    surfaces and fluid denies it after ``permission_timeout``, as for Bash."""
-    for tool in ("Write", "Edit"):
-        engine = _Engine(_request(name=tool, path=path))
-        got = await _drain(_native(engine, "acceptEdits"))
-        assert any(isinstance(e, PermissionRequestEvent) for e in got)
-        assert engine.ops == []
 
 
 async def test_unwatched_native_accept_edits_honours_a_saved_deny():

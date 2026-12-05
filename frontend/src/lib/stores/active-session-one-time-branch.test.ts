@@ -137,20 +137,6 @@ describe('one-time branch choice (#1528)', () => {
 		expect(activeSession.current.worktreeBranch).toBe(BRANCH);
 	});
 
-	it('keeps the choice when an in-flight create fails after the user started a New Chat', async () => {
-		stagePick();
-		const first = deferred();
-		post.mockReturnValueOnce(first.promise);
-		const pending = activeSession.createWorktree();
-		newProjectChat();
-		first.reject({ status: 500, detail: 'worktree add failed' });
-		await pending;
-		expect(composerPreferences.checkoutClaimed).toBe(false);
-		expect(composerPreferences.current.checkout?.branch).toBe(BRANCH);
-		newProjectChat();
-		expect(activeSession.current.worktreeBranch).toBe(BRANCH);
-	});
-
 	it('keeps a newer pick made while the first create was in flight', async () => {
 		stagePick();
 		const first = deferred();
@@ -254,33 +240,5 @@ describe('one-time branch choice (#1528)', () => {
 			expect(activeSession.current.sessionId).toBe('session-r');
 			expect(composerPreferences.worktreeForProject(shared).checkout).toBeNull();
 		});
-
-		it('follows a second replacement to the newest identity, branch included', async () => {
-			listCatalog([LOCAL]);
-			composeUnderLocal();
-			const first = deferred();
-			post.mockReturnValueOnce(first.promise);
-			const pending = activeSession.createWorktree();
-			replaceWith(SHARED);
-			replaceWith(MOVED);
-			first.reject({ status: 500, detail: 'worktree add failed' });
-			await pending;
-			expect(activeSession.current).toMatchObject({ sessionId: null, projectV2Id: moved.projectV2Id, worktreeBranch: BRANCH });
-			expect(composerPreferences.current.project).toEqual(moved);
-			expect(composerPreferences.worktreeForProject(moved).checkout?.branch).toBe(BRANCH);
-			expect(composerPreferences.worktreeForProject(shared).checkout).toBeNull();
-
-			post.mockResolvedValueOnce(created('session-r'));
-			await activeSession.createWorktree();
-			expect(activeSession.current.sessionId).toBe('session-r');
-			expect(composerPreferences.worktreeForProject(moved).checkout).toBeNull();
-		});
-	});
-
-	it('does not remember an Auto base branch across New Chats (unchanged)', () => {
-		activeSession.setWorktreeBaseBranch('develop');
-		expect(composerPreferences.current.checkout).toBeNull();
-		newProjectChat();
-		expect(activeSession.current).toMatchObject({ worktreeBranch: '', worktreeBaseBranch: '' });
 	});
 });

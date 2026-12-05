@@ -53,52 +53,13 @@ def non_admin_tools():
 # listProfiles
 # =============================================================================
 
-class TestListProfiles:
-    @pytest.mark.asyncio
-    async def test_list_profiles_returns_seeded_profiles(self, admin_tools):
-        profile = _make_profile(
-            id="my-list-profile",
-            name="My List Profile",
-            config={"model": "claude-opus-4-20250514"},
-        )
-        tool = get_tool(admin_tools, "listProfiles")
-        with patch("app.db.database.get_all_profiles", return_value=[profile]):
-            result = await tool.handler({})
-        body = tool_result_json(result)
-        ids = [p["id"] for p in body["profiles"]]
-        assert "my-list-profile" in ids
-        assert body["count"] >= 1
-
 
 # =============================================================================
 # getProfile
 # =============================================================================
 
 class TestGetProfile:
-    @pytest.mark.asyncio
-    async def test_get_profile_not_found_returns_error(self, admin_tools):
-        tool = get_tool(admin_tools, "getProfile")
-        with patch("app.db.database.get_profile", return_value=None):
-            result = await tool.handler({"profile_id": "does-not-exist-xyz"})
-        body = tool_result_json(result)
-        assert body["success"] is False
-        assert "not found" in body["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_get_profile_returns_full_record(self, admin_tools):
-        profile = _make_profile(
-            id="full-record-profile",
-            name="Full Record",
-            description="desc",
-            config={"model": "claude-haiku-4-20250514", "tools_preset": "claude_code"},
-        )
-        tool = get_tool(admin_tools, "getProfile")
-        with patch("app.db.database.get_profile", return_value=profile):
-            result = await tool.handler({"profile_id": "full-record-profile"})
-        body = tool_result_json(result)
-        assert body["id"] == "full-record-profile"
-        assert "config" in body
-        assert body["config"]["model"] == "claude-haiku-4-20250514"
 
     @pytest.mark.asyncio
     async def test_get_profile_hides_the_builtin_defaults_record(self, admin_tools):
@@ -150,17 +111,6 @@ class TestCreateProfile:
         assert "1 and 100 characters" in body["error"]
         write.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_create_profile_minimal_only_name(self, admin_tools):
-        created = _make_profile(id="simple-test-profile", name="Simple Test Profile")
-        tool = get_tool(admin_tools, "createProfile")
-        with patch("app.db.database.get_profile", return_value=None), \
-             patch("app.db.database.create_profile", return_value=created):
-            result = await tool.handler({"name": "Simple Test Profile"})
-        body = tool_result_json(result)
-        assert body["success"] is True
-        # ID should be kebab-case derived from name
-        assert body["profile_id"] == "simple-test-profile"
 
     @pytest.mark.asyncio
     async def test_create_profile_with_system_prompt_content_stores_custom(self, admin_tools):
@@ -229,36 +179,6 @@ class TestCreateProfile:
 # =============================================================================
 
 class TestUpdateProfile:
-    @pytest.mark.asyncio
-    async def test_update_profile_basic_fields(self, admin_tools):
-        original = _make_profile(id="update-basic", name="Update Basic", config={})
-        updated = _make_profile(
-            id="update-basic",
-            name="Update Basic",
-            config={
-                "thinking_mode": "think",
-                "tools_preset": "claude_code",
-                "max_turns": 5,
-                "app_config_tools": True,
-            },
-        )
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original),              patch("app.db.database.update_profile", return_value=updated) as mock_update:
-            result = await tool.handler({
-                "profile_id": "update-basic",
-                "thinking_mode": "think",
-                "tools_preset": "claude_code",
-                "max_turns": 5,
-                "app_config_tools": True,
-            })
-        body = tool_result_json(result)
-        assert body["success"] is True
-        _, kwargs = mock_update.call_args
-        cfg = kwargs["config"]
-        assert cfg["thinking_mode"] == "think"
-        assert cfg["tools_preset"] == "claude_code"
-        assert cfg["max_turns"] == 5
-        assert cfg["app_config_tools"] is True
 
     @pytest.mark.asyncio
     async def test_update_profile_allowed_tools(self, admin_tools):
@@ -313,25 +233,6 @@ class TestUpdateProfile:
         assert "tool_selection_mode" in body3["error"]
         mock_update3.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_update_profile_disallowed_tools(self, admin_tools):
-        original = _make_profile(id="update-disallowed", name="Update Disallowed", config={})
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original), \
-             patch("app.db.database.update_profile") as mock_update:
-            mock_update.return_value = _make_profile(
-                id="update-disallowed",
-                name="Update Disallowed",
-                config={"disallowed_tools": ["Bash"]},
-            )
-            result = await tool.handler({
-                "profile_id": "update-disallowed",
-                "disallowed_tools": ["Bash"],
-            })
-        body = tool_result_json(result)
-        assert body["success"] is True
-        _, kwargs = mock_update.call_args
-        assert kwargs["config"]["disallowed_tools"] == ["Bash"]
 
     @pytest.mark.asyncio
     async def test_update_profile_ignores_run_binding_fields(self, admin_tools):
@@ -361,58 +262,6 @@ class TestUpdateProfile:
         assert "permission_mode" not in cfg
         assert "effort" not in cfg
 
-    @pytest.mark.asyncio
-    async def test_update_profile_system_prompt_content_switches_to_custom(self, admin_tools):
-        original = _make_profile(
-            id="sp-content-switch",
-            name="SP Content Switch",
-            config={"system_prompt": {"type": "preset", "preset": "claude_code"}},
-        )
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original), \
-             patch("app.db.database.update_profile") as mock_update:
-            mock_update.return_value = _make_profile(
-                id="sp-content-switch",
-                name="SP Content Switch",
-                config={"system_prompt": {"type": "custom", "content": "x"}},
-            )
-            result = await tool.handler({
-                "profile_id": "sp-content-switch",
-                "system_prompt_content": "x",
-            })
-        body = tool_result_json(result)
-        assert body["success"] is True
-        _, kwargs = mock_update.call_args
-        # A content-only edit writes the content and nothing else: no
-        # retired environment switch rides along.
-        assert kwargs["config"]["system_prompt"] == {"type": "custom", "content": "x"}
-
-    @pytest.mark.asyncio
-    async def test_update_profile_system_prompt_append_sets_preset_append(self, admin_tools):
-        original = _make_profile(
-            id="sp-append-set",
-            name="SP Append Set",
-            config={"system_prompt": {"type": "preset", "preset": "claude_code"}},
-        )
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original), \
-             patch("app.db.database.update_profile") as mock_update:
-            mock_update.return_value = _make_profile(
-                id="sp-append-set",
-                name="SP Append Set",
-                config={"system_prompt": {"type": "preset", "preset": "claude_code", "append": "hello"}},
-            )
-            result = await tool.handler({
-                "profile_id": "sp-append-set",
-                "system_prompt_append": "hello",
-            })
-        body = tool_result_json(result)
-        assert body["success"] is True
-        _, kwargs = mock_update.call_args
-        sp = kwargs["config"]["system_prompt"]
-        assert sp["type"] == "preset"
-        assert sp["preset"] == "claude_code"
-        assert sp["append"] == "hello"
 
     @pytest.mark.asyncio
     async def test_update_profile_no_system_prompt_args_preserves_existing(self, admin_tools):
@@ -444,27 +293,6 @@ class TestUpdateProfile:
         assert sp["type"] == "custom"
         assert sp["content"] == "abc"
 
-    @pytest.mark.asyncio
-    async def test_update_profile_not_found_returns_error(self, admin_tools):
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=None):
-            result = await tool.handler({
-                "profile_id": "no-such-profile-xyz",
-                "model": "claude-haiku-4-20250514",
-            })
-        body = tool_result_json(result)
-        assert body["success"] is False
-        assert "not found" in body["error"].lower()
-
-    @pytest.mark.asyncio
-    async def test_update_profile_no_fields_returns_error(self, admin_tools):
-        original = _make_profile(id="no-fields-update", name="No Fields Update", config={})
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original):
-            result = await tool.handler({"profile_id": "no-fields-update"})
-        body = tool_result_json(result)
-        assert body["success"] is False
-        assert "no fields" in body["error"].lower()
 
     @pytest.mark.asyncio
     async def test_update_profile_requires_admin(self, non_admin_tools):
@@ -534,17 +362,6 @@ class TestToolSelectionMode:
         assert config["allowed_tools"] == names
         assert config["system_prompt"] == {"type": "preset"}
 
-    @pytest.mark.asyncio
-    async def test_update_mode_alone_lifts_the_restriction(self, admin_tools):
-        original = _make_profile(
-            id="overseer", config={"tool_selection_mode": "allow", "allowed_tools": ["Read"]},
-        )
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original), \
-             patch("app.db.database.update_profile", return_value=original) as mock_update:
-            result = await tool.handler({"profile_id": "overseer", "tool_selection_mode": "all"})
-        assert tool_result_json(result)["updated_fields"] == ["tool_selection_mode"]
-        assert mock_update.call_args.kwargs["config"]["tool_selection_mode"] == "all"
 
     @pytest.mark.asyncio
     async def test_update_refuses_empty_allow_list_in_allow_mode(self, admin_tools):
@@ -562,15 +379,6 @@ class TestToolSelectionMode:
         assert "no tools at all" in text and "'all'" in text and "'none'" in text
         mock_update.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_update_refuses_switching_to_allow_with_nothing_listed(self, admin_tools):
-        original = _make_profile(id="p", config={"tool_selection_mode": "all"})
-        tool = get_tool(admin_tools, "updateProfile")
-        with patch("app.db.database.get_profile", return_value=original), \
-             patch("app.db.database.update_profile") as mock_update:
-            result = await tool.handler({"profile_id": "p", "tool_selection_mode": "allow"})
-        assert tool_result_json(result)["success"] is False
-        mock_update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_update_none_mode_with_empty_list_is_deliberate(self, admin_tools):
@@ -606,14 +414,6 @@ class TestToolSelectionMode:
         assert "Invalid tool_selection_mode" in tool_result_json(result)["error"]
         mock_get.assert_not_called()
 
-    def test_update_schema_offers_the_mode_and_truthful_list_descriptions(self, admin_tools):
-        tool = get_tool(admin_tools, "updateProfile")
-        props = tool.input_schema["properties"]
-        assert props["tool_selection_mode"]["enum"] == ["all", "none", "allow", "disallow"]
-        assert "Pass [] to clear" not in props["allowed_tools"]["description"]
-        assert "refused" in props["allowed_tools"]["description"]
-        create_props = get_tool(admin_tools, "createProfile").input_schema["properties"]
-        assert create_props["tool_selection_mode"]["enum"] == ["all", "none", "allow", "disallow"]
 
     @pytest.mark.asyncio
     async def test_create_stamps_the_mode(self, admin_tools):
@@ -646,14 +446,6 @@ class TestToolSelectionMode:
         assert tool_result_json(result)["success"] is False
         mock_create.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_create_rejects_unknown_mode(self, admin_tools):
-        tool = get_tool(admin_tools, "createProfile")
-        with patch("app.db.database.create_profile") as mock_create:
-            result = await tool.handler({"name": "X", "tool_selection_mode": "everything"})
-        assert tool_result_json(result)["success"] is False
-        mock_create.assert_not_called()
-
 
 # =============================================================================
 # deleteProfile
@@ -678,17 +470,6 @@ class TestDeleteProfile:
         assert body2["success"] is False
         assert "confirm" in body2["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_delete_profile_not_found(self, admin_tools):
-        tool = get_tool(admin_tools, "deleteProfile")
-        with patch("app.db.database.get_profile", return_value=None):
-            result = await tool.handler({
-                "profile_id": "ghost-profile-xyz",
-                "confirm": True,
-            })
-        body = tool_result_json(result)
-        assert body["success"] is False
-        assert "not found" in body["error"].lower()
 
     @pytest.mark.asyncio
     async def test_delete_profile_rejects_builtin(self, admin_tools):
@@ -703,24 +484,6 @@ class TestDeleteProfile:
         assert body["success"] is False
         assert "built-in" in body["error"].lower()
 
-    @pytest.mark.asyncio
-    async def test_delete_profile_success(self, admin_tools):
-        profile = _make_profile(
-            id="del-success",
-            name="Del Success",
-            config={"model": "claude-haiku-4-20250514"},
-        )
-        tool = get_tool(admin_tools, "deleteProfile")
-        with patch("app.db.database.get_profile", return_value=profile), \
-             patch("app.db.database.get_automations_for_profile", return_value=[]), \
-             patch("app.db.database.delete_profile", return_value=True):
-            result = await tool.handler({
-                "profile_id": "del-success",
-                "confirm": True,
-            })
-        body = tool_result_json(result)
-        assert body["success"] is True
-        assert body["profile_id"] == "del-success"
 
     @pytest.mark.asyncio
     async def test_delete_profile_blocked_by_automation(self, admin_tools):

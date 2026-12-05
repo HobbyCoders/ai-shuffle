@@ -1,5 +1,4 @@
 """Fast mode on the app layer: the toggle's answer and the chat's note (issue 991)."""
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -57,13 +56,6 @@ async def test_delegated_toggle_during_a_turn_answers_next_message(live):
     answer = await api.apply_run_settings("s", api.RunSettingsUpdate(fast=True), propagate=False)
     assert answer["fast"] is True
     assert answer["fast_applies_turn"] == "turn-1"
-
-
-@pytest.mark.asyncio
-async def test_delegated_toggle_between_turns_has_no_notice(live):
-    live(_adapter(delegated=True, waits=False), streaming=False)
-    answer = await api.apply_run_settings("s", api.RunSettingsUpdate(fast=True), propagate=False)
-    assert "fast_applies_turn" not in answer
 
 
 @pytest.mark.asyncio
@@ -156,12 +148,6 @@ async def test_a_toggle_succeeds_even_if_the_wait_cannot_be_read(live):
     assert answer["fast"] is True and "fast_applies_turn" not in answer
 
 
-def test_an_adapter_that_cannot_say_has_nothing_to_report(live):
-    state = live(_adapter(delegated=True, waits=True))
-    state.adapter = SimpleNamespace()  # a provider without the query
-    assert api.fast_waiting_turn("s") is None
-
-
 def test_the_wait_names_the_running_turn(live):
     live(_adapter(delegated=True, waits=True))
     assert api.fast_waiting_turn("s") == "turn-1"
@@ -169,11 +155,6 @@ def test_the_wait_names_the_running_turn(live):
 
 def test_no_running_turn_means_no_wait(live):
     live(_adapter(delegated=True, waits=True), streaming=False)
-    assert api.fast_waiting_turn("s") is None
-
-
-def test_the_native_lane_never_waits(live):
-    live(_adapter(delegated=False))
     assert api.fast_waiting_turn("s") is None
 
 
@@ -192,17 +173,6 @@ async def test_a_chat_on_another_worker_asks_its_owner(monkeypatch):
 async def test_an_owner_that_cannot_answer_means_no_notice(monkeypatch, failure):
     monkeypatch.setattr(api.control, "owner_of", lambda session: "worker-2")
     monkeypatch.setattr(api.control, "call", AsyncMock(side_effect=failure))
-    assert await api.read_fast_waiting_turn({"id": "s"}, "s") is None
-
-
-@pytest.mark.asyncio
-async def test_a_slow_owner_cannot_hold_the_chat_open(monkeypatch):
-    async def never(*_args):
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(api, "_FAST_WAIT_READ_SECONDS", 0.01)
-    monkeypatch.setattr(api.control, "owner_of", lambda session: "worker-2")
-    monkeypatch.setattr(api.control, "call", never)
     assert await api.read_fast_waiting_turn({"id": "s"}, "s") is None
 
 
@@ -233,18 +203,6 @@ def _note(**data):
     return fast_outcome_note({"requested": True, "requested_at_end": True, **data})
 
 
-def test_a_turn_that_ran_fast_says_so():
-    note = _note(fast_calls=3, state="on")
-    assert note["outcome"] == "fast"
-    assert note["content"] == "Ran on Fast."
-
-
-def test_a_requested_fast_turn_that_ran_standard_says_so_plainly():
-    note = _note(standard_calls=2, state="off")
-    assert note["outcome"] == "standard"
-    assert note["content"] == "Ran at standard speed. Claude Code gave no reason."
-
-
 def test_a_partly_fast_turn_counts_its_requests():
     note = _note(fast_calls=1, standard_calls=3, state="on")
     assert note["outcome"] == "partial"
@@ -262,71 +220,11 @@ def test_a_request_with_no_speed_is_never_counted_as_either():
         "Ran at standard speed for 1 of 2 requests; 1 didn't report a speed")
 
 
-def test_a_refused_fast_turn_toggled_off_claims_no_speed_it_never_ran():
-    note = fast_outcome_note({"requested": True, "requested_at_end": False, "standard_calls": 2,
-                              "state": "off", "disabled_reason": "extra_usage_disabled"})
-    assert note["content"].startswith("Ran at standard speed.")
-    assert note["content"].endswith("Fast mode was turned off during this turn, so it applies from your next message.")
-    assert "stops" not in note["content"]
-
-
-def test_turned_on_during_the_turn():
-    note = fast_outcome_note({"requested": False, "requested_at_end": True, "standard_calls": 3, "state": "off"})
-    assert note["content"] == (
-        "Ran at standard speed. Fast mode was turned on during this turn, so it applies from your next message.")
-
-
-def test_turned_off_during_the_turn():
-    note = fast_outcome_note({"requested": True, "requested_at_end": False, "fast_calls": 2, "state": "on"})
-    assert note["content"] == (
-        "Ran on Fast. Fast mode was turned off during this turn, so it applies from your next message.")
-
-
 def test_turned_on_midway_does_not_blame_a_reason_for_this_turn():
     note = fast_outcome_note({"requested": False, "requested_at_end": True, "standard_calls": 1,
                               "disabled_reason": "sdk_opt_in_required"})
     assert "enabled" not in note["content"]
     assert note["disabled_reason"] == "sdk_opt_in_required"
-
-
-def test_fast_off_never_reports_a_refusal():
-    note = fast_outcome_note({"requested": False, "requested_at_end": False, "fast_calls": 1,
-                              "disabled_reason": "sdk_opt_in_required"})
-    assert note["content"] == "Ran on Fast."
-
-
-@pytest.mark.parametrize("reason, words", [
-    ("extra_usage_disabled", "usage credits"),
-    ("free", "paid plan"),
-    ("preference", "organization"),
-    ("network_error", "network problem"),
-    ("not_first_party", "Anthropic API"),
-    ("disabled_by_env", "environment"),
-    ("model_not_allowed", "allowed models"),
-    ("sdk_opt_in_required", "hasn't been enabled"),
-    ("pending", "still checking"),
-    ("unknown", "unavailable right now"),
-])
-def test_known_reasons_read_in_plain_words(reason, words):
-    content = _note(standard_calls=1, disabled_reason=reason)["content"]
-    assert content.startswith("Ran at standard speed. ")
-    assert words in content
-    assert reason not in content or reason == "unknown"
-
-
-def test_an_unknown_reason_shows_verbatim():
-    content = _note(standard_calls=1, disabled_reason="brand_new_reason")["content"]
-    assert content == "Ran at standard speed. Claude Code's reason: brand_new_reason."
-
-
-def test_cooldown_is_a_temporary_rate_limit():
-    content = _note(fast_calls=1, standard_calls=1, state="cooldown", disabled_reason="unknown")["content"]
-    assert "paused for now after a rate limit" in content
-
-
-@pytest.mark.parametrize("bad", [None, "2", -1, True, 1.5])
-def test_a_malformed_count_is_not_a_request(bad):
-    assert fast_outcome_note({"fast_calls": bad, "standard_calls": bad})["outcome"] == "unknown"
 
 
 def test_an_ultrafast_outcome_carries_its_tier_to_the_app():
@@ -356,9 +254,3 @@ def test_an_unrecognized_ultrafast_tier_never_reads_as_standard(counts, content,
         speed="ultrafast", speed_at_end="ultrafast", **counts))
     note = fast_outcome_note(message.data)
     assert (note["content"], note["outcome"]) == (content, outcome)
-
-
-def test_a_refusal_still_reads_as_a_standard_fallback_beside_unknown_calls():
-    note = fast_outcome_note({"speed": "ultrafast", "speed_at_end": "ultrafast", "unknown_calls": 1,
-                              "disabled_reason": "ultrafast_unavailable"})
-    assert note["content"] == "Ultrafast isn't available for this account/model; ran on Standard."

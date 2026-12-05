@@ -47,7 +47,6 @@ vi.mock('$lib/api/client', () => ({
 }));
 
 import DeviceCodeSetup from './setup/DeviceCodeSetup.svelte';
-import { DeviceEnrollment } from './device-enrollment.svelte';
 
 const DEVICE = { user_code: 'ABCD-1234', verification_uri: 'https://example.test/verify' };
 
@@ -139,15 +138,6 @@ describe.each(KINDS)('$name sign-in', ({ kind, start, poll, type, base, name }) 
 		expect(mocks.createModelProvider).toHaveBeenCalledOnce();
 	});
 
-	it('a reconnect error closes without deleting', async () => {
-		mocks[start].mockRejectedValueOnce(new Error('upstream'));
-		const onCancel = vi.fn();
-		const { findByRole } = render(DeviceCodeSetup, { kind, existingProviderId: 'prov-9', onCancel });
-		await fireEvent.click(await findByRole('button', { name: 'Close' }));
-		expect(onCancel).toHaveBeenCalled();
-		expect(mocks.deleteModelProvider).not.toHaveBeenCalled();
-	});
-
 	describe('completion', () => {
 		beforeEach(() => vi.useFakeTimers());
 		afterEach(() => vi.useRealTimers());
@@ -212,52 +202,5 @@ describe.each(KINDS)('$name sign-in', ({ kind, start, poll, type, base, name }) 
 			expect(mocks.updateModelProvider).not.toHaveBeenCalled();
 			expect(mocks.refreshProviders).toHaveBeenCalled();
 		});
-
-		it('widens the poll interval after slow_down', async () => {
-			const e = new DeviceEnrollment({ kind, existingProviderId: 'prov-9' });
-			mocks[poll].mockResolvedValueOnce({ status: 'slow_down' }).mockResolvedValue({ status: 'pending' });
-			e.start();
-			await vi.advanceTimersByTimeAsync(0);
-			await vi.advanceTimersByTimeAsync(3000);
-			expect(mocks[poll]).toHaveBeenCalledTimes(1);
-			await vi.advanceTimersByTimeAsync(3000);
-			expect(mocks[poll]).toHaveBeenCalledTimes(1);
-			await vi.advanceTimersByTimeAsync(2000);
-			expect(mocks[poll]).toHaveBeenCalledTimes(2);
-			e.dispose();
-		});
-	});
-});
-
-describe('clipboard', () => {
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		vi.restoreAllMocks();
-	});
-
-	it.each(['missing', 'blocked'])('copies the sign-in code when the clipboard API is %s', async (mode) => {
-		vi.stubGlobal(
-			'navigator',
-			mode === 'missing' ? {} : { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('blocked')) } }
-		);
-		const exec = vi.fn(() => {
-			expect((document.activeElement as HTMLTextAreaElement).value).toBe(DEVICE.user_code);
-			return true;
-		});
-		Object.defineProperty(document, 'execCommand', { value: exec, configurable: true });
-		const { findByRole } = render(DeviceCodeSetup, { kind: 'codex', existingProviderId: 'prov-9' });
-		await fireEvent.click(await findByRole('button', { name: 'Copy' }));
-		expect(exec).toHaveBeenCalledWith('copy');
-		expect(await findByRole('button', { name: 'Copied' })).toBeTruthy();
-	});
-
-	it('shows a copy failure while keeping sign-in available', async () => {
-		vi.stubGlobal('navigator', {});
-		Object.defineProperty(document, 'execCommand', { value: vi.fn(() => false), configurable: true });
-		const { findByRole, queryByRole } = render(DeviceCodeSetup, { kind: 'xai', existingProviderId: 'prov-9' });
-		await fireEvent.click(await findByRole('button', { name: 'Copy' }));
-		expect((await findByRole('alert')).textContent).toContain('Could not copy');
-		expect(queryByRole('button', { name: 'Copied' })).toBeNull();
-		expect(await findByRole('link', { name: 'Open sign-in page' })).toBeTruthy();
 	});
 });

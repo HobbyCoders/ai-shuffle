@@ -15,7 +15,6 @@ import {
 	getFavoriteModels,
 	isFavoriteModel,
 	reloadFavoriteModels,
-	syncFavoriteModels,
 	toggleFavoriteModel
 } from './modelFavorites.svelte';
 
@@ -72,12 +71,6 @@ describe('model favorites — server sync', () => {
   const store=await freshStore(); const {preferenceSync}=await import('$lib/services/preferences');
   preferenceSync.start(); await preferenceSync.reconnect(); return {store,preferenceSync,server};
  }
- it('adopts server favorites and serializes changes through the shared coordinator', async () => {
-  const {store}=await start(['opus']); expect(store.getFavoriteModels()).toEqual(['opus']);
-  store.toggleFavoriteModel('opus'); for(let i=0;i<10;i++) await Promise.resolve();
-  expect(mocks.put).toHaveBeenCalledWith('/preferences/model_favorites',{key:'model_favorites',value:[]});
-  expect(store.getFavoriteModels()).toEqual([]);
- });
  it('atomically seeds existing local pins only when the server has none', async () => {
   localStorage.setItem('aihub.pinnedModels',JSON.stringify(['sonnet']));
   const {store}=await start(undefined); expect(store.getFavoriteModels()).toEqual(['sonnet']);

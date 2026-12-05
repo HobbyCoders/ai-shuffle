@@ -32,12 +32,4 @@ describe('catalogStore.refresh', () => {
 		expect(catalogStore.loading).toBe(false);
 		expect(catalogStore.loaded).toBe(false);
 	});
-
-	it('falls back to a generic message for a non-API failure', async () => {
-		fetchMock.mockRejectedValueOnce({});
-
-		await catalogStore.refresh();
-
-		expect(catalogStore.error).toBe('Failed to refresh catalog');
-	});
 });

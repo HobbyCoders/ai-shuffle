@@ -146,20 +146,3 @@ def test_full_ladder_still_digests() -> None:
     _rendered, promotions = compactor.apply(nodes)
     assert {p.tier for p in promotions} >= {1, 2}
     assert compactor.stats(nodes)["digestedSpans"] > 0
-
-
-def test_context_config_maps_trim_only_onto_the_contract() -> None:
-    from fluid.config.model import ContextConfig
-
-    cfg = ContextConfig.from_dict({"trim_only": True})
-    assert cfg.enabled and cfg.trim_only
-    # The loader's mapping (config/loader.py) is the same two lines.
-    trim_only = cfg.enabled and cfg.trim_only
-    compaction = CompactionConfig(
-        enabled=cfg.enabled and not trim_only,
-        trim=TrimConfig(enabled=cfg.enabled),
-    )
-    assert Compactor(config=compaction).trim_only
-
-    off = ContextConfig.from_dict({"enabled": False, "trim_only": True})
-    assert not (off.enabled and off.trim_only)  # inert when the section is off

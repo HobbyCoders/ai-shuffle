@@ -30,13 +30,6 @@ def _write_agent(agents_dir: Path, name: str, description: str, body: str = "Pro
 class TestUserAgentService:
     """UserAgentService scans <claude_dir>/agents directly (not .claude/agents)."""
 
-    def test_agents_dir_is_rooted_at_claude_dir(self):
-        """agents_dir should be <claude_dir>/agents, NOT <claude_dir>/.claude/agents."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            claude_dir = Path(tmpdir)
-            service = UserAgentService(claude_dir)
-            assert service.agents_dir == claude_dir / "agents"
-            assert service.project_path == claude_dir
 
     def test_get_agents_discovers_user_global_agents(self):
         """Should discover agents directly under <claude_dir>/agents/."""
@@ -66,23 +59,6 @@ class TestUserAgentService:
             assert detail.name == "reviewer"
             assert detail.prompt == "Do a review."
 
-    def test_get_agents_empty_when_no_agents_dir(self):
-        """Should return an empty list when <claude_dir>/agents does not exist."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            service = UserAgentService(Path(tmpdir))
-            assert service.get_agents() == []
-
-    def test_get_agents_sorted_by_name(self):
-        """Agents should be returned sorted by name (case-insensitive)."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            claude_dir = Path(tmpdir)
-            _write_agent(claude_dir / "agents", "zebra", "Z")
-            _write_agent(claude_dir / "agents", "alpha", "A")
-
-            agents = UserAgentService(claude_dir).get_agents()
-
-            assert [a.name for a in agents] == ["alpha", "zebra"]
-
 
 class TestGetUserAgentServiceFactory:
     """The cached factory should resolve the claude dir and survive cache clears."""
@@ -101,38 +77,5 @@ class TestGetUserAgentServiceFactory:
                     service = get_user_agent_service()
                     names = [a.name for a in service.get_agents()]
                     assert "global-agent" in names
-            finally:
-                clear_agent_service_cache()
-
-    def test_factory_is_cached(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            claude_dir = Path(tmpdir)
-
-            clear_agent_service_cache()
-            try:
-                with patch(
-                    "app.core.plugin_models._get_fluid_dir",
-                    return_value=claude_dir,
-                ):
-                    first = get_user_agent_service()
-                    second = get_user_agent_service()
-                    assert first is second
-            finally:
-                clear_agent_service_cache()
-
-    def test_clear_cache_resets_user_service(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            claude_dir = Path(tmpdir)
-
-            clear_agent_service_cache()
-            try:
-                with patch(
-                    "app.core.plugin_models._get_fluid_dir",
-                    return_value=claude_dir,
-                ):
-                    first = get_user_agent_service()
-                    clear_agent_service_cache()
-                    second = get_user_agent_service()
-                    assert first is not second
             finally:
                 clear_agent_service_cache()

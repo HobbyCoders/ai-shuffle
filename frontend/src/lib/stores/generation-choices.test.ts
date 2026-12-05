@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), del
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get, put: mocks.put, post: mocks.post, delete: mocks.del } }));
 
 import { generationChoices } from './generation-choices.svelte';
-import { saveOutcome } from '$lib/utils/generation-choice';
 
 const PICK = { source: 'fal', account: 'fal-ai', worker: 'worker-a', model: 'fal-ai/flux/dev', options: {} };
 const UNKNOWN = { currency: 'USD', unit: 'item', amount: null, total: null, status: 'unknown' };
@@ -46,25 +45,6 @@ describe('generationChoices.save', () => {
 		expect(generationChoices.last.image).toEqual({ ...PICK, origin: 'settings' });
 		// Saving never quotes or submits anything by itself.
 		expect(mocks.post).not.toHaveBeenCalled();
-	});
-});
-
-describe('saveOutcome', () => {
-	it('presents each save response the server returns', () => {
-		const priced = saveOutcome(
-			{ price: { currency: 'USD', unit: 'item', amount: '0.04', total: '0.04', status: 'quoted' }, priced: true, quote_error: null, unattended_skip_reason: null, warning: null },
-			'image'
-		);
-		expect(priced).toEqual({ state: 'priced', tag: 'Priced', figure: '$0.04', note: 'per image', warning: null });
-		const included = saveOutcome({ price: { currency: 'USD', unit: 'item', amount: '0', total: '0', status: 'included' }, priced: true, warning: null }, 'video');
-		expect(included?.figure).toBe('Included');
-		const unpriced = saveOutcome({ price: UNKNOWN, priced: false, unattended_skip_reason: 'stored_choice_unpriced', warning: 'No price. Unattended runs will skip it.' }, 'image');
-		expect(unpriced).toMatchObject({ state: 'unpriced', figure: 'Unknown', warning: 'No price. Unattended runs will skip it.' });
-		const failed = saveOutcome({ price: UNKNOWN, priced: false, quote_error: 'Timed out.', unattended_skip_reason: 'stored_choice_unavailable', warning: null }, 'image');
-		expect(failed).toMatchObject({ state: 'unavailable', figure: 'No quote', warning: 'Timed out. Unattended runs will skip it.' });
-		// A staged draft or an older server: no quote, so nothing is claimed.
-		expect(saveOutcome(undefined, 'image')).toBeNull();
-		expect(saveOutcome({}, 'image')).toBeNull();
 	});
 });
 

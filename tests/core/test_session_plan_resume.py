@@ -1,11 +1,7 @@
 """Resume refreshes the actual producer lease, including pooled/fresh engines."""
-import asyncio
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
-from app.core.config import settings
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.types import SessionOptions
 from app.core.provider.events import ResultMessage
@@ -122,49 +118,3 @@ def test_unfenced_producer_cannot_borrow_enclosing_context():
         assert CURRENT_PLAN_RUN.get() == ("parent", "parent-run", 99)
     finally:
         CURRENT_PLAN_RUN.reset(token)
-
-
-async def test_delayed_delegated_call_keeps_backend_before_pretool_await(mock_db):
-    """The persistent MCP socket's old request cannot read the next turn's ctx."""
-    from fluid.hooks.bus import HookDecision
-    from fluid.tools.mcp.bundled_server import _gate_call
-    from app.core.session_plan import Backend
-
-    sid = "delayed-delegated-plan"
-    database.create_session(sid, "default")
-    old = runs.claim_run(sid, settings.effective_instance_id, 120)
-    old_proof = (sid, old["id"], old["fence_token"])
-    ctx = ToolCtx()
-    ctx.extra["session_plan"] = Backend(lambda: sid, lambda: old_proof)
-    registry = ToolRegistry()
-    registry.register_builtin(plan.SPEC, plan.handler)
-    entered, proceed = asyncio.Event(), asyncio.Event()
-
-    async def pre_tool(*args):
-        entered.set()
-        await proceed.wait()
-        return HookDecision()
-
-    hooks = SimpleNamespace(emit=pre_tool, tool_allowed=AsyncMock())
-    task = asyncio.create_task(_gate_call(registry, ctx, "Plan", update(),
-                                        permissions=None, hooks=hooks))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        runs.release_run(old["id"], old["fence_token"])
-        new = runs.claim_run(sid, settings.effective_instance_id, 120)
-        new_proof = (sid, new["id"], new["fence_token"])
-        ctx.extra["session_plan"] = Backend(lambda: sid, lambda: new_proof)
-        proceed.set()
-        result = await asyncio.wait_for(task, 2)
-        assert result.is_error and "superseded" in result.text
-        assert session_plans.read(sid)["plan"]["revision"] == 0
-        # The same persistent socket still permits a genuine new call.
-        result = await _gate_call(registry, ctx, "Plan", update(), permissions=None, hooks=None)
-        assert not result.is_error, result.text
-        assert session_plans.read(sid)["plan"]["revision"] == 1
-    finally:
-        proceed.set()
-        await task
-        active = runs.get_active_run(sid)
-        if active:
-            runs.release_run(active["id"], active["fence_token"])

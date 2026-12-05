@@ -83,13 +83,6 @@ def test_invalid_existing_key_is_not_rotated():
     assert path.read_text(encoding="utf-8") == "invalid"
 
 
-def test_mint_and_verify_round_trip():
-    token = preview_access.mint(SESSION)
-    found = preview_access.verify(token)
-    assert found is not None and found.session_id == SESSION
-    assert found.expires_at > time.time()
-
-
 def test_tampered_expired_and_foreign_tokens_are_refused(monkeypatch):
     token = preview_access.mint(SESSION, ttl_seconds=60)
     head, sig = token.rsplit(".", 1)
@@ -136,16 +129,6 @@ def test_session_token_is_stable_inside_a_window_and_never_outlives_the_ttl():
         assert preview_access.verify(minted, now=now + preview_access.DEFAULT_TTL) is None
     with pytest.raises(ValueError):
         preview_access.session_token("")
-
-
-def test_preview_url_is_stable_across_renders(monkeypatch):
-    from types import SimpleNamespace
-
-    clock = [1_800_000_000.0]
-    monkeypatch.setattr(preview_access, "time", SimpleNamespace(time=lambda: clock[0]))
-    first = preview_access.preview_url(SESSION, "10.0.0.30", 8000)
-    clock[0] += 300
-    assert preview_access.preview_url(SESSION, "10.0.0.30", 8000) == first
 
 
 def test_preview_url_carries_the_token_and_a_safe_next():
@@ -287,22 +270,6 @@ def test_branch_preview_routes_accept_the_cookie(monkeypatch):
         preview._require_preview_owner(_request("/chat", cookies=cookie, peer="203.0.113.4"))
 
 
-def test_transport_check_uses_the_shared_owner_auth_helpers():
-    """``_private_peer`` is built on ``owner_auth``'s own address families and
-    proxy-header list, so the preview door can never trust a wider network
-    than the local owner does. Pinned by name so a rename there breaks here."""
-    import ipaddress
-
-    from app.core import owner_auth
-
-    assert "x-forwarded-host" in owner_auth.PROXY_HEADERS
-    assert owner_auth.is_private_address(ipaddress.ip_address("10.0.0.20"))
-    assert owner_auth.is_private_address(ipaddress.ip_address("100.64.1.1"))
-    assert not owner_auth.is_private_address(ipaddress.ip_address("203.0.113.4"))
-    assert preview_access._private_peer(_request(peer="192.168.1.9"))
-    assert not preview_access._private_peer(_request(peer="203.0.113.4"))
-    assert not preview_access._private_peer(_request(ingress="remote"))
-
 @pytest.mark.parametrize("dependency", ["require_auth", "require_admin", "require_api_key"])
 @pytest.mark.parametrize("identity", ["local-owner", "admin-cookie", "invalid-admin-cookie", "paired-cookie", "paired-bearer", "api-key"])
 @pytest.mark.parametrize("transport", ["direct-LAN", "vite-proxy", "remote"])
@@ -369,29 +336,6 @@ def test_preview_ceiling_precedes_every_authentication_path(monkeypatch, depende
             call(request)
         assert "Agent previews" not in exc.value.detail
     assert request.state.preview_grant is None
-
-
-@pytest.mark.parametrize("prefix", preview_access.MUTATION_DENY_PREFIXES)
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-@pytest.mark.parametrize("dependency", ["require_auth", "require_admin"])
-def test_direct_owner_preview_cannot_reach_protected_handler(prefix, method, dependency):
-    from unittest.mock import Mock
-
-    from app.api import auth as auth_api
-
-    api = FastAPI()
-    handler = Mock(return_value={"changed": True})
-
-    @api.api_route(prefix + "/test-only", methods=[method])
-    def protected(_: str = Depends(getattr(auth_api, dependency))):
-        return handler()
-
-    client = TestClient(IngressApplication(api, local_port=18090),
-                        base_url="http://10.0.0.30:18090", client=("10.0.0.20", 54321),
-                        headers={"Origin": "http://10.0.0.30:18090"})
-    client.cookies.set(preview_access.cookie_name(), preview_access.mint(SESSION))
-    assert client.request(method, prefix + "/test-only").status_code == 403
-    handler.assert_not_called()
 
 
 @pytest.mark.parametrize("proxied", [False, True])

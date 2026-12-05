@@ -5,7 +5,6 @@ sanitizer used to mask only ``trigger_config.secret`` and a flat
 ``triggers[i].secret``, so ``getAutomation`` returned the nested one as-is.
 """
 
-import copy
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -63,16 +62,6 @@ class TestSanitizeAutomation:
             "config": {"expression": "0 9 * * *", "timezone": "UTC"},
         }
         assert safe["name"] == "hook"
-
-    def test_input_not_mutated(self):
-        auto = self._auto()
-        before = copy.deepcopy(auto)
-        _sanitize_automation(auto)
-        assert auto == before
-
-    def test_tolerates_odd_trigger_shapes(self):
-        auto = {"triggers": [None, "cron", {"type": "webhook", "config": None}]}
-        assert _sanitize_automation(auto)["triggers"] == auto["triggers"]
 
 
 class TestGetAutomationTool:

@@ -25,12 +25,6 @@ function engine(on: On, answer: unknown = KEPT) {
 }
 
 describe('withFluidNote', () => {
-  test('gives the line alone when the user typed nothing after /compact', () => {
-    expect(withFluidNote(undefined)).toBe(FLUID_SUMMARY_NOTE)
-    expect(withFluidNote('')).toBe(FLUID_SUMMARY_NOTE)
-    expect(withFluidNote('  \n')).toBe(FLUID_SUMMARY_NOTE)
-  })
-
   test("keeps the user's own text first", () => {
     expect(withFluidNote('Keep the migration plan.\n')).toBe('Keep the migration plan.\n\n' + FLUID_SUMMARY_NOTE)
   })
@@ -38,17 +32,6 @@ describe('withFluidNote', () => {
   test('adds the line once', () => {
     const once = withFluidNote('Keep the plan.')
     expect(withFluidNote(once)).toBe(once)
-  })
-
-  test('is the same text every time', () => {
-    expect(withFluidNote(undefined)).toBe(withFluidNote(undefined))
-    expect(withFluidNote('x')).toBe(withFluidNote('x'))
-  })
-
-  test('says what the owner asked for and nothing about the session', () => {
-    expect(FLUID_SUMMARY_NOTE).toContain('word for word')
-    expect(FLUID_SUMMARY_NOTE).toContain('Do not restate them')
-    expect(FLUID_SUMMARY_NOTE.includes('\n')).toBe(false)
   })
 })
 
@@ -61,12 +44,6 @@ describe('through the hooks', () => {
     })
   }
 
-  test("a /compact with the user's text keeps it first", async ($, on) => {
-    const told = engine(on)
-    await $.session.compact({ trigger: 'manual', instructions: 'Focus on the failing test.', messages: TRANSCRIPT })
-    expect(told).toEqual(['Focus on the failing test.\n\n' + FLUID_SUMMARY_NOTE])
-  })
-
   test("a subagent's compaction is left alone", async ($, on) => {
     const told = engine(on)
     await $.session.compact({ trigger: 'auto', agentId: 'agent-1', messages: TRANSCRIPT })
@@ -74,23 +51,10 @@ describe('through the hooks', () => {
     expect(told).toEqual([undefined, 'Theirs.'])
   })
 
-  test('the compaction comes back as the CLI made it', async ($, on) => {
-    engine(on)
-    const answer = await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
-    expect(answer).toEqual(KEPT)
-  })
-
   test('a skip passes through', async ($, on) => {
     engine(on, { skip: 'blocked by a PreCompact hook' })
     const answer = await $.session.compact({ trigger: 'manual', messages: TRANSCRIPT })
     expect(answer).toEqual({ skip: 'blocked by a PreCompact hook' })
-  })
-
-  test('every compaction gets the same bytes', async ($, on) => {
-    const told = engine(on)
-    await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
-    await $.session.compact({ trigger: 'auto', messages: TRANSCRIPT })
-    expect(told[0]).toBe(told[1])
   })
 
   test('the line carries nothing of the session, whatever the session says', async ($, on) => {

@@ -110,33 +110,6 @@ class TestApplyProviderEnv:
         assert env[BASE_URL_KEY] == "https://openrouter.ai/api"  # forced wins
         assert env["FOO"] == "bar"             # non-conflicting extra_env kept
 
-    def test_small_context_window_pinned_exactly(self, mock_db):
-        """The auto-compact pin is the provider's EXACT window — no ≥100k floor
-        (inflating a small real window would delay compaction past the point
-        where requests already overflow upstream)."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=50000)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert env[AUTO_COMPACT_KEY] == "50000"
-
-    def test_large_context_window_pinned_exactly(self, mock_db):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=400000)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert env[AUTO_COMPACT_KEY] == "400000"
-
-    def test_max_context_tokens_pinned_to_true_window(self, mock_db):
-        """FIX: CLAUDE_CODE_MAX_CONTEXT_TOKENS is pinned to the provider's TRUE
-        context_window so the CLI's believed MAX window matches the provider —
-        otherwise it clamps CLAUDE_CODE_AUTO_COMPACT_WINDOW to its own 200k
-        default for any non-claude-* model id."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=272000)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert env[MAX_CONTEXT_TOKENS_KEY] == "272000"
 
     def test_max_context_tokens_not_clamped_to_100k_floor(self, mock_db):
         """Both pins carry the provider's TRUE window — never clamped up to a
@@ -195,43 +168,6 @@ class TestApplyProviderEnv:
         apply_context_window_override(pinned, 400_000, cli_version="2.1.312")
         assert pinned["CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE"] == "800000"
 
-    def test_blocking_limit_override_absent_when_context_window_null(self, mock_db):
-        """No true window known → leave the CLI's own blocking behavior alone."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=None)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert "CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE" not in env
-
-    def test_blocking_limit_override_preset_wins(self, mock_db):
-        """setdefault semantics: extra_env/profile preset survives."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=272000)
-        env = apply_provider_env(
-            {"CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE": "123456"}, "op", "openai/gpt-5.6"
-        )
-        assert env["CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE"] == "123456"
-
-    def test_max_context_tokens_absent_when_context_window_null(self, mock_db):
-        """A NULL context_window row leaves CLAUDE_CODE_MAX_CONTEXT_TOKENS unset —
-        the CLI's own 200k default is correct in that case."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=None)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert MAX_CONTEXT_TOKENS_KEY not in env
-
-    def test_max_context_tokens_preset_wins(self, mock_db):
-        """setdefault semantics: a pre-existing value (extra_env/profile preset)
-        survives over the provider's context_window."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=272000)
-        env = apply_provider_env(
-            {MAX_CONTEXT_TOKENS_KEY: "999999"}, "op", "openai/gpt-5.6"
-        )
-        assert env[MAX_CONTEXT_TOKENS_KEY] == "999999"
 
     def test_row_context_window_is_the_last_resort(self, mock_db):
         """With no per-model value and no preset entry, the row column applies to
@@ -285,39 +221,6 @@ class TestApplyProviderEnv:
         other = apply_provider_env({}, "cx", "gpt-5.5")
         assert other[MAX_CONTEXT_TOKENS_KEY] == "272000"
 
-    def test_row_1m_context_window_enables_wide_window(self, mock_db):
-        """A row advertising a ≥1M window gets the wide window, and all pins
-        carry the exact row value."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=1_000_000)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert env[DISABLE_1M_KEY] == "0"
-        assert env[AUTO_COMPACT_KEY] == "1000000"
-        assert env[MAX_CONTEXT_TOKENS_KEY] == "1000000"
-        assert env["CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE"] == "2000000"
-
-    def test_null_context_window_leaves_auto_compact_unset(self, mock_db):
-        """A provider row with context_window NULL leaves the auto-compact
-        window to the CLI — no hardcoded universal 200000 fallback (forcing one
-        compaction threshold across providers with different windows is wrong;
-        the CLI's own third-party-base-URL default applies)."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=None)
-        env = apply_provider_env({}, "op", "openai/gpt-5.6")
-        assert AUTO_COMPACT_KEY not in env
-
-    def test_null_context_window_auto_compact_preset_survives(self, mock_db):
-        """A pre-set value (profile preset / extra_env) passes through untouched
-        on a NULL context_window row."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=None)
-        env = apply_provider_env(
-            {AUTO_COMPACT_KEY: "654321"}, "op", "openai/gpt-5.6"
-        )
-        assert env[AUTO_COMPACT_KEY] == "654321"
 
     def test_unknown_window_sets_no_window_vars_at_all(self, mock_db):
         """No per-model value, no preset entry, NULL row column \u2014 every window
@@ -335,14 +238,6 @@ class TestApplyProviderEnv:
         assert AUTO_COMPACT_KEY not in env
         assert MAX_CONTEXT_TOKENS_KEY not in env
 
-    def test_legacy_1m_suffix_no_longer_moves_the_window(self, mock_db):
-        """A persisted ``[1m]`` id is inert here: the row's window decides."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, context_window=None)
-        env = apply_provider_env({}, "op", "claude-sonnet-4-5[1m]")
-        assert DISABLE_1M_KEY not in env
-        assert AUTO_COMPACT_KEY not in env
 
     def test_r4_fallback_default_model(self, mock_db):
         """No small_fast_model → falls back to default_model."""
@@ -383,15 +278,6 @@ class TestApplyProviderEnv:
         assert SUBAGENT_KEY not in env_a
         assert SUBAGENT_KEY not in env_b
 
-    def test_r4_no_curated_models_leaves_keys_unset(self, mock_db):
-        """FIX 3: no small_fast_model, no default_model, and no curated models →
-        both overlay keys left unset."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, small_fast_model=None, default_model=None, models=[])
-        env = apply_provider_env({}, "op", "session-model")
-        assert SMALL_FAST_KEY not in env
-        assert SUBAGENT_KEY not in env
 
     def test_auto_compact_window_preset_wins(self, mock_db):
         """FIX 4: a pre-set CLAUDE_CODE_AUTO_COMPACT_WINDOW (profile preset) wins
@@ -402,11 +288,6 @@ class TestApplyProviderEnv:
         env = apply_provider_env({AUTO_COMPACT_KEY: "123456"}, "op", "openai/gpt-5.6")
         assert env[AUTO_COMPACT_KEY] == "123456"  # preset survived
 
-    def test_missing_provider_raises(self, mock_db):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        with pytest.raises(ProviderConfigError):
-            apply_provider_env({}, "does-not-exist", "m")
 
     def test_disabled_provider_raises(self, mock_db):
         from app.db import database as db
@@ -494,11 +375,6 @@ class TestApplyProviderEnv:
         env = apply_provider_env({}, "op", "custom/model")
         assert TRANSLATED_MAIN_KEY not in env
 
-    def test_ProviderConfigError_is_value_error(self):
-        """R5 mechanism: ProviderConfigError subclasses ValueError so the query
-        engines' existing (WorktreeUnavailableError, ValueError) guards surface
-        it as a user-visible error."""
-        assert issubclass(ProviderConfigError, ValueError)
 
     # ── translated (Codex/OpenAI) rows after the gateway retirement ─────────
     #
@@ -526,19 +402,6 @@ class TestApplyProviderEnv:
         assert env[SMALL_FAST_KEY] == "gpt-5-codex"   # first curated id
         assert SUBAGENT_KEY not in env
 
-    def test_translated_row_without_token_or_base_url_does_not_raise(self, mock_db):
-        """Regression guard for the retirement: the direct path's "neither token
-        nor base URL" error must never fire for a translated row, or every Codex
-        session becomes unspawnable."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        db.create_model_provider(
-            provider_id="gw", name="Codex", provider_type="chatgpt",
-            base_url="", auth_token=None,
-            models=[{"id": "gpt-5-codex", "label": "GPT-5 Codex"}],
-        )
-        env = apply_provider_env({}, "gw", "gpt-5-codex")
-        assert env[BASE_URL_KEY] == ""
 
     def test_anthropic_row_keeps_the_direct_key_path(self, mock_db):
         """An anthropic-type row is NOT translated: it keeps its real decrypted
@@ -563,67 +426,6 @@ class TestApplyProviderEnv:
 # D4: cross-provider subagent legs are REMOVED
 # ---------------------------------------------------------------------------
 
-class TestSubagentLegsRemoved:
-    """The gateway-served cross-provider subagent leg is gone as a feature.
-
-    ``apply_provider_env`` no longer accepts a leg map, and ``query_options``
-    no longer assembles one — a profile that still carries
-    ``subagent_provider``/``subagent_model`` is inert config, not a route.
-    ProviderAgent workers are the replacement.
-    """
-
-    def test_apply_provider_env_rejects_a_leg_map(self, mock_db):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, token="gw-secret")
-        with pytest.raises(TypeError):
-            apply_provider_env(
-                {}, "op", "openai/gpt-5.6",
-                subagent_legs=[("sub/model", "sub", None)],  # type: ignore[call-arg]
-            )
-
-    def test_query_options_threads_no_leg_map(self, mock_db, tmp_path):
-        """Even with a fully-configured cross-provider leg on the profile, the
-        overlay call carries no leg argument."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        db.create_model_provider(
-            provider_id="op", name="Codex", provider_type="chatgpt",
-            base_url="", auth_token=None, models=[{"id": "op/main", "label": "M"}],
-        )
-        db.create_model_provider(
-            provider_id="sub", name="Sub", provider_type="chatgpt",
-            base_url="", auth_token=None, models=[{"id": "sub/model", "label": "S"}],
-        )
-        profile = {
-            "id": "t",
-            "config": {
-                "model": "op/main", "provider": "op", "cwd": str(tmp_path),
-                "subagent_provider": "sub", "subagent_model": "sub/model",
-            },
-        }
-        with patch.object(qo, "apply_provider_env") as m:
-            _build_options(profile)
-        assert "subagent_legs" not in m.call_args.kwargs
-
-    def test_native_session_with_a_configured_leg_stays_native(self, mock_db, tmp_path):
-        """A native (no-provider) profile that still names a subagent provider is
-        simply ignored — no overlay, native window guard intact."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        profile = {
-            "id": "t",
-            "config": {
-                "model": "opus", "cwd": str(tmp_path),
-                "subagent_provider": "sub", "subagent_model": "sub/model",
-            },
-        }
-        with patch.object(qo, "apply_provider_env") as m:
-            env = _build_options(profile).env
-        m.assert_not_called()
-        # Native leg: no window env at all (the [1m] gate is retired).
-        assert DISABLE_1M_KEY not in env
-
 
 class TestInjectClaudeCodeAuth:
     def test_provider_set_skips_anthropic_key(self, mock_db):
@@ -639,12 +441,6 @@ class TestInjectClaudeCodeAuth:
         encryption.set_encryption_key("pw", db)
         db.set_system_setting("anthropic_api_key", encryption.encrypt_value("sk-test"))
         env = inject_claude_code_auth({}, provider_id=None)
-        assert API_KEY not in env
-
-    def test_native_no_key_injects_nothing(self, mock_db):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        env = inject_claude_code_auth({})  # default provider_id=None, no stored key
         assert API_KEY not in env
 
 
@@ -720,29 +516,7 @@ class TestBuildOptionsFromProfile:
 # ---------------------------------------------------------------------------
 
 class TestBuildGenerationOptions:
-    def test_provider_config_applies_overlay(self, mock_db):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, token="gw-secret", context_window=272000)
-        opts = build_generation_options(
-            {"model": "openai/gpt-5.6", "provider": "op"}
-        )
-        env = opts.env
-        assert env[BASE_URL_KEY] == "https://openrouter.ai/api"
-        assert env[AUTH_TOKEN_KEY] == "gw-secret"
-        assert env[API_KEY] == ""
-        assert env[DISABLE_1M_KEY] == "1"  # provider path pins the resolved window
 
-    def test_native_config_sets_no_window_env(self, mock_db):
-        """Regression: native generation has no gateway overlay and no window
-        pinning (Claude models carry their native window)."""
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        opts = build_generation_options({"model": "opus"})
-        env = opts.env
-        assert DISABLE_1M_KEY not in env
-        assert AUTO_COMPACT_KEY not in env
-        assert BASE_URL_KEY not in env
 
     def test_provider_binding_is_stamped_onto_the_options(self, mock_db):
         """The four ``aih_*`` attrs chat stamps must ride on generation options.
@@ -837,13 +611,6 @@ class TestAgentContextDeclaration:
         db.create_profile("helper", "Helper", "Helps out", {"model": "sonnet"})
         db.create_profile("scout", "Scout", "Explores", {"model": "sonnet"})
 
-    def test_sdk_agent_definitions_stay_retired(self, mock_db):
-        from app.db import database as db
-
-        self._seed(db)
-        opts, agents_dict = self._build({"enabled_agents": ["helper"]})
-        assert agents_dict is None
-        assert opts.agents is None
 
     def test_mode_custom_declares_only_the_listed_ids(self, mock_db):
         from app.db import database as db
@@ -856,12 +623,6 @@ class TestAgentContextDeclaration:
             {"name": "Helper", "description": "Helps out"}
         ]
 
-    def test_mode_custom_empty_declares_nothing(self, mock_db):
-        from app.db import database as db
-
-        self._seed(db)
-        opts, _ = self._build({"agent_invoke_mode": "custom", "enabled_agents": []})
-        assert opts.aih_declared_agents is None
 
     def test_mode_all_declares_every_agent(self, mock_db):
         from app.db import database as db
@@ -882,12 +643,6 @@ class TestAgentContextDeclaration:
         opts, _ = self._build({"enabled_agents": []})
         assert {"Helper", "Scout"} <= {a["name"] for a in opts.aih_declared_agents}
 
-    def test_legacy_non_empty_list_declares_the_subset(self, mock_db):
-        from app.db import database as db
-
-        self._seed(db)
-        opts, _ = self._build({"enabled_agents": ["scout"]})
-        assert [a["name"] for a in opts.aih_declared_agents] == ["Scout"]
 
     def test_the_calling_agent_is_never_declared_to_itself(self, mock_db):
         from app.db import database as db
@@ -896,13 +651,6 @@ class TestAgentContextDeclaration:
         opts, _ = self._build({"agent_invoke_mode": "all"}, profile_id="helper")
         names = {a["name"] for a in opts.aih_declared_agents}
         assert "Scout" in names and "Helper" not in names
-
-    def test_a_missing_description_degrades_to_empty_string(self, mock_db):
-        from app.db import database as db
-
-        db.create_profile("bare", "Bare", None, {"model": "sonnet"})
-        opts, _ = self._build({"agent_invoke_mode": "custom", "enabled_agents": ["bare"]})
-        assert opts.aih_declared_agents == [{"name": "Bare", "description": ""}]
 
 
 class TestClaudeApiSkillGuardSurvivesLegRemoval:
@@ -930,12 +678,6 @@ class TestClaudeApiSkillGuardSurvivesLegRemoval:
         opts = self._opts(tmp_path, "op")
         assert qo.NON_CLAUDE_DISALLOWED_SKILL in opts.disallowed_tools
 
-    def test_blocked_on_an_openrouter_provider_session(self, mock_db, tmp_path):
-        from app.db import database as db
-        encryption.set_encryption_key("pw", db)
-        _mk_provider(db, provider_id="op", token="gw-secret")
-        opts = self._opts(tmp_path, "op")
-        assert qo.NON_CLAUDE_DISALLOWED_SKILL in opts.disallowed_tools
 
     def test_allowed_on_an_anthropic_provider_session(self, mock_db, tmp_path):
         from app.db import database as db

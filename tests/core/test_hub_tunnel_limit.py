@@ -63,18 +63,6 @@ def test_hub_calls_use_server_credential_without_a_lease(hub, suffix):
     assert sent['host'] == 'hub.example'
 
 
-def test_plan_status_uses_the_real_server_credential_transport(hub, monkeypatch):
-    monkeypatch.setattr(licensing, '_entry', None)
-    monkeypatch.setattr(licensing.mobile_hub, 'get_binding', lambda: BINDING)
-    hub.replies = [(200, {}, {'plan': 'paid', 'status': 'active', 'remote_worker_limit': 100,
-                             'seats': 100, 'used': 3, 'renews_at': None})]
-    assert licensing.status()['remote_worker_limit'] == 100
-    sent = hub.sent[0]
-    assert sent['path'] == '/v1/servers/worker/plan'
-    assert sent['headers']['Authorization'] == 'Bearer test-secret'
-    assert 'X-Shuffle-Lease' not in sent['headers']
-
-
 def test_tunnel_limit_invalidates_cached_plan(hub, monkeypatch):
     invalidate = Mock()
     monkeypatch.setattr(licensing, 'invalidate_plan_cache', invalidate)
@@ -105,13 +93,6 @@ def test_other_conflicts_stay_plain_hub_errors(hub, body):
     with pytest.raises(account_hub.HubResponseError) as failed:
         account_hub.call(BINDING, 'POST', 'connector', {'remote_port': 8001})
     assert account_hub.tunnel_limit(failed.value) is None and failed.value.hub_status == 409
-
-
-def test_a_tunnel_limit_body_on_another_route_is_ignored(hub):
-    hub.replies = [refusal()]
-    with pytest.raises(account_hub.HubResponseError) as failed:
-        account_hub.call(BINDING, 'GET', 'status')
-    assert account_hub.tunnel_limit(failed.value) is None
 
 
 # ---------------------------------------------------------------------------

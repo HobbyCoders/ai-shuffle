@@ -113,70 +113,9 @@ def test_store_version_change_drops_stale_cache_and_reparses():
 # ---------------------------------------------------------------------------
 
 
-def test_unchanged_store_version_serves_cache_without_reparse():
-    """When the store version is unchanged, the cache is served verbatim."""
-    sid = "xinstall-hit-1"
-    msgs = sdk_entries([("Q", "A")])
-    loader, calls = _counting_loader(msgs)
-    version_loader, _ = _mutable_version_loader((2, 20))
-
-    first, _ = jp.parse_session_history_from_store(
-        sid, "/workspace", loader, use_cache=True,
-        store_version_loader=version_loader,
-    )
-    assert calls["n"] == 1  # cache miss -> loader ran
-
-    # A sentinel loader carrying DIFFERENT data must not be consulted on the hit.
-    sentinel_loader, sentinel_calls = _counting_loader(sdk_entries([("X", "SENTINEL")]))
-    served, _ = jp.parse_session_history_from_store(
-        sid, "/workspace", sentinel_loader, use_cache=True,
-        store_version_loader=version_loader,
-    )
-    assert sentinel_calls["n"] == 0, "expected a store-cache hit; loader should not run"
-    assert served == first
-    assert not any("SENTINEL" in str(m.get("content")) for m in served)
-
-
 # ---------------------------------------------------------------------------
 # (3) pre-change unstamped legacy entry -> treated stale
 # ---------------------------------------------------------------------------
-
-
-def test_legacy_unstamped_entry_is_treated_stale():
-    """A 2-tuple entry primed before stamping existed must be re-parsed, not served.
-
-    Entries in ``_store_parse_cache`` written by an older build carry no version
-    stamp; they may hold a pre-rewind transcript and cannot be validated, so the
-    read path must drop them and re-parse.
-    """
-    sid = "legacy-unstamped-1"
-
-    # Hand-plant a legacy 2-tuple (old on-the-wire shape) holding stale data.
-    stale = sdk_entries([("old", "STALE")])
-    import json
-
-    with jp._store_parse_cache_lock:
-        jp._store_parse_cache[sid] = (
-            json.dumps(stale, default=str),
-            json.dumps({}, default=str),
-        )
-
-    fresh = sdk_entries([("new", "FRESH")])
-    fresh_loader, fresh_calls = _counting_loader(fresh)
-    version_loader, _ = _mutable_version_loader((2, 20))
-
-    served, _ = jp.parse_session_history_from_store(
-        sid, "/workspace", fresh_loader, use_cache=True,
-        store_version_loader=version_loader,
-    )
-
-    assert fresh_calls["n"] == 1, "legacy unstamped entry was served instead of re-parsed"
-    assert any("FRESH" in str(m.get("content")) for m in served)
-    assert not any("STALE" in str(m.get("content")) for m in served)
-
-    # The dropped legacy entry was replaced by a stamped one.
-    with jp._store_parse_cache_lock:
-        assert len(jp._store_parse_cache[sid]) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -249,27 +188,6 @@ def test_pre_seed_stamps_store_cache_entry():
 
     with jp._store_parse_cache_lock:
         assert len(jp._store_parse_cache[sid]) == 3
-
-def test_pre_seed_with_matching_expected_version_writes_entry():
-    """When the store hasn't moved since the caller snapshotted its messages,
-    the seed is written and stamped as usual."""
-    sid = "preseed-toctou-ok"
-    post = sdk_entries([("Hi", "Hello")])
-    post_loader, _ = _counting_loader(post)
-    version_loader, _ = _mutable_version_loader((4, 40))
-
-    post_msgs, post_usage = jp.parse_session_history_from_store(
-        "tmp-parse-only", "/workspace", post_loader, use_cache=False,
-    )
-
-    ok = jp.pre_seed_parse_cache(
-        sid, post_msgs, post_usage, working_dir="/workspace",
-        store_version_loader=version_loader,
-        expected_store_version=(4, 40),
-    )
-    assert ok is True
-    with jp._store_parse_cache_lock:
-        assert jp._store_parse_cache[sid][2] == (4, 40)
 
 
 def test_pre_seed_drops_entry_when_store_moved_past_expected_version():

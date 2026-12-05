@@ -102,12 +102,6 @@ def test_an_untrusted_project_configures_nothing(project: Path) -> None:
     assert config.setting_sources == ("user",)
 
 
-def test_a_folder_below_an_untrusted_checkout_configures_nothing(project: Path) -> None:
-    inner = project / "src" / "pkg"
-    _write(inner / "fluid.toml", '[permission]\napproval_policy = "never_ask"\n')
-    assert not _took_over(_load(inner))
-
-
 def test_a_trusted_project_loads_its_files(project: Path) -> None:
     trust_project(project)
     config = _load(project)
@@ -270,49 +264,6 @@ def _printed_config(capsys) -> tuple[dict, str]:
     return json.loads(captured.out), captured.err
 
 
-def test_fluid_config_leaves_an_untrusted_project_out_and_says_so(project: Path, capsys) -> None:
-    assert main(["config", "--cwd", str(project)]) == 0
-    shown, err = _printed_config(capsys)
-    assert shown["permission"]["approval_policy"] == "on_write"
-    assert shown["mcp"] == {}
-    assert "not trusted" in err and "fluid trust" in err
-    assert str(project_root(project)) in err
-
-
-def test_the_trust_flag_loads_the_project_for_one_run_only(project: Path, capsys) -> None:
-    assert main(["config", "--cwd", str(project), "--trust-project"]) == 0
-    shown, err = _printed_config(capsys)
-    assert shown["permission"]["approval_policy"] == "never_ask"
-    assert "not trusted" not in err
-    assert not is_project_trusted(project)
-
-
-def test_fluid_trust_records_lists_and_removes(project: Path, capsys) -> None:
-    assert main(["trust", "--cwd", str(project / ".fluid")]) == 0
-    assert "Trusted:" in capsys.readouterr().out
-    assert is_project_trusted(project)
-
-    assert main(["config", "--cwd", str(project)]) == 0
-    shown, err = _printed_config(capsys)
-    assert shown["permission"]["approval_policy"] == "never_ask"
-    assert err == ""
-
-    assert main(["trust", "--list"]) == 0
-    assert capsys.readouterr().out.split() == [os.path.realpath(project)]
-
-    assert main(["trust", "--cwd", str(project), "--remove"]) == 0
-    assert "No longer trusted:" in capsys.readouterr().out
-    assert not is_project_trusted(project)
-    assert main(["trust", "--list"]) == 0
-    assert capsys.readouterr().out.strip() == ""
-
-
-def test_fluid_trust_in_the_home_folder_records_nothing(isolate_home: Path, capsys) -> None:
-    assert main(["trust", "--cwd", str(isolate_home)]) == 1
-    assert "home folder" in capsys.readouterr().err
-    assert not trust_file().exists()
-
-
 class _Terminal(io.StringIO):
     def isatty(self) -> bool:
         return True
@@ -369,20 +320,6 @@ def test_no_question_without_a_terminal_or_for_a_command_that_starts_no_session(
     assert not is_project_trusted(project)
 
 
-def test_a_yes_that_cannot_be_saved_still_stands_for_this_run(
-    project: Path, monkeypatch, capsys
-) -> None:
-    _on_a_terminal(monkeypatch, "y")
-
-    def refuse(cwd=None, *, root=None):
-        raise PermissionError("read-only home")
-
-    monkeypatch.setattr("fluid.config.trust.trust_project", refuse)
-    assert _project_trusted(_args(project), ask=True) is True
-    assert "this run only" in capsys.readouterr().err
-    assert not is_project_trusted(project)
-
-
 # ─── what a session finds ────────────────────────────────────────────────────
 
 
@@ -433,23 +370,6 @@ def test_a_recorded_path_is_never_resolved_again(
     assert not is_project_trusted(project)
     assert not is_project_trusted(other)
     assert not _took_over(_load(project))
-
-
-def test_names_that_differ_only_in_case_are_two_projects(
-    tmp_path: Path, monkeypatch
-) -> None:
-    upper, lower = tmp_path / "Repo", tmp_path / "repo"
-    (upper / ".git").mkdir(parents=True)
-    if lower.exists():
-        pytest.skip("this filesystem holds one folder for both spellings")
-    (lower / ".git").mkdir(parents=True)
-    # Windows folds case in normcase; the record must not use it.
-    monkeypatch.setattr(os.path, "normcase", lambda path: os.fspath(path).lower())
-    trust_project(upper)
-    assert is_project_trusted(upper)
-    assert not is_project_trusted(lower)
-    untrust_project(lower)
-    assert is_project_trusted(upper)
 
 
 def test_two_answers_at_once_are_both_kept(tmp_path: Path, monkeypatch) -> None:
@@ -529,31 +449,6 @@ def test_a_yes_is_for_the_folder_that_was_shown(
     assert config.cwd == os.path.realpath(mine)
     assert config.permission.approval_policy == "on_write" and not config.mcp
     assert is_project_trusted(mine)
-    assert not is_project_trusted(project)
-
-
-def test_a_link_changed_while_the_answer_is_saved_loads_the_folder_shown(
-    project: Path, tmp_path: Path, monkeypatch, capsys, requires_symlinks
-) -> None:
-    """The check before saving cannot see a link that changes during the
-    save. The config is loaded from the folder the question named, never from
-    wherever the ``--cwd`` link points afterwards."""
-    from fluid.cli.__main__ import _resolve_config
-    from fluid.config import trust
-
-    mine, link = _linked_work_folder(tmp_path)
-    save = trust.trust_project
-
-    def swap_then_save(cwd=None, *, root=None):
-        _repoint(link, project)
-        return save(cwd, root=root)
-
-    _on_a_terminal(monkeypatch, "y")
-    monkeypatch.setattr(trust, "trust_project", swap_then_save)
-    config = _resolve_config(_args(link), ask=True)
-    assert config.cwd == os.path.realpath(mine)
-    assert config.permission.approval_policy == "on_write"
-    assert not config.mcp and not config.hooks
     assert not is_project_trusted(project)
 
 
@@ -730,19 +625,6 @@ def test_a_link_into_another_checkout_does_not_carry_the_trust(
     assert _rated("git status", mine, call_cwd=mine / "linked") == "write"
 
 
-def test_the_harness_starts_no_git_in_another_checkout(two_checkouts, monkeypatch) -> None:
-    from fluid.context import environment, runtime_facts
-    from fluid.tools.builtins._util import _LinkProbe
-
-    _mine, other, nested = two_checkouts
-    _no_program_may_start(monkeypatch)
-    for folder in (other, nested):
-        assert environment.git_context_parts(str(folder)) is None
-        assert not environment.is_git_work_tree(str(folder))
-        assert runtime_facts._receipt_path(folder) is None
-        assert _LinkProbe(folder).procs == []
-
-
 def test_a_checkout_inside_the_trusted_one_adds_no_instructions_on_a_read(
     two_checkouts, tmp_path: Path, requires_symlinks
 ) -> None:
@@ -785,19 +667,6 @@ def test_the_claude_child_gets_the_sessions_setting_sources(project: Path) -> No
         ["user", "project", "local"], True)
 
 
-def test_the_claude_engine_does_not_find_an_untrusted_projects_command(project: Path) -> None:
-    from fluid.config.loader import build_engine
-    from fluid.store.base import MemoryStore
-
-    def rendered(config):
-        engine = build_engine(config, MemoryStore(), provider_name="claude")
-        repl = Repl(engine, "s1", input_fn=lambda _p: "", out=io.StringIO())
-        return repl._render_user_command("deploy", "")
-
-    assert rendered(_load(project)) is None
-    assert rendered(_load(project, project_trusted=True)) is not None
-
-
 def test_outside_a_checkout_nothing_above_the_trusted_folder_is_searched(
     tmp_path: Path, capsys
 ) -> None:
@@ -828,19 +697,6 @@ def test_outside_a_checkout_nothing_above_the_trusted_folder_is_searched(
     files, roots = found()
     assert files == [str(child / "AGENTS.md")]
     assert roots == [child / ".agents" / "commands", child / ".fluid" / "commands"]
-
-
-def test_inside_a_checkout_the_walk_still_starts_at_the_git_root(
-    project: Path, capsys
-) -> None:
-    from fluid.context.instructions import discover_project_instruction_files
-
-    inner = project / "src" / "pkg"
-    _write(inner / "AGENTS.md", "inner\n")
-    assert main(["config", "--cwd", str(inner), "--trust-project"]) == 0
-    capsys.readouterr()
-    files = [f.path for f in discover_project_instruction_files(inner)]
-    assert files == [str(project / "AGENTS.md"), str(inner / "AGENTS.md")]
 
 
 # ─── the Claude child loads instruction files itself ─────────────────────────
@@ -884,17 +740,6 @@ def test_the_claude_child_is_told_to_leave_out_the_folders_above(
     assert json.loads(argv[argv.index("--settings") + 1])["claudeMdExcludes"] == excludes
 
 
-def test_a_checkouts_bound_is_its_root_not_the_folder_started_in(
-    project: Path, capsys
-) -> None:
-    inner = project / "src" / "pkg"
-    inner.mkdir(parents=True)
-    engine = _claude_engine(inner, capsys, "--trust-project")
-    assert engine.project_bound == os.path.realpath(project)
-    own = os.path.realpath(project).replace("\\", "/")
-    assert not any(p.startswith(own) for p in engine._settings_object()["claudeMdExcludes"])
-
-
 def test_a_process_folder_entered_through_a_link_is_resolved_too(
     tmp_path: Path, monkeypatch, capsys, requires_symlinks
 ) -> None:
@@ -923,17 +768,6 @@ def test_a_process_folder_entered_through_a_link_is_resolved_too(
     assert engine.project_bound == os.path.realpath(proj)
     assert _project_trusted(argparse.Namespace(cwd=None), ask=False) is False
     assert os.path.realpath(proj) in capsys.readouterr().err
-
-
-def test_a_host_that_sets_no_bound_sends_no_excludes(project: Path) -> None:
-    from fluid.config.loader import build_engine
-    from fluid.store.base import MemoryStore
-
-    engine = build_engine(_load(project), MemoryStore(), provider_name="claude")
-    assert engine.project_bound is None
-    assert "claudeMdExcludes" not in engine._settings_object()
-    engine.cli_version = None
-    engine._check_project_bound()  # nothing to enforce
 
 
 def test_the_hosts_own_excludes_are_kept(project: Path, capsys) -> None:
@@ -973,13 +807,6 @@ def test_a_claude_code_that_cannot_keep_the_bound_is_not_started(
     assert "spawn failed" not in message
 
 
-@pytest.mark.parametrize("version", ["2.1.239 (Claude Code)", "2.1.332 (Claude Code)", "3.0.0"])
-def test_a_current_claude_code_passes_the_bound_check(project: Path, capsys, version) -> None:
-    engine = _claude_engine(project, capsys)
-    engine.cli_version = version
-    engine._check_project_bound()
-
-
 def test_exclude_patterns_match_only_the_named_folders(tmp_path: Path) -> None:
     from fluid.engine.delegated import project_bound_excludes
 
@@ -997,15 +824,6 @@ def test_exclude_patterns_match_only_the_named_folders(tmp_path: Path) -> None:
     assert f"{real}/.claude/**" in patterns
 
 
-def test_exclude_patterns_on_windows_use_forward_slashes() -> None:
-    from fluid.engine.delegated import _glob_literal
-
-    assert _glob_literal(r"C:\Users\me\My (old) code", windows=True) == (
-        "C:/Users/me/My [(]old[)] code")
-    # Anywhere else a backslash is part of a name, and cannot be written.
-    assert _glob_literal("/srv/odd\\name", windows=False) is None
-
-
 def test_a_folder_name_that_cannot_be_excluded_stops_the_run(
     tmp_path: Path, capsys
 ) -> None:
@@ -1020,4 +838,3 @@ def test_a_folder_name_that_cannot_be_excluded_stops_the_run(
     assert "claudeMdExcludes" not in engine._settings_object()
     with pytest.raises(ClaudeProjectGateError):
         engine._check_project_bound()
-

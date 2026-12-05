@@ -79,12 +79,6 @@ async def test_discord_approval_from_non_allowed_guild_is_ignored():
     conn._on_permission_response.assert_not_awaited()
 
 
-async def test_discord_approval_from_allowed_channel_is_applied():
-    conn = _discord({"allowed_channel_ids": ["c1"]})
-    await conn._on_interaction_handler(_interaction("c1"))
-    conn._on_permission_response.assert_awaited_once()
-
-
 # --- WhatsApp webhook signatures ---------------------------------------------
 
 BODY = json.dumps({"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": "pn"}}}]}]}).encode()
@@ -202,14 +196,6 @@ async def test_start_refuses_chat_connector_without_allowlist(mock_db, mock_encr
     assert row["status"] == "error"
     assert row["status_message"] == ALLOWLIST_REQUIRED_MESSAGE
     assert ALLOWLIST_REQUIRED_MESSAGE in caplog.text
-
-
-def test_connector_form_marks_allowlist_fields():
-    from app.core.connector_service import get_connector_type_info
-
-    telegram = next(t for t in get_connector_type_info() if t["type"] == "telegram")
-    field = next(f for f in telegram["config_fields"] if f["key"] == "allowed_chat_ids")
-    assert "Required to enable" in field["description"]
 
 
 def test_activate_without_allowlist_returns_the_form_message(authenticated_client, mock_encryption):

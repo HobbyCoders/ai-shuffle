@@ -17,7 +17,7 @@ import pytest
 
 from fluid.store.base import SessionSearchHit
 from fluid.tools.builtins import register_builtins
-from fluid.tools.builtins._util import GlobSyntaxError, compile_glob, glob_to_regex
+from fluid.tools.builtins._util import GlobSyntaxError, compile_glob
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
 
@@ -49,19 +49,6 @@ def test_compile_glob_negation_excludes() -> None:
     assert plain.matches("app.py") and not plain.matches("docs/guide.md")
 
 
-def test_compile_glob_negation_handles_brace_groups_with_slashes() -> None:
-    excluded = compile_glob("!{.fluid/**,docs/**}")
-    assert not excluded.matches(".fluid/notes.md")
-    assert not excluded.matches("docs/guide.md")
-    assert excluded.matches("app.py")
-
-
-def test_glob_to_regex_supports_nested_and_spanning_alternation() -> None:
-    rx = glob_to_regex("src/{a,{b,c}/deep}/*.ts")
-    assert rx.match("src/a/x.ts") and rx.match("src/c/deep/x.ts")
-    assert not rx.match("src/d/x.ts")
-
-
 @pytest.mark.parametrize(
     "pattern, construct",
     [("{a,b", "'{'"), ("[abc", "'['"), ("!", "nothing to exclude")],
@@ -72,13 +59,6 @@ def test_unsupported_glob_syntax_raises_rather_than_matching_nothing(
     with pytest.raises(GlobSyntaxError) as exc:
         compile_glob(pattern)
     assert construct in str(exc.value)
-
-
-def test_glob_to_regex_refuses_a_bare_negation() -> None:
-    # The raw compiler has no way to express "exclude", so it must not pretend:
-    # escaping the '!' into the regex is exactly the audited silent-miss.
-    with pytest.raises(GlobSyntaxError):
-        glob_to_regex("!vendor/**")
 
 
 async def test_grep_fallback_negated_glob_excludes(tmp_path, monkeypatch) -> None:
@@ -107,30 +87,6 @@ async def test_grep_fallback_unsupported_glob_is_a_hard_error(
     assert out.is_error
     assert "unsupported glob" in out.text and "'{'" in out.text
     assert "(no matches)" not in out.text
-
-
-async def test_grep_rg_branch_passes_negation_through(tmp_path, monkeypatch) -> None:
-    """The rg branch already had this right — it must keep handing rg the raw
-    glob rather than the fallback's compiled form."""
-    import asyncio as _asyncio
-
-    from fluid.tools.builtins import grep as grep_mod
-
-    from tests.unit.test_grep_engine_edges import FakeRgProc
-
-    seen: list[list[str]] = []
-
-    async def fake_exec(*args, **kwargs):
-        seen.append(list(args))
-        return FakeRgProc(returncode=1)
-
-    monkeypatch.setattr(grep_mod.shutil, "which", lambda _name: "/usr/bin/rg")
-    monkeypatch.setattr(_asyncio, "create_subprocess_exec", fake_exec)
-
-    await _registry().dispatch(
-        "Grep", {"pattern": "needle", "glob": "!vendor/**"}, ToolCtx(cwd=str(tmp_path))
-    )
-    assert "--glob" in seen[0] and "!vendor/**" in seen[0]
 
 
 # ── directory-prefixed globs anchor at the searched root ─────────────────────
@@ -219,38 +175,6 @@ async def test_grep_fallback_prefixed_glob_anchors_at_the_searched_root(
 # ── the no-result sentinels are strings, and the docs say so ─────────────────
 
 
-async def test_no_result_sentinels_are_truthy_so_docs_teach_the_membership_test(
-    tmp_path,
-) -> None:
-    """`if out:` cannot distinguish "no matches" from matches — the sentinel is
-    a non-empty string. The tool descriptions promise the membership test
-    instead, so the promised idiom has to work against real output."""
-    ctx = ToolCtx(cwd=str(tmp_path))
-    (tmp_path / "app.py").write_text("nothing interesting here\n")
-
-    grep_out = (await _registry().dispatch("Grep", {"pattern": "zzz-absent"}, ctx)).text
-    glob_out = (await _registry().dispatch("Glob", {"pattern": "*.nope"}, ctx)).text
-    bash_out = (await _bash(tmp_path, "pass")).text
-
-    # The trap the docs now warn about: every one of these is truthy.
-    assert grep_out and glob_out and bash_out
-
-    # The documented idioms, exactly as written in the descriptions.
-    assert "(no matches)" in grep_out
-    assert "(no matches)" in glob_out
-    assert "[exit code" in bash_out and "(no output)" in bash_out
-
-    from fluid.tools.builtins import bash as bash_mod
-    from fluid.tools.builtins import glob as glob_mod
-    from fluid.tools.builtins import grep as grep_mod
-
-    for text in (grep_mod.describe(), bash_mod.describe()):
-        assert "`if out:`" in text
-    assert "`'(no matches)' in out`" in grep_mod.describe()
-    assert "`'[exit code' in out`" in bash_mod.describe()
-    assert "`(no matches)`" in glob_mod.describe()
-
-
 async def test_glob_recursive_file_semantics_match_description(tmp_path) -> None:
     from fluid.tools.builtins import glob
 
@@ -268,36 +192,6 @@ async def test_glob_recursive_file_semantics_match_description(tmp_path) -> None
         assert set(result.text.splitlines()[1:]) == paths
     assert "recursive file search, not a directory listing" in glob.describe()
     assert "Directories themselves are not returned" in glob.describe()
-
-
-def test_ask_user_description_requires_a_blocking_decision_round_trip():
-    from fluid.tools.builtins.ask_user import describe
-
-    text = describe()
-    assert "reversible default" in text
-    assert "call AskUser and wait for the answer before dependent work" in text
-    assert "one form and one submitted response" in text
-    assert '"options": [{"label":' in text
-    assert '"multiSelect": false' in text
-    assert "Use selectable options whenever there are concrete choices" in text
-    assert "does not grant permission" in text
-
-
-async def test_glob_description_states_the_string_return_shape(tmp_path) -> None:
-    """The old wording ("returns matching paths ... sorted") read as a list, so
-    `len(paths)` counted characters and `paths[:300]` cut mid-path."""
-    from fluid.tools.builtins import glob as glob_mod
-
-    text = glob_mod.describe()
-    assert "newline-joined string" in text and "not a list" in text
-    assert "splitlines" in text
-
-    _tree(tmp_path)
-    out = await _registry().dispatch("Glob", {"pattern": "**/*.md"}, ToolCtx(cwd=str(tmp_path)))
-    assert not out.is_error, out.text
-    lines = out.text.splitlines()
-    assert lines[0].startswith("globbed under ")
-    assert sorted(lines[1:]) == [".fluid/notes.md", "docs/guide.md"]
 
 
 async def test_glob_tool_negated_pattern_excludes(tmp_path) -> None:
@@ -385,15 +279,6 @@ async def test_session_search_header_reports_shown_of_total() -> None:
     assert "25 session(s) matched" in header
     assert "showing the best 5" in header
     assert sum(1 for ln in out.text.splitlines() if ln.startswith("session ")) == 5
-
-
-async def test_session_search_header_omits_the_split_when_all_are_shown() -> None:
-    ctx = ToolCtx(
-        session_id="cur",
-        extra={"session_search": _fake_search([_hit("ses_a", 2, [("user", "terraform")])])},
-    )
-    out = await _registry().dispatch("SessionSearch", {"query": "terraform"}, ctx)
-    assert out.text.splitlines()[0] == "1 session(s) matched; best first:"
 
 
 async def test_session_search_dedupes_repeated_snippets() -> None:

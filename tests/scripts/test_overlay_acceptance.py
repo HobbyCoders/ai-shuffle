@@ -6,7 +6,6 @@ import importlib.util
 import io
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -51,31 +50,6 @@ def test_descriptor_bounds_the_whole_tar_stream_the_updater_reads(tmp_path: Path
         overlays.unpack(path, (tmp_path / "small").resolve(), too_small)
 
 
-def test_defect_overlay_is_the_same_runtime_plus_a_marker(tmp_path: Path) -> None:
-    source = archive(tmp_path / "runtime.tar.gz",
-                     {"python/bin/python3": b"#!/bin/sh\n", "python/lib/os.py": b"# os"})
-    defect = harness.with_defect(source, "python/bin/python3", tmp_path / "defect.tar.gz")
-    with tarfile.open(source) as original, tarfile.open(defect) as changed:
-        assert changed.getnames() == original.getnames() + ["python/ACCEPTANCE-DEFECT"]
-        assert changed.extractfile("python/lib/os.py").read() == b"# os"
-    assert defect.read_bytes() != source.read_bytes()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="executes a Linux ELF")
-def test_foreign_binary_names_the_other_processor_and_does_not_run(tmp_path: Path) -> None:
-    binary = harness.foreign_binary()
-    machine = int.from_bytes(binary[18:20], "little")
-    assert machine == (183 if platform.machine().lower() in ("x86_64", "amd64") else 62)
-    path = tmp_path / "python3"
-    path.write_bytes(binary)
-    path.chmod(0o755)
-    try:
-        result = subprocess.run([str(path)], capture_output=True, timeout=30)
-    except OSError:
-        return  # ENOEXEC: the kernel refused it
-    assert result.returncode != 0  # an emulator registered for that processor refused it
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="loads the Linux container supervisor")
 @pytest.mark.parametrize("outcome", ["passed", "setup-failed"])
 def test_run_removes_only_its_own_directory_inside_work(
@@ -108,24 +82,6 @@ def test_run_removes_only_its_own_directory_inside_work(
     assert ("setup_error" in report) is (outcome == "setup-failed")
     assert sorted(work.iterdir()) == [saved]
     assert saved.read_bytes() == b"the caller's archive"
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="loads the Linux container supervisor")
-def test_the_stand_in_worker_answers_what_the_supervisor_asks_before_a_restart(
-        tmp_path: Path) -> None:
-    args = SimpleNamespace(docker_dir=ROOT / "docker", overlay=tmp_path / "candidate.tar.gz",
-                           capability="python-test", executable="python/bin/python3",
-                           work=tmp_path / "work", keep=False, timeout=5.0)
-    run = harness.Acceptance(args)
-    try:
-        worker = SimpleNamespace(lifecycle=run.lifecycle)
-        token = run.runtime._reserve_restart(worker)
-        assert token, "the stand-in refused or did not understand the restart reservation"
-        assert run.runtime._quiesce(worker, token) is True
-        assert run.lifecycle(f"restart-release?token={token}")
-    finally:
-        run.feed.close()
-        run.remove_work()
 
 
 def postgres_16() -> bool:

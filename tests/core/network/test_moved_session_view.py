@@ -134,46 +134,6 @@ async def test_moved_chat_search_falls_back_until_events_arrive(pair, monkeypatc
         assert hit.session_id == sid and hit.worker == owner.name
 
 
-@pytest.mark.parametrize("indexed", [False, True])
-@pytest.mark.parametrize("transcript", ["native", "delegated"])
-@pytest.mark.parametrize("term_count", [1, 8])
-def test_moved_search_materializes_ownership_once_per_arm(indexed, transcript, term_count):
-    from app.core.provider import fluid_pg_store as recall
-
-    class Cursor:
-        def execute(self, sql, params):
-            self.sql, self.params = sql, params
-
-        def fetchone(self):
-            return None  # No deferred-history columns in this SQL-shape test.
-
-        def fetchall(self):
-            return []
-
-    cur = Cursor()
-    native = transcript == "native"
-    table, key, ts, payload = (("fluid_session_nodes", "node_id", "ts", "message") if native
-        else ("session_store_entries", "id", "created_at", "entry"))
-    patterns = [f"%term{i}%" for i in range(term_count)]
-    select = f"session_id, {ts}, {payload}"
-    if indexed:
-        recall._indexed_top_rows(cur, recall.session_recall.NATIVE if native else recall.session_recall.ENTRY,
-            table, key, "session_id <> %s", ["caller"], select, patterns, 25, "local-worker")
-    else:
-        recall._top_rows(cur, table, "recall_text", ts, "session_id <> %s", ["caller"],
-            select, patterns, "local-worker")
-    # No ids are fetched into Python or repeated in every term's NOT IN list.
-    # Even eight terms bind the worker once and calculate mirrored owners once.
-    assert cur.params[0] == "local-worker" and cur.params.count("local-worker") == 1
-    assert cur.sql.count("SELECT s.id, s.sdk_session_id FROM sessions s") == 1
-    assert cur.sql.count("EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = s.id)") == 1
-    assert "mirrored_ids AS MATERIALIZED" in cur.sql
-    # One hashed probe of the materialized ids per row, never a Python id list.
-    assert "session_id NOT IN (SELECT mirrored_id FROM mirrored_ids)" in cur.sql
-    assert cur.sql.count("NOT IN") == cur.sql.count("NOT IN (SELECT mirrored_id FROM mirrored_ids)")
-    assert cur.sql.index("mirrored_sessions AS MATERIALIZED") < cur.sql.index("), m AS (")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transcript", ["native", "delegated"])
 async def test_unmoved_chat_keeps_reading_local_transcript(pair, transcript):

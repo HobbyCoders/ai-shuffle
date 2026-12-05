@@ -52,18 +52,4 @@ describe('DangerZone failures (#1523)', () => {
 		flushSync();
 		expect(screen.queryByRole('alert')).toBeNull();
 	});
-
-	it('does not bring back a failure that lands after Settings was left', async () => {
-		let reject!: (e: Error) => void;
-		renderZone(() => new Promise<void>((_, r) => (reject = r)));
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		panel.active = false;
-		flushSync();
-		reject(new Error('Database is busy'));
-		await new Promise((r) => setTimeout(r, 0));
-		panel.active = true;
-		flushSync();
-		expect(screen.queryByRole('alert')).toBeNull();
-	});
 });

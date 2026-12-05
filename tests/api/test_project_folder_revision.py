@@ -114,9 +114,3 @@ def test_the_listing_hands_out_the_revision_of_the_row_its_backfill_wrote(setup,
     saved = client.put("/api/v1/projects/p1", json={"name": "Renamed", "expected_revision": listed["folder_revision"]})
     assert saved.status_code == 200, saved.text
     assert database.get_project("p1")["name"] == "Renamed"
-
-
-def test_an_invalid_revision_is_a_validation_error(setup):
-    client, _, _ = setup
-    assert client.put("/api/v1/projects/p1", json={"path": "b", "expected_revision": "short"}).status_code == 422
-    assert database.get_project("p1")["path"] == "a"

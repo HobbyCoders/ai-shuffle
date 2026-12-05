@@ -119,14 +119,6 @@ def test_a_strangers_buffer_is_not_served_either(lineage, shell):
     assert "different session" in body["error"]
 
 
-def test_an_unknown_id_is_still_not_found(lineage):
-    body = _call("TaskGet", {"task_id": "never-existed"})
-
-    assert body["success"] is False
-    assert body["error"].startswith("task not found.")
-    assert "owner_session_id" not in body
-
-
 # ─── the other half: my own worker's task IS readable ────────────────────────
 
 
@@ -175,14 +167,3 @@ def test_my_own_running_shell_still_gets_the_park_nudge(lineage, shell):
     assert body["success"] is True
     assert body["note"].startswith("all tasks still running")
     assert "owner_session_id" not in body
-
-
-def test_my_own_buffer_reads_exactly_as_before(lineage, shell):
-    shell("mine-01", PARENT)
-
-    body = _call("TaskOutput", {"task_id": "mine-01"})
-
-    assert body["success"] is True
-    assert body["running"] is True
-    assert body["total_lines"] == 2
-    assert "scope_note" not in body

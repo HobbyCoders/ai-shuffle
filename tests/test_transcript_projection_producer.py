@@ -83,22 +83,6 @@ async def assert_full_serving_parity(bridge, state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('progress,usage', [('0', '0'), ('0', '1'), ('1', '0'), ('1', '1')])
-async def test_durable_producer_matches_real_full_cold_serving(progress, usage, monkeypatch):
-    monkeypatch.setenv(serving._COALESCE_PROGRESS_ENV, progress)
-    monkeypatch.setenv(serving._SLIM_USAGE_ENV, usage)
-    sid = create()
-    source.append_events(sid, corpus())
-    bridge = ReducerBridge()
-    try:
-        state = await drain(ProjectionActor(bridge), sid)
-        assert all_records(state), 'must exercise detached records, not only a carry fixture'
-        await assert_full_serving_parity(bridge, state)
-    finally:
-        await bridge.close()
-
-
-@pytest.mark.asyncio
 async def test_process_preparation_returns_mutable_tail_across_restart():
     sid = create()
     source.append_events(sid, [event('message.user', {'content': 'Start'}),

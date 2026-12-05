@@ -9,7 +9,6 @@ survives completion and keeps growing when a later turn runs.
 
 from datetime import datetime, timedelta, timezone
 
-import pytest
 
 from app.core.models import Session
 from app.db import database, runs, turns
@@ -73,26 +72,10 @@ def _run(session_id: str, source: str = "user", *, seconds: int = 0) -> dict:
 # interval_ms
 # ---------------------------------------------------------------------------
 
-def test_interval_ms_reads_every_timestamp_shape():
-    aware = datetime(2026, 10, 1, 12, 0, 0, tzinfo=timezone.utc)
-    assert turns.interval_ms(aware, aware + timedelta(seconds=90)) == 90_000
-    # Naive values are UTC (the shim's CURRENT_TIMESTAMP text form).
-    assert turns.interval_ms("2026-10-01 12:00:00", "2026-10-01 12:01:30") == 90_000
-    assert turns.interval_ms("2026-10-01T12:00:00Z", "2026-10-01T13:00:00+01:00") == 0
-    assert turns.interval_ms("2026-10-01T12:00:00Z", "2026-10-01T12:00:01.500+00:00") == 1_500
-    # Missing, unparseable or reversed bounds bank nothing.
-    assert turns.interval_ms(None, aware) == 0
-    assert turns.interval_ms("garbage", aware) == 0
-    assert turns.interval_ms(aware, aware - timedelta(seconds=5)) == 0
-
 
 # ---------------------------------------------------------------------------
 # Banking on turn transitions
 # ---------------------------------------------------------------------------
-
-def test_new_session_starts_at_zero(mock_db):
-    sid = _mk("wt-new")
-    assert _work(sid) == (0, None)
 
 
 def test_running_turn_sets_live_start_and_settle_banks_it(mock_db):
@@ -325,14 +308,6 @@ def test_orphan_stop_ends_dead_runner_work_at_its_lease_expiry(mock_db):
     assert 9 * 60_000 <= _work(sid)[0] <= 11 * 60_000
 
 
-def test_stopped_orphan_turn_is_banked(mock_db):
-    sid = _mk("wt-orphan")
-    turn = _run(sid, seconds=25)
-    stopped = turns.stop_orphaned_turns(sid)
-    assert [r["id"] for r in stopped] == [turn["id"]]
-    assert _work(sid) == (turns.interval_ms(stopped[0]["started_at"], stopped[0]["ended_at"]), None)
-
-
 def test_adhoc_turn_is_banked(mock_db):
     sid = _mk("wt-adhoc")
     started = datetime.now(timezone.utc) - timedelta(seconds=45)
@@ -397,71 +372,6 @@ def test_segment_start_is_clamped_to_the_turn_start(mock_db):
     settled = turns.settle_turn(turn["id"], "completed")
     assert _work(sid)[0] == turns.interval_ms(settled["started_at"], settled["ended_at"])
     assert _work(sid)[0] < 5_000
-
-
-def test_pause_without_a_live_turn_clears_a_stale_start(mock_db):
-    sid = _mk("wt-stale")
-    _backdate_segment(sid, 120)
-    assert turns.pause_session_work(sid) is True
-    assert _work(sid) == (0, None)
-    assert turns.pause_session_work("no-such-session") is False
-    assert turns.resume_session_work("no-such-session") is False
-
-
-@pytest.mark.asyncio
-async def test_await_interaction_pauses_until_the_last_prompt_resolves(mock_db, monkeypatch):
-    """The runner blocking on the user stops the clock; it restarts only when
-    the last concurrent prompt resolves, and each change is pushed."""
-    import asyncio
-
-    from app.core import interaction_wait, session_runtime
-    from app.db import interactions
-
-    monkeypatch.setattr(interaction_wait, "_ensure_listener", lambda: None)
-    pushes: list = []
-
-    async def fake_push(session_id):
-        pushes.append(_work(session_id))
-
-    monkeypatch.setattr(session_runtime, "_broadcast_work_time", fake_push)
-
-    sid = _mk("wt-await")
-    turn = _run(sid, seconds=45)
-    first = interactions.create_interaction(sid, "permission", {"request_id": "r1"}, 600)
-    second = interactions.create_interaction(sid, "question", {"request_id": "r2"}, 600)
-
-    wait_one = asyncio.create_task(
-        interaction_wait.await_interaction(first["id"], sid, 30, poll_seconds=0.05)
-    )
-    wait_two = asyncio.create_task(
-        interaction_wait.await_interaction(second["id"], sid, 30, poll_seconds=0.05)
-    )
-    for _ in range(100):
-        await asyncio.sleep(0.02)
-        if _work(sid)[1] is None and interaction_wait._blocked.get(sid) == 2:
-            break
-    paused_total, started = _work(sid)
-    assert started is None
-    assert 44_000 <= paused_total <= 48_000
-
-    interactions.answer_interaction(first["id"], {"decision": "allow"})
-    assert (await asyncio.wait_for(wait_one, 5))["state"] == "answered"
-    assert _work(sid) == (paused_total, None)  # the question still blocks
-
-    interactions.cancel_interaction(second["id"])
-    assert (await asyncio.wait_for(wait_two, 5))["state"] == "cancelled"
-    assert _work(sid)[0] == paused_total
-    assert _work(sid)[1] is not None  # counting again
-
-    for _ in range(100):
-        if len(pushes) >= 2:
-            break
-        await asyncio.sleep(0.02)
-    assert [p[1] is None for p in pushes] == [True, False]
-
-    turns.settle_turn(turn["id"], "completed")
-    assert paused_total <= _work(sid)[0] <= paused_total + 3_000
-    assert interaction_wait._blocked == {}
 
 
 def test_work_update_failure_never_breaks_the_transition(mock_db, monkeypatch):

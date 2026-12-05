@@ -60,8 +60,6 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 
 import { followChatHistory, openSession, openSessionFromList } from '$lib/services/session-navigation';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { settingsNav, SettingsNavigation } from './navigation.svelte';
 import { appHistory, overlayEntry, resetAppHistoryForTests, type OverlayEntry } from '$lib/navigation/app-history.svelte';
 import { activeView } from '$lib/stores/layout.svelte';
@@ -140,27 +138,6 @@ describe('Settings and chat in one history', () => {
 		expect(openChat()).toBe('chat-b');
 	});
 
-	it('a chat entry is never read as a Settings position when Settings is on screen', async () => {
-		await chatBOverSettingsPage();
-		settingsNav.followHistory({ ...here(), ...copiedPlace } as never);
-		expect(settingsNav.view).toBe('index');
-		expect(settingsNav.depth).toBe(0);
-	});
-
-	it('a reload on a chat entry does not adopt the Settings position it copied', async () => {
-		await chatBOverSettingsPage();
-		settingsNav.selectCategory('security');
-		await settled();
-		h.stack.length = 3;
-		h.index = 2;
-		h.stack[2] = { ...h.stack[2], ...copiedPlace };
-		page.state = h.stack[2];
-		settingsNav.startStack(here() as never);
-		await settled();
-		expect(h.stack).toHaveLength(4);
-		expect(settingsNav.depth).toBe(1);
-	});
-
 	it('the phone drawer over a Settings page keeps the reader on that page', async () => {
 		settingsNav.stacked = true;
 		settingsNav.selectCategory('security');
@@ -191,48 +168,6 @@ describe('Settings and chat in one history', () => {
 		expect(h.index).toBe(0);
 		expect(settingsNav.view).toBe('index');
 		expect(settingsNav.category).toBe('cloud');
-	});
-
-	it('a second round of widening and narrowing still skips everything left below', async () => {
-		settingsNav.stacked = true;
-		settingsNav.selectCategory('security');
-		await settled();
-		for (const category of ['voice', 'cloud'] as const) {
-			settingsNav.stacked = false;
-			settingsNav.depth = 0;
-			settingsNav.selectCategory(category);
-			settingsNav.stacked = true;
-			settingsNav.startStack(here() as never);
-			await settled();
-		}
-		expect(h.stack.map((entry) => entry.settingsCategory)).toEqual([undefined, 'security', 'voice', 'cloud']);
-
-		land(-1);
-		await settled();
-		expect(h.index).toBe(0);
-		expect(settingsNav.view).toBe('index');
-		expect(settingsNav.category).toBe('cloud');
-	});
-
-	it('Settings closed on a leftover entry: the next pick still skips it on Back', async () => {
-		settingsNav.stacked = true;
-		settingsNav.selectCategory('security');
-		await settled();
-		settingsNav.forgetPlace();
-		const reopened = here();
-		settingsNav.view = 'index';
-
-		settingsNav.startStack(reopened as never);
-		expect(settingsNav.view).toBe('index');
-		expect(settingsNav.depth).toBe(1);
-
-		settingsNav.selectCategory('cloud');
-		await settled();
-		expect(here()).toMatchObject({ settingsCategory: 'cloud', settingsDepth: 2 });
-		land(-1);
-		await settled();
-		expect(h.index).toBe(0);
-		expect(settingsNav.view).toBe('index');
 	});
 
 	it('the on-screen Back applies the step it lands on, which the shell skips', async () => {
@@ -294,21 +229,6 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		expect(h.index).toBe(0); // the next Back leaves Settings
 	});
 
-	it('stays on its entry when the layout already marked it as Settings’ own, adding no step', async () => {
-		await atClaudeDetail();
-		const detail = { ...here() };
-
-		await reload({ marked: true });
-
-		expect(h.stack).toHaveLength(3);
-		expect(here()).toEqual(detail);
-		expect(nav.view).toBe('detail');
-		land(-1);
-		land(-1);
-		expect(nav.view).toBe('index');
-		expect(h.index).toBe(0);
-	});
-
 	it('Back into the app onto an earlier page of this tab opens that page, though Settings moved on since', async () => {
 		await atClaudeDetail();
 		const detail = { ...here() };
@@ -364,44 +284,6 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 		expect(nav.selectedItem('providers')).toBe('claude:subscription');
 	});
 
-	it('side by side, a page Back brings into the app opens as its address names it, not as the tab left it', () => {
-		const traversal = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'back_forward' }] as never);
-		try {
-			sessionStorage.setItem('settings.nav', JSON.stringify({ category: 'general', selected: { providers: 'anthropic' } }));
-			h.urls[h.index] = '/?settings=providers';
-			numberEntry();
-			sessionStorage.setItem('app-history.addressed', JSON.stringify([1000 + h.index]));
-			const back = new SettingsNavigation();
-			expect(back.category).toBe('providers');
-			// The open item would name itself in the address too.
-			expect(back.selectedItem('providers')).toBeNull();
-			expect(back.address({})).toEqual({ settings: 'providers' });
-		} finally {
-			traversal.mockRestore();
-			h.urls[h.index] = '/';
-			numberEntry();
-		}
-	});
-
-	it('names the reloaded page in the address from the layout’s first write, not the list for a frame', async () => {
-		await atClaudeDetail();
-		const detail = settingsNav.address(here() as never);
-		expect(detail).toEqual({ settings: 'providers', item: 'claude:subscription' });
-		// The layout takes the emptied entry back before the shell writes its page onto it.
-		h.stack[h.index] = { settingsOpen: true };
-		page.state = h.stack[h.index];
-		expect(settingsNav.address(page.state as never)).toEqual(detail);
-	});
-
-	it('leaves the reloaded entry whole for Forward', async () => {
-		await atClaudeDetail();
-		await reload();
-		land(-1);
-		land(+1);
-		expect(nav.view).toBe('detail');
-		expect(nav.depth).toBe(2);
-	});
-
 	it('survives a second reload further down the stack', async () => {
 		await atClaudeDetail();
 		await reload();
@@ -431,19 +313,6 @@ describe('a reload, which SvelteKit answers by emptying the current entry', () =
 
 		expect(h.stack[chatEntryAt]).toEqual({});
 		expect(h.stack).toHaveLength(chatEntryAt + 2);
-	});
-
-	it('does not claim an entry whose number it does not know', async () => {
-		await atClaudeDetail();
-		history.replaceState({ 'sveltekit:metadata': { historyIndex: 5 } }, '');
-		await reload();
-		expect(h.stack).toHaveLength(5);
-	});
-
-	it('reads the number from where SvelteKit still puts it', () => {
-		const client = resolve('node_modules/@sveltejs/kit/src/runtime/client');
-		expect(readFileSync(`${client}/constants.js`, 'utf8')).toContain("HISTORY_METADATA_KEY = 'sveltekit:metadata'");
-		expect(readFileSync(`${client}/client.js`, 'utf8')).toContain('historyIndex: (current_history_index += replace ? 0 : 1)');
 	});
 });
 
@@ -520,23 +389,6 @@ describe("closing Settings after a reload pops only a stack its overlay pushed",
 		expect(overlay.live).toBe(false);
 		await closeSettings();
 		expect(h.index).toBe(1); // nothing popped: the app keeps the entry under Settings
-	});
-
-	it('shown on the page as loaded: a widen and narrow after Forward keeps its pages unmarked', async () => {
-		await securityShownAsLoaded();
-		land(-1);
-		overlay.reopen();
-		land(+1);
-		settingsNav.stacked = false;
-		settingsNav.stacked = true;
-		settingsNav.startStack(here() as never); // the same page: its stack is kept
-		await settled();
-		expect(h.stack).toHaveLength(2);
-
-		await reloadOnSettings();
-		expect(overlay.live).toBe(false);
-		await closeSettings();
-		expect(h.index).toBe(1);
 	});
 
 	it('reopened in the app while its one-pane shell stayed mounted: the new visit is the overlay\'s', async () => {

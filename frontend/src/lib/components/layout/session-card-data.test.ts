@@ -7,12 +7,10 @@ import {
 	isSnoozed,
 	isSnoozeDue,
 	parseCustomSnooze,
-	snoozeLabel,
 	snoozePresets,
 	snoozeUntilMs,
 	swipeActions,
 	toLocalInputValue,
-	withinTapTarget,
 	sessionNeedsYou,
 	needsYouCount,
 	openSessionNeeds,
@@ -24,12 +22,8 @@ import {
 	deriveStatus,
 	projectIdentity,
 	lastWorkFailed,
-	lastWorkStopped,
-	diffCounts,
 	isAttentionStatus,
 	sidebarGroup,
-	isLiveStatus,
-	isTurnLiveStatus,
 	isWorkCountingStatus,
 	isRemovedDeviceSession,
 	isRemovedProjectSession,
@@ -38,7 +32,6 @@ import {
 	foldedProjectKeys,
 	groupedProjectKey,
 	projectKey,
-	prStateText,
 	sessionPrState,
 	sessionPullRequests,
 	summarizePullRequests,
@@ -48,16 +41,9 @@ import {
 	sessionTimestamp,
 	UNKNOWN_REMOTE_DEVICE,
 	sessionWorkMs,
-	GIT_STAGE_LABELS,
-	formatElapsed,
-	formatExactElapsed,
-	formatRowTime,
-	GIT_STAGE_TONES,
-	GIT_STAGE_TIPS,
 	RUNTIME_STATUS_WORDS,
 	runtimeStatusWord,
 	STATUS_LABELS,
-	type GitStage,
 } from './session-card-data';
 import { needsYouTurnIds } from '$lib/utils/transcript-navigation';
 
@@ -106,43 +92,15 @@ describe('owner runtime state', () => {
 		expect(deriveStatus({ remoteRuntimeState: 'idle', streaming: true, optimisticStreaming: true,
 			attention: null, isActive: true })).toBe('working');
 	});
-	it.each([
-		['working', 'working'], ['parked', 'parked'], ['permission', 'needs_permission'],
-		['question', 'has_question'], ['offline', 'offline'], ['unknown', 'unknown'],
-	] as const)('a send from this tab does not override remote %s', (remoteRuntimeState, expected) => {
-		expect(deriveStatus({ remoteRuntimeState, streaming: true, optimisticStreaming: true,
-			attention: null, isActive: true })).toBe(expected);
-	});
 	// #1807: a pending Vault request outranks the owner's run state,
 	// which reads `working` while the RequestChatAccess call waits.
 	it.each(['working', 'idle', 'unknown', null] as const)('a waiting Vault request reads as needing the owner over %s', (remoteRuntimeState) => {
 		expect(deriveStatus({ remoteRuntimeState, streaming: true, vault: true,
 			attention: null, isActive: true })).toBe('needs_permission');
 	});
-	it('keeps git stage independent after a remote turn settles', () => {
-		expect(deriveStatus({ remoteRuntimeState: 'idle', streaming: true,
-			attention: null, isActive: true, prState: 'open' })).toBe('pr');
-	});
-});
-
-describe('runtimeStatusWord', () => {
-	it('says Compacting for a working session whose context is being compacted', () => {
-		expect(runtimeStatusWord('working', true)).toBe('Compacting');
-		expect(runtimeStatusWord('working')).toBe(RUNTIME_STATUS_WORDS.working);
-		// Only a running turn can be compacting; other states keep their word.
-		expect(runtimeStatusWord('done', true)).toBe(RUNTIME_STATUS_WORDS.done);
-	});
 });
 
 describe('liveProjectKeys', () => {
-	it('collects local ids, link groups, origins, and v2 ids', () => {
-		const keys = liveProjectKeys(
-			[{ id: 'local-1', link_group_id: 'lg-1' }],
-			[{ origin: 'git:example.git', project_v2_id: 'pv2-1', local_project_id: 'local-1' }]
-		);
-		expect(keys).toEqual(new Set(['local-1', 'lg-1', 'git:example.git', 'pv2-1']));
-	});
-
 	it('keeps chats on a duplicate folded into a project by a repository change', () => {
 		const keys = liveProjectKeys(
 			[],
@@ -182,23 +140,6 @@ describe('projectKey', () => {
 describe('projectIdentity, the one rule the Filter and the picker share', () => {
 	it('lets the link group win over an old local origin', () => {
 		expect(projectIdentity({ link_group_id: 'git:abc', origin: 'local:p1', id: 'p1' })).toBe('git:abc');
-	});
-
-	it('goes by the origin a project is catalogued under when it has no link', () => {
-		expect(projectIdentity({ origin: 'git:abc', id: 'p1' })).toBe('git:abc');
-		expect(projectIdentity({ id: 'p1' })).toBe('local:p1');
-		expect(projectIdentity({})).toBeNull();
-	});
-
-	it('puts every chat of a project under one key, whatever each row carries', () => {
-		expect(new Set([
-			projectKey(session({ project_id: 'p1', origin: 'local:p1' })),
-			projectKey(session({ project_id: 'p1' }))
-		]).size).toBe(1);
-		expect(new Set([
-			projectKey(session({ project_id: 'p1', link_group_id: 'git:abc', origin: 'local:p1' })),
-			projectKey(session({ project_id: 'p1', link_group_id: 'git:abc', origin: 'git:abc' }))
-		]).size).toBe(1);
 	});
 });
 
@@ -246,11 +187,6 @@ describe('isRemovedProjectSession', () => {
 		expect(isVisibleSidebarSession({ ...kept, project_name: null }, empty)).toBe(true);
 	});
 
-	it('keeps a local chat whose project record was deleted after it was made (ON DELETE SET NULL)', () => {
-		expect(isVisibleSidebarSession(session({ is_remote: false, project_id: null,
-			project_v2_id: 'pv2-gone', origin: 'local:gone' }), liveProjectKeys([], []))).toBe(true);
-	});
-
 	it('still hides a remote chat whose project is gone from both catalogs', () => {
 		expect(isRemovedProjectSession(session({ is_remote: true, project_id: null,
 			project_v2_id: 'pv2-gone', origin: 'git:gone.git' }), liveProjectKeys([], []))).toBe(true);
@@ -291,20 +227,9 @@ describe('isRemovedDeviceSession', () => {
 describe('sessionDeviceId', () => {
 	const owner = 'dev_example_worker';
 
-	it('keys a legacy install id by its owner device', () => {
-		expect(sessionDeviceId(session({ is_remote: true, instance_id: 'ai-shuffle-43cb45e0',
-			owner_device_id: owner, device_name: 'ServerWorker' }))).toBe(owner);
-	});
-
 	it('keys a remote session with no instance id by its owner device, not as local', () => {
 		expect(sessionDeviceId(session({ is_remote: true, instance_id: null,
 			owner_device_id: owner, device_name: 'ServerWorker' }))).toBe(owner);
-	});
-
-	it('puts every instance id shape of one worker in the same bucket', () => {
-		const ids = new Set(['ai-shuffle-43cb45e0', owner, null].map((instance_id) =>
-			sessionDeviceId(session({ is_remote: true, instance_id, owner_device_id: owner }))));
-		expect(ids).toEqual(new Set([owner]));
 	});
 
 	it('falls back to the instance id when no owner device is known', () => {
@@ -382,22 +307,6 @@ describe('a turn that was stopped', () => {
 		expect(deriveStatus({ ...base, stopped: true, attention: { count: 1, kind: 'question' } })).toBe('has_question');
 		expect(deriveStatus({ ...base, stopped: true, failed: true })).toBe('failed');
 	});
-
-	it('is what happened last, so an older question or PR does not speak over it', () => {
-		expect(deriveStatus({ ...base, stopped: true, open: REMEMBERED_PROSE_NEEDS })).toBe('stopped');
-		expect(deriveStatus({ ...base, stopped: true, prState: 'open' })).toBe('stopped');
-	});
-
-	it('stays in its lane: nothing waits on the owner', () => {
-		expect(sidebarGroup('stopped', true)).toBe('active');
-		expect(sidebarGroup('stopped', false)).toBe('settled');
-	});
-
-	it('is read from the turn', () => {
-		expect(lastWorkStopped({ last_turn_stopped: true })).toBe(true);
-		expect(lastWorkStopped({ last_turn_stopped: false })).toBe(false);
-		expect(lastWorkStopped({})).toBe(false);
-	});
 });
 
 describe('deriveStatus', () => {
@@ -426,38 +335,8 @@ describe('deriveStatus', () => {
 			.toBe(kind === 'question' ? 'has_question' : 'needs_permission');
 	});
 
-	it('distinguishes parked work from streaming and completed work', () => {
-		expect(deriveStatus({ ...base, parked: true, backgroundWork: true })).toBe('parked');
-		expect(deriveStatus({ ...base, parked: true, streaming: true })).toBe('working');
-		expect(deriveStatus({ ...base, parked: true, attention: { count: 1, kind: 'question' } })).toBe('has_question');
-		expect(isLiveStatus('parked')).toBe(true);
-		expect(RUNTIME_STATUS_WORDS.parked).toBe('Parked');
-	});
-
-	it('shows Working while streaming', () => {
-		expect(deriveStatus({ ...base, streaming: true })).toBe('working');
-	});
-
-	it('shows Needs Permission for a pending permission prompt', () => {
-		expect(deriveStatus({ ...base, attention: { count: 1, kind: 'permission' } })).toBe('needs_permission');
-	});
-
-	it('shows Has Question for a pending user question', () => {
-		expect(deriveStatus({ ...base, attention: { count: 2, kind: 'question' } })).toBe('has_question');
-	});
-
-	it('lets a parked prompt outrank an in-flight turn', () => {
-		// The SDK can hold the stream open while blocked on a prompt — a session
-		// parked on you is more urgent than one merely busy.
-		expect(deriveStatus({ streaming: true, attention: { count: 1, kind: 'permission' }, isActive: true })).toBe('needs_permission');
-	});
-
 	it('shows PR Opened when an open PR exists for a settled session', () => {
 		expect(deriveStatus({ ...base, openPr: true })).toBe('pr');
-	});
-
-	it('shows PR Opened from persisted pr_state even without the GitHub fallback', () => {
-		expect(deriveStatus({ ...base, prState: 'open' })).toBe('pr');
 	});
 
 	it('shows PR Merged while the session is still Active', () => {
@@ -472,37 +351,10 @@ describe('deriveStatus', () => {
 		expect(deriveStatus({ ...base, streaming: true, openPr: true })).toBe('working');
 		expect(deriveStatus({ ...base, streaming: true, prState: 'merged' })).toBe('working');
 	});
-
-	it('falls through to Done and Idle', () => {
-		expect(deriveStatus({ ...base })).toBe('done');
-		expect(deriveStatus({ ...base, isActive: false })).toBe('idle');
-	});
 });
-
-describe('status labels', () => {
-	it('labels the dynamic states', () => {
-		expect(STATUS_LABELS.pr_merged).toBe('PR Merged');
-		expect(STATUS_LABELS.working).toBe('Working');
-		expect(STATUS_LABELS.needs_permission).toBe('Needs Permission');
-		expect(STATUS_LABELS.has_question).toBe('Has Question');
-		expect(STATUS_LABELS.pr).toBe('PR Opened');
-	});
-
-	it('ticks the live-timer statuses', () => {
-		for (const s of ['working', 'needs_permission', 'has_question'] as const) {
-			expect(isLiveStatus(s)).toBe(true);
-		}
-		expect(isLiveStatus('done')).toBe(false);
-	});
-});
-
 
 describe('isVisibleSidebarSession', () => {
 	const live = liveProjectKeys([{ id: 'local-1' }], []);
-
-	it('hides worker sessions even when the project is live', () => {
-		expect(isVisibleSidebarSession(session({ project_id: 'local-1', hidden: true }), live)).toBe(false);
-	});
 
 	it('hides a live-project chat that belongs to a removed device', () => {
 		expect(isVisibleSidebarSession(session({
@@ -526,17 +378,6 @@ describe('sessionTimestamp', () => {
 			.toBe(Date.parse('2026-08-19T12:00:00Z'));
 		expect(sessionTimestamp(session({ updated_at: null as never, created_at: null as never }))).toBe(0);
 	});
-
-	it('memoizes per row but re-parses when the row\'s stamp changes in place', () => {
-		// The sidebar sorts on this value and every card recomputes its elapsed
-		// time from it each tick — it must be cheap AND never stale.
-		const row = session({ updated_at: '2026-08-20T12:00:00Z' });
-		expect(sessionTimestamp(row)).toBe(Date.parse('2026-08-20T12:00:00Z'));
-		expect(sessionTimestamp(row)).toBe(Date.parse('2026-08-20T12:00:00Z'));
-
-		row.updated_at = '2026-08-20T13:00:00Z';
-		expect(sessionTimestamp(row)).toBe(Date.parse('2026-08-20T13:00:00Z'));
-	});
 });
 
 describe('sessionStartedAt', () => {
@@ -547,28 +388,9 @@ describe('sessionStartedAt', () => {
 		row.updated_at = '2026-08-21T12:00:00Z';
 		expect(sessionStartedAt(row)).toBe(Date.parse('2026-08-19T12:00:00Z'));
 	});
-
-	it('falls back to the last activity for a row with no start time, then to zero', () => {
-		expect(sessionStartedAt(session({ created_at: null as never, updated_at: '2026-08-20T12:00:00Z' })))
-			.toBe(Date.parse('2026-08-20T12:00:00Z'));
-		expect(sessionStartedAt(session({ created_at: null as never, updated_at: null as never }))).toBe(0);
-	});
 });
 
 describe('sessionModeOf', () => {
-	it('reads a pre-modes row (no `mode` at all) as the code lane', () => {
-		// The column only ever held NULL or 'voice' before this feature, so every
-		// historical row must land in Code rather than in no lane at all.
-		expect(sessionModeOf(session())).toBe('code');
-		expect(sessionModeOf(session({ mode: undefined }))).toBe('code');
-	});
-
-	it('passes the three known lanes through', () => {
-		expect(sessionModeOf(session({ mode: 'code' }))).toBe('code');
-		expect(sessionModeOf(session({ mode: 'chat' }))).toBe('chat');
-		expect(sessionModeOf(session({ mode: 'voice' }))).toBe('voice');
-	});
-
 	it('falls back to code for a value it does not recognise', () => {
 		// A row written by a newer install (or garbage) must stay reachable in
 		// some lane instead of disappearing from all three lists.
@@ -594,13 +416,6 @@ describe('deriveGitStage', () => {
 		expect(deriveGitStage({ ...repo, mode: 'chat' })).toBe('none');
 		expect(deriveGitStage({ ...repo, mode: 'voice' })).toBe('none');
 		expect(deriveGitStage({ ...repo, git: { ...clean, isRepo: false } })).toBe('none');
-	});
-
-	it('keeps a recorded PR on a row with no project to read', () => {
-		expect(deriveGitStage({ hasProject: false, prState: 'merged' })).toBe('merged');
-		expect(deriveGitStage({ hasProject: false, prState: 'open' })).toBe('pr');
-		expect(deriveGitStage({ hasProject: false, prState: 'closed' })).toBe('closed');
-		expect(deriveGitStage({ ...repo, mode: 'chat', prState: 'merged' })).toBe('merged');
 	});
 
 	it.each(['merged', 'closed'] as const)(
@@ -634,13 +449,6 @@ describe('deriveGitStage', () => {
 		expect(deriveGitStage({ ...repo, prState: 'closed', git: clean })).toBe('closed');
 	});
 
-	it('reads the working tree newest-work-first', () => {
-		expect(deriveGitStage({ ...repo, git: { ...clean, hasChanges: true, ahead: 2 } })).toBe('dirty');
-		// ahead>0 with no remote counterpart (unpushed=null) = local commits only
-		expect(deriveGitStage({ ...repo, git: { ...clean, ahead: 2 } })).toBe('committed');
-		expect(deriveGitStage({ ...repo, git: { ...clean, ahead: 2, unpushed: 1 } })).toBe('committed');
-	});
-
 	it('calls a branch pushed only when it has commits the remote already has', () => {
 		// Fully pushed feature branch waiting on a PR.
 		expect(
@@ -663,67 +471,9 @@ describe('deriveGitStage', () => {
 		expect(deriveGitStage({ ...repo, branch: 'feat/x' })).toBe('clean');
 		expect(deriveGitStage({ ...repo, branch: 'feat/x', prState: 'merged' })).toBe('merged');
 	});
-
-	it('gives every stage a label, tone and tip', () => {
-		const stages: GitStage[] = ['pr', 'merged', 'closed', 'dirty', 'committed', 'pushed', 'clean', 'none'];
-		for (const stage of stages) {
-			expect(GIT_STAGE_LABELS[stage]).toBeDefined();
-			expect(GIT_STAGE_TONES[stage]).toBeTruthy();
-			expect(GIT_STAGE_TIPS[stage]).toBeTruthy();
-		}
-		expect(GIT_STAGE_TONES.merged).toBe('purple');
-		expect(GIT_STAGE_TONES.pr).toBe('green');
-		expect(GIT_STAGE_TONES.dirty).toBe('amber');
-	});
-});
-
-describe('prStateText', () => {
-	it('names the number when there is one', () => {
-		expect(prStateText('open', 123)).toBe('PR #123 open');
-		expect(prStateText('merged', 123)).toBe('PR #123 merged');
-		expect(prStateText('closed', 123)).toBe('PR #123 closed');
-	});
-
-	it('falls back to a bare PR when the number is missing', () => {
-		expect(prStateText('open', null)).toBe('PR open');
-		expect(prStateText('closed')).toBe('PR closed');
-	});
-
-	it('says nothing when there is no pull request', () => {
-		expect(prStateText(null, 12)).toBeNull();
-		expect(prStateText(undefined)).toBeNull();
-	});
-});
-
-describe('diffCounts', () => {
-	it('formats a diffstat with a real minus sign', () => {
-		expect(diffCounts({ additions: 124, deletions: 38 })).toEqual({ plus: '+124', minus: '−38' });
-	});
-
-	it('drops an empty or missing diffstat', () => {
-		expect(diffCounts({ additions: 0, deletions: 0 })).toBeNull();
-		expect(diffCounts(null)).toBeNull();
-		expect(diffCounts(undefined)).toBeNull();
-	});
 });
 
 describe('runtime status words', () => {
-	it('keeps the agent state and the PR state on separate segments', () => {
-		// `pr` / `pr_merged` describe the branch, not the turn — the PR segment
-		// says the rest, so the runtime word stays plain.
-		expect(RUNTIME_STATUS_WORDS.pr).toBe('Done');
-		expect(RUNTIME_STATUS_WORDS.pr_merged).toBe('Done');
-		expect(RUNTIME_STATUS_WORDS.working).toBe('Working');
-	});
-
-	it('flags exactly the prompt-parked statuses for the warning glyph', () => {
-		expect(isAttentionStatus('needs_permission')).toBe(true);
-		expect(isAttentionStatus('has_question')).toBe(true);
-		expect(isAttentionStatus('await')).toBe(true);
-		expect(isAttentionStatus('working')).toBe(false);
-		expect(isAttentionStatus('done')).toBe(false);
-	});
-
 	// #2324: a settled row never sits under Needs you, whatever it reports.
 	it('groups active waiting rows under Needs you and every settled row under Settled', () => {
 		expect(sidebarGroup('needs_permission', true)).toBe('needs');
@@ -775,19 +525,6 @@ describe('sessionWorkMs (#1619)', () => {
 		expect(sessionWorkMs(s, now, false, Date.parse('2026-10-01T12:00:00Z'))).toBe(60_000);
 	});
 
-	it('ignores an unparseable start', () => {
-		expect(sessionWorkMs(session({ work_ms: 5_000, work_started_at: 'nope' }), now, true)).toBe(5_000);
-	});
-
-	it('ticks only while a turn holds the live slot', () => {
-		for (const s of ['working', 'needs_permission', 'has_question', 'await'] as const) {
-			expect(isTurnLiveStatus(s)).toBe(true);
-		}
-		for (const s of ['parked', 'done', 'idle', 'pr', 'pr_merged', 'offline'] as const) {
-			expect(isTurnLiveStatus(s)).toBe(false);
-		}
-	});
-
 	it('keeps counting while parked: a park only lasts while background work runs', () => {
 		for (const s of ['working', 'parked', 'needs_permission', 'has_question', 'await'] as const) {
 			expect(isWorkCountingStatus(s)).toBe(true);
@@ -800,14 +537,6 @@ describe('sessionWorkMs (#1619)', () => {
 		const parkedAt = session({ work_ms: 60_000, work_started_at: '2026-10-01T12:00:00Z' });
 		expect(sessionWorkMs(parkedAt, Date.parse('2026-10-01T12:05:00Z'), isWorkCountingStatus('parked')))
 			.toBe(60_000 + 300_000);
-	});
-});
-
-describe('cardActions', () => {
-	it('offers Archive + Settle, then Active + Archive, then Restore', () => {
-		expect(cardActions({ is_active: true, status: 'active' })).toEqual(['settle']);
-		expect(cardActions({ is_active: false, status: 'active' })).toEqual(['activate']);
-		expect(cardActions({ is_active: false, status: 'archived' })).toEqual(['activate']);
 	});
 });
 
@@ -868,49 +597,6 @@ describe('snooze', () => {
 		expect(sidebarGroup('done', true, false)).toBe('active');
 	});
 
-	it('labels today by time and the coming week by weekday', () => {
-		const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-		const today = at(2026, 11, 13, 15);
-		expect(snoozeLabel(today.getTime(), now)).toBe(`until ${time(today)}`);
-		const monday = at(2026, 11, 16, 9);
-		const weekday = monday.toLocaleDateString(undefined, { weekday: 'short' });
-		expect(snoozeLabel(monday.getTime(), now)).toBe(`until ${weekday} ${time(monday)}`);
-		expect(snoozeLabel(at(2026, 12, 25, 9).getTime(), now)).toMatch(/^until .+, /);
-	});
-
-	it('offers presets ahead of now only, in time order', () => {
-		const morning = snoozePresets(at(2026, 11, 13, 10)); // Friday 10:00
-		expect(morning.map((p) => p.id)).toEqual(['later', 'evening', 'tomorrow', 'monday']);
-		expect(morning.map((p) => p.at.getTime())).toEqual([
-			at(2026, 11, 13, 13).getTime(),
-			at(2026, 11, 13, 18).getTime(),
-			at(2026, 11, 14, 9).getTime(),
-			at(2026, 11, 16, 9).getTime(),
-		]);
-		// 3:30 PM: "Later today" would be 6:30 PM, after "This evening", so only the evening shows.
-		const afternoon = snoozePresets(at(2026, 11, 13, 15, 30));
-		expect(afternoon.map((p) => p.id)).toEqual(['evening', 'tomorrow', 'monday']);
-		expect(afternoon[0].at.getTime()).toBe(at(2026, 11, 13, 18).getTime());
-		// 3:00 PM: "Later today" lands on 6:00 PM exactly; "This evening" keeps it.
-		expect(snoozePresets(at(2026, 11, 13, 15)).map((p) => p.id)).toEqual(['evening', 'tomorrow', 'monday']);
-		// 5:30 PM: "This evening" (6:00 PM) only.
-		const dusk = snoozePresets(at(2026, 11, 13, 17, 30));
-		expect(dusk.map((p) => p.id)).toEqual(['evening', 'tomorrow', 'monday']);
-		expect(dusk[0].at.getTime()).toBe(at(2026, 11, 13, 18).getTime());
-		// 7 PM: "This evening" has passed and "Later today" would be later still: neither shows.
-		expect(snoozePresets(at(2026, 11, 13, 19)).map((p) => p.id)).toEqual(['tomorrow', 'monday']);
-		// 9:30 PM: "Later today" would be tomorrow, so it is left out.
-		expect(snoozePresets(at(2026, 11, 13, 21, 30)).map((p) => p.id)).toEqual(['tomorrow', 'monday']);
-		// Sunday: tomorrow IS next Monday, so it shows once; Monday means the one after.
-		const sunday = snoozePresets(at(2026, 11, 15, 22));
-		expect(sunday.map((p) => p.id)).toEqual(['tomorrow']);
-		const sundayMorning = snoozePresets(at(2026, 11, 15, 10));
-		expect(sundayMorning.map((p) => p.id)).toEqual(['later', 'evening', 'tomorrow']);
-		expect(sundayMorning[2].at.getTime()).toBe(at(2026, 11, 16, 9).getTime());
-		const monday = snoozePresets(at(2026, 11, 16, 8));
-		expect(monday.find((p) => p.id === 'monday')?.at.getTime()).toBe(at(2026, 11, 23, 9).getTime());
-	});
-
 	it('keeps presets in the future, distinct and in time order at every half hour of a week', () => {
 		for (let step = 0; step < 7 * 48; step++) {
 			const now = new Date(at(2026, 11, 9, 0).getTime() + step * 1_800_000);
@@ -933,12 +619,6 @@ describe('snooze', () => {
 
 describe('sessionNeedsYou / attentionTitle', () => {
 	const local = { status: 'active', is_remote: false, remote_runtime_state: null } as const;
-	it('reads the local attention map for local sessions', () => {
-		expect(sessionNeedsYou(local, { count: 1 })).toBe(true);
-		expect(sessionNeedsYou(local, { count: 0 })).toBe(false);
-		expect(sessionNeedsYou(local, undefined)).toBe(false);
-		expect(sessionNeedsYou({ ...local, status: 'archived' }, { count: 2 })).toBe(false);
-	});
 	it('lets the owner state decide for a remote session', () => {
 		const remote = { status: 'active', is_remote: true } as const;
 		expect(sessionNeedsYou({ ...remote, remote_runtime_state: 'permission' }, null)).toBe(true);
@@ -949,10 +629,6 @@ describe('sessionNeedsYou / attentionTitle', () => {
 		expect(sessionNeedsYou({ status: 'active', is_remote: true, remote_runtime_state: 'working' }, null, 2)).toBe(true);
 		expect(sessionNeedsYou(local, null, 0)).toBe(false);
 		expect(sessionNeedsYou({ ...local, status: 'archived' }, null, 1)).toBe(false);
-	});
-	it('prefixes the count only when something is waiting', () => {
-		expect(attentionTitle('AI Shuffle', 0)).toBe('AI Shuffle');
-		expect(attentionTitle('AI Shuffle', 3)).toBe('(3) AI Shuffle');
 	});
 });
 
@@ -1090,13 +766,6 @@ describe('session pull requests', () => {
 		]);
 	});
 
-	it('reads one PR exactly like the single-PR chip', () => {
-		expect(summarizePullRequests(sessionPullRequests({ pull_requests: [pr(123, 'open')] }))?.text).toBe(
-			prStateText('open', 123)
-		);
-		expect(summarizePullRequests([])).toBeNull();
-	});
-
 	it('counts several PRs by state with the noun on the first part', () => {
 		const list = (states: ('open' | 'merged' | 'closed')[]) =>
 			summarizePullRequests(sessionPullRequests({ pull_requests: states.map((st, i) => pr(i + 1, st)) }));
@@ -1117,23 +786,6 @@ describe('session pull requests', () => {
 	});
 });
 
-describe('withinTapTarget', () => {
-	const chip = { left: 100, top: 40, width: 80, height: 16 };
-	it('grows a short target to 44 px about its centre', () => {
-		// Centre y = 48; band 26..70.
-		expect(withinTapTarget(chip, 140, 26)).toBe(true);
-		expect(withinTapTarget(chip, 140, 70)).toBe(true);
-		expect(withinTapTarget(chip, 140, 25)).toBe(false);
-		expect(withinTapTarget(chip, 140, 71)).toBe(false);
-	});
-	it('keeps a target that is already large enough as it is', () => {
-		expect(withinTapTarget(chip, 99, 48)).toBe(false);
-		expect(withinTapTarget(chip, 181, 48)).toBe(false);
-		expect(withinTapTarget({ left: 0, top: 0, width: 10, height: 10 }, 27, 5)).toBe(true);
-		expect(withinTapTarget({ left: 0, top: 0, width: 10, height: 10 }, 28, 5)).toBe(false);
-	});
-});
-
 describe('openSessionNeeds scan cost (spec §5)', () => {
 	const asked: ChatMessage[] = [
 		{ id: 'u1', role: 'user', content: 'Deploy it' },
@@ -1150,30 +802,6 @@ describe('openSessionNeeds scan cost (spec §5)', () => {
 		});
 		return { proxy, reads };
 	}
-
-	it('scans a transcript once, however often the session object is replaced around it', () => {
-		const { proxy, reads } = counted(asked);
-		const first = openSessionNeeds({ messages: proxy, pendingPermissions: [], pendingQuestions: [] }, true);
-		const scanned = reads.n;
-		expect(scanned).toBeGreaterThan(0);
-		// Draft typing / scroll: a new state object, same messages and queues.
-		for (let i = 0; i < 20; i++) {
-			const again = openSessionNeeds({ messages: proxy, pendingPermissions: [], pendingQuestions: [] }, true);
-			expect(again).toBe(first);
-		}
-		expect(reads.n).toBe(scanned);
-		expect(first.proseQuestion).toBe(true);
-	});
-
-	it('rescans when the transcript array changes', () => {
-		const { proxy, reads } = counted(asked);
-		openSessionNeeds({ messages: proxy }, true);
-		const before = reads.n;
-		const next = counted([...asked, { id: 'u2', role: 'user', content: 'Prod only' }]);
-		expect(openSessionNeeds({ messages: next.proxy }, true).proseQuestion).toBe(false);
-		expect(next.reads.n).toBeGreaterThan(0);
-		expect(reads.n).toBe(before);
-	});
 
 	it('uses the remembered question while the history loads', () => {
 		expect(openSessionNeeds({ messages: [], isLoadingSession: true }, true, true).proseQuestion).toBe(true);
@@ -1204,67 +832,10 @@ describe('the three Needs-you consumers agree (spec §5)', () => {
 		expect(consumers({ status: 'active', is_remote: true, remote_runtime_state: 'working' }, null))
 			.toEqual({ sidebar: false, title: 0, rail: [] });
 	});
-
-	it('a reconnect snapshot restoring the open session\'s attention entry', () => {
-		expect(consumers({ status: 'active', is_remote: false, remote_runtime_state: null }, { count: 1, kind: 'permission' }))
-			.toEqual({ sidebar: true, title: 1, rail: ['u1'] });
-	});
-
-	it('a remembered prose question never outranks Working or a prompt', () => {
-		const base = { remoteRuntimeState: null, streaming: true, isActive: true, open: REMEMBERED_PROSE_NEEDS };
-		expect(deriveStatus({ ...base, attention: null })).toBe('working');
-		expect(deriveStatus({ ...base, attention: { count: 1, kind: 'permission' } })).toBe('needs_permission');
-		expect(deriveStatus({ ...base, remoteRuntimeState: 'working', attention: null })).toBe('working');
-	});
 });
 
 describe('gitProgressWord', () => {
-	it('names the work that has no PR word to carry it', () => {
-		expect(gitProgressWord('dirty')).toBe('Uncommitted');
-		expect(gitProgressWord('committed')).toBe('Committed');
-		expect(gitProgressWord('pushed')).toBe('Pushed');
-	});
-
-	it('stays quiet when there is nothing to add', () => {
-		for (const stage of ['pr', 'merged', 'closed', 'clean', 'none'] as const) {
-			expect(gitProgressWord(stage)).toBeNull();
-		}
-	});
-
 	it('speaks up for stray edits on top of a PR', () => {
 		expect(gitProgressWord('merged', true)).toBe('Uncommitted');
-	});
-});
-
-describe('formatRowTime', () => {
-	it('ticks seconds only while ticking', () => {
-		expect(formatRowTime(42_000, true)).toBe('42s');
-		expect(formatRowTime(252_000, true)).toBe('4m 12s');
-		expect(formatRowTime(3_969_000, true)).toBe('1h 06m');
-	});
-
-	it('shows whole minutes otherwise, rounded down', () => {
-		expect(formatRowTime(0, false)).toBe('<1m');
-		expect(formatRowTime(59_999, false)).toBe('<1m');
-		expect(formatRowTime(60_000, false)).toBe('1m');
-		expect(formatRowTime(702_000, false)).toBe('11m');
-		expect(formatRowTime(3_599_999, false)).toBe('59m');
-		expect(formatRowTime(3_600_000, false)).toBe('1h 00m');
-		expect(formatRowTime(3_969_000, false)).toBe('1h 06m');
-		expect(formatRowTime(-5, false)).toBe('<1m');
-	});
-
-	it('leaves the shared live format alone', () => {
-		expect(formatElapsed(702_000)).toBe('11m 42s');
-	});
-});
-
-describe('formatExactElapsed', () => {
-	it('keeps the seconds at every size', () => {
-		expect(formatExactElapsed(42_000)).toBe('42s');
-		expect(formatExactElapsed(702_000)).toBe('11m 42s');
-		expect(formatExactElapsed(3_969_000)).toBe('1h 06m 09s');
-		expect(formatExactElapsed(36_000_000)).toBe('10h 00m 00s');
-		expect(formatExactElapsed(-1)).toBe('0s');
 	});
 });

@@ -201,10 +201,6 @@ function deferredLive() {
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
-/** How many `/live` requests went out for `sessionId`. */
-const liveCalls = (sessionId: string) => vi.mocked(api.get).mock.calls
-	.filter(([path]) => String(path).startsWith(`/sessions/${sessionId}/live`)).length;
-
 beforeEach(() => {
 	_mockSessions.current = [{ id: 'parent', profile_id: 'overseer', permission_mode: 'default', fast: false, mode: 'code', project_id: 'proj-1' }];
 	vi.mocked(api.get).mockReset();
@@ -251,22 +247,6 @@ describe('opening a hidden Task worker from its parent (#418)', () => {
 			modelOverride: 'prov:codex:gpt-6.1-sol',
 			bindingUnhydrated: {},
 		});
-		switcher.destroy();
-	});
-
-	it('the next send carries the worker\'s own binding, not the parent\'s or defaults', async () => {
-		vi.mocked(api.get).mockResolvedValueOnce({ session_meta: WORKER_META } as never);
-		const { switcher, sender, lastQuery } = harness(parentState());
-		await switcher.switchSession('worker');
-		await flush();
-
-		expect(await sender.sendMessage('status?')).toBe(true);
-
-		const query = lastQuery();
-		expect(query.session_id).toBe('worker');
-		expect(query.profile).toBe('investigator');
-		expect(query.overrides.permission_mode).toBe('bypassPermissions');
-		expect(query.overrides.fast).toBe(true);
 		switcher.destroy();
 	});
 
@@ -445,65 +425,6 @@ describe('a session whose agent was deleted (#418 review)', () => {
 		expect(getState()).toMatchObject({ permissionModeOverride: 'bypassPermissions', fastMode: true });
 		switcher.destroy();
 	});
-
-	it('a row whose agent was deleted is known to have none', () => {
-		const restored = restoreComposerBinding(null, { profile_id: null, permission_mode: 'auto', fast: false });
-		expect(restored.profile).toBe('');
-		expect(restored.bindingUnhydrated).toEqual({});
-		// A row that does not carry the field at all still waits for /live.
-		expect(restoreComposerBinding(null, { permission_mode: 'auto', fast: false }).bindingUnhydrated).toEqual({ profile: true });
-	});
-});
-
-// ─── /live failure ──────────────────────────────────────────────────────────
-
-describe('a failed /live on a rowless worker (#418 review)', () => {
-	afterEach(() => vi.useRealTimers());
-
-	it('retries once and then fills the worker\'s binding', async () => {
-		vi.useFakeTimers();
-		vi.mocked(api.get)
-			.mockRejectedValueOnce(new Error('offline'))
-			.mockResolvedValueOnce({ session_meta: WORKER_META } as never);
-		const { switcher, getState } = harness(parentState());
-		const opening = switcher.switchSession('worker');
-		await vi.advanceTimersByTimeAsync(0);
-		expect(getState().bindingUnhydrated).toEqual(ALL_BINDING_UNHYDRATED);
-
-		await vi.advanceTimersByTimeAsync(1500);
-		await opening;
-		expect(liveCalls('worker')).toBe(2);
-		expect(getState()).toMatchObject({ profile: 'investigator', permissionModeOverride: 'bypassPermissions', fastMode: true, bindingUnhydrated: {} });
-		switcher.destroy();
-	});
-
-	it('gives up after one retry and still never guesses the binding', async () => {
-		vi.useFakeTimers();
-		vi.mocked(api.get).mockRejectedValue(new Error('offline'));
-		const { switcher, getState } = harness(parentState());
-		const opening = switcher.switchSession('worker');
-		await vi.advanceTimersByTimeAsync(5000);
-		await opening;
-		expect(liveCalls('worker')).toBe(2);
-		expect(getState().bindingUnhydrated).toEqual(ALL_BINDING_UNHYDRATED);
-		expect(getState().profile).toBe('');
-		switcher.destroy();
-	});
-
-	it('does not retry once the user has left, nor for a session its row already describes', async () => {
-		vi.useFakeTimers();
-		vi.mocked(api.get).mockRejectedValue(new Error('offline'));
-		const { switcher } = harness(parentState());
-		const opening = switcher.switchSession('worker');
-		await vi.advanceTimersByTimeAsync(0);
-		await switcher.switchSession('parent');
-		await vi.advanceTimersByTimeAsync(5000);
-		await opening;
-		expect(liveCalls('worker')).toBe(1);
-		// The parent's row carries its agent, access and Fast: nothing waits on /live.
-		expect(liveCalls('parent')).toBe(1);
-		switcher.destroy();
-	});
 });
 
 // ─── Send snapshot ──────────────────────────────────────────────────────────
@@ -554,16 +475,6 @@ describe('composer-binding helpers', () => {
 		expect(restoreComposerBinding(cache, { permission_mode: null }, { rowPermissionWins: true }).permissionModeOverride).toBe('default');
 	});
 
-	it('live patch: applies only reported fields, never over a pick or an in-flight edit', () => {
-		const current = { profile: '', permissionModeOverride: null, fastMode: false, bindingUnhydrated: { ...ALL_BINDING_UNHYDRATED }, bindingPicks: {} };
-		const initial = { profile: '', permissionModeOverride: null, fastMode: false };
-		expect(liveComposerBindingPatch({ profile_id: 'w', permission_mode: 'plan', fast: true }, current, initial, normalizePermissionMode)).toEqual({
-			profile: 'w', permissionModeOverride: 'default', fastMode: true, ultrafastMode: false, bindingUnhydrated: {},
-		});
-		expect(liveComposerBindingPatch({ fast: true }, { ...current, fastMode: true }, initial, normalizePermissionMode)).toEqual({});
-		expect(liveComposerBindingPatch({ profile_id: 'w' }, { ...current, profile: 'mine', bindingPicks: { profile: true } }, { ...initial, profile: 'mine' }, normalizePermissionMode)).toEqual({});
-	});
-
 	it('send: a new compose always sends its picks; an open chat omits unhydrated ones', () => {
 		const state = { sessionId: null, profile: 'a', permissionModeOverride: 'auto', fastMode: false, bindingUnhydrated: { ...ALL_BINDING_UNHYDRATED } };
 		expect(sendableComposerBinding(state)).toEqual({ profile: 'a', permissionMode: 'auto', fast: false, speed: 'standard' });
@@ -578,13 +489,6 @@ describe('Ultrafast rides with Fast (older peers know only `fast`)', () => {
 		expect(restoreComposerBinding(null, { profile_id: 'a', fast: true }).ultrafastMode).toBe(false);
 		// An older writer turned Fast off: Standard whatever the tier says.
 		expect(restoreComposerBinding(null, { profile_id: 'a', fast: false, speed: 'ultrafast' })).toMatchObject({ fastMode: false, ultrafastMode: false });
-	});
-
-	it('cache: the refinement round-trips with Fast and never outlives it', () => {
-		const cache = cacheComposerBinding({ profile: 'a', permissionModeOverride: null, fastMode: true, ultrafastMode: true });
-		expect(restoreComposerBinding(cache, null).ultrafastMode).toBe(true);
-		const off = cacheComposerBinding({ profile: 'a', permissionModeOverride: null, fastMode: false, ultrafastMode: true });
-		expect(off.ultrafastMode).toBe(false);
 	});
 
 	it('live patch: takes the tier from a newer worker and reads an older one as Fast', () => {

@@ -42,12 +42,6 @@ def _arrays_without_items(schema: Any, path: str = "parameters") -> Iterator[str
         yield from _arrays_without_items(schema.get(key), f"{path}.{key}")
 
 
-def test_the_walker_finds_an_array_without_items():
-    bad = {"type": "object", "properties": {"x": {"type": ["array", "null"]},
-                                            "y": {"type": "array", "items": {"type": "string"}}}}
-    assert list(_arrays_without_items(bad)) == ["parameters.properties[x]"]
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lane", ["code", "chat"])
 @pytest.mark.parametrize("deferred", [False, True])

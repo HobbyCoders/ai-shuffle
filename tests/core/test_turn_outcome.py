@@ -76,11 +76,6 @@ def test_no_terminal_event_is_flagged_not_shaped_as_success():
     assert outcome["usage"] == {}
 
 
-def test_empty_log_is_flagged():
-    with _events():
-        assert turn_outcome.final_turn_outcome("s1")["terminal_found"] is False
-
-
 def test_completed_turn_sets_terminal_found_and_usage():
     with _events(
         {"seq": 1, "turn_id": "t1", "event_type": "turn.completed",

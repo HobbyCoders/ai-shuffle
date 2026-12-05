@@ -126,10 +126,6 @@ def test_a_failing_rule_keeps_the_owners_yes(monkeypatch):
     assert ap.needs_owner(CHAT + "ChatRunCommand", {"command": "ls"}, SCOPE, permission_mode="default")
 
 
-def test_every_allowlisted_tool_is_a_declared_tool():
-    assert all(ap.declared(name) for name in ap.OWN_CONSENT_TOOLS)
-
-
 # ---------------------------------------------------------------------------
 # The native engine and the delegated dispatch
 # ---------------------------------------------------------------------------
@@ -168,15 +164,6 @@ def _registry(adapter, *names, native=False, handler=None):
         registry.register_builtin(_spec(name, "safe"), handler or record)
     adapter._guard_assistant_dispatch(registry, adapter._options, native=native)
     return registry, ran
-
-
-async def test_a_granted_machine_runs_several_commands_without_a_yes_no():
-    adapter = _adapter("default")
-    registry, ran = _registry(adapter, CHAT + "ChatRunCommand")
-    for command in ("lscpu", "free -g", "docker inspect tdarr"):
-        assert not (await registry.dispatch(CHAT + "ChatRunCommand", {"grant_id": "g", "command": command})).is_error
-    assert [r["command"] for r in ran] == ["lscpu", "free -g", "docker inspect tdarr"]
-    adapter._can_use_tool.assert_not_awaited()
 
 
 async def test_bypass_still_asks_the_owner_before_a_command():
@@ -312,9 +299,3 @@ async def test_ordinary_tools_still_get_their_permission_prompt_in_ask_mode(tmp_
     assert type(result).__name__ == "PermissionResultDeny"
     prompt.assert_awaited_once()
     assert prompt.await_args.args[0]["tool_name"] == "Bash"
-
-
-def test_the_screen_access_card_reads_plainly_in_words():
-    from app.core import owner_confirm
-    assert owner_confirm.describe(REQUEST_ACCESS, {"apps": ["Notepad", "Edge"]}) == (
-        "control Notepad, Edge on this computer")

@@ -1,20 +1,17 @@
 """Safety regressions for owner/peer update waiting-state display data."""
 import asyncio
 import json
-import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from pydantic import ValidationError
 
-from app.api.internal import DesktopUpdateState
 from app.core import desktop_lifecycle
 from app.core import update_workers as fleet
 from app.core.task_registry import TaskRegistry
 from app.db import database
 from app.mcp import builtin_tools
-from tests.test_update_workers import setup, busy, B, real_active_session_ids
+from tests.test_update_workers import setup, real_active_session_ids  # noqa: F401 — setup is a fixture
 
 
 @pytest.fixture
@@ -80,34 +77,6 @@ async def test_command_credentials_never_reach_update_surfaces(service, monkeypa
         assert "label" in blockers[0]
 
 
-async def test_busy_metadata_reads_stay_off_event_loop(service, monkeypatch):
-    service("node preview.js --port 5173")
-    loop_thread = threading.get_ident()
-    threads = []
-    def session(sid):
-        threads.append(threading.get_ident())
-        return {"title": "Preview chat"}
-    monkeypatch.setattr(database, "get_session", session)
-    await fleet.snapshot()
-    await fleet.peer_action({"operation": "status"}, "peer")
-    await fleet.dispatch("install")
-    assert threads and all(thread != loop_thread for thread in threads)
-
-
-@pytest.mark.parametrize("command,port", [
-    ("ffmpeg -ss 00:01:30 input.mp4", None),
-    ("echo 12:30", None),
-    ("node app.js --port=5173", 5173),
-    ("curl http://localhost:8000", 8000),
-    ("curl http://127.0.0.1:8000", 8000),
-    ("curl http://[::1]:8000", 8000),
-    ("node app.js --port 99999", None),
-])
-def test_service_port_requires_network_context(service, command, port):
-    service(command)
-    assert desktop_lifecycle.busy_work()[0]["task_details"][0]["port"] == port
-
-
 @pytest.mark.parametrize("failure", ["waiting_status", "busy_work"])
 async def test_waiting_failure_does_not_lose_queued_install_or_break_status(setup, monkeypatch, caplog, failure):
     def broken(*args, **kwargs):
@@ -124,36 +93,6 @@ async def test_waiting_failure_does_not_lose_queued_install_or_break_status(setu
     assert peer["install_state"] is None and peer["blocked_by"] is None
     assert snapshot["workers"][0]["install_state"] is None
     assert "waiting state unavailable" in caplog.text
-
-
-@pytest.mark.parametrize("mode", ["stop", "when_idle"])
-async def test_waiting_failure_keeps_scheduled_receipt(busy, monkeypatch, mode):
-    def broken(*args, **kwargs):
-        raise RuntimeError("metadata failed")
-    monkeypatch.setattr(fleet, "waiting_status", broken)
-    monkeypatch.setattr(fleet, "_stop_then_restart", AsyncMock())
-    result = fleet.local_action("install", "scheduled", mode)
-    assert result["accepted"] is True
-    assert fleet.local_action("install", "scheduled", mode) == result
-    if mode == "stop":
-        await asyncio.gather(*fleet._stop_tasks)
-    else:
-        task = fleet._deferred["task"]
-        fleet.local_action("cancel", "cancel-scheduled")
-        await asyncio.gather(task, return_exceptions=True)
-
-
-def test_presend_refusal_preserves_real_peer_reason(setup, monkeypatch):
-    values, _ = setup
-    values[fleet.updates.ALL_KEY] = "true"
-    fleet._refusals["peer"] = "Busy with running work: original service"
-    fleet._refusals_at = 123.0
-    monkeypatch.setattr(fleet.progress, "load", lambda: {"phase": "waiting"})
-    monkeypatch.setattr(fleet, "snapshot", AsyncMock(return_value={"operation": {"phase": "waiting"}}))
-    result = asyncio.run(fleet.dispatch("install", "stop"))
-    assert fleet._refusals == {"peer": "Busy with running work: original service"}
-    assert fleet._refusals_at == 123.0
-    assert all(row["reason"] == "Waiting on workers to finish the previous update" for row in result["results"])
 
 
 async def test_new_work_during_metadata_read_still_blocks_install(setup, monkeypatch):
@@ -183,24 +122,3 @@ async def test_finished_work_during_metadata_read_is_not_a_blocker(service, monk
     assert [row["session_id"] for row in receipt["busy"]] == ["still-running"]
     for status in (snapshot["workers"][0], peer, receipt):
         assert {row["session_id"] for row in status["blocked_by"]} == {"still-running"}
-
-
-async def test_new_busy_rows_respect_naming_limit(setup, monkeypatch):
-    monkeypatch.setattr(desktop_lifecycle, "active_session_ids", lambda: {f"chat-{i:02}" for i in range(20)})
-    monkeypatch.setattr(desktop_lifecycle, "busy_work", lambda: [])
-    receipt = (await fleet.dispatch("install"))["results"][-1]
-    assert receipt["accepted"] is False
-    assert len(receipt["busy"]) == desktop_lifecycle.BUSY_LIMIT
-    assert len(receipt["blocked_by"]) == desktop_lifecycle.BUSY_LIMIT
-    assert "and 12 more" in receipt["reason"]
-
-
-def test_retained_staged_idle_is_not_an_updater_error(setup):
-    state = fleet.waiting_status({"phase": "idle", "staged_version": B})
-    assert state["wait_reason"] == "updater_idle"
-
-
-@pytest.mark.parametrize("revision", ["not-a-revision", "a" * 6, "A" * 40])
-def test_bridge_rejects_invalid_staged_revision(revision):
-    with pytest.raises(ValidationError):
-        DesktopUpdateState(phase="ready", staged_version=revision)

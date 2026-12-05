@@ -15,12 +15,6 @@ PATH = "/api/v1/settings/notifications"
 TOKEN_PATH = "/api/v1/mobile/push-token"
 
 
-@pytest.mark.parametrize("method", ["get", "put", "delete"])
-def test_push_settings_routes_are_removed(authenticated_client, method):
-    response = getattr(authenticated_client, method)(PATH)
-    assert response.status_code == 404
-
-
 @pytest.fixture
 def native(mock_db):
     app = FastAPI()

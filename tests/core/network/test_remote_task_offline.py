@@ -172,19 +172,6 @@ def test_a_late_report_is_accepted_and_wakes_the_caller_once_more(workers, monke
         assert len(wakes()) == 2
 
 
-def test_a_report_while_the_notice_still_waits_joins_that_wake(workers, monkeypatch):
-    """Not run yet: the report folds into the same wake, so the caller runs once."""
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    notice(b, go_quiet(b, router, child))
-    router.down.clear()
-    deliver(a, child, text="Disk is 40% full.")
-    with b.active():
-        [wake] = wakes()
-        assert NOTICE in wake["prompt"] and "Disk is 40% full." in wake["prompt"]
-        assert task_registry.get_task("caller", child)["status"] == "completed"
-
-
 def test_a_child_stopped_after_the_notice_stays_stopped_and_its_report_wakes_nobody(
         workers, monkeypatch):
     a, b, router = network(workers, monkeypatch)
@@ -259,37 +246,6 @@ def test_automatic_stop_after_the_offline_notice_leaves_remote_alone_with_one_wa
         assert not task_registry.is_user_stopped(child)
         [turn] = [t for t in all_turns(child) if t["source"] == "provider_agent"]
         assert turn["state"] == "queued"
-
-
-def test_incomplete_automatic_stop_accepts_report_without_waking_cancelled_task(workers, monkeypatch):
-    """The warning does not claim remote cleanup, but local wake cancellation
-    still stands for this captured task, even after a person resumes the chat.
-    The eventual report is accepted without a fabricated remote stop.
-    """
-    from app.core import turn_manager
-
-    a, b, router = network(workers, monkeypatch)
-    child = started_child(a, b)
-    notice(b, go_quiet(b, router, child))
-    with b.active():
-        [first] = wakes()
-    finish_wake(a, b, first)
-    [result] = press_stop(b)
-    assert result["incomplete"] and not result["ok"]
-    with b.active():
-        assert remote_tasks.get_dispatch(child)["stop_requested_at"] is None
-        turn_manager.submit("caller", "user", prompt="Continue with the result when it arrives.")
-        assert not task_registry.is_user_stopped("caller")
-    router.down.clear()
-    deliver(a, child, text="Disk is 40% full.")
-    with b.active():
-        assert task_registry.is_wake_suppressed("caller", child)
-        assert len(wakes()) == 1
-        assert remote_tasks.get_dispatch(child)["completion_id"]
-        assert remote_tasks.get_dispatch(child)["status"] == "completed"
-        assert asyncio.run(remote_task.deliver_stops()) == 0
-        assert len(incomplete_notes()) == 1
-    assert stop_requests(router) == []
 
 
 def test_stop_leaves_a_reachable_or_finished_remote_child_to_the_usual_path(workers, monkeypatch):

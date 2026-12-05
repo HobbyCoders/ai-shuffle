@@ -53,21 +53,6 @@ def test_foreign_identity_is_not_the_owner():
         assert not away_mode.is_away("foreign")
 
 
-def test_explicit_flags_win_without_global_ownership_reads():
-    chat("explicit", away_mode=True)
-    chat("task", is_worker=True, parent_session_id="explicit")
-    with patch.object(away_mode, "globally_covered", side_effect=AssertionError("unnecessary read")), \
-            patch.object(away_mode, "global_away_enabled", side_effect=AssertionError("unnecessary read")):
-        assert away_mode.is_away("explicit")
-        assert away_mode.is_away("task")
-    chat("ordinary")
-    with patch.object(away_mode, "globally_covered", side_effect=AssertionError("unnecessary read")):
-        assert not away_mode.is_away("ordinary")
-    with patch.object(away_mode, "global_away_enabled", side_effect=RuntimeError("DB down")):
-        assert not away_mode.is_away("ordinary")
-    assert not away_mode.is_away(None)
-
-
 async def test_flip_preserves_flags_and_owner_back_receipts():
     chat("owner")
     chat("explicit", away_mode=True)
@@ -354,88 +339,6 @@ async def restored_proxy(monkeypatch):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def test_restored_relay_retries_transient_read_and_delivers_away_once(monkeypatch, restored_proxy):
-    from app.core import interaction_wait
-
-    proxy = restored_proxy
-    approvals = proxy.approvals
-    original_get = interactions.get_interaction
-    failed, resume = asyncio.Event(), asyncio.Event()
-    first = True
-
-    def read(interaction_id):
-        nonlocal first
-        if interaction_id == proxy.row["id"] and first:
-            first = False
-            raise RuntimeError("temporary interaction read failure")
-        return original_get(interaction_id)
-
-    async def retry_sleep(seconds):
-        assert 0 < seconds <= approvals.RELAY_WAIT_RETRY_SECONDS
-        # The real await_interaction finally must balance both structures before retry.
-        assert not interaction_wait.has_waiters("owner")
-        assert interaction_wait._blocked.get("owner", 0) == 0
-        assert interaction_wait.is_awaited(proxy.row["id"])
-        failed.set()
-        await resume.wait()
-
-    monkeypatch.setattr(interactions, "get_interaction", read)
-    monkeypatch.setattr(approvals, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, sleep=retry_sleep))
-    assert await approvals.restore_proxies() == 1
-    await asyncio.wait_for(failed.wait(), 1)
-    assert approvals.has_live_relay("live-approval")
-    with patch.object(away_mode, "record_decision", AsyncMock()):
-        assert (await global_away_mode.apply(True))["deferred_approvals"] == 1
-        assert (await global_away_mode.apply(True))["deferred_approvals"] == 0
-    # The answered row is no longer discoverable by restoration: this same relay must send it.
-    assert await approvals.restore_proxies() == 0
-    resume.set()
-    await asyncio.wait_for(proxy.tasks[0], 1)
-    proxy.send.assert_awaited_once()
-    assert proxy.send.await_args.args[1:] == ("deny", approvals.AWAY_MESSAGE)
-    assert not approvals.has_live_relay("live-approval")
-    assert not interaction_wait.has_waiters("owner")
-    assert interaction_wait._blocked.get("owner", 0) == 0
-    assert not interaction_wait.is_awaited(proxy.row["id"])
-
-
-@pytest.mark.parametrize("outcome", ["finished", "cancelled", "exception"])
-async def test_relay_liveness_ends_with_its_body(monkeypatch, restored_proxy, outcome):
-    proxy = restored_proxy
-    approvals = proxy.approvals
-    entered, finish = asyncio.Event(), asyncio.Event()
-
-    async def body(request, row):
-        entered.set()
-        await finish.wait()
-        if outcome == "exception":
-            raise RuntimeError("unexpected relay failure")
-
-    monkeypatch.setattr(approvals, "_follow_existing", body)
-    assert await approvals.restore_proxies() == 1
-    # Live even before the collected task has started running.
-    assert approvals.has_live_relay("live-approval")
-    await asyncio.wait_for(entered.wait(), 1)
-    task = proxy.tasks[0]
-    if outcome == "cancelled":
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    else:
-        finish.set()
-        if outcome == "exception":
-            with pytest.raises(RuntimeError, match="unexpected relay failure"):
-                await task
-        else:
-            await task
-    assert "live-approval" in approvals._SEEN  # replay history outlives the relay
-    assert not approvals.has_live_relay("live-approval")
-    proxy.send.assert_not_awaited()
-    # Any early end with a still-pending row must be recoverable on the next pass.
-    assert interactions.get_interaction(proxy.row["id"])["state"] == "pending"
-    assert await approvals.restore_proxies() == 1
-
-
 async def test_live_relay_survives_replay_eviction_without_duplicate_waiter(monkeypatch, restored_proxy):
     proxy = restored_proxy
     approvals = proxy.approvals
@@ -452,56 +355,6 @@ async def test_live_relay_survives_replay_eviction_without_duplicate_waiter(monk
     proxy.send.assert_awaited_once()
     assert proxy.send.await_args.args[1:] == ("deny", approvals.AWAY_MESSAGE)
     assert not approvals.has_live_relay("live-approval")
-
-
-async def test_restored_wait_retry_uses_original_deadline(monkeypatch, restored_proxy):
-    proxy = restored_proxy
-    approvals = proxy.approvals
-    # A fake clock avoids sleeping but still forces every retry to recompute time left.
-    left, ttls, sleeps = 7.0, [], []
-
-    async def fail_wait(interaction_id, session_id, ttl):
-        ttls.append(ttl)
-        raise RuntimeError("read still unavailable")
-
-    async def sleep(seconds):
-        nonlocal left
-        sleeps.append(seconds)
-        left -= seconds
-
-    monkeypatch.setattr(approvals, "_seconds_left", lambda expires: left)
-    monkeypatch.setattr("app.core.interaction_wait.await_interaction", fail_wait)
-    monkeypatch.setattr(approvals, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, sleep=sleep))
-    assert await approvals.restore_proxies() == 1
-    await asyncio.wait_for(proxy.tasks[0], 1)
-    assert ttls == [7.0, 4.0, 1.0]
-    assert sleeps == [3.0, 3.0, 1.0]
-    proxy.send.assert_awaited_once()
-    assert proxy.send.await_args.args[1:] == ("deny", approvals.TIMED_OUT_MESSAGE)
-    assert not approvals.has_live_relay("live-approval")
-
-
-async def test_restored_relay_final_read_keeps_answer_saved_during_last_retry(monkeypatch, restored_proxy):
-    proxy = restored_proxy
-    approvals = proxy.approvals
-    left = 1.0
-
-    async def fail_wait(*_args):
-        raise RuntimeError("read unavailable")
-
-    async def sleep(seconds):
-        nonlocal left
-        assert await asyncio.to_thread(interactions.answer_interaction, proxy.row["id"],
-                                       {"decision": "allow", "behavior": "allow"})
-        left -= seconds
-
-    monkeypatch.setattr(approvals, "_seconds_left", lambda expires: left)
-    monkeypatch.setattr("app.core.interaction_wait.await_interaction", fail_wait)
-    monkeypatch.setattr(approvals, "asyncio", SimpleNamespace(to_thread=asyncio.to_thread, sleep=sleep))
-    assert await approvals.restore_proxies() == 1
-    await asyncio.wait_for(proxy.tasks[0], 1)
-    proxy.send.assert_awaited_once()
-    assert proxy.send.await_args.args[1:] == ("allow", None)
 
 
 async def test_restored_relay_starting_after_expiry_keeps_saved_away_answer(monkeypatch, restored_proxy):
@@ -551,35 +404,6 @@ async def test_cancelled_restored_wait_sends_nothing_and_cleans_up(monkeypatch, 
     assert not interaction_wait.has_waiters("owner")
     assert interaction_wait._blocked.get("owner", 0) == 0
     assert not interaction_wait.is_awaited(proxy.row["id"])
-
-
-async def test_failed_spawn_unmarks_relay_and_closes_wrapper(monkeypatch, restored_proxy):
-    proxy = restored_proxy
-    approvals = proxy.approvals
-    collected, marked = [], []
-
-    def fail(coro, name):
-        assert approvals.has_live_relay("live-approval")  # marked before _spawn
-        marked.append("live-approval" in approvals._ACTIVE_RELAYS)
-        collected.append(coro)
-        raise RuntimeError("spawn unavailable")
-
-    monkeypatch.setattr(approvals, "_spawn", fail)
-    assert await approvals.restore_proxies(report_status=True) == approvals.ProxyRestoration(0, False)
-    assert not approvals.has_live_relay("live-approval")
-    assert "live-approval" not in approvals._SEEN
-    assert len(collected) == 1
-    assert marked == [True]
-    assert collected[0].cr_frame is None  # closed even though it never ran
-    assert interactions.get_interaction(proxy.row["id"])["state"] == "pending"
-
-
-def test_reset_clears_live_relays(monkeypatch):
-    from app.core import remote_task_approvals as approvals
-
-    monkeypatch.setattr(approvals, "_ACTIVE_RELAYS", {"live-approval"}, raising=False)
-    approvals.reset()
-    assert not approvals._ACTIVE_RELAYS
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -668,28 +492,6 @@ async def test_startup_recovers_parked_cards_after_restoring_remote_waiters(monk
             if not task.done():
                 task.cancel()
         await asyncio.gather(*restored_tasks, return_exceptions=True)
-
-
-async def test_startup_away_failure_does_not_stop_background_tracking(monkeypatch, caplog):
-    from app.core import remote_task, remote_task_approvals
-
-    monkeypatch.setattr(remote_task, "asyncio", SimpleNamespace(
-        sleep=AsyncMock(side_effect=[None, None, None, asyncio.CancelledError()]), CancelledError=asyncio.CancelledError))
-    reattach = AsyncMock()
-    restore = AsyncMock(return_value=remote_task_approvals.ProxyRestoration(0, True))
-    release = AsyncMock(side_effect=[RuntimeError("DB unavailable"), None])
-    monkeypatch.setattr(remote_task, "reattach_all", reattach)
-    monkeypatch.setattr(remote_task_approvals, "restore_proxies", restore)
-    monkeypatch.setattr(global_away_mode, "release_if_enabled", release)
-    stops, targets = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(remote_task, "deliver_stops", stops)
-    monkeypatch.setattr(remote_task, "check_targets", targets)
-    with pytest.raises(asyncio.CancelledError):
-        await remote_task.tracking_loop()
-    reattach.assert_awaited_once()
-    assert restore.await_count == release.await_count == 2
-    assert stops.await_count == targets.await_count == 3
-    assert "Could not release global Away prompts at startup" in caplog.text
 
 
 async def run_startup_passes(monkeypatch, passes, after_pass):

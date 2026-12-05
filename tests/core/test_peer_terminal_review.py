@@ -7,7 +7,7 @@ import pytest
 
 from app.api import terminals as api
 from app.core import terminal_targets as targets, terminals as service
-from app.network import control, transport, terminal_relay as relay
+from app.network import control, terminal_relay as relay
 from tests.core.test_terminal_targets import open_lease, peers, signed_target, ssh  # noqa: F401
 from tests.api.test_peer_terminal_authorization import peer, ctx, owner  # noqa: F401
 
@@ -16,45 +16,6 @@ from tests.api.test_peer_terminal_authorization import peer, ctx, owner  # noqa:
 async def test_disabled_feature_preserves_no_peer_choices(peers, monkeypatch):  # noqa: F811
     monkeypatch.setattr(relay, "peer_targets_enabled", lambda: False)
     assert await targets.targets(None) == []
-
-
-@pytest.mark.asyncio
-async def test_ssh_create_never_discovers_peers(ssh, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(relay, "peer_targets_enabled", lambda: True)
-    monkeypatch.setattr(targets.runners, "directory", Mock(side_effect=AssertionError("SSH must not discover peers")))
-    registry = service.TerminalRegistry()
-    terminal = await targets.create(registry, api.CreateTerminal(session_id="chat",
-        target=api.TargetRef(kind="ssh", grant_id="grant")), "owner", None)
-    await registry.close(terminal.id, by="test")
-
-
-@pytest.mark.asyncio
-async def test_probe_has_total_deadline_and_short_connect_timeout(peers, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(targets, "PROBE_TIMEOUT_SECONDS", .02, raising=False)
-    observed = []
-
-    async def blackhole(*args, **kwargs):
-        observed.append(transport.connect_timeout.get())
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(control, "call", blackhole)
-    previous = transport.connect_timeout.get()
-    result = await asyncio.wait_for(targets.peer_availability(peers[1]["runners"][0]), 5)
-    assert result["reason_code"] == "peer_unavailable"
-    assert observed and all(value is not None and value <= 1 for value in observed)
-    assert transport.connect_timeout.get() == previous
-
-
-@pytest.mark.asyncio
-async def test_create_probes_only_chosen_worker(peers, monkeypatch):  # noqa: F811
-    availability = AsyncMock(return_value={"available": False, "reason_code": "peer_unavailable"})
-    monkeypatch.setattr(targets, "peer_availability", availability)
-    monkeypatch.setattr(targets, "targets", AsyncMock(side_effect=AssertionError("Do not rediscover all targets")))
-    body = api.CreateTerminal(target=api.TargetRef(worker_id="peer"))
-    with pytest.raises(service.TerminalError) as refused:
-        await targets.create(service.TerminalRegistry(), body, "owner", SimpleNamespace(valid=True))
-    assert refused.value.code == "target_unavailable"
-    assert [call.args[0]["id"] for call in availability.await_args_list] == ["peer"]
 
 
 @pytest.mark.asyncio

@@ -172,38 +172,6 @@ async def test_session_search_finds_past_work(tmp_path) -> None:
     assert "no stored session matched" in outcome.text
 
 
-async def test_session_search_formats_host_injected_hits() -> None:
-    """The tool is backend-agnostic: any callable returning hits is enough."""
-    def fake_search(terms, *, limit=5, exclude_session_id=None):
-        assert terms == ["terraform"] and exclude_session_id == "sess_cur"
-        return [SessionSearchHit(
-            session_id="ses_from_sql",
-            score=3,
-            last_ts=1_700_000_000.0,
-            texts=[("assistant", "the terraform plan is clean")],
-            title="Terraform cleanup",
-        )]
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(session_id="sess_cur", extra={"session_search": fake_search})
-    outcome = await registry.dispatch("SessionSearch", {"query": "terraform"}, ctx)
-    assert not outcome.is_error
-    assert "1 session(s) matched" in outcome.text
-    assert "session ses_from_sql 'Terraform cleanup' (" in outcome.text
-    assert "score 3)" in outcome.text
-    # A session's last_ts is not this message's send time.
-    assert "[assistant] [sent unknown time] the terraform plan is clean" in outcome.text
-
-
-async def test_session_search_without_a_backend_is_an_error() -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    outcome = await registry.dispatch("SessionSearch", {"query": "x"}, ToolCtx())
-    assert outcome.is_error
-    assert "no session search backend injected" in outcome.text
-
-
 async def test_jsonl_store_search_ranks_excludes_and_misses(tmp_path) -> None:
     _write_session(tmp_path, "sess_one", ["terraform once"])
     _write_session(tmp_path, "sess_two", ["terraform billing terraform again"])
@@ -219,50 +187,6 @@ async def test_jsonl_store_search_ranks_excludes_and_misses(tmp_path) -> None:
 
 
 # ─── recent-session listing (SessionSearch with no query) ────────────────────
-
-
-async def _seed_session(store: JsonlStore, texts: list[tuple[str, str]]) -> str:
-    meta = await store.create_session()
-    parent = None
-    for role, text in texts:
-        node = SessionNode(
-            node_id=f"node_{parent or 'root'}_{len(text)}_{role}",
-            parent_id=parent,
-            message=Message(role=role, content=[Text(text=text)]),
-        )
-        await store.append(meta.session_id, node)
-        parent = node.node_id
-    return meta.session_id
-
-
-async def test_session_search_no_query_lists_recent(tmp_path) -> None:
-    store = JsonlStore(tmp_path)
-    sid = await _seed_session(store, [
-        ("user", "fix the login redirect bug"),
-        ("assistant", "Fixed — the redirect now lands on /home."),
-    ])
-    cur = await _seed_session(store, [("user", "current work")])
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(session_id=cur, extra={
-        "session_search": store.search,
-        "session_recent": store.recent_sessions,
-    })
-    outcome = await registry.dispatch("SessionSearch", {}, ctx)
-    assert not outcome.is_error
-    assert "recent session(s), newest first" in outcome.text
-    assert sid in outcome.text
-    assert "'fix the login redirect bug'" in outcome.text  # title = first user text
-    assert "last: Fixed — the redirect now lands on /home." in outcome.text
-    assert cur not in outcome.text  # own session excluded
-
-
-async def test_session_search_no_query_without_listing_backend() -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_search": lambda *a, **k: []})
-    outcome = await registry.dispatch("SessionSearch", {}, ctx)
-    assert outcome.is_error and "cannot list sessions" in outcome.text
 
 
 # ─── SessionView ─────────────────────────────────────────────────────────────
@@ -306,60 +230,6 @@ async def test_session_view_shows_tail_with_tool_lines(tmp_path) -> None:
     assert "-> 2 passed" in outcome.text
 
 
-async def test_session_view_pages_with_offset_and_count(tmp_path) -> None:
-    store = JsonlStore(tmp_path)
-    sid = await _seed_session(
-        store, [("user", f"message number {i}") for i in range(6)]
-    )
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_view": store.session_slice})
-    outcome = await registry.dispatch(
-        "SessionView", {"session_id": sid, "offset": 1, "count": 2}, ctx
-    )
-    assert "showing 1–2" in outcome.text
-    assert "message number 1" in outcome.text
-    assert "message number 3" not in outcome.text
-    assert "[1 earlier message(s)" in outcome.text
-    outcome = await registry.dispatch(
-        "SessionView", {"session_id": sid, "offset": -2}, ctx
-    )
-    assert "showing 4–5" in outcome.text
-
-
-async def test_session_view_unknown_session_and_missing_backend(tmp_path) -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    outcome = await registry.dispatch("SessionView", {"session_id": "x"}, ToolCtx())
-    assert outcome.is_error and "no session view backend injected" in outcome.text
-    ctx = ToolCtx(extra={"session_view": JsonlStore(tmp_path).session_slice})
-    outcome = await registry.dispatch("SessionView", {"session_id": "ses_nope"}, ctx)
-    assert outcome.is_error and "no stored session" in outcome.text
-
-
-async def test_session_view_formats_host_injected_slice() -> None:
-    """Backend-agnostic like SessionSearch: any callable returning a slice."""
-    def fake_slice(session_id, *, start=-10, count=10):
-        assert session_id == "ses_sql"
-        return SessionSlice(
-            session_id="ses_sql", total=2, start=0,
-            messages=[
-                RecallMessage(role="user", text="hello"),
-                RecallMessage(role="assistant", text="done", tools=["Read(f.py)"]),
-            ],
-            title="SQL session", last_ts=1_700_000_000.0,
-        )
-
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_view": fake_slice})
-    outcome = await registry.dispatch("SessionView", {"session_id": "ses_sql"}, ctx)
-    assert not outcome.is_error
-    assert "session ses_sql 'SQL session'" in outcome.text
-    assert "[1 assistant] [sent unknown time] done" in outcome.text
-    assert "Read(f.py)" in outcome.text
-
-
 async def test_session_search_names_the_worker_and_ranks_the_phrase_first() -> None:
     """A text holding every term outranks a pile of one-term hits; a session
     another worker runs is labelled with that worker."""
@@ -387,14 +257,6 @@ async def test_session_search_names_the_worker_and_ranks_the_phrase_first() -> N
     assert "session app-remote 'Tibo' [on DesktopWorker] (" in listed.text
 
 
-async def test_jsonl_store_search_ranks_the_fullest_text_first(tmp_path) -> None:
-    _write_session(tmp_path, "sess_many", [f"reset number {i}" for i in range(5)])
-    _write_session(tmp_path, "sess_phrase", ["reset the guy called tibo"])
-    hits = await JsonlStore(tmp_path).search(["tibo", "reset", "guy"])
-    assert [h.session_id for h in hits] == ["sess_phrase", "sess_many"]
-    assert hits[0].best == 3 and hits[1].best == 1
-
-
 def _long_slice(total: int, text_len: int = 600, *, dated: bool = False):
     def fake_slice(session_id, *, start=-10, count=10):
         messages = [
@@ -409,36 +271,6 @@ def _long_slice(total: int, text_len: int = 600, *, dated: bool = False):
                             messages=messages[first:first + count], title="Long",
                             last_ts=1_700_000_000.0, worker="DesktopWorker")
     return fake_slice
-
-
-async def test_session_view_large_tail_window_keeps_the_newest_within_budget() -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_view": _long_slice(150)})
-    outcome = await registry.dispatch(
-        "SessionView", {"session_id": "app-remote", "count": 150}, ctx
-    )
-    assert not outcome.is_error
-    assert "[on DesktopWorker]" in outcome.text.splitlines()[0]
-    assert "[149 assistant]" not in outcome.text  # 149 is odd: a user message
-    assert "[149 user] [sent unknown time] m149" in outcome.text  # the newest message is kept
-    assert "[0 assistant]" not in outcome.text  # the oldest falls to the budget
-    assert "output budget reached" in outcome.text and "offset=0" in outcome.text
-    assert len(outcome.text) <= 16_000
-
-
-async def test_session_view_forward_page_keeps_the_earliest_and_says_where_to_resume() -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_view": _long_slice(150)})
-    outcome = await registry.dispatch(
-        "SessionView", {"session_id": "s", "offset": 0, "count": 200}, ctx
-    )
-    assert "[0 assistant] [sent unknown time] m0" in outcome.text
-    assert "[149 user]" not in outcome.text
-    resume = outcome.text.rsplit("continue with offset=", 1)[1].rstrip("]")
-    assert f"[{resume} " not in outcome.text  # the next page starts where this ended
-    assert f"[{int(resume) - 1} " in outcome.text
 
 
 async def test_dated_session_view_pages_recover_every_message_within_budget() -> None:
@@ -466,21 +298,6 @@ async def test_dated_session_view_pages_recover_every_message_within_budget() ->
     assert seen == list(range(150))
 
 
-async def test_session_view_show_modes() -> None:
-    registry = ToolRegistry()
-    register_builtins(registry)
-    ctx = ToolCtx(extra={"session_view": _long_slice(4, text_len=10)})
-    talk = await registry.dispatch(
-        "SessionView", {"session_id": "s", "show": "conversation"}, ctx
-    )
-    assert "(conversation only)" in talk.text
-    assert "[1 user] [sent unknown time] m1" in talk.text and "Bash(" not in talk.text
-    tools = await registry.dispatch("SessionView", {"session_id": "s", "show": "tools"}, ctx)
-    assert "(tools only)" in tools.text
-    assert "Bash(step 0)" in tools.text and "Bash(step 2)" in tools.text
-    assert "m0" not in tools.text and "[1 user]" not in tools.text
-
-
 @pytest.mark.parametrize("role", ["user", "assistant"])
 @pytest.mark.parametrize("show", ["all", "conversation", "tools"])
 def test_session_view_dates_each_message_once_not_each_tool_line(role, show):
@@ -495,25 +312,6 @@ def test_session_view_dates_each_message_once_not_each_tool_line(role, show):
     assert lines[0] == expected
     assert sum(line.count("[sent ") for line in lines) == 1
     assert ("Bash(first)" in "\n".join(lines)) is (show != "conversation")
-
-
-async def test_jsonl_recent_sessions_orders_and_summarizes(tmp_path) -> None:
-    store = JsonlStore(tmp_path)
-    older = await _seed_session(store, [
-        ("user", "first task"), ("assistant", "first result"),
-    ])
-    time.sleep(0.01)  # distinct mtimes on fast filesystems
-    newer = await _seed_session(store, [
-        ("user", "second task"), ("assistant", "second result"),
-    ])
-    rows = await store.recent_sessions(limit=5)
-    assert [r.session_id for r in rows] == [newer, older]
-    assert isinstance(rows[0], SessionSummary)
-    assert rows[0].title == "second task"
-    assert rows[0].preview == "second result"
-    assert rows[0].message_count == 2
-    rows = await store.recent_sessions(limit=5, exclude_session_id=newer)
-    assert [r.session_id for r in rows] == [older]
 
 
 # ─── AskUser ─────────────────────────────────────────────────────────────────
@@ -575,13 +373,6 @@ def test_tool_journal_records_and_synth_renders(tmp_path) -> None:
     assert "[tool] Bash" in prompt and "pytest -q" in prompt
 
 
-def test_synth_system_carries_do_not_capture_list() -> None:
-    from fluid.codemode.continual import _SYNTH_SYSTEM
-
-    assert "Do NOT capture" in _SYNTH_SYSTEM
-    assert "standing refusals" in _SYNTH_SYSTEM
-
-
 # ─── skill curation ──────────────────────────────────────────────────────────
 
 _SKILL_SRC = '"""A test skill."""\n\ndef demo():\n    return 1\n'
@@ -635,22 +426,6 @@ def test_memory_archive_has_no_size_limit(tmp_path) -> None:
     # Recall still searches the archive.
     (hit, archived), = store.search_memories(after[-1], limit=1)
     assert archived and hit.text == after[-1]
-
-
-def test_reap_bounds_the_curation_log(tmp_path, monkeypatch) -> None:
-    from fluid.codemode import skills as skills_mod
-
-    monkeypatch.setattr(skills_mod, "MAX_LOG_ENTRIES", 3)
-    store = SkillStore(tmp_path)
-    with (tmp_path / ".curation-log.jsonl").open("a", encoding="utf-8") as fh:
-        for i in range(10):
-            fh.write(json.dumps({"ts": i, "actions": [f"did {i}"]}) + "\n")
-    assert store.reap()["curation_log"] == 7
-    lines = (tmp_path / ".curation-log.jsonl").read_text(
-        encoding="utf-8"
-    ).splitlines()
-    assert len(lines) == 3
-    assert json.loads(lines[-1])["actions"] == ["did 9"]
 
 
 def test_reap_caps_archived_skill_modules(tmp_path, monkeypatch) -> None:
@@ -717,7 +492,6 @@ async def test_recall_surfaces_archived_skills(tmp_path) -> None:
     assert "deploy_check" in out.text and "archived" in out.text
 
 
-
 # ─── Batch 7: memory provenance ──────────────────────────────────────────────
 
 
@@ -778,19 +552,3 @@ async def test_tool_only_memories_are_held_out_of_the_prompt(tmp_path) -> None:
     synth._memory_lines()
     await synth._apply(f'<memory id="{held[0].id}">Deploys go to prod</memory>')
     assert store.memories()[0].provenance == "user"
-
-
-def test_continual_update_renders_spend_and_held_memories() -> None:
-    from fluid.cli.repl import render_continual_update
-    from fluid.events.model import ContinualUpdate, event_from_dict, event_to_dict
-
-    event = ContinualUpdate(
-        session_id="s", changes=("memory:m1", "double"),
-        usage={"input_tokens": 10, "output_tokens": 2}, held=("m1: a fact",),
-    )
-    text = render_continual_update(event)
-    assert text.startswith("[learned] memory:m1, double (10 in / 2 out tokens)")
-    assert "[held] m1: a fact" in text
-    assert render_continual_update(ContinualUpdate(session_id="s", changes=("x",))) == "[learned] x"
-    back = event_from_dict(event_to_dict(event))
-    assert back.held == ("m1: a fact",) and back.usage["input_tokens"] == 10

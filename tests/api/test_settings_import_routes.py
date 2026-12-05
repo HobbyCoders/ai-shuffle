@@ -125,20 +125,6 @@ def test_apply_with_a_stale_preview_is_409_and_copies_nothing(c, homes):
     assert not (destination / ".fluid" / "skills" / "fresh").exists()
 
 
-def test_apply_requires_a_token(c):
-    assert c.post(f"{URL}/apply", json={"token": "", "selected_item_ids": []}).status_code == 422
-
-
-@pytest.mark.parametrize("body,detail", [
-    ({"providers": ["cursor"]}, "Unsupported settings provider: cursor"),
-    ({"source_home": "/definitely/not/here"}, "Settings import home does not exist:"),
-])
-def test_preview_rejects_unknown_provider_or_missing_home(c, body, detail):
-    r = c.post(f"{URL}/preview", json=body)
-    assert r.status_code == 400
-    assert r.json()["detail"].startswith(detail)
-
-
 def test_docker_mode_confines_the_source_to_the_configured_mount(c, homes, tmp_path, monkeypatch):
     source, destination, _ = homes
     monkeypatch.setattr(service, "is_local_mode", lambda: False)

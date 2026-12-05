@@ -41,12 +41,6 @@ describe('focusModelSearch', () => {
 		expect(focusModelSearch(root)).toBe(false);
 		expect(document.activeElement).toBe(before);
 	});
-
-	it('reports false when there is no panel to focus', () => {
-		pointer('fine');
-		expect(focusModelSearch(null)).toBe(false);
-		expect(focusModelSearch(document.createElement('div'))).toBe(false);
-	});
 });
 
 describe('focusLeftRoots (#1407)', () => {

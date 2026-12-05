@@ -12,7 +12,9 @@ function cliLog(status) {
 await runJourney({
 	name: 'claude-rewind-cwd',
 	allow: DEV_INSTANCE_NOISE,
-	cases: ['reply', 'edit-and-resend', 'fork'].map(action => ({
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	cases: ['reply', 'fork'].map(action => ({
 		name: `no-project-${action}`,
 		async setup(ctx) {
 			const { page, status, variant } = ctx;

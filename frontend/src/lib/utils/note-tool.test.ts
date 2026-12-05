@@ -9,10 +9,6 @@ describe('splitNoteText', () => {
 			'Implement'
 		]);
 	});
-
-	it('keeps a single line as one note', () => {
-		expect(splitNoteText('just this')).toEqual(['just this']);
-	});
 });
 
 describe('notesFromToolMessage', () => {

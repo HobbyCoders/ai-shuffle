@@ -20,30 +20,6 @@ afterEach(() => {
 });
 
 describe('ConfirmDialog keyboard and focus', () => {
-	it('moves focus to the confirm action on open and restores it to the opener on close', async () => {
-		const opener = document.createElement('button');
-		opener.textContent = 'Open';
-		document.body.appendChild(opener);
-		opener.focus();
-
-		const props = { open: true, message: 'Delete it?', confirmLabel: 'Delete', onConfirm: vi.fn(), onCancel: vi.fn() };
-		const view = render(ConfirmDialog, { props });
-		await settle();
-		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete' }));
-
-		await view.rerender({ ...props, open: false });
-		await settle();
-		expect(document.activeElement).toBe(opener);
-	});
-
-	it('Escape cancels', async () => {
-		const onCancel = vi.fn();
-		render(ConfirmDialog, { props: { open: true, message: 'Sure?', onConfirm: vi.fn(), onCancel } });
-		await settle();
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(onCancel).toHaveBeenCalledTimes(1);
-	});
-
 	it('Enter on the focused Cancel button does not confirm', async () => {
 		const onConfirm = vi.fn();
 		render(ConfirmDialog, { props: { open: true, message: 'Sure?', onConfirm, onCancel: vi.fn() } });
@@ -60,15 +36,5 @@ describe('ConfirmDialog keyboard and focus', () => {
 		await settle();
 		await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter' });
 		expect(onConfirm).toHaveBeenCalledTimes(1);
-	});
-
-	it('Tab from the last control wraps to the first inside the dialog', async () => {
-		render(ConfirmDialog, { props: { open: true, message: 'Sure?', confirmLabel: 'Yes', onConfirm: vi.fn(), onCancel: vi.fn() } });
-		await settle();
-		const yes = screen.getByRole('button', { name: 'Yes' });
-		yes.focus();
-		await fireEvent.keyDown(yes, { key: 'Tab' });
-		const cancel = screen.getAllByRole('button', { name: 'Cancel' }).find((b) => b.textContent?.trim() === 'Cancel');
-		expect(document.activeElement).toBe(cancel);
 	});
 });

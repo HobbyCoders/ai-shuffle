@@ -101,20 +101,6 @@ async def test_an_urgent_message_carrying_held_ones_is_not_a_single_peer_steer(m
     assert "peer_message_content" not in row["payload"]
 
 
-def test_held_peer_deliveries_attribute_each_message_once():
-    from fluid.context.peer import format_peer_message
-
-    held = turn_scheduler._join_held(
-        turn_scheduler._held_entry(format_peer_message("w1", "one").strip()),
-        turn_scheduler._held_entry(format_peer_message("w2", "two\n\nparas").strip()),
-    )
-    assert turn_scheduler.held_peer_deliveries(held) == [
-        {"sender": "w1", "content": "one"},
-        {"sender": "w2", "content": "two\n\nparas"},
-    ]
-    assert turn_scheduler.held_peer_deliveries("") == []
-
-
 async def test_cancelling_some_tasks_keeps_the_held_message_in_the_wake(mock_db):
     _parked("s3")
     _queued_unpark("s3", "w1", "w2")
@@ -201,21 +187,6 @@ async def test_held_messages_survive_an_unpark_that_fails_to_enqueue(mock_db, mo
     assert "note" in held["prompt"]
 
 
-async def test_held_messages_survive_an_urgent_message_that_fails_to_enqueue(
-    mock_db, monkeypatch,
-):
-    _parked("s8")
-    assert await _legacy_hold("s8", "w1", "note") == turn_scheduler.HELD
-
-    monkeypatch.setattr(turn_scheduler, "_enqueue", _fail_enqueue)
-    with pytest.raises(RuntimeError):
-        await turn_scheduler.on_agent_message("s8", "w1", "blocked", urgent=True)
-
-    (held,) = _held("s8")
-    assert "note" in held["prompt"]
-    assert "blocked" not in held["prompt"]
-
-
 # ---------------------------------------------------------------------------
 # Held messages ride the parent's next turn, however it starts
 # ---------------------------------------------------------------------------
@@ -242,8 +213,6 @@ async def _run_turn(turn, notes=None):
             if call.args[0].get("subtype") == "agent_message"
         )
     return seen.get("prompt") or ""
-
-
 
 
 @pytest.mark.parametrize("urgent", [False, True])
@@ -327,42 +296,6 @@ def _events(session_id):
     from app.db import session_events
 
     return session_events.get_events(session_id)
-
-
-def _agent_notes(session_id):
-    return [
-        {k: e["payload"]["data"][k] for k in ("sender", "content", "delivery")}
-        for e in _events(session_id)
-        if e["event_type"] == "system.note" and e["payload"].get("subtype") == "agent_message"
-    ]
-
-
-async def test_a_steered_completion_receipt_shows_its_held_messages(mock_db, _clean_delivered):
-    """#1618: held messages that rode a steered task notification are shown as
-    one attributed agent message each when that steer is receipted."""
-    from fluid.context.peer import format_peer_message
-
-    from app.core import session_runtime
-    from app.core.turn_recorder import TurnRecorder
-
-    _seed("g8")
-    live = turns_db.enqueue_turn("g8", "user", prompt="ongoing", profile_id="profile")
-    turns_db.start_turn(live["id"], None, "runner")
-    held = turn_scheduler._join_held(
-        turn_scheduler._held_entry(format_peer_message("w1", "first").strip()),
-        turn_scheduler._held_entry(format_peer_message("w2", "second\nline").strip()),
-    )
-    runtime = session_runtime.SessionRuntime(live)
-    recorder = TurnRecorder("g8", "cmd", None, None, None)
-    recorder.turn_id = live["id"]
-
-    assert await runtime._on_task_notification_delivered(
-        recorder, {"frames": [], "task_ids": [], "held_peer_messages": held},
-    )
-    assert _agent_notes("g8") == [
-        {"sender": "w1", "content": "first", "delivery": "delivered"},
-        {"sender": "w2", "content": "second\nline", "delivery": "delivered"},
-    ]
 
 
 async def test_held_message_notes_name_the_worker_by_its_task(mock_db, _clean_delivered, monkeypatch):

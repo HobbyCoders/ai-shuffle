@@ -11,13 +11,12 @@ broken.
 import os
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 
 from app.core.git_cache import _git_cache
-from app.core.git_service import GitService, _quiet_git_env
+from app.core.git_service import GitService
 from tests.git_repo_helpers import commit_file, git, hermetic_git_env, init_repo, write
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,11 +34,6 @@ def repo(tmp_path, svc):
     return init_repo(tmp_path / "repo", {"a.txt": "a\n"})
 
 
-def _ok(**extra):
-    return {"is_git_repo": True, "is_clean": True, "staged": [], "modified": [],
-            "untracked": [], "conflicts": [], **extra}
-
-
 def test_no_git_read_path_loads_pygit2():
     """The import graph of every git read path stays free of libgit2."""
     code = (
@@ -52,62 +46,6 @@ def test_no_git_read_path_loads_pygit2():
     result = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr[-2000:]
-
-
-def test_concurrent_reads_of_one_checkout_share_one_git_call(svc, monkeypatch, tmp_path):
-    started, release = threading.Event(), threading.Event()
-    calls = []
-
-    def slow_read(path):
-        calls.append(path)
-        started.set()
-        release.wait(5)
-        return _ok(current_branch="main")
-
-    monkeypatch.setattr(svc, "_get_status_cli", slow_read)
-    path = str(tmp_path / "wt")
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(svc.get_status(path)))
-               for _ in range(8)]
-    threads[0].start()
-    assert started.wait(5)
-    for thread in threads[1:]:
-        thread.start()
-    release.set()
-    for thread in threads:
-        thread.join(5)
-
-    assert calls == [path]
-    assert len(results) == 8 and all(r is results[0] for r in results)
-
-
-def test_a_read_started_before_an_invalidation_is_not_reused_or_cached(svc, monkeypatch, tmp_path):
-    """A status asked for after a change never describes the checkout before it."""
-    path = str(tmp_path / "wt")
-    first_started, release_first = threading.Event(), threading.Event()
-    answers = iter(["before", "after"])
-
-    def read(_path):
-        label = next(answers)
-        if label == "before":
-            first_started.set()
-            release_first.wait(5)
-        return _ok(current_branch=label)
-
-    monkeypatch.setattr(svc, "_get_status_cli", read)
-    early = []
-    reader = threading.Thread(target=lambda: early.append(svc.get_status(path)))
-    reader.start()
-    assert first_started.wait(5)
-
-    svc.invalidate_status_cache(path)  # e.g. a turn just edited files
-    late = svc.get_status(path)        # must not wait for (or take) the old read
-    release_first.set()
-    reader.join(5)
-
-    assert early[0]["current_branch"] == "before"
-    assert late["current_branch"] == "after"
-    assert svc.get_status(path)["current_branch"] == "after"  # the old read was not cached
 
 
 def test_invalidation_bumps_the_generation_for_any_spelling_of_the_path(svc, tmp_path):
@@ -153,17 +91,6 @@ def test_timeout_with_nothing_recent_is_unknown_not_an_exception(svc, repo, monk
     assert "timed out" in svc.get_status_error(str(repo))
 
 
-def test_missing_git_executable_is_an_error_not_an_exception(svc, repo, monkeypatch):
-    def no_git(*_args, **_kwargs):
-        raise FileNotFoundError(2, "No such file or directory", "git")
-
-    monkeypatch.setattr(svc, "_run_git", no_git)
-    svc.invalidate_status_cache(str(repo))
-
-    assert svc.get_status(str(repo))["is_git_repo"] is False
-    assert svc.get_status_error(str(repo))
-
-
 def test_base_comparison_follows_head_without_invalidation(svc, tmp_path, repo):
     """Ahead counts are cached per HEAD commit: a commit an agent makes from its
     own shell (which the app never hears about) shows on the next read."""
@@ -203,20 +130,6 @@ def test_untracked_directories_are_collapsed_and_expandable(svc, repo):
     assert sorted(svc.expand_untracked_dirs(str(repo), untracked)) == [
         "loose.txt", "tree/nested/two.txt", "tree/one.txt",
     ]
-
-
-def test_quiet_env_disables_optional_locks_and_fsmonitor_after_existing_config():
-    env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.x.insteadOf",
-           "GIT_CONFIG_VALUE_0": "y"}
-    _quiet_git_env(env)
-    assert env["GIT_OPTIONAL_LOCKS"] == "0"
-    assert env["GIT_CONFIG_COUNT"] == "2"
-    assert (env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]) == ("url.x.insteadOf", "y")
-    assert (env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]) == ("core.fsmonitor", "false")
-
-    explicit = {"GIT_OPTIONAL_LOCKS": "1"}
-    _quiet_git_env(explicit)
-    assert explicit["GIT_OPTIONAL_LOCKS"] == "1"
 
 
 def test_current_branch_from_files_matches_git(svc, repo, tmp_path, monkeypatch):

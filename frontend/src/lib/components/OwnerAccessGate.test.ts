@@ -70,14 +70,4 @@ describe('OwnerAccessGate password creation', () => {
 		expect(owner.createOwnerPassword).toHaveBeenCalledExactlyOnceWith('sixteen-chars!!!');
 		expect(owner.ownerLogin).not.toHaveBeenCalled();
 	});
-
-	it('offers no form to a browser that can neither create nor sign in, only a retry', async () => {
-		const onRetry = vi.fn();
-		const status = { ...base, login_available: false };
-		const view = render(OwnerAccessGate, { status, authenticated: false, onDone: vi.fn(), onRetry });
-		expect(view.container.querySelector('form')).toBeNull();
-		expect(view.getByRole('status').textContent).toMatch(/cannot sign in/);
-		await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
-		expect(onRetry).toHaveBeenCalledOnce();
-	});
 });

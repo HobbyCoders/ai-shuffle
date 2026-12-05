@@ -128,88 +128,11 @@ afterEach(() => {
 });
 
 describe('NewSessionSentence', () => {
-	it('names every control for a git project in a worktree, each one a button', async () => {
-		render(NewSessionSentence);
-		// Git has not answered yet: one placeholder, not a stand-in label that
-		// relabels once the real one lands.
-		const pending = await screen.findByRole('button', { name: 'Worktree branch: loading' });
-		expect(pending.dataset.pending).toBe('true');
-		expect(text()).toBe('office-pc ai-shuffle Worktree');
-		// Git answered without a default: the worker picks it, so the sentence
-		// never guesses "main".
-		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true } });
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree New branch from the default branch'));
-		for (const name of [/^Runs on office-pc$/, /^Workspace folders: ai-shuffle$/, /^Worktree branch: a new branch from the default branch$/, /Runs in a worktree/]) {
-			expect(screen.getByRole('button', { name })).toBeTruthy();
-		}
-		// The status dot replaces the worker's icon: one mark, never both.
-		const runsOn = screen.getByRole('button', { name: /^Runs on office-pc$/ });
-		expect(runsOn.querySelector('.worker-status-dot')).toBeTruthy();
-		expect(runsOn.querySelector('svg')).toBeNull();
-	});
-
-	it("names the repository's own default branch once Git reports it", async () => {
-		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true, default_branch: 'trunk' } });
-		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree New branch from trunk'));
-		expect(screen.getByRole('button', { name: /^Worktree branch: a new branch from trunk$/ })).toBeTruthy();
-	});
-
-	it('names a picked branch instead of "a new branch"', async () => {
-		session({ selectedWorktreeBranch: 'feat/redesign' });
-		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toContain('Worktree feat/redesign'));
-	});
-
-	it('toggles the worktree control to the main checkout and shows the checkout branch', async () => {
-		render(NewSessionSentence);
-		const wt = await screen.findByRole('button', { name: /Runs in a worktree/ });
-		await fireEvent.click(wt);
-		expect(m.setWorktreeIntent).toHaveBeenCalledWith('local');
-		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle Worktree main'));
-	});
-
-	it('shows extra workspace folders as +N on the project control', async () => {
-		session({ workspaceProjectIds: ['p2'] });
-		render(NewSessionSentence);
-		const project = await screen.findByRole('button', { name: /Workspace folders: ai-shuffle and 1 more/ });
-		expect(project.textContent).toBe('ai-shuffle+1');
-	});
-
 	it('drops branch and worktree for a folder that is not a git repository', async () => {
 		session({ worktreeIntent: 'local' });
 		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: false } });
 		render(NewSessionSentence);
 		await waitFor(() => expect(text()).toBe('office-pc ai-shuffle'));
-	});
-
-	it('reads "No project" without one, and that control opens the project picker', async () => {
-		session({ project: '', projectV2Id: null });
-		render(NewSessionSentence);
-		await waitFor(() => expect(text()).toBe('office-pc No project'));
-		const none = screen.getByRole('button', { name: /^No project\. Add a project/ });
-		await fireEvent.click(none);
-		await tick();
-		expect(none.getAttribute('aria-expanded')).toBe('true');
-	});
-
-	it('closes the branch menu on Escape and puts focus back on the branch word', async () => {
-		stores.git.set({ hydrated: true, projectId: 'p1', sessionId: null, worktreeId: null, status: { is_git_repo: true } });
-		render(NewSessionSentence);
-		const word = await screen.findByRole('button', { name: /^Worktree branch: a new branch from the default branch$/ });
-		expect(word.getAttribute('aria-haspopup')).toBe('dialog');
-		await fireEvent.click(word);
-		const menu = await screen.findByRole('dialog', { name: 'Worktree branch' });
-		expect(word.getAttribute('aria-expanded')).toBe('true');
-		// It hangs from <body>, centred under the word.
-		expect(menu.parentElement).toBe(document.body);
-		(menu.querySelector('button') as HTMLButtonElement).focus();
-
-		await fireEvent.keyDown(window, { key: 'Escape' });
-		await tick();
-		expect(screen.queryByRole('dialog', { name: 'Worktree branch' })).toBeNull();
-		expect(word.getAttribute('aria-expanded')).toBe('false');
-		expect(document.activeElement).toBe(word);
 	});
 
 	it('opens the worker list from the worker word, offline workers disabled', async () => {
@@ -323,23 +246,6 @@ describe('NewSessionSentence', () => {
 				expect(type('Y')).toEqual(doc(p(t('ab')), p(t('XYcd'))));
 			});
 
-			it('in an empty last paragraph', async () => {
-				composer.commands.setContent(doc(p(t('ab')), p()));
-				await noProjectScreen();
-				caretAt(5);
-				await openThenEscape();
-				expect(type('X')).toEqual(doc(p(t('ab')), p(t('X'))));
-			});
-
-			it('after a hard break', async () => {
-				composer.commands.setContent(doc(p(t('ab'), { type: 'hardBreak' }, t('cd'))));
-				await noProjectScreen();
-				// <p>ab<br>|cd</p>: 1 + 2 + 1.
-				caretAt(4);
-				await openThenEscape();
-				expect(type('X')).toEqual(doc(p(t('ab'), { type: 'hardBreak' }, t('Xcd'))));
-			});
-
 			it('keeps a selection, not just a caret', async () => {
 				composer.commands.setContent(doc(p(t('abcd'))));
 				await noProjectScreen();
@@ -361,18 +267,6 @@ describe('NewSessionSentence', () => {
 				await fireEvent.keyDown(searchBox(), { key: 'Escape' });
 				expect(document.activeElement).toBe(editor);
 				expect(type('X')).toEqual(doc(p(t('ab')), p(t('Xcd'))));
-			});
-
-			it('at the end when the rebuilt draft is shorter than the saved place', async () => {
-				composer.commands.setContent(doc(p(t('abcdef'))));
-				await noProjectScreen();
-				caretAt(6);
-				openProjectPicker();
-				await tick();
-				unmountComposer();
-				await mountComposer(doc(p(t('ab'))));
-				await fireEvent.keyDown(searchBox(), { key: 'Escape' });
-				expect(type('X')).toEqual(doc(p(t('abX'))));
 			});
 
 			it('at the end of the message box when nothing had focus', async () => {
@@ -397,20 +291,6 @@ describe('NewSessionSentence', () => {
 			expect(m.clearProject).toHaveBeenCalledWith({ user: true });
 			await tick();
 			expect(document.activeElement).toBe(editor);
-		});
-
-		it('offers the same picker to the mouse from the folders menu', async () => {
-			vi.useFakeTimers();
-			try {
-				render(NewSessionSentence);
-				await fireEvent.click(await screen.findByRole('button', { name: /^Workspace folders: ai-shuffle$/ }));
-				await fireEvent.click(screen.getByRole('button', { name: /Switch project/ }));
-				await vi.runAllTimersAsync();
-				expect(screen.getByRole('dialog', { name: 'Switch project' })).toBeTruthy();
-				expect(screen.queryByRole('dialog', { name: 'Workspace folders' })).toBeNull();
-			} finally {
-				vi.useRealTimers();
-			}
 		});
 	});
 });

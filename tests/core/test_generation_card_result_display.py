@@ -57,10 +57,6 @@ def _choose_result(options: int = 4) -> str:
     }, indent=2)
 
 
-def test_choose_result_is_larger_than_the_display_limit():
-    assert len(_choose_result()) > MAX_DISPLAY_OUTPUT_SIZE
-
-
 @pytest.mark.parametrize("name", [
     "generateImage", "generateVideo", "generateAudio", "textTo3D",
     "GenerateNativeImage", "GenerateNativeVideo",

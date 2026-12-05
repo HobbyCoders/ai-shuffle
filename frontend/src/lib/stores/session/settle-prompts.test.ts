@@ -135,17 +135,6 @@ describe('settle dismisses prose questions (#2324)', () => {
 		expect(proseQuestionSessions.current.has('bg')).toBe(true);
 	});
 
-	it('dismisses the open session\'s transcript question', () => {
-		const h = harness('s1');
-		h.setMessages(asked(5));
-		expect(isTranscriptProseDismissed(proseQuestionDismissals.current, 's1', h.state.messages)).toBe(false);
-
-		dismissSettledSessionPrompts('s1', h.deps);
-		expect(isTranscriptProseDismissed(proseQuestionDismissals.current, 's1', h.state.messages)).toBe(true);
-		// A later question in the transcript is not dismissed.
-		expect(isTranscriptProseDismissed(proseQuestionDismissals.current, 's1', asked(9))).toBe(false);
-	});
-
 	it('the late PATCH leaves a prose question asked after the settle was sent', () => {
 		const h = harness('open');
 		rememberLeavingProseQuestion('bg', asked(5));
@@ -180,26 +169,5 @@ describe('settle dismisses prose questions (#2324)', () => {
 		// Leaving the chat remembers B, which stays marked.
 		rememberLeavingProseQuestion('s1', h.state.messages);
 		expect(proseQuestionSessions.current.has('s1')).toBe(true);
-	});
-
-	it('positionless: a delayed PATCH snapshot of A keeps question B', () => {
-		const h = harness('s1');
-		h.setMessages(legacy(1));
-		const snap = snapshotSessionPrompts('s1', h.attention, h.state);
-		dismissSettledSessionPrompts('s1', h.deps);
-
-		h.setMessages([...legacy(1), ...legacy(2)]);
-		dismissSettledSessionPrompts('s1', h.deps, snap);
-		expect(isTranscriptProseDismissed(proseQuestionDismissals.current, 's1', h.state.messages)).toBe(false);
-
-		// Same for a remembered positionless question of a background session.
-		const bg = harness('open');
-		rememberLeavingProseQuestion('bg', legacy(1));
-		const bgSnap = snapshotSessionPrompts('bg', bg.attention, bg.state);
-		dismissSettledSessionPrompts('bg', bg.deps);
-		expect(proseQuestionSessions.current.has('bg')).toBe(false);
-		rememberLeavingProseQuestion('bg', [...legacy(1), ...legacy(2)]);
-		dismissSettledSessionPrompts('bg', bg.deps, bgSnap);
-		expect(proseQuestionSessions.current.has('bg')).toBe(true);
 	});
 });

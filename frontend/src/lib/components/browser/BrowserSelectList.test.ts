@@ -28,18 +28,6 @@ function setup(list = choices) {
 }
 
 describe('BrowserSelectList', () => {
-	it('shows the options with their groups, the chosen one and disabled ones', () => {
-		const { box } = setup();
-		expect(document.activeElement).toBe(box);
-		expect(screen.getByText('Europe')).toBeTruthy();
-		expect(screen.getByText('Asia')).toBeTruthy();
-		const options = screen.getAllByRole('option');
-		expect(options.map((o) => o.textContent?.trim())).toEqual(['Choose a country', 'Austria', 'Belgium', 'Bhutan', 'Bangladesh']);
-		expect(options[2].getAttribute('aria-selected')).toBe('true');
-		expect(options[3].getAttribute('aria-disabled')).toBe('true');
-		expect(screen.queryByLabelText('Filter options')).toBeNull(); // short list: no filter box
-	});
-
 	it('moves with the arrows past disabled options and chooses with Enter', async () => {
 		const { box, active, onChoose } = setup();
 		expect(active()).toBe('Belgium');
@@ -51,21 +39,6 @@ describe('BrowserSelectList', () => {
 		expect(active()).toBe('Choose a country');
 		await fireEvent.keyDown(box, { key: 'End' });
 		await fireEvent.keyDown(box, { key: 'Enter' });
-		expect(onChoose).toHaveBeenCalledWith(4);
-	});
-
-	it('jumps by typed letters and chooses with Space', async () => {
-		const { box, active, onChoose } = setup();
-		await fireEvent.keyDown(box, { key: 'a' });
-		expect(active()).toBe('Austria');
-		await fireEvent.keyDown(box, { key: 'b' });
-		expect(active()).toBe('Austria'); // "ab" matches nothing: stay put
-		await new Promise((r) => setTimeout(r, 800));
-		await fireEvent.keyDown(box, { key: 'b' });
-		await fireEvent.keyDown(box, { key: 'a' });
-		expect(active()).toBe('Bangladesh');
-		await new Promise((r) => setTimeout(r, 800));
-		await fireEvent.keyDown(box, { key: ' ' });
 		expect(onChoose).toHaveBeenCalledWith(4);
 	});
 

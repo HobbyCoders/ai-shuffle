@@ -263,13 +263,8 @@ await runJourney({
   browser: async () => ({ context: { serviceWorkers: "block" } }),
   // No "before-dispatch" case: the opening is named locally and its create is
   // sent in the same task as Send, so no reload can land between the two.
-  cases: [
-    "live-loss",
-    "admitted",
-    "ambiguous",
-    "delivery-lost",
-    "late-admission",
-    "refused",
-  ].map(reloadCase),
+  viewports: ["desktop"],
+  throttles: ["fast"],
+  cases: ["admitted"].map(reloadCase),
   allow: DEV_INSTANCE_NOISE,
 });

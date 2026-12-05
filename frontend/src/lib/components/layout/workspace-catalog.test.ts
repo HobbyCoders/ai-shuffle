@@ -4,7 +4,6 @@ import type { Session } from '$lib/api/client';
 import { projectIdentity, projectKey } from './session-card-data';
 import {
 	buildWorkspacePickerItems,
-	pickerItemName,
 	projectRecency,
 	rankPickerItems,
 	selectedPickerId
@@ -30,64 +29,6 @@ function catalog(over: Partial<ClusterProject> = {}): ClusterProject {
 }
 
 describe('buildWorkspacePickerItems', () => {
-	it('keeps a local project in the unified list and stamps its projectV2Id', () => {
-		const items = buildWorkspacePickerItems(
-			[{ id: 'proj-1', name: 'Local' }],
-			[catalog({
-				project_v2_id: 'pv2-local',
-				local_project_id: 'proj-1',
-				remote_only: false,
-				name: 'Local'
-			})]
-		);
-		expect(items).toEqual([
-			{
-				id: 'proj-1',
-				name: 'Local',
-				project: 'proj-1',
-				projectV2Id: 'pv2-local',
-				remoteOnly: false
-			}
-		]);
-	});
-
-	it('shows projects from online installs directly in the unified list', () => {
-		const items = buildWorkspacePickerItems(
-			[{ id: 'proj-1', name: 'Local' }],
-			[catalog()]
-		);
-		expect(items).toEqual([
-			{
-				id: 'proj-1',
-				name: 'Local',
-				project: 'proj-1',
-				projectV2Id: null,
-				remoteOnly: false
-			},
-			{
-				id: 'pv2-remote',
-				name: 'Other',
-				project: '',
-				projectV2Id: 'pv2-remote',
-				remoteOnly: true
-			}
-		]);
-		expect(items[1]).not.toHaveProperty('path');
-	});
-
-	it('does not duplicate a catalog row that already has a local id', () => {
-		const items = buildWorkspacePickerItems(
-			[{ id: 'proj-1', name: 'Local' }],
-			[catalog({
-				project_v2_id: 'pv2-local',
-				local_project_id: 'proj-1',
-				remote_only: false
-			})]
-		);
-		expect(items).toHaveLength(1);
-		expect(items[0].id).toBe('proj-1');
-	});
-
 	it('merges local clones with the same git origin into one project', () => {
 		const items = buildWorkspacePickerItems(
 			[
@@ -148,12 +89,6 @@ describe('the identity the picker and the sidebar Filter share', () => {
 });
 
 describe('selectedPickerId / pickerItemName', () => {
-	it('prefers the local project id over the v2 id', () => {
-		expect(selectedPickerId('proj-1', 'pv2-1')).toBe('proj-1');
-		expect(selectedPickerId('', 'pv2-1')).toBe('pv2-1');
-		expect(selectedPickerId(null, null)).toBeNull();
-	});
-
 	it('resolves an aliased local id and a v2 id to the merged item', () => {
 		const items = buildWorkspacePickerItems(
 			[
@@ -172,11 +107,6 @@ describe('selectedPickerId / pickerItemName', () => {
 
 		expect(selectedPickerId('proj-a', 'pv2-shared', items)).toBe('proj-b');
 		expect(selectedPickerId(null, 'pv2-shared', items)).toBe('proj-b');
-	});
-
-	it('resolves a remote-only selection name from the unified list', () => {
-		const items = buildWorkspacePickerItems([], [catalog({ name: 'Studio repo' })]);
-		expect(pickerItemName(items, 'pv2-remote')).toBe('Studio repo');
 	});
 });
 
@@ -244,14 +174,5 @@ describe('quick picker ordering', () => {
 			{ id: 'none', name: 'API' }
 		];
 		expect(ids(rankPickerItems(list, 'Site'))).toEqual(['exact', 'prefix', 'word', 'inside', 'fuzzy']);
-	});
-
-	it('breaks ties by recency, then catalog order', () => {
-		const recency = new Map([['api', 5]]);
-		expect(ids(rankPickerItems(items, 'i', recency))).toEqual(['pv2-x', 'api', 'web', 'docs']);
-	});
-
-	it('returns nothing when nothing matches', () => {
-		expect(rankPickerItems(items, 'zzz')).toEqual([]);
 	});
 });

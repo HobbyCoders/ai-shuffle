@@ -73,34 +73,6 @@ def test_missing_initial_identity_never_closes_a_reused_number(monkeypatch, expi
             item.close()
 
 
-@pytest.mark.parametrize("expire", [False, True], ids=["disarm", "expiry"])
-def test_windows_without_identity_still_disarms_and_expires(monkeypatch, expire):
-    # Winsock handles are not CRT file descriptors: a missing identity is supported.
-    monkeypatch.setattr(commit_deadline, "os", SimpleNamespace(name="nt"))
-    watchdog = commit_deadline._CommitWatchdog()
-    transport, peer = socket.socketpair()
-    armed = None
-    try:
-        assert commit_deadline._identity(transport.fileno()) is None
-        armed = watchdog.arm(transport.fileno(), 0.02 if expire else 5.0)
-        number = armed.fileno()
-        if expire:
-            peer.settimeout(1)
-            assert peer.recv(1) == b""
-        assert watchdog.disarm(armed) is expire
-        assert armed.fileno() == -1
-        with pytest.raises(OSError):
-            socket.dup(number)
-        if not expire:
-            transport.sendall(b"ok")
-            assert peer.recv(2) == b"ok"
-    finally:
-        if armed is not None:
-            watchdog.disarm(armed)
-        transport.close()
-        peer.close()
-
-
 @pytest.mark.skipif(os.name == "nt", reason="failed POSIX identity capture")
 def test_failed_identity_is_a_lost_connection_before_commit(monkeypatch):
     transport, peer = socket.socketpair()

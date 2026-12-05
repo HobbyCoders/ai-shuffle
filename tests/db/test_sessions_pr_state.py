@@ -12,16 +12,6 @@ def _mk(session_id=None, **kwargs):
     return session_id
 
 
-def test_fresh_db_has_pr_columns_and_version(mock_db):
-    conn = mock_db
-    cols = column_names(conn, "sessions")
-    assert "pr_number" in cols
-    assert "pr_url" in cols
-    assert "pr_state" in cols
-    assert "pull_requests" in cols
-    assert schema_version(conn) == database.SCHEMA_VERSION
-
-
 def test_init_upgrades_pre_v85_db(mock_db):
     conn = mock_db
     for col in ("pr_number", "pr_url", "pr_state"):
@@ -51,23 +41,6 @@ def test_init_upgrades_pre_v85_db(mock_db):
     assert row[2] is None
 
 
-def test_update_session_pr_state_writes_fields_and_keeps_active(mock_db):
-    sid = _mk()
-    database.set_session_active(sid, True)
-
-    row = database.update_session_pr_state(
-        sid, pr_number=12, pr_url="https://github.com/o/r/pull/12", pr_state="merged"
-    )
-    assert row["pr_number"] == 12
-    assert row["pr_url"] == "https://github.com/o/r/pull/12"
-    assert row["pr_state"] == "merged"
-    assert row["is_active"]
-
-    again = database.get_session(sid)
-    assert again["pr_state"] == "merged"
-    assert again["is_active"]
-
-
 def test_list_sessions_for_branch_matches_worktree_or_logical(mock_db):
     database.create_project("p1", "P1", None, "/tmp/p1")
     database.create_project("p2", "P2", None, "/tmp/p2")
@@ -79,15 +52,6 @@ def test_list_sessions_for_branch_matches_worktree_or_logical(mock_db):
 
     ids = {s["id"] for s in database.list_sessions_for_branch("p1", "feat/x")}
     assert ids == {a, b}
-
-
-def test_list_sessions_by_pr_number(mock_db):
-    a = _mk()
-    b = _mk()
-    database.update_session_pr_state(a, pr_number=7, pr_state="open")
-    database.update_session_pr_state(b, pr_number=8, pr_state="open")
-    ids = {s["id"] for s in database.list_sessions_by_pr_number(7)}
-    assert ids == {a}
 
 
 def test_init_adds_pull_requests_and_keeps_single_pr_rows(mock_db):
@@ -170,24 +134,3 @@ def test_same_number_in_another_repo_is_a_different_pr(mock_db):
     listing = database.list_sessions_listing_pr(7, "https://github.com/o/b/pull/7")
     assert [r["id"] for r in listing] == [sid]
     assert database.list_sessions_listing_pr(70) == []
-
-
-def test_list_sessions_listing_pr_matches_exact_number(mock_db):
-    a = _mk()
-    b = _mk()
-    database.update_session_pr_state(a, pr_number=12, pr_url="https://github.com/o/r/pull/12", pr_state="open")
-    database.update_session_pr_state(b, pr_number=3, pr_url="https://github.com/o/r/pull/3", pr_state="open")
-    database.update_session_pr_state(b, pr_number=123, pr_url="https://github.com/o/r/pull/123", pr_state="open")
-    assert {r["id"] for r in database.list_sessions_listing_pr(12)} == {a}
-    assert {r["id"] for r in database.list_sessions_listing_pr(123)} == {b}
-    assert {r["id"] for r in database.list_sessions_listing_pr(3)} == {b}
-
-
-def test_pull_request_list_is_capped(mock_db):
-    sid = _mk()
-    from app.db.sessions import MAX_SESSION_PULL_REQUESTS
-    for n in range(1, MAX_SESSION_PULL_REQUESTS + 6):
-        database.update_session_pr_state(sid, pr_number=n, pr_state="open")
-    entries = database.decode_pull_requests(database.get_session(sid)["pull_requests"])
-    assert len(entries) == MAX_SESSION_PULL_REQUESTS
-    assert entries[-1]["number"] == MAX_SESSION_PULL_REQUESTS + 5

@@ -33,18 +33,6 @@ async function fixture(t, { version = '0.9.0', platform = 'mac', arch = 'arm64',
  return { directory, file, entry, hub, requests, updates };
 }
 
-test('installer checks apply to macOS and Linux only; Windows keeps its own path', () => {
- assert.equal(installerPlatform('darwin'), 'mac');
- assert.equal(installerPlatform('linux'), 'linux');
- assert.equal(installerPlatform('win32'), null);
- assert.equal(isNewerVersion('0.9.0', '0.8.18'), true);
- assert.equal(isNewerVersion('0.10.0', '0.9.9'), true);
- assert.equal(isNewerVersion('1.0.0', '0.99.99'), true);
- assert.equal(isNewerVersion('0.8.18', '0.8.18'), false);
- assert.equal(isNewerVersion('0.8.17', '0.8.18'), false);
- assert.equal(isNewerVersion('0.9.0', '0.9.0-dev.3+gabc1234'), false);
-});
-
 test('a newer signed entry for this platform and architecture is offered, and only the list is fetched', async t => {
  const f = await fixture(t);
  const result = await f.updates().check();

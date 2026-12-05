@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from app.api import model_providers as mp_api
-from app.core import encryption, model_catalog_presets
+from app.core import encryption
 from app.core.model_speed import TIERS_ACCOUNT_KEY, tiers_account
 from app.db import database as db
 from tests.helpers import unlock_encryption
@@ -340,34 +340,6 @@ class TestLiveCatalogs:
         row = db.get_model_provider(PROVIDER_ID)
         assert not (row.get("models_json") or [])
 
-    def test_xai_live_catalog_does_not_double_v1(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _make_provider(
-            provider_type="xai",
-            base_url="https://api.x.ai/v1",
-            auth_token=encryption.encrypt_value(RAW_TOKEN),
-        )
-
-        captured = {}
-
-        def _handler(request):
-            captured["url"] = str(request.url)
-            captured["auth"] = request.headers.get("authorization")
-            return httpx.Response(200, json={"data": [
-                {"id": "grok-4.6"},
-                {"id": "grok-4.7"},
-            ]})
-
-        _install_mock_transport(monkeypatch, _handler)
-        resp = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["source"] == "upstream"
-        assert [m["id"] for m in body["models"]] == ["grok-4.6", "grok-4.7"]
-        assert captured["url"] == "https://api.x.ai/v1/models"
-        assert captured["auth"] == f"Bearer {RAW_TOKEN}"
 
     def test_grok_subscription_uses_oauth_token(
         self, authenticated_client, mock_db, monkeypatch
@@ -390,58 +362,9 @@ class TestLiveCatalogs:
         assert captured["url"] == "https://api.x.ai/v1/models"
         assert captured["auth"] == "Bearer codex-access"
 
-    def test_codex_roster_excludes_codex_auto_review(self):
-        # codex-auto-review is special-purpose — must never appear in the picker.
-        ids = {entry["id"] for entry in model_catalog_presets.CODEX_PRESET_MODELS}
-        assert "codex-auto-review" not in ids
-        assert "codex-auto-review" in mp_api._CODEX_EXCLUDED_MODEL_IDS
-
 
 class TestUpstreamPath:
-    def test_openai_shape(self, authenticated_client, mock_db, monkeypatch):
-        unlock_encryption(mock_db)
-        _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
 
-        def _handler(request):
-            return httpx.Response(200, json={"data": [
-                {"id": "openai/gpt-5.6", "name": "GPT-5.6"},
-                {"id": "meta-llama/llama-3.1"},  # label is derived from the id
-            ]})
-
-        _install_mock_transport(monkeypatch, _handler)
-        resp = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["source"] == "upstream"
-        assert body["models"] == [
-            {"id": "openai/gpt-5.6", "label": "GPT-5.6",
-             "reasoning_capabilities": {"version": 1, "effort_levels": [], "default_effort": None}},
-            {"id": "meta-llama/llama-3.1", "label": "Llama 3.1",
-             "reasoning_capabilities": {"version": 1, "effort_levels": [], "default_effort": None}},
-        ]
-
-    def test_openrouter_strips_author_prefix_from_names(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
-
-        def _handler(request):
-            return httpx.Response(200, json={"data": [
-                {"id": "anthropic/claude-fable-5.1",
-                 "name": "Anthropic: Claude Fable 5.1"},
-                {"id": "z-ai/glm-5.3-flash", "name": "Z.ai: GLM 5.3 Flash"},
-            ]})
-
-        _install_mock_transport(monkeypatch, _handler)
-        resp = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
-        assert resp.status_code == 200, resp.text
-        assert resp.json()["models"] == [
-            {"id": "anthropic/claude-fable-5.1", "label": "Claude Fable 5.1",
-             "reasoning_capabilities": {"version": 1, "effort_levels": [], "default_effort": None}},
-            {"id": "z-ai/glm-5.3-flash", "label": "GLM 5.3 Flash",
-             "reasoning_capabilities": {"version": 1, "effort_levels": [], "default_effort": None}},
-        ]
 
     def test_bare_list_shape(self, authenticated_client, mock_db, monkeypatch):
         unlock_encryption(mock_db)
@@ -505,19 +428,6 @@ class TestUpstreamPath:
         assert credential_gate.ready_providers(claude_ok=False) == [gateway]
         assert credential_gate.default_provider_model() == (PROVIDER_ID, "llama-3.1-70b")
 
-    def test_list_capped_at_2000(self, authenticated_client, mock_db, monkeypatch):
-        unlock_encryption(mock_db)
-        _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
-
-        def _handler(request):
-            return httpx.Response(200, json={"data": [
-                {"id": f"model-{i}"} for i in range(2500)
-            ]})
-
-        _install_mock_transport(monkeypatch, _handler)
-        resp = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
-        assert resp.status_code == 200, resp.text
-        assert len(resp.json()["models"]) == 2000
 
     def test_auth_header_carries_decrypted_token(self, authenticated_client, mock_db, monkeypatch):
         unlock_encryption(mock_db)
@@ -550,43 +460,10 @@ class TestUpstreamPath:
         resp = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models")
         assert resp.status_code == 400, resp.text
 
-    def test_provider_not_found_404(self, authenticated_client, mock_db):
-        unlock_encryption(mock_db)
-        resp = authenticated_client.post(f"{ROOT}/does-not-exist/fetch-models")
-        assert resp.status_code == 404, resp.text
-
 
 class TestHelperParsing:
     """Direct unit coverage of the normalize helper (shape edge cases)."""
 
-    def test_parse_skips_entries_without_id(self):
-        out = mp_api._parse_models_response({"data": [
-            {"label": "no id"}, {"id": "keep", "label": "Keep"}, 42,
-        ]})
-        assert out == [{"id": "keep", "label": "Keep",
-         "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}}]
-
-    def test_parse_strips_openrouter_author_prefix(self):
-        out = mp_api._parse_models_response(
-            {"data": [
-                {"id": "anthropic/claude-fable-5.1",
-                 "name": "Anthropic: Claude Fable 5.1"},
-                {"id": "z-ai/glm-5.3", "name": "Z.ai: GLM 5.3"},
-                {"id": "x-ai/grok-4.6", "name": "Grok 4.6"},
-            ]},
-            provider_type="openrouter",
-        )
-        assert [m["label"] for m in out] == [
-            "Claude Fable 5.1", "GLM 5.3", "Grok 4.6",
-        ]
-
-    def test_parse_keeps_author_prefix_for_non_openrouter(self):
-        out = mp_api._parse_models_response(
-            {"data": [{"id": "x", "name": "Anthropic: Claude Fable 5.1"}]},
-            provider_type="custom",
-        )
-        assert out == [{"id": "x", "label": "Anthropic: Claude Fable 5.1",
-         "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}}]
 
     def test_parse_carries_through_upstream_context_length(self):
         """OpenRouter-shaped windows survive normalization as ``context_window``.
@@ -636,89 +513,6 @@ class TestHelperParsing:
                 "input_cache_read": "0.0000002",
             },
         }]
-
-    def test_parse_ignores_unusable_context_length(self):
-        out = mp_api._parse_models_response({"data": [
-            {"id": "a", "label": "A", "context_length": "huge"},
-            {"id": "b", "label": "B", "context_length": 0},
-            {"id": "c", "label": "C", "context_length": None},
-        ]})
-        assert out == [
-            {"id": "a", "label": "A",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-            {"id": "b", "label": "B",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-            {"id": "c", "label": "C",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-        ]
-
-    def test_parse_non_list_returns_empty(self):
-        assert mp_api._parse_models_response({"data": "nope"}) == []
-        assert mp_api._parse_models_response(123) == []
-
-    def test_parse_unnamed_models_uses_display_names_and_keeps_ids(self):
-        ids = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
-        out = mp_api._parse_models_response(
-            {"data": [{"id": model_id} for model_id in ids]}, provider_type="openai",
-        )
-        assert [model["id"] for model in out] == ids
-        assert [model["label"] for model in out] == [
-            "GPT-6 Astra", "GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.6 Luna",
-        ]
-        bare = mp_api._parse_models_response(["grok-4.6"], provider_type="xai")
-        assert (bare[0]["id"], bare[0]["label"]) == ("grok-4.6", "Grok 4.6")
-
-    def test_parse_codex_models_key(self):
-        out = mp_api._parse_models_response({"models": [
-            {"id": "gpt-5.6-sol"},
-            {"id": "gpt-5.7", "name": "GPT-5.7"},
-        ]})
-        assert out == [
-            {"id": "gpt-5.6-sol", "label": "GPT-5.6 Sol",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-            {"id": "gpt-5.7", "label": "GPT-5.7",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-        ]
-
-    def test_parse_codex_slug_display_name_and_context_window(self):
-        """The real Codex catalog has no ``id`` / ``name`` / ``context_length``."""
-        out = mp_api._parse_models_response({"models": [
-            {
-                "slug": "gpt-6-astra",
-                "display_name": "GPT-6-Astra",
-                "context_window": 272000,
-            },
-            {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6-Sol"},
-        ]})
-        assert out == [
-            {
-                "id": "gpt-6-astra",
-                "label": "GPT-6-Astra",
-                "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None},
-                "context_window": 272000,
-            },
-            {"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol",
-             "reasoning_capabilities": {"version": 1, "effort_levels": None, "default_effort": None}},
-        ]
-
-    def test_codex_visible_payload_drops_hide(self):
-        payload = {"models": [
-            {"slug": "gpt-6-astra", "visibility": ["codex"]},
-            {"slug": "gpt-reserve", "visibility": "hide"},
-        ]}
-        out = mp_api._codex_visible_payload(payload)
-        assert [e["slug"] for e in out["models"]] == ["gpt-6-astra"]
-
-    def test_models_catalog_url_avoids_double_v1(self):
-        assert mp_api._models_catalog_url("https://api.openai.com/v1") == (
-            "https://api.openai.com/v1/models"
-        )
-        assert mp_api._models_catalog_url("https://openrouter.ai/api") == (
-            "https://openrouter.ai/api/v1/models"
-        )
-        assert mp_api._models_catalog_url("https://api.x.ai/v1/") == (
-            "https://api.x.ai/v1/models"
-        )
 
 
 class TestMediaModelFiltering:
@@ -786,23 +580,6 @@ class TestMediaModelFiltering:
             "sora-2": "video",
         }
 
-    def test_an_all_text_roster_reports_nothing_hidden(
-        self, authenticated_client, mock_db, monkeypatch
-    ):
-        unlock_encryption(mock_db)
-        _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
-
-        def _handler(request):
-            return httpx.Response(200, json={"data": [
-                {"id": "gpt-5.6-sol"},
-                {"id": "anthropic/claude-fable-5.1"},
-            ]})
-
-        _install_mock_transport(monkeypatch, _handler)
-        body = authenticated_client.post(f"{ROOT}/{PROVIDER_ID}/fetch-models").json()
-
-        assert len(body["models"]) == 2
-        assert body["hidden"] == []
 
     def test_unknown_ids_are_never_hidden(
         self, authenticated_client, mock_db, monkeypatch

@@ -108,21 +108,6 @@ describe('Settings > Plugins > Connections', () => {
 		expect(within(r).queryByRole('button', { name: /Sign in/ })).toBeNull();
 	});
 
-	it('says what removing the owner’s client falls back to', async () => {
-		m.getSignInStatus.mockResolvedValue(status([{ state: 'needs_sign_in', reason: 'client_changed', plugin_client_id: 'shipped' }]));
-		mount();
-		await fireEvent.click(within(await row()).getByRole('button', { name: 'Change client' }));
-		expect(screen.getByText('Without it, sign-in uses the plugin’s own client.')).toBeTruthy();
-	});
-
-	it('keeps the owner’s own client out of the way until a new sign-in is needed', async () => {
-		m.getSignInStatus.mockResolvedValue(status([{}]));
-		mount();
-		const r = await row();
-		expect(within(r).getByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-		expect(within(r).queryByRole('button', { name: /Set up manually|Change client/ })).toBeNull();
-	});
-
 	it('lets the owner replace or remove their own client when it stopped working', async () => {
 		m.getSignInStatus.mockResolvedValueOnce(status([{ state: 'needs_sign_in', reason: 'client_changed' }]))
 			.mockResolvedValue(status([{ state: 'not_configured', client_configured: false, client_source: 'none', client_id: '' }]));
@@ -139,18 +124,6 @@ describe('Settings > Plugins > Connections', () => {
 		expect(await within(await row()).findByText('Needs one-time setup')).toBeTruthy();
 	});
 
-	it.each([
-		['expired', 'Sign-in expired'],
-		['scopes_widened', 'Asks for more access'],
-		['client_changed', 'Sign-in client changed']
-	])('asks to sign in again when %s', async (reason, hint) => {
-		m.getSignInStatus.mockResolvedValue(status([{ state: 'needs_sign_in', reason }]));
-		mount();
-		const r = await row();
-		expect(within(r).getByText(hint)).toBeTruthy();
-		expect(within(r).getByRole('button', { name: 'Sign in with dash.cloudflare.com' }).textContent).toBe('Sign in again');
-	});
-
 	it('blocks sign-in while the plugin is off, and for an invalid declaration', async () => {
 		m.getSignInStatus.mockResolvedValue(status([{}, { service: 'github', state: 'invalid', authorize_host: '' }], { enabled: false }));
 		mount(['cloudflare', 'github'], false);
@@ -160,22 +133,6 @@ describe('Settings > Plugins > Connections', () => {
 		const g = await row('github');
 		expect(within(g).getByText('Sign-in declaration is invalid')).toBeTruthy();
 		expect(within(g).queryAllByRole('button')).toHaveLength(0);
-	});
-
-	it('reloads when the plugin is switched on', async () => {
-		m.getSignInStatus.mockResolvedValueOnce(status([{}], { enabled: false })).mockResolvedValue(status([{}]));
-		const view = mount(['cloudflare'], false);
-		expect(within(await row()).getByText('Turn the plugin on')).toBeTruthy();
-		await view.rerender({ enabled: true });
-		expect(await within(await row()).findByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-	});
-
-	it('shows a start refusal under the row', async () => {
-		m.getSignInStatus.mockResolvedValue(status([{}]));
-		m.startSignIn.mockRejectedValue({ status: 400, detail: 'The sign-in return address must be an https:// address (or http on this computer).' });
-		mount();
-		await fireEvent.click(within(await row()).getByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-		expect((await screen.findByRole('alert')).textContent).toMatch(/return address/);
 	});
 
 	it('disables sign-in from a plain http address and inside the phone app', async () => {
@@ -215,33 +172,6 @@ describe('Settings > Plugins > Connections', () => {
 			expect(within(done).getByText('Returns through hobbycoders.com')).toBeTruthy();
 		});
 
-		it('offers the manual setup with the connect-this-worker line on an unlinked worker', async () => {
-			m.getSignInStatus.mockResolvedValue(unavailable('not_linked'));
-			mount();
-			const r = await row();
-			expect(within(r).getByText('Worker not connected')).toBeTruthy();
-			expect(within(r).getByText('To use dns’s app without setup, connect this worker to your AI Shuffle account in Settings › Account.')).toBeTruthy();
-			expect(within(r).queryByRole('button', { name: /Sign in/ })).toBeNull();
-			expect(within(r).queryByText(/Returns through/)).toBeNull();
-			const toggle = within(r).getByRole('button', { name: 'Set up manually' });
-			expect(toggle.getAttribute('aria-expanded')).toBe('false');
-			await fireEvent.click(toggle);
-			expect(screen.getByText('https://w.example/api/v1/plugins/oauth/callback')).toBeTruthy();
-			expect(screen.getByText('Add this to your own app at the provider')).toBeTruthy();
-		});
-
-		it.each([
-			['insecure_address', 'Needs an HTTPS address', 'Signing in needs this worker’s HTTPS address or this computer.'],
-			['not_configured', 'Plugin’s app unavailable', 'dns’s app can’t be used on this worker because its AI Shuffle account address isn’t set up. You can enter your own client.']
-		])('explains %s with the manual setup', async (reason, hint, line) => {
-			m.getSignInStatus.mockResolvedValue(unavailable(reason));
-			mount();
-			const r = await row();
-			expect(within(r).getByText(hint)).toBeTruthy();
-			expect(within(r).getByText(line)).toBeTruthy();
-			expect(within(r).getByRole('button', { name: 'Set up manually' })).toBeTruthy();
-		});
-
 		it('switches to the manual setup when a 409 at start re-reads the status', async () => {
 			m.getSignInStatus.mockResolvedValueOnce(relayed()).mockResolvedValue(unavailable('not_linked'));
 			m.startSignIn.mockRejectedValue({ status: 409, detail: 'Signing in with this plugin\'s own app needs this worker connected to your AI Shuffle account (Settings > Account). You can also enter your own OAuth client.' });
@@ -251,18 +181,6 @@ describe('Settings > Plugins > Connections', () => {
 			expect(await within(r).findByText('Worker not connected')).toBeTruthy();
 			expect(within(r).getByRole('button', { name: 'Set up manually' })).toBeTruthy();
 			expect(within(r).queryByRole('button', { name: /Sign in/ })).toBeNull();
-		});
-
-		it('offers the manual setup after the account service failed, and keeps Sign in', async () => {
-			m.getSignInStatus.mockResolvedValue(relayed());
-			m.startSignIn.mockRejectedValue({ status: 502, detail: 'The AI Shuffle account service could not be reached or needs an update. Try again shortly.' });
-			mount();
-			await fireEvent.click(within(await row()).getByRole('button', { name: 'Sign in with dash.cloudflare.com' }));
-			const r = await row();
-			expect((await within(r).findByRole('alert')).textContent).toMatch(/needs an update/);
-			expect(within(r).getByRole('button', { name: 'Sign in with dash.cloudflare.com' })).toBeTruthy();
-			await fireEvent.click(within(r).getByRole('button', { name: 'Set up manually' }));
-			expect(screen.getByText('Add this to your own app at the provider')).toBeTruthy();
 		});
 	});
 

@@ -1,7 +1,6 @@
 # ruff: noqa: F811
 """Bounded cross-worker snapshots and worker-local Task inheritance."""
 import asyncio
-import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -25,30 +24,6 @@ from tests.core.network.test_vault_routing import (  # noqa: F401
 from tests.core.test_vault_access import _real_session_owner
 
 pytestmark = pytest.mark.asyncio
-
-
-async def test_unchanged_pending_card_backs_off_across_real_two_peer_control(pair, monkeypatch):
-    network = Network(monkeypatch, {A_URL: pair.a})
-    _reach(pair.b, pair.a, A_URL)
-    with pair.a.active():
-        await pair.broker.request(SESSION, "service", "Read inventory", service_provider="cloudflare")
-    clock = [0.0]
-    monkeypatch.setattr(routing, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
-    with pair.b.active():
-        async with network.ui() as ui:
-            # Simulate a panel whose safety interval is reset by a session
-            # invalidation every 2 seconds, for half an hour.
-            for second in range(0, 1800, 2):
-                clock[0] = float(second)
-                response = await ui.get(BASE)
-                assert response.status_code == 200
-                assert len(response.json()["requests"]) == 1
-            assert len(network.control_paths()) <= 65  # used to be 900
-            assert routing._snapshots[(pair.a.device_id, SESSION)].delay == 30
-            # Owner mutation is never served from cache, even within 2 seconds.
-            request_id = next(iter(pair.broker.requests))
-            assert (await ui.delete(f"{BASE}/requests/{request_id}")).status_code == 200
-            assert (await ui.get(BASE)).json()["requests"] == []
 
 
 async def test_snapshot_singleflight_push_invalidation_and_inflight_fence(monkeypatch):

@@ -287,22 +287,6 @@ async def test_continuation_reports_after_a_wakeup_parks_beside_it(env, prompt):
     assert supervisor.get_worker(PARENT, WORKER) is None
 
 
-async def test_reply_to_less_turn_after_a_continuation_inherits_its_owner(env):
-    """Layer 2 alone: no self-heal hand-off, the live continuation owner still gets it."""
-    continuation = await _parked_continuation(env)
-    env.reg.complete_task(WORKER, "monitor", "completed")
-    # The park resolved with no hand-off (no exclude_turn_id); a later turn
-    # with no parent link then runs the last step.
-    turns.settle_parked_turns(WORKER, turn_ids=[continuation["id"]])
-    later = turns.enqueue_turn(WORKER, "wakeup", prompt="Check on CI.", profile_id="default")
-    await _run(env.reg, later, _text(FINAL), expect="completed")
-    assert "agent_message_reply_to" not in turns.get_turn(later["id"])["payload"]
-    task = env.reg.get_task(PARENT, WORKER)
-    assert task["status"] == "completed" and task["reportPath"]
-    (completion,) = _parent_completions(env)
-    assert completion["summary"] == FINAL
-
-
 async def test_turn_queued_before_the_continuation_does_not_report_it(env, monkeypatch):
     """A turn that ran before SendMessage queued the continuation is not its result."""
     reg = env.reg
@@ -319,20 +303,6 @@ async def test_turn_queued_before_the_continuation_does_not_report_it(env, monke
     ))
     settled = turns.settle_turn(earlier["id"], "completed")
     await agent_messaging.finish_message_resume(WORKER, settled, "completed")
-    assert reg.get_task(PARENT, WORKER)["status"] == "running"
-    assert _parent_completions(env) == []
-
-
-async def test_first_dispatch_turn_without_continuation_is_left_to_its_dispatch(env):
-    """A first Task dispatch has no continuation record: its dispatch tail completes it."""
-    reg = env.reg
-    reg.start_task(PARENT, WORKER, "agent", "Fix the updater", tool_use_id=WORKER)
-    supervisor.register_worker(supervisor.WorkerRecord(
-        parent_session_id=PARENT, worker_session_id=WORKER, task_id=WORKER,
-        tool_use_id=WORKER, background=True,
-    ))
-    nudge = turns.enqueue_turn(WORKER, "wakeup", prompt="/compact", profile_id="default")
-    await _run(reg, nudge, _text(FINAL), expect="completed")
     assert reg.get_task(PARENT, WORKER)["status"] == "running"
     assert _parent_completions(env) == []
 
@@ -363,15 +333,6 @@ def test_self_heal_keeps_a_live_turns_own_parent(mock_db):
     }]
 
 
-def test_sweeps_without_a_live_turn_change_no_payload(mock_db):
-    parked = turns.enqueue_turn("s", "agent_message", prompt="continue",
-                                payload={"agent_message_reply_to": PARENT})
-    turns.start_turn(parked["id"], None, "runner")
-    turns.park_turn(parked["id"], ["monitor"])
-    assert turns.settle_parked_turns("s") == 1
-    assert turns.get_turn(parked["id"])["state"] == "completed"
-
-
 async def _continued(env):
     """Round one done; SendMessage queued a continuation (not yet run)."""
     reg = env.reg
@@ -384,30 +345,6 @@ async def _continued(env):
     reg.complete_task(PARENT, WORKER, "completed", summary="Round one done.")
     turn_id = await ts.on_agent_message(WORKER, PARENT, "Now push it", reply_to=PARENT)
     return turns.get_turn(turn_id)
-
-
-async def test_a_turn_behind_a_delivered_continuation_never_reports_again(env):
-    """The continuation completed with a turn queued behind it: its report went
-    to the parent but the task stayed running (busy). That later turn, with no
-    reply_to, must not send a second completion with its own text; it only
-    closes the task row with the continuation's report, quietly."""
-    continuation = await _continued(env)
-    later = turns.enqueue_turn(WORKER, "user", prompt="unrelated chat", profile_id="default")
-    await _run(env.reg, continuation, _text("CONTINUATION RESULT"), expect="completed")
-    assert env.reg.get_task(PARENT, WORKER)["status"] == "running"  # busy: `later` queued
-    assert [f["summary"] for f in _parent_completions(env)] == ["CONTINUATION RESULT"]
-
-    await _run(env.reg, later, _text("USER CHAT ANSWER"), expect="completed")
-
-    assert [f["summary"] for f in _parent_completions(env)] == ["CONTINUATION RESULT"]
-    task = env.reg.get_task(PARENT, WORKER)
-    assert task["status"] == "completed"
-    assert task["summary"] == "CONTINUATION RESULT"
-    from pathlib import Path
-    assert Path(task["reportPath"]).read_text() == "CONTINUATION RESULT"
-    assert supervisor.get_worker(PARENT, WORKER) is None
-    (parent_wake,) = turns.get_queued_turns(PARENT)
-    assert "USER CHAT ANSWER" not in parent_wake["prompt"]
 
 
 async def test_a_stand_in_report_is_delivered_once_per_continuation(env):

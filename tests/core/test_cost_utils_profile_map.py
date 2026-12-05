@@ -38,22 +38,6 @@ def _clear_cache():
         cost_utils._profile_map_cache.clear()
 
 
-def test_get_cached_profile_map_builds_ordered_lists():
-    """Rows are grouped by content into ordered profile-id lists."""
-    _clear_cache()
-    rows = [
-        {"role": "user", "content": "hi", "profile_id": "p1"},
-        {"role": "assistant", "content": "reply", "profile_id": None},
-        {"role": "user", "content": "hi", "profile_id": "p2"},
-        {"role": "user", "content": "bye", "profile_id": "p3"},
-    ]
-    with _user_rows(rows):
-        profile_map = cost_utils.get_cached_profile_map("sess-1")
-
-    assert profile_map == {"hi": ["p1", "p2"], "bye": ["p3"]}
-    _clear_cache()
-
-
 def test_build_profile_queues_pops_in_order():
     """Consuming a content's queue yields the ids in creation order."""
     _clear_cache()

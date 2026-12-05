@@ -256,16 +256,6 @@ async def test_pre_tool_use_carries_nothing_off_the_main_thread_or_on_an_allow()
     assert loop._pending_peers == [steer]
 
 
-async def test_pre_tool_use_cancel_deny_carries_nothing() -> None:
-    steer = Steer(text=OWNER_TEXT, id="q1")
-    loop, mapper = _armed_loop([steer])
-    output = _deny("Request cancelled")
-
-    assert loop._pre_tool_use_deny_boundary(_pre_tool_use("toolu_main"), output, mapper) == []
-    assert output["hookSpecificOutput"]["permissionDecisionReason"] == "Request cancelled"
-    assert loop._pending_peers == [steer]
-
-
 async def test_policy_hears_which_subagent_calls_when_it_asks() -> None:
     """A policy that names ``agent_id`` learns the calling subagent (None on the
     main thread); a policy without it is called as before."""

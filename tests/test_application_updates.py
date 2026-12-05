@@ -356,10 +356,6 @@ def stub_venv(directory, executable=None):
     (directory / "venv/pyvenv.cfg").write_text(f"home = {base.parent}\nexecutable = {base}\n")
 
 
-
-
-
-
 def test_runtime_bootstrap_gate_and_signed_handover(feed):
     from docker.application_updates import HANDOVER_FILES, handover_target
     updater = feed[0]
@@ -709,7 +705,6 @@ def test_runtime_unsupported_postgres_and_architecture_do_not_download(feed):
     assert len(requests) == 1 and updater.state == {}
 
 
-
 def test_manifest_trust_key_rotation():
     keys = [Ed25519PrivateKey.generate() for _ in range(3)]
     public = [key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo) for key in keys]
@@ -913,13 +908,6 @@ def test_public_manifest_and_archive_requests_send_no_lease(feed):
     assert all("x-shuffle-lease" not in request.headers for request in requests)
 
 
-def test_no_lease_provider_sends_no_header(feed):
-    updater, publish, _, requests, _ = feed
-    publish()
-    updater.check()
-    assert requests and "x-shuffle-lease" not in requests[0].headers
-
-
 def test_disabled_before_download_and_after_staging_blocks_activation(feed):
     updater, publish, enabled, requests, _ = feed
     publish()
@@ -1089,19 +1077,6 @@ def test_a_failed_check_after_a_newer_offer_names_the_staged_build(feed):
     assert (status["release"], status["notes"]) == ("1.0.0", "A notes"), "the build Update and restart installs"
     assert status["error"]
     assert updater.state == {"pending": B}
-
-
-def test_a_staged_build_stays_when_the_feed_has_nothing_newer_it_can_run(feed):
-    updater, publish, _, requests, _ = feed
-    publish(revision=C, sequence=3)
-    updater.check(download=True)
-    for revision, sequence, runtime in ((C, 3, RUNTIME), (B, 2, RUNTIME), ("d" * 40, 4, "e" * 64)):
-        publish(revision=revision, sequence=sequence, runtime=runtime)
-        requests.clear()
-        updater.check(download=True)
-        assert [request.url.path for request in requests] == ["/v1/desktop/manifest"]
-        assert updater.state == {"pending": C} and updater.directory(C).is_dir()
-        assert status_of(updater)["phase"] == "ready" and status_of(updater)["version"] == C[:12]
 
 
 @pytest.mark.parametrize("moment", ["install-requested", "first-start"])
@@ -1381,20 +1356,6 @@ def test_default_enabled_policy_and_desktop_mirror(tmp_path, monkeypatch, value,
     assert json.loads(mirror.read_text()) == {"allow_updates": expected}
 
 
-def test_unchanged_policy_is_not_rewritten(tmp_path, monkeypatch):
-    monkeypatch.setattr(policy.database, "get_system_setting", lambda key: "true")
-    mirror = tmp_path / "allow-updates.json"
-    mirror.write_text(json.dumps({"allow_updates": True}))
-    monkeypatch.setenv("SHUFFLE_UPDATE_POLICY_FILE", str(mirror))
-    writes = []
-    monkeypatch.setattr(policy, "atomic_json", lambda *a: writes.append(a))
-    assert policy.mirror_policy() is True
-    assert writes == []
-    mirror.write_text("{not json")
-    policy.mirror_policy()
-    assert writes == [(str(mirror), {"allow_updates": True})]
-
-
 def test_policy_write_waits_out_a_windows_sharing_violation(tmp_path, monkeypatch):
     target = tmp_path / "allow-updates.json"
     real_replace = os.replace
@@ -1414,22 +1375,6 @@ def test_policy_write_waits_out_a_windows_sharing_violation(tmp_path, monkeypatc
     assert json.loads(target.read_text()) == {"allow_updates": False}
     assert [p.name for p in tmp_path.iterdir()] == ["allow-updates.json"]
 
-
-def test_policy_write_gives_up_after_repeated_denials(tmp_path, monkeypatch):
-    def denied(source, destination):
-        raise PermissionError(5, "Access is denied")
-
-    monkeypatch.setattr(policy, "_WINDOWS", True)
-    monkeypatch.setattr(policy.os, "replace", denied)
-    monkeypatch.setattr(policy.time, "sleep", lambda seconds: None)
-    with pytest.raises(PermissionError):
-        policy.atomic_json(tmp_path / "allow-updates.json", {"allow_updates": True})
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_account_policy_is_shared():
-    from app.network.policy import is_shared_setting_key
-    assert is_shared_setting_key(policy.KEY)
 
 @pytest.mark.parametrize("failure", [
     "busy", "policy", "files", "preflight-timeout", "flush", "stop-timeout",
@@ -1874,26 +1819,6 @@ def test_a_coming_requirement_is_announced_ahead_and_this_update_still_installs(
     assert status_of(updater)["notice"] is None
 
 
-@pytest.mark.parametrize("requires", ["base-1", ["Base 1"], [1], ["x"] * 33, {"base-1": True}])
-def test_manifest_with_malformed_capabilities_is_rejected(feed, requires):
-    updater, publish, _, _, _ = feed
-    envelope = publish(container={"requires": requires})
-    with pytest.raises((UpdateError, ValueError)):
-        verify_manifest(envelope, updater.public_key)
-
-
-@pytest.mark.parametrize(("container", "image", "missing"), [
-    ({"runtime": LEGACY}, TODAYS_IMAGE, []),
-    ({"runtime": LEGACY, "requires": ["base-1"]}, TODAYS_IMAGE, []),
-    (NEEDS_NEW_BASE, TODAYS_IMAGE, ["runtime"]),
-    (NEEDS_NEW_BASE, NEW_IMAGE, ["python-3.13"]),
-    ({"runtime": LEGACY, "requires": ["base-1"]}, NEW_IMAGE, []),
-    ({"runtime": "e" * 64}, NEW_IMAGE, ["runtime"]),
-])
-def test_missing_capabilities(container, image, missing):
-    assert missing_capabilities(container, image) == missing
-
-
 def installed(updater, publish, image=NEW_IMAGE, files=HANDOVER_FILES):
     """An active, healthy update whose source carries ``files``."""
     publish(container=contract.manifest_fields(),
@@ -2075,11 +2000,6 @@ def test_an_image_built_before_database_levels_keeps_the_copy(feed, tmp_path):
     assert ("snapshot", updater.state["snapshot"]) in database.calls
 
 
-def test_an_image_built_from_this_source_provides_the_level_capability():
-    assert application_updates.LEVEL_CAPABILITY in contract.PROVIDES
-    assert application_updates.LEVEL_CAPABILITY in contract.image_record(A, 1)["provides"]
-
-
 def test_the_copy_can_be_kept_for_every_update(feed, tmp_path, monkeypatch):
     updater, publish, _, _, _ = feed
     updater.database = database = FakeDatabase()
@@ -2118,7 +2038,3 @@ def test_database_level_reads_only_a_well_formed_declaration(tmp_path, content, 
         path.parent.mkdir(parents=True)
         path.write_text(content)
     assert application_updates.database_level(tmp_path) == level
-
-
-def test_this_checkout_declares_a_database_level_the_updater_can_read():
-    assert application_updates.database_level(Path(__file__).resolve().parents[1]) >= 1

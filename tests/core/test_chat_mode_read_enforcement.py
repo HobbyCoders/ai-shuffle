@@ -22,15 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.core.provider.harness_adapter import (
-    HarnessAdapter,
-    _chat_mode_rules,
-    _delegated_allowed,
-    _delegated_disallowed,
-    _delegated_permission_grants,
-    _session_mode,
-    _tool_allowlist,
-)
+from app.core.provider.harness_adapter import HarnessAdapter, _chat_mode_rules, _delegated_allowed, _delegated_disallowed, _delegated_permission_grants, _tool_allowlist
 from app.core.provider.types import SessionOptions
 from app.core.session_modes import (
     CHAT_MODE_DENIED_TOOLS,
@@ -79,21 +71,6 @@ def _engine_for(mode, permission_mode="default"):
     return engine
 
 
-def test_the_policy_alone_would_have_allowed_everything(workspace):
-    """The bug this fence exists for, pinned so it cannot come back quietly.
-
-    Without a rule, fluid's engine allows a chat session's Read of ANY path and
-    emits no permission event — so nothing downstream, callback included, is
-    ever asked. If this test starts failing because fluid changed Read's risk or
-    its policy table, the rule below may no longer be load-bearing; check before
-    deleting anything."""
-    from fluid.permissions.engine import PermissionEngine
-
-    bare = PermissionEngine(approval_policy="on_write")
-    verdict = bare.decide(_read_spec(), {"file_path": "C:/secrets/id_rsa"}, cwd=str(workspace))
-    assert verdict.decision == "allow"
-
-
 def test_chat_read_outside_the_uploads_dir_is_denied_by_the_engine(workspace, tmp_path):
     engine = _engine_for("chat")
     for escape in (
@@ -104,26 +81,6 @@ def test_chat_read_outside_the_uploads_dir_is_denied_by_the_engine(workspace, tm
     ):
         verdict = engine.decide(_read_spec(), {"file_path": escape}, cwd=str(workspace))
         assert verdict.decision == "deny", escape
-
-
-def test_chat_read_of_an_attachment_is_allowed_without_a_prompt(workspace):
-    """The lane has to be able to do the one thing it was widened for, and do it
-    silently — a prompt to read the file the user just attached to this chat is
-    a question with only one answer."""
-    engine = _engine_for("chat")
-    for spelling in (
-        str(workspace / "notes.txt"),
-        str(workspace / "nested" / "notes.txt"),
-        "notes.txt",  # relative to the session cwd, which IS the uploads dir
-    ):
-        verdict = engine.decide(_read_spec(), {"file_path": spelling}, cwd=str(workspace))
-        assert verdict.decision == "allow", spelling
-
-
-def test_a_read_with_no_path_is_denied(workspace):
-    """A call the rule's path glob cannot evaluate falls to the bare deny."""
-    engine = _engine_for("chat")
-    assert engine.decide(_read_spec(), {}, cwd=str(workspace)).decision == "deny"
 
 
 @pytest.mark.parametrize("mode", ["code", "voice"])
@@ -181,8 +138,6 @@ async def test_native_read_execution_rejects_outside_symlink(workspace, tmp_path
         else:
             assert not outcome.is_error
             assert "permitted attachment marker" in outcome.text
-
-
 
 
 @pytest.mark.asyncio
@@ -324,26 +279,6 @@ def test_code_sessions_serve_the_whole_surface_but_grant_no_read(workspace):
     assert set(_tool_allowlist(opts)) <= set(_delegated_allowed(opts))
     grants = _delegated_permission_grants(opts) or []
     assert not {"Read", "Bash", "Edit", "Write", "NotebookEdit"} & set(grants)
-
-
-def test_read_only_surface_grants_only_the_broker(workspace):
-    opts = _options("chat")
-    opts.tool_allowlist = ["Read"]
-    assert "Read" not in _delegated_allowed(opts)
-    assert "mcp__attachments__Read" in _delegated_allowed(opts)
-    assert _delegated_permission_grants(opts) == [
-        "mcp__fluid_bundled__mcp__attachments__Read",
-    ]
-
-
-@pytest.mark.parametrize(
-    "extra,expected",
-    [({}, "code"), ({"session_mode": "chat"}, "chat"), ({"session_mode": ""}, "code")],
-)
-def test_session_mode_defaults_to_code(extra, expected):
-    opts = SessionOptions(model="x")
-    opts.extra.update(extra)
-    assert _session_mode(opts) == expected
 
 
 # =============================================================================

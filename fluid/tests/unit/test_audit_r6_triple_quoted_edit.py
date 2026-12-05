@@ -10,7 +10,6 @@ the result as an aside. The read gate, meanwhile, asked for a *call* — and a
 session satisfied it with ``_ = Read(..., limit=5)`` before failing four Edits.
 """
 
-from fluid.tools.builtins import edit as edit_mod
 from fluid.tools.builtins import register_builtins
 from fluid.tools.registry import ToolCtx, ToolRegistry
 
@@ -61,24 +60,6 @@ async def test_the_trailing_newline_survives_the_replacement(tmp_path):
     )
 
 
-def test_the_diagnostic_blames_indentation_not_a_phantom_empty_line() -> None:
-    file_lines = _BODY.split("\n")
-    old_lines = edit_mod._strip_trailing_blank(
-        "            a = 1\n            return a\n".split("\n")
-    )
-    message = edit_mod._diagnose(file_lines, old_lines)
-
-    assert 'your old_string has ""' not in message
-    assert "indentation" in message
-
-
-def test_strip_trailing_blank_leaves_real_blank_lines_alone() -> None:
-    # "a\n\n" is a line, then a blank line: one element is phantom, one is not.
-    assert edit_mod._strip_trailing_blank(["a", "", ""]) == ["a", ""]
-    assert edit_mod._strip_trailing_blank(["a", "b"]) == ["a", "b"]
-    assert edit_mod._strip_trailing_blank([""]) == [""]
-
-
 async def test_the_read_gate_asks_for_the_content_not_the_call(tmp_path):
     target = tmp_path / "unread.py"
     target.write_text("x = 1\n", encoding="utf-8")
@@ -95,12 +76,3 @@ async def test_the_read_gate_asks_for_the_content_not_the_call(tmp_path):
     # with `_ = Read(..., limit=5)` and then failed four Edits.
     assert "copy old_string out of what it returns" in out.text
     assert "discard" in out.text
-
-
-def test_edit_description_warns_about_the_indented_block() -> None:
-    text = edit_mod.describe()
-    assert "must start at column 0" in text
-    from fluid.tools.fragments import READ_BEFORE_EDIT
-
-    assert READ_BEFORE_EDIT in text
-    assert "copied verbatim" in READ_BEFORE_EDIT

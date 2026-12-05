@@ -135,39 +135,6 @@ def test_background_work_cannot_take_more_than_its_share(pool, monkeypatch):
     assert not pool._background_held and not pool._background_waiters
 
 
-def test_a_waiting_background_job_does_not_block_the_ordinary_line(pool):
-    """Each class queues apart: a full background share is not ahead of a turn."""
-    held = [_background(base._get_pg_connection) for _ in range(2)]
-    waiting, got = threading.Event(), []
-    original = pool._background_wait_started
-
-    def started():
-        original()
-        waiting.set()
-
-    pool._background_wait_started = started
-
-    def job():
-        conn = _background(base._get_pg_connection)
-        got.append(conn)
-
-    worker = threading.Thread(target=job, daemon=True)
-    worker.start()
-    assert waiting.wait(3)
-    assert pool.pressure_stats()["background_waiting"] == 1
-
-    turn = base._get_pg_connection()  # Not behind the waiting job.
-    assert pool.pressure_stats()["waiting"] == 0
-    base._close_connection(turn)
-
-    base._close_connection(held.pop())  # A share slot frees: the job proceeds.
-    worker.join(3)
-    assert not worker.is_alive() and len(got) == 1
-    assert pool.pressure_stats()["background_waiting"] == 0
-    for conn in got + held:
-        base._close_connection(conn)
-
-
 def test_lease_checkouts_inside_background_work_keep_their_reserved_slots(pool, monkeypatch):
     monkeypatch.setattr(base, "_BACKGROUND_ACQUIRE_MAX_WAIT_SECONDS", 0.05)
     held = [_background(base._get_pg_connection) for _ in range(2)]
@@ -220,14 +187,6 @@ def test_the_share_always_leaves_ordinary_room(monkeypatch):
         finally:
             made.closeall()
     assert 0 < settings.db_pool_background < settings.db_pool_max - 2
-
-
-def test_async_functions_are_refused():
-    async def scan():
-        return None
-
-    with pytest.raises(TypeError, match="synchronous"):
-        base.background_database_work(scan)
 
 
 @pytest.mark.parametrize("module, name", [

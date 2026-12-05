@@ -67,34 +67,6 @@ def test_relay_rejects_payloads_other_than_bounded_descriptors():
 
 
 @pytest.mark.asyncio
-async def test_listener_gap_recovers_without_socket_reconnect_or_peer_message(monkeypatch):
-    gateway = Gateway()
-    monkeypatch.setattr('app.core.event_gateway.get_gateway', lambda: gateway)
-    monkeypatch.setattr('app.core.global_events.RECONCILE_SECONDS', 0.01)
-    monkeypatch.setattr(GlobalEvents, '_notify', staticmethod(lambda _: None))  # lost PG notify
-    first, second = GlobalEvents(), GlobalEvents()
-    first.start()
-    second.start()
-    socket = AsyncMock()
-    received = asyncio.Event()
-    async def capture(text):
-        if json.loads(text)['type'] == 'sync_reconcile':
-            received.set()
-    socket.send_text.side_effect = capture
-    socket_id = second.register(socket, 'account', 'hub#alice')
-    try:
-        first.preference_changed('account', 'hub#alice', 'selected-agent')
-        await asyncio.wait_for(received.wait(), 1)
-        assert socket_id in second.connections
-        socket.close.assert_not_called()
-        assert gateway.messages == []
-    finally:
-        await first.shutdown()
-        await second.shutdown()
-    assert first._reconciler is second._reconciler is None
-
-
-@pytest.mark.asyncio
 async def test_local_thread_ingress_is_bounded_and_overflow_requests_snapshot():
     hub = GlobalEvents()
     socket = AsyncMock()

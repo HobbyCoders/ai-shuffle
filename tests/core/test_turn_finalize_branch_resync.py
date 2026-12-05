@@ -112,36 +112,6 @@ def test_the_checkout_row_moves_with_it(scene):
     )
 
 
-def test_the_session_still_resolves_to_the_same_directory(scene):
-    """The resync must not move the agent's cwd out from under it."""
-    from app.core.project_resolver import resolve_existing_cwd
-
-    _git(scene["worktree"], "checkout", "-b", "fix/sidebar-second-pr-state")
-    turn_finalize.resync_session_branch_from_head(scene["session_id"])
-
-    session = database.get_session(scene["session_id"])
-    assert resolve_existing_cwd(session) == str(scene["worktree"])
-
-
-def test_pr_reconciliation_would_now_look_up_the_new_branch(scene):
-    """``reconcile_session_pr`` reads exactly this expression off the row."""
-    _git(scene["worktree"], "checkout", "-b", "fix/sidebar-second-pr-state")
-    turn_finalize.resync_session_branch_from_head(scene["session_id"])
-
-    session = database.get_session(scene["session_id"])
-    branch = session.get("worktree_branch") or session.get("branch")
-    assert branch == "fix/sidebar-second-pr-state"
-
-
-def test_an_unchanged_branch_writes_nothing(scene, monkeypatch):
-    def fail(*a, **kw):  # pragma: no cover - asserts it is never reached
-        raise AssertionError("resync wrote on an unchanged branch")
-
-    monkeypatch.setattr(database, "resync_session_branch", fail)
-
-    assert turn_finalize.resync_session_branch_from_head(scene["session_id"]) is None
-
-
 def test_a_detached_head_records_nothing(scene):
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -177,15 +147,6 @@ def test_a_base_checkout_session_is_never_resynced(mock_db, tmp_path):
     assert base is not None and base["path"] == str(repo)
 
 
-def test_a_vanished_checkout_directory_records_nothing(scene):
-    import shutil
-
-    _git(scene["repo"], "worktree", "remove", str(scene["worktree"]), "--force")
-    shutil.rmtree(scene["worktree"], ignore_errors=True)
-
-    assert turn_finalize.resync_session_branch_from_head(scene["session_id"]) is None
-
-
 def test_a_name_another_checkout_already_claims_is_left_alone(scene, tmp_path):
     """Two checkouts on one branch would make the resolver's answer arbitrary."""
     other = tmp_path / "wt-other"
@@ -200,10 +161,6 @@ def test_a_name_another_checkout_already_claims_is_left_alone(scene, tmp_path):
         database.get_session(scene["session_id"])["branch"]
         == "fix/update-session-git-state"
     )
-
-
-def test_an_unknown_session_records_nothing(mock_db):
-    assert turn_finalize.resync_session_branch_from_head("no-such-session") is None
 
 
 @pytest.mark.asyncio

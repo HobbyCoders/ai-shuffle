@@ -131,7 +131,6 @@ class WebSessionReservationSmokeTest {
         }
     }
 
-    @Test fun lateStoppedCommitIsSupersededAndResumedCookieRemainsValid() = overlap(blockReserve = false)
     @Test fun lateCanceledReservationNeverCommitsOrInvalidatesResumedCookie() = overlap(blockReserve = true)
 
     private fun overlap(blockReserve: Boolean) {

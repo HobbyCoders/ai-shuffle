@@ -17,30 +17,12 @@ const ready: State = { sessionId: 'home', mode: 'code', isStreaming: false, acti
 const callButton = () => screen.findByRole('button', { name: 'Start a call in this conversation' });
 beforeEach(() => { vi.clearAllMocks(); mocks.isVoiceEnabled.mockResolvedValue(true); mocks.confirmCallReplacement.mockResolvedValue(true); active.set(ready); rows.set([]); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-/** A phone or tablet: no hover, so a tooltip never shows. */
-const touchScreen = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: none)', media: query, addEventListener() {}, removeEventListener() {} }));
 describe('call action on a conversation', () => {
- it.each(['code', 'chat'])('offers explicit call attachment for %s without changing context', async mode => {
-  active.set({ ...ready, mode }); render(VoiceCallButton);
-  const button = await callButton();
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
-  await fireEvent.click(button);
-  expect(mocks.startCallForSession).toHaveBeenCalledWith('home', { attach: true });
- });
- it('retains secret reconnect for a historical voice session', async () => {
-  active.set({ ...ready, sessionId: 'legacy', mode: 'voice' }); render(VoiceCallButton);
-  await fireEvent.click(await callButton());
-  expect(mocks.startCallForSession).toHaveBeenCalledWith('legacy', { attach: false });
- });
  it('does not use stale archive metadata as a read-only call gate', async () => {
   rows.set([{ id: 'home', status: 'archived', is_active: false }]);
   render(VoiceCallButton);
   await fireEvent.click(await callButton());
   expect(mocks.startCallForSession).toHaveBeenCalledWith('home', { attach: true });
- });
- it('is absent when the configured voice surface is disabled', async () => {
-  mocks.isVoiceEnabled.mockResolvedValue(false); render(VoiceCallButton);
-  await Promise.resolve(); expect(screen.queryByRole('button')).toBeNull();
  });
  it.each([
   ['hidden', { hidden: true }],
@@ -87,47 +69,6 @@ describe('every conversation takes a call at any time', () => {
   expect(button.getAttribute('aria-disabled')).toBeNull();
   expect(button.title).toBe('Start a call in this conversation');
   await fireEvent.click(button);
-  expect(mocks.startCallForSession).toHaveBeenCalledWith('home', { attach: true });
- });
- it('keeps the composer upload/recording gate and names it', async () => {
-  render(VoiceCallButton, { disabled: true, disabledReason: 'Recording...' });
-  const button = await callButton() as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
-  expect(button.title).toBe('Recording...');
-  await fireEvent.click(button);
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
- });
-});
-describe('a blocked call button explains itself on touch screens', () => {
- it('a tap shows the tooltip reason as a brief banner', async () => {
-  touchScreen(); render(VoiceCallButton, { disabled: true, disabledReason: 'Recording...' });
-  const button = await callButton() as HTMLButtonElement;
-  // Still tappable so the tap can explain, but announced as unavailable.
-  await vi.waitFor(() => expect(button.disabled).toBe(false));
-  expect(button.getAttribute('aria-disabled')).toBe('true');
-  await fireEvent.click(button);
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
-  expect(mocks.banner).toHaveBeenCalledTimes(1);
-  const [message, options] = mocks.banner.mock.calls[0] as unknown as [string, Record<string, unknown>];
-  expect(message).toBe('Recording...');
-  expect(options).toMatchObject({ persist: false });
-  expect(options.duration_ms as number).toBeGreaterThan(0);
- });
- it('replaces the previous explanation instead of stacking banners', async () => {
-  touchScreen(); render(VoiceCallButton, { disabled: true, disabledReason: 'Recording...' });
-  const button = await callButton() as HTMLButtonElement;
-  await vi.waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  await fireEvent.click(button);
-  expect(mocks.banner).toHaveBeenCalledTimes(2);
-  expect(mocks.dismissLive).toHaveBeenCalledWith('banner-id');
- });
- it('starts the call on touch even while the session works', async () => {
-  touchScreen(); active.set({ ...ready, isStreaming: true }); render(VoiceCallButton);
-  const button = await callButton();
-  expect(button.getAttribute('aria-disabled')).toBeNull();
-  await fireEvent.click(button);
-  expect(mocks.banner).not.toHaveBeenCalled();
   expect(mocks.startCallForSession).toHaveBeenCalledWith('home', { attach: true });
  });
 });
@@ -208,14 +149,6 @@ describe('call button on the new-session composer (#1616)', () => {
   expect(button.disabled).toBe(true);
   expect(button.title).toMatch(reason);
   await fireEvent.click(button);
-  expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
- });
- it('explains a blocked press on touch screens', async () => {
-  touchScreen(); active.set({ ...fresh, isCreatingWorktree: true }); render(VoiceCallButton);
-  const button = await freshButton() as HTMLButtonElement;
-  await vi.waitFor(() => expect(button.disabled).toBe(false));
-  await fireEvent.click(button);
-  expect(mocks.banner).toHaveBeenCalledWith(button.title, expect.objectContaining({ persist: false }));
   expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
  });
 });

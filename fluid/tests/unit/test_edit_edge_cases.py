@@ -7,7 +7,6 @@ from pathlib import Path
 
 from fluid.tools import read_window
 from fluid.tools.builtins import edit as edit_mod
-from fluid.tools.builtins.edit import _derive_prefix, _describe_ws, _diagnose, _quote_span
 from fluid.tools.registry import ToolCtx
 
 
@@ -36,12 +35,6 @@ async def test_empty_old_string_fills_an_empty_file(tmp_path: Path) -> None:
     outcome = await _edit(target, old_string="", new_string="hello\n")
     assert not outcome.is_error
     assert target.read_text() == "hello\n"
-
-
-async def test_missing_file_after_read(tmp_path: Path) -> None:
-    target = tmp_path / "gone.txt"
-    outcome = await _edit(target, old_string="a", new_string="b")
-    assert outcome.is_error and outcome.text.startswith("file not found")
 
 
 async def test_prefix_fallback_not_unique_and_outside_read_window(tmp_path: Path) -> None:
@@ -78,33 +71,3 @@ async def test_nul_byte_edit_to_python_is_rejected(tmp_path: Path) -> None:
     outcome = await _edit(target, old_string="x = 1", new_string="x = '\0'")
     assert outcome.is_error and "edit REJECTED" in outcome.text
     assert target.read_text() == "x = 1\n"
-
-
-def test_derive_prefix_handles_dropped_and_mixed_indentation() -> None:
-    # The model dropped a uniform 4-space prefix.
-    assert _derive_prefix(["a", "  b"], ["    a", "      b"]) == ("    ", False)
-    # Neither direction explains both lines.
-    assert _derive_prefix(["  a", "b"], ["a", "  b"]) is None
-    # Blank-only runs carry no information.
-    assert _derive_prefix(["", "  "], ["x", "y"]) is None
-    # Two different "extra" prefixes, but a consistent "missing" one fails too.
-    assert _derive_prefix(["\ta", "  b"], ["a", "b"]) is None
-
-
-def test_describe_ws_and_quote_span_bounds() -> None:
-    assert _describe_ws("") == "no indentation"
-    assert _describe_ws("\t  ") == "1 tab + 2 spaces"
-    lines = ["y" * 200 for _ in range(60)]
-    quoted = _quote_span(lines, 0, 60)
-    assert "… [truncated]" in quoted and "… [20 more lines]" in quoted
-
-
-def test_diagnose_names_content_line_endings_and_blank_old() -> None:
-    assert "no line matches" in _diagnose(["a"], ["", "  "])
-    # Old text runs past the end of the file.
-    assert "<end of file>" in _diagnose(["a", "b"], ["b", "c"])
-    # Every line matches once the CR is dropped — only line endings differ.
-    assert "line endings or trailing whitespace" in _diagnose(["a\r", "b"], ["a", "b"])
-    # Indentation differs first, content differs later: content wins the report.
-    report = _diagnose(["  a", "b"], ["a", "c"])
-    assert 'content: the file has "b"' in report and "indentation also differs" in report

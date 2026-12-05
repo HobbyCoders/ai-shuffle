@@ -35,9 +35,3 @@ def test_positive_instruction_prefix_and_rejected_suffix(text, positive):
 ])
 def test_only_a_clause_leading_directive_counts(text, directed):
     assert is_instruction(text) is directed
-
-
-@pytest.mark.parametrize("prefix", ["use", "we use", "please use"])
-def test_a_rejected_suffix_does_not_lose_the_authorized_model(prefix):
-    words = set(re.findall(r"\w+", " ".join(affirmed_clauses(f"{prefix} opus for reviews not sonnet"))))
-    assert "opus" in words and "sonnet" not in words

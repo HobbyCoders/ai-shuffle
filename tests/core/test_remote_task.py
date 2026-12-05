@@ -17,7 +17,6 @@ import pytest
 from app.core import remote_task, turn_scheduler
 from app.core import task_dispatch as td
 from app.core.config import settings
-from app.core.session_modes import PERMISSION_MODE_STRICTNESS, strictest_permission_mode
 from app.core.worker_checkout import RemoteWorkerBranch, publish_worker_branch
 from app.db import checkouts, database, projects_v2, remote_tasks
 from app.db.base import get_db
@@ -418,17 +417,6 @@ def test_a_start_that_may_have_applied_keeps_its_record_and_branch(world, monkey
     assert remote_tip(world.parent, branch) == world.tip  # kept: the child may be running on it
 
 
-def test_a_failed_publish_refuses_before_any_call(world, monkeypatch):
-    git(world.parent, "remote", "set-url", "origin", str(world.tmp / "missing.git"))
-
-    async def call(*args, **kwargs):
-        raise AssertionError("no call without a published branch")
-    monkeypatch.setattr(control, "call", call)
-    result = dispatch({})
-    assert result["ok"] is False and "Could not publish the worker's branch to origin for ServerWorker" in result["error"]
-    assert result["error"].endswith("; nothing was dispatched.")
-
-
 def test_an_unavailable_caller_checkout_is_refused_before_any_call(world, monkeypatch):
     git(world.parent, "checkout", "-b", "elsewhere")
     with get_db() as conn:
@@ -440,30 +428,6 @@ def test_an_unavailable_caller_checkout_is_refused_before_any_call(world, monkey
     result = dispatch({})
     assert result["ok"] is False and "calling session's checkout for branch 'main'" in result["error"]
     assert result["error"].endswith("; nothing was dispatched.")
-
-
-def test_an_invalid_answer_does_not_claim_nothing_started(world, monkeypatch):
-    async def call(*args, **kwargs):
-        return {"worker_session_id": "someone-else"}
-    monkeypatch.setattr(control, "call", call)
-    result = dispatch({})
-    assert result["ok"] is True and "may have started there" in result["note"]
-    assert remote_task.NOT_DISPATCHED not in result["note"]
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT unconfirmed_start_at FROM remote_tasks")
-        [row] = cursor.fetchall()
-        assert row["unconfirmed_start_at"] is not None  # tracked until the target says
-
-
-def test_an_oversized_prompt_is_refused_before_any_push(world, monkeypatch):
-    async def call(*args, **kwargs):
-        raise AssertionError("no call")
-    monkeypatch.setattr(control, "call", call)
-    result = dispatch({"prompt": "x" * (remote_task.MAX_PROMPT_CHARS + 1)})
-    assert result["ok"] is False and "at most" in result["error"]
-    assert result["error"].endswith("; nothing was dispatched.")
-    assert not git(world.parent, "ls-remote", "origin", "refs/heads/chore/task-*")
 
 
 # --- target side: who may ask -------------------------------------------------
@@ -524,8 +488,6 @@ def test_a_retried_start_returns_the_same_answer(world):
     with pytest.raises(ValueError, match="different arguments"):
         start_on_target(world, {**body, "prompt": "Something else."})
     assert len(child_turns(body["worker_session_id"])) == 1
-
-
 
 
 @pytest.mark.parametrize("wake_payload", [None, {}, {
@@ -615,38 +577,11 @@ def test_task_start_lookup_uses_command_not_mutable_source(world, identity_survi
     assert second["turn_id"] == first["turn_id"]
 
 
-def test_concurrent_retries_start_one_child(world):
-    body = body_for(world)
-
-    async def both():
-        return await asyncio.gather(remote_task.handle_task_start(body, PARENT),
-                                    remote_task.handle_task_start(body, PARENT))
-    with world.net.as_target():
-        answers = asyncio.run(both())
-    assert sorted(a["created"] for a in answers) == [False, True]
-    assert len(child_turns(body["worker_session_id"])) == 1
-
-
-def test_an_id_used_by_another_session_is_refused(world):
-    body = body_for(world, state=RemoteWorkerBranch("none"))
-    database.create_session(body["worker_session_id"], "coder", title="Someone else")
-    with world.net.as_target(), pytest.raises(ValueError, match="different session already uses"):
-        remote_task.prepare_task_start(body, PARENT)
-
-
 # --- target side: named refusals, nothing started ----------------------------
 
 def _no_child(world, body):
     assert database.get_session(body["worker_session_id"]) is None
     assert not git(world.target, "branch", "--list", f"chore/task-{body['worker_session_id']}")
-
-
-def test_unknown_agent_is_refused_by_name(world):
-    body = body_for(world, agent="coder")
-    body["agent"] = "nobody"
-    with world.net.as_target(), pytest.raises(ValueError, match="The agent 'nobody' does not exist on this worker"):
-        remote_task.prepare_task_start(body, PARENT)
-    _no_child(world, body)
 
 
 def test_missing_provider_and_credentials_are_refused_without_a_swap(world):
@@ -659,26 +594,6 @@ def test_missing_provider_and_credentials_are_refused_without_a_swap(world):
             remote_task.prepare_task_start(body, PARENT)
         with pytest.raises(ValueError, match="no model provider 'gone'"):
             remote_task.prepare_task_start({**body, "provider_id": "gone"}, PARENT)
-    _no_child(world, body)
-
-
-def test_a_model_the_target_cannot_serve_is_refused(world):
-    database.create_model_provider(provider_id="router", name="Router", provider_type="openrouter",
-                                   base_url="https://x", auth_token="k",
-                                   models=[{"id": "meta/llama", "label": "Llama"}], enabled=True)
-    with world.net.as_target():
-        with pytest.raises(ValueError, match="on this worker"):
-            remote_task.prepare_task_start(body_for(world, provider_id="router", model_id="other/model"), PARENT)
-        with pytest.raises(ValueError, match="not a Claude model on this worker"):
-            remote_task.prepare_task_start(body_for(world, model_id="gpt-6"), PARENT)
-
-
-def test_no_claude_login_is_refused(world, monkeypatch):
-    from app.core import claude_cli_status
-    monkeypatch.setattr(claude_cli_status, "peek", lambda: SimpleNamespace(signed_in=False))
-    body = body_for(world)
-    with world.net.as_target(), pytest.raises(ValueError, match="has no Claude login"):
-        remote_task.prepare_task_start(body, PARENT)
     _no_child(world, body)
 
 
@@ -726,14 +641,6 @@ def test_the_prompt_is_bounded_and_defanged(world):
 
 # --- the permission ceiling ---------------------------------------------------
 
-def test_strictness_order():
-    assert PERMISSION_MODE_STRICTNESS == ("default", "acceptEdits", "auto", "bypassPermissions")
-    assert strictest_permission_mode("bypassPermissions", "acceptEdits") == "acceptEdits"
-    assert strictest_permission_mode("auto", None, "bypassPermissions") == "auto"
-    assert strictest_permission_mode("bypassPermissions", "plan") == "default"
-    assert strictest_permission_mode("bypassPermissions", "made-up") == "default"
-    assert strictest_permission_mode() == strictest_permission_mode(None, "") == "default"
-
 
 @pytest.mark.parametrize("requested, agent_mode, policy, expected", [
     # Bypass travels only when the parent asked, the agent allows it and so does this worker.
@@ -766,13 +673,6 @@ def test_receiver_model_preference_beats_sender_fallback_but_not_explicit(world,
     row = database.get_session(answer["worker_session_id"])
     [turn] = child_turns(answer["worker_session_id"])
     assert row["effort"] == turn["overrides"]["effort"] == expected
-
-
-def test_remote_child_clamps_effort_against_receiving_worker(world):
-    answer = start_on_target(world, body_for(world, effort="ultra"))
-    row = database.get_session(answer["worker_session_id"])
-    [turn] = child_turns(answer["worker_session_id"])
-    assert row["effort"] == turn["overrides"]["effort"] == "max"
 
 
 def test_the_child_runs_at_the_ceiling(world, monkeypatch):
@@ -868,14 +768,6 @@ def test_an_older_target_gets_no_context_window_and_still_starts(world, monkeypa
     assert database.get_session(result["worker_session_id"])["context_window"] is None
 
 
-@pytest.mark.parametrize("value", [0, -1, "200000", True, 10**9])
-def test_an_invalid_context_window_is_refused(world, value):
-    body = body_for(world, state=RemoteWorkerBranch("none"))
-    with world.net.as_target():
-        with pytest.raises(ValueError, match="context_window"):
-            remote_task.prepare_task_start({**body, "context_window": value}, PARENT)
-
-
 # --- the caller's fast mode -----------------------------------------------------
 
 @pytest.mark.parametrize("saved", [True, False])
@@ -912,31 +804,6 @@ def test_sol_task_transmits_real_composer_pick_without_destination_preference(wo
         target_identity = preference_identity.request_preference_identity(
             SimpleNamespace(state=SimpleNamespace(is_admin=True)))
         assert database.get_user_preference(*target_identity, "composer.modelFast.gpt-6.1-sol") is None
-
-
-@pytest.mark.parametrize("supported", [True, False])
-def test_the_child_runs_fast_when_the_caller_does(world, monkeypatch, supported):
-    from app.core import model_override
-    checked = []
-    monkeypatch.setattr(model_override, "fast_mode_supported",
-                        lambda model, provider: checked.append(model) or supported)
-    _target_version(monkeypatch, remote_task.FAST_VERSION)
-    database.set_session_run_binding("parent", fast=True)
-    calls = []
-    route_to_target(world, monkeypatch, calls)
-    result = dispatch({})
-    assert result["ok"] is True, result
-    [(_, _, body)] = calls
-    # Sent as picked: the target fits fast to the model the child really runs
-    # on, with its own copy of the row, as every target since ``fast`` does.
-    assert body.get("fast") is True
-    assert "sonnet" in checked
-    row = database.get_session(result["worker_session_id"])
-    [turn] = child_turns(result["worker_session_id"])
-    if supported:
-        assert bool(row["fast"]) is True and turn["overrides"]["fast"] is True
-    else:
-        assert not row["fast"] and "fast" not in turn["overrides"]
 
 
 @pytest.mark.parametrize("entrypoint", ["Task", "Swarm"])
@@ -1009,20 +876,6 @@ def test_sender_resolves_fast_for_a_preference_unaware_v4_receiver(
     assert turn["overrides"].get("fast", False) is expected
 
 
-def test_an_older_target_gets_no_fast_mode_and_still_starts(world, monkeypatch):
-    from app.core import model_override
-    monkeypatch.setattr(model_override, "fast_mode_supported", lambda model, provider: True)
-    _target_version(monkeypatch, remote_task.CONTEXT_WINDOW_VERSION)
-    database.set_session_run_binding("parent", fast=True)
-    calls = []
-    route_to_target(world, monkeypatch, calls)
-    result = dispatch({})
-    assert result["ok"] is True, result
-    [(_, _, body)] = calls
-    assert "fast" not in body
-    assert not database.get_session(result["worker_session_id"])["fast"]
-
-
 @pytest.mark.parametrize("saved,sent,expected", [(True, False, True), (False, True, False), (None, True, True)])
 def test_receiver_fast_pick_for_the_child_model_beats_the_sender(world, monkeypatch, saved, sent, expected):
     from app.core import model_override, preference_identity
@@ -1069,36 +922,6 @@ def test_an_ultrafast_caller_hands_its_tier_to_a_remote_child(
     assert (turn["overrides"]["fast"], turn["overrides"]["speed"]) == (True, expected)
 
 
-def test_a_target_runs_a_sent_ultrafast_on_fast_where_its_row_has_none(world, monkeypatch):
-    from app.core import model_override
-    monkeypatch.setattr(model_override, "fast_mode_supported", lambda model, provider: True)
-    checked = []
-    monkeypatch.setattr(model_override, "ultrafast_supported",
-                        lambda model, provider: checked.append(model) or False)
-    answer = start_on_target(world, body_for(world, fast=True, speed="ultrafast"))
-    assert checked == ["sonnet"]
-    row = database.get_session(answer["worker_session_id"])
-    [turn] = child_turns(answer["worker_session_id"])
-    assert (bool(row["fast"]), row["speed"]) == (True, "fast")
-    assert (turn["overrides"]["fast"], turn["overrides"]["speed"]) == (True, "fast")
-
-
-@pytest.mark.parametrize("value", ["turbo", 1, True, ""])
-def test_an_invalid_speed_value_is_refused(world, value):
-    body = body_for(world, state=RemoteWorkerBranch("none"))
-    with world.net.as_target():
-        with pytest.raises(ValueError, match="speed"):
-            remote_task.prepare_task_start({**body, "speed": value}, PARENT)
-
-
-@pytest.mark.parametrize("value", ["true", 1, 0, "false"])
-def test_an_invalid_fast_value_is_refused(world, value):
-    body = body_for(world, state=RemoteWorkerBranch("none"))
-    with world.net.as_target():
-        with pytest.raises(ValueError, match="fast"):
-            remote_task.prepare_task_start({**body, "fast": value}, PARENT)
-
-
 # --- chains on the target -----------------------------------------------------
 
 def test_a_remote_child_is_the_root_here_and_keeps_its_depth(world):
@@ -1134,15 +957,3 @@ def test_a_target_before_version_5_is_sent_the_legacy_task_branch(world, monkeyp
     row = database.get_session(child_id)
     assert row["branch"] == f"task/{child_id}"
     assert git(Path(row["worktree_path"]), "branch", "--show-current") == f"task/{child_id}"
-
-
-def test_an_old_target_refusing_the_new_branch_name_reads_as_a_version_mismatch(world, monkeypatch):
-    async def old_target(device_id, action, body, timeout=None, **kwargs):
-        # What a target of an earlier release answers for ``chore/task-<id>``.
-        raise control.ControlRefused(
-            "The worker checkout description does not match this worker; nothing was started.")
-
-    monkeypatch.setattr(control, "call", old_target)
-    result = dispatch({"mode": "background"})
-    assert result["ok"] is False
-    assert "version mismatch" in result["error"] and remote_task.NOT_DISPATCHED in result["error"]

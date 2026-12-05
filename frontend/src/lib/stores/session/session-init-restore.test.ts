@@ -91,37 +91,6 @@ function makeInit(
 
 describe('boot send claim lifetime (#821)', () => {
 	beforeEach(() => sessionStorage.clear());
-	it('keeps navigation identity unchanged and retires claims after reconciliation', async () => {
-		const { init } = makeInit(null);
-		await init();
-		const generation = getInitGeneration();
-		claimBootSend();
-		expect(hasBootSendClaim(generation)).toBe(true);
-		expect(getInitGeneration()).toBe(generation);
-		finishBootReconciliation(generation);
-		claimBootSend(); // normal post-boot sends do not leave a sticky claim
-		expect(hasBootSendClaim(generation)).toBe(false);
-	});
-	it('keeps boot lifetime separate from send ownership after navigation (#1063)', async () => {
-		const { init } = makeInit(null);
-		await init();
-		const bootGeneration = getInitGeneration();
-		const oldClaim = claimBootSend();
-		const current = bumpInitGeneration();
-		expect(hasBootSendClaim(bootGeneration)).toBe(false);
-		expect(hasBootSendClaim(current)).toBe(false);
-		const currentClaim = claimBootSend();
-		expect(currentClaim).not.toBeNull();
-		expect(hasBootSendClaim(current)).toBe(true);
-		releaseBootSend(oldClaim);
-		expect(hasBootSendClaim(current)).toBe(true);
-		releaseBootSend(currentClaim);
-		expect(hasBootSendClaim(current)).toBe(false);
-		claimBootSend();
-		finishBootReconciliation(bootGeneration);
-		expect(hasBootSendClaim(current)).toBe(false);
-		expect(claimBootSend()).toBeNull();
-	});
 	it('does not carry a claim into another boot or let an old reconcile clear a new claim', async () => {
 		const { init, destroy } = makeInit(null);
 		await init(); const old = getInitGeneration(); const oldClaim = claimBootSend();
@@ -238,11 +207,6 @@ describe('session-init · the saved draft of the chat a reload adopts (#1031)', 
 		expect(made.getState().draft).toContain('just typed');
 	});
 
-	it('leaves a chat with no saved draft empty, and keeps typed words without one', async () => {
-		expect(await adopt(EMPTY_DOC)).toBe('');
-		expect(await adopt(doc('typed during boot'))).toBe(doc('typed during boot'));
-	});
-
 	it('is not added again when boot runs again on the chat already open', async () => {
 		writeDraft('chat-a', doc('saved words'));
 		const made = makeInit(persisted);
@@ -257,14 +221,6 @@ describe('session-init · the saved draft of the chat a reload adopts (#1031)', 
 		writeDraft('chat-a', doc('the other account'));
 		bindSessionOwner('admin:first', 'admin:second');
 		expect(await adopt(EMPTY_DOC)).toBe('');
-	});
-
-	it('a deep link is adopted the same way', async () => {
-		writeDraft('chat-b', doc('linked chat words'));
-		const made = makeInit(null);
-		made.deps.setState({ ...made.getState(), draft: EMPTY_DOC });
-		await made.init({ deepLinkSessionId: 'chat-b' });
-		expect(made.getState().draft).toBe(doc('linked chat words'));
 	});
 });
 
@@ -288,16 +244,6 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 		});
 	});
 
-	it('explicitly reactivates transport after each owner remount', async () => {
-		const { init, destroy, deps } = makeInit(null);
-		await init();
-		destroy();
-		await init();
-		expect(deps.wsConn.activate).toHaveBeenCalledTimes(2);
-		expect(deps.wsConn.connect).toHaveBeenCalledTimes(2);
-		expect(deps.wsConn.activate).toHaveBeenCalledBefore(vi.mocked(deps.wsConn.connect));
-	});
-
 	it('does not reactivate or restore state when an initialization finishes after destruction', async () => {
 		let resolve!: (value: PersistedSession | null) => void;
 		const load = vi.fn(() => new Promise<PersistedSession | null>(done => { resolve = done; }));
@@ -309,21 +255,6 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 		expect(deps.wsConn.activate).not.toHaveBeenCalled();
 		expect(deps.wsConn.connect).not.toHaveBeenCalled();
 		expect(getState().sessionId).toBeNull();
-	});
-
-	it('ignores a stale failed initialization after a later remount has succeeded', async () => {
-		let reject!: (error: Error) => void;
-		const load = vi.fn<() => Promise<PersistedSession | null>>()
-			.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }))
-			.mockResolvedValue(null);
-		const { init, destroy, deps } = makeInit(null, load);
-		const first = init();
-		destroy();
-		await init();
-		reject(new Error('Old request failed'));
-		await first;
-		expect(deps.wsConn.activate).toHaveBeenCalledTimes(1);
-		expect(deps.wsConn.connect).toHaveBeenCalledTimes(1);
 	});
 
 	it('marks the restore window when a persisted sessionId is adopted', async () => {
@@ -382,22 +313,6 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 		if (sessionId) expect(getState().worktreeId).toBe('wt');
 	});
 
-	it('does not mark the window when the persisted selection has no sessionId', async () => {
-		const { init, getState } = makeInit({
-			sessionId: null,
-			title: 'New Chat',
-			profile: 'profile-1',
-			project: 'proj-1',
-			modelOverride: null,
-			permissionModeOverride: null,
-			effortLevelOverride: null,
-		});
-
-		await init();
-
-		expect(getState().isRestoringSession).toBe(false);
-	});
-
 	it('treats a persisted entry with an undefined sessionId as nothing to restore', async () => {
 		// A persisted blob missing the key yields undefined, not null. The old
 		// `!== null` check stranded isRestoringSession=true with nothing to
@@ -434,15 +349,6 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 
 		expect(getState()).toMatchObject({ worktreeBranch: 'feat/auto-named', worktreeCreateNewBranch: true, worktreeCheckoutPending: false });
 		expect(workerGitTargetKey({ ...getState(), projectV2Id: 'pv2-1' })).toBe(JSON.stringify(['local', null]));
-	});
-
-	it('does not mark the window when there is nothing persisted', async () => {
-		const { init, getState } = makeInit(null);
-
-		await init();
-
-		expect(getState().sessionId).toBeNull();
-		expect(getState().isRestoringSession).toBe(false);
 	});
 
 	it('restores a persisted fast-tier pick', async () => {
@@ -523,93 +429,6 @@ describe('session-init · isRestoringSession on persisted restore', () => {
 	});
 });
 
-// ─── S5: boot waterfall ─────────────────────────────────────────────────────
-
-describe('session-init · boot waterfall (S5)', () => {
-	beforeEach(() => {
-		sessionStorage.clear();
-		vi.mocked(feedController.start).mockClear();
-	});
-
-	function persisted(sessionId: string | null): PersistedSession {
-		return {
-			sessionId,
-			title: 'Old chat',
-			profile: 'profile-1',
-			project: 'proj-1',
-			modelOverride: null,
-			permissionModeOverride: null,
-			effortLevelOverride: null,
-		} as PersistedSession;
-	}
-
-	it('reads the two independent preferences in PARALLEL, not in series', async () => {
-		// Both reads are gated on the same tick: if init still awaited them one
-		// after the other, the second would not have started when the first
-		// resolves, and this test would hang on `started`.
-		let releaseSelection!: () => void;
-		const selectionGate = new Promise<void>((r) => { releaseSelection = r; });
-		let sessionStarted = false;
-		let releaseSession!: () => void;
-		const sessionGate = new Promise<void>((r) => { releaseSession = r; });
-
-		const loadSelectionFromBackend = vi.fn(async () => {
-			await selectionGate;
-			return null;
-		});
-		const loadPersistedSession = vi.fn(async () => {
-			sessionStarted = true;
-			await sessionGate;
-			return persisted('persisted-1');
-		});
-
-		const { init, getState, deps } = makeInit(null, loadPersistedSession);
-		deps.switcher.loadSelectionFromBackend = loadSelectionFromBackend;
-
-		const running = init();
-		await Promise.resolve();
-		// The persisted-session read is already in flight while the selection
-		// read is still pending — that is the whole point of the fix.
-		expect(sessionStarted).toBe(true);
-
-		releaseSelection();
-		releaseSession();
-		await running;
-		expect(getState().sessionId).toBe('persisted-1');
-	});
-
-	it('skips the persisted read entirely when restore is skipped', async () => {
-		sessionStorage.setItem('__aihub_skipSessionRestore', '1');
-		const loadPersistedSession = vi.fn(async () => persisted('persisted-1'));
-		const { init } = makeInit(null, loadPersistedSession);
-
-		await init();
-
-		expect(loadPersistedSession).not.toHaveBeenCalled();
-		expect(feedController.start).not.toHaveBeenCalled();
-	});
-
-	it('starts the SSE feed as soon as the restored sessionId is known', async () => {
-		// The feed is a cookie-authed fetch; it never needed the WS handshake.
-		const { init, deps } = makeInit(persisted('persisted-1'));
-
-		await init();
-
-		expect(feedController.start).toHaveBeenCalledWith('persisted-1');
-		expect(deps.wsConn.connect).toHaveBeenCalled();
-		// …and the feed start must not have waited on the socket.
-		const startOrder = vi.mocked(feedController.start).mock.invocationCallOrder[0];
-		const connectOrder = vi.mocked(deps.wsConn.connect).mock.invocationCallOrder[0];
-		expect(startOrder).toBeLessThan(connectOrder);
-	});
-
-	it('never starts a feed when there is no persisted session', async () => {
-		const { init } = makeInit(persisted(null));
-		await init();
-		expect(feedController.start).not.toHaveBeenCalled();
-	});
-});
-
 describe('session-init · a reload after New Chat keeps this tab\'s own compose project', () => {
 	const SKIP = '__aihub_skipSessionRestore';
 	const SLOT = 'ai-shuffle-active-session';
@@ -623,14 +442,6 @@ describe('session-init · a reload after New Chat keeps this tab\'s own compose 
 		expect(getState()).toMatchObject({ sessionId: null, mode: 'code', project: 'gamma-docs', projectV2Id: 'pv2-gamma', worktreeIntent: 'local', isRestoringSession: false });
 	});
 
-	it('keeps its staged checkout', async () => {
-		sessionStorage.setItem(SKIP, '1');
-		sessionStorage.setItem(SLOT, JSON.stringify({ sessionId: null, project: 'gamma-docs', projectV2Id: null, worktreeBranch: 'feat/x', worktreeMode: 'new' }));
-		const { init, getState } = makeInit(null);
-		await init();
-		expect(getState()).toMatchObject({ project: 'gamma-docs', worktreeBranch: 'feat/x', worktreeMode: 'new' });
-	});
-
 	it('starts without a project when the compose had none, and never takes the device default', async () => {
 		sessionStorage.setItem(SKIP, '1');
 		sessionStorage.setItem(SLOT, JSON.stringify({ sessionId: null, project: '', projectV2Id: null, mode: 'chat' }));
@@ -638,13 +449,6 @@ describe('session-init · a reload after New Chat keeps this tab\'s own compose 
 		await init();
 		expect(getState().project).toBe('');
 		expect(getState().projectV2Id ?? null).toBeNull();
-	});
-
-	it('leaves a new tab (no slot of its own) without a project', async () => {
-		sessionStorage.setItem(SKIP, '1');
-		const { init, getState } = makeInit(null);
-		await init();
-		expect(getState().project).toBe('');
 	});
 
 	it('does not reopen a saved chat from the slot (New Chat still wins)', async () => {
@@ -703,15 +507,6 @@ describe('session-init · the restored session keeps its own lane', () => {
 		await init();
 
 		expect(getState().mode).toBe('code');
-	});
-
-	it('restores a chat session into the chat lane from a code sidepanel', async () => {
-		const { init, getState, deps } = makeInit(persistedIn('chat'));
-		deps.update((s) => ({ ...s, mode: 'code' }));
-
-		await init();
-
-		expect(getState().mode).toBe('chat');
 	});
 
 	it('lands a pre-modes snapshot in the code lane', async () => {

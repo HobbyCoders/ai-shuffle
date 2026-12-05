@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearAllShortcuts } from './keyboard';
-import { registerSearchShortcut, searchKeyAction, searchKeyWorksInField } from './search-shortcut';
+import { registerSearchShortcut, searchKeyAction } from './search-shortcut';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 
 describe('searchKeyAction', () => {
@@ -11,12 +11,6 @@ describe('searchKeyAction', () => {
 		[{ spotlightOpen: false, settingsOnScreen: false }, 'open-spotlight']
 	] as const)('%j -> %s', (state, action) => {
 		expect(searchKeyAction(state)).toBe(action);
-	});
-
-	it('only acts from a text field when it stays on the page', () => {
-		expect(searchKeyWorksInField({ spotlightOpen: false, settingsOnScreen: false })).toBe(false);
-		expect(searchKeyWorksInField({ spotlightOpen: false, settingsOnScreen: true })).toBe(true);
-		expect(searchKeyWorksInField({ spotlightOpen: true, settingsOnScreen: false })).toBe(true);
 	});
 });
 

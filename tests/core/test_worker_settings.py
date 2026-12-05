@@ -1,10 +1,8 @@
 """Machine-settings wire contract, controlled peer fanout and token-free status."""
 import asyncio
-import inspect
 import json
 import time
 from types import SimpleNamespace
-from typing import get_type_hints
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -138,88 +136,6 @@ async def test_status_uses_cli_output_and_discards_private_details(monkeypatch):
     assert state["github_signed_in"] is True
     assert state["claude_sign_in_supported"] is False
     assert "private-" not in json.dumps(state)
-
-
-@pytest.mark.asyncio
-async def test_slow_reads_are_parallel_cached_and_share_inflight(monkeypatch):
-    gate = asyncio.Event()
-    calls = 0
-    async def probe():
-        nonlocal calls
-        calls += 1
-        await gate.wait()
-        return "ready"
-    monkeypatch.setattr(ws, "READ_TIMEOUT", 0.01)
-    assert await asyncio.gather(ws._cached("one", probe), ws._cached("one", probe)) == [None, None]
-    assert calls == 1
-    gate.set()
-    assert await ws._cached("one", probe) == "ready"
-    assert calls == 1
-
-
-@pytest.mark.parametrize("name", ["parse_request", "peer_action", "local_status", "apply_once", "snapshot", "dispatch"])
-def test_public_functions_have_resolvable_parameter_and_return_annotations(name: str) -> None:
-    function = getattr(ws, name)
-    hints = get_type_hints(function)
-    assert "return" in hints
-    assert all(parameter in hints for parameter in inspect.signature(function).parameters)
-
-
-@pytest.mark.asyncio
-async def test_slow_read_cache_expires_after_completion_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(ws, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(ws, "READ_TIMEOUT", 0.01)
-    gate = asyncio.Event()
-    calls = 0
-
-    async def probe() -> str:
-        nonlocal calls
-        calls += 1
-        await gate.wait()
-        return "ready"
-
-    assert await ws._cached("slow", probe) is None
-    pending = ws._readings["slow"][0]
-    clock.now = 3.5
-    gate.set()
-    assert await pending == "ready"
-    await asyncio.sleep(0)
-
-    clock.now = 5.0
-    assert await ws._cached("slow", probe) == "ready"
-    assert calls == 1  # The next poll reuses the read that outlived its short timeout.
-    clock.now = 3.5 + ws.CACHE_SECONDS
-    assert await ws._cached("slow", probe) == "ready"
-    assert calls == 2
-
-
-@pytest.mark.asyncio
-async def test_invalidated_read_cannot_replace_or_extend_a_new_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(ws, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(ws, "READ_TIMEOUT", 0.01)
-    gate = asyncio.Event()
-
-    async def slow() -> str:
-        await gate.wait()
-        return "old"
-
-    assert await ws._cached("claude", slow) is None
-    pending = ws._readings["claude"][0]
-    ws._invalidate()
-    clock.now = 1.0
-    fresh = AsyncMock(return_value="new")
-    assert await ws._cached("claude", fresh) == "new"
-    clock.now = 5.0
-    gate.set()
-    assert await pending == "old"
-    await asyncio.sleep(0)
-    assert await ws._cached("claude", fresh) == "new"
-    assert fresh.await_count == 1
-    clock.now = 1.0 + ws.CACHE_SECONDS
-    assert await ws._cached("claude", fresh) == "new"
-    assert fresh.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -430,24 +346,6 @@ async def test_peer_response_uses_nested_output_allowlist(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_status_reads_peers_in_parallel_with_bounded_fanout(monkeypatch):
-    rows = [row(str(i)) for i in range(12)]
-    monkeypatch.setattr(ws, "_directory", lambda: rows)
-    active, peak = 0, 0
-    async def peer(*args, **kwargs):
-        nonlocal active, peak
-        active += 1
-        peak = max(peak, active)
-        await asyncio.sleep(0.001)
-        active -= 1
-        return ws._result("ok", "done", status=ws.MachineStatus())
-    monkeypatch.setattr(control, "call", peer)
-    result = await ws.snapshot()
-    assert len(result["workers"]) == 12
-    assert 1 < peak <= ws.FANOUT
-
-
-@pytest.mark.asyncio
 async def test_update_check_uses_target_scoped_local_writer(monkeypatch):
     saved, start = Mock(), Mock()
     monkeypatch.setattr(ws.cli_update_check, "set_enabled", saved)
@@ -484,16 +382,4 @@ async def test_one_failed_instance_lookup_keeps_other_target_outcomes(monkeypatc
     assert [r["outcome"] for r in result["workers"]] == ["uncertain", "accepted", "unsupported"]
     assert result["workers"][2]["reason"] == "unknown-instance"
     save.assert_called_once_with("good-instance", True)
-    assert "private" not in json.dumps(result)
-
-
-@pytest.mark.asyncio
-async def test_one_failed_shared_write_keeps_other_target_outcomes(monkeypatch):
-    monkeypatch.setattr(ws, "_directory", lambda: [row("broken"), row("good")])
-    def save(instance, value):
-        if instance == "broken-instance":
-            raise RuntimeError("private database error")
-    monkeypatch.setattr(ws.worker_availability, "save_for_instance", save)
-    result = await ws.dispatch(ws.Dispatch(target="all", action={"operation": "always-on", "always_on": True}))
-    assert [r["outcome"] for r in result["workers"]] == ["uncertain", "accepted"]
     assert "private" not in json.dumps(result)

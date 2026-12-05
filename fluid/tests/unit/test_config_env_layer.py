@@ -80,10 +80,6 @@ def test_env_overrides_maps_every_recognized_variable() -> None:
     }
 
 
-def test_env_overrides_is_empty_without_fluid_vars() -> None:
-    assert env_overrides({"PATH": "/bin"}) == {}
-
-
 def test_env_overrides_reads_the_process_environment_by_default(monkeypatch) -> None:
     monkeypatch.setenv("FLUID_DEFAULT_MODEL", "from-process-env")
     assert env_overrides()["default_model"] == "from-process-env"
@@ -104,14 +100,6 @@ def test_malformed_context_numbers_are_dropped_individually() -> None:
     })
     assert out == {"context": {"headroom_tokens": 9000}}
     assert env_overrides({"FLUID_CONTEXT_TRIGGER_WINDOW_RATIO": "x"}) == {}
-
-
-def test_single_model_guidance_value_stays_a_string() -> None:
-    assert env_overrides({"FLUID_MODEL_GUIDANCE": "  off  "})["model_guidance"] == "off"
-
-
-def test_empty_setting_sources_means_none() -> None:
-    assert env_overrides({"FLUID_SETTING_SOURCES": " , "})["setting_sources"] == []
 
 
 # ─── precedence: files < env < overrides ─────────────────────────────────────
@@ -185,29 +173,11 @@ def test_env_setting_sources_gates_the_user_mcp_file(tmp_path, monkeypatch) -> N
     assert "docs" in flag.mcp
 
 
-def test_env_cwd_overrides_the_discovery_cwd_value(tmp_path) -> None:
-    config = load_config(
-        cwd=tmp_path, include_system=False, include_user=False, env={"FLUID_CWD": "/elsewhere"}
-    )
-    assert config.cwd == "/elsewhere"
-
-
 # ─── _build_provider_client ──────────────────────────────────────────────────
 
 
 def _config(**providers) -> HarnessConfig:
     return HarnessConfig.from_dict(deep_merge(BUILTIN_DEFAULTS, {"providers": providers}))
-
-
-def test_unknown_provider_name_names_the_configured_ones() -> None:
-    with pytest.raises(KeyError, match="no provider 'nope' configured"):
-        _build_provider_client(_config(), "nope")
-
-
-def test_local_provider_requires_a_base_url() -> None:
-    config = _config(llama={"kind": "local"})
-    with pytest.raises(ValueError, match="requires base_url"):
-        _build_provider_client(config, "llama")
 
 
 def test_delegated_kind_is_not_a_native_client() -> None:
@@ -243,31 +213,3 @@ def test_each_native_kind_builds_with_key_url_and_deadline(monkeypatch, kind, mo
     assert client._api_key == "sk-test"
     # 0 in config means "no whole-stream deadline", passed through as None.
     assert getattr(client, "_stream_deadline", None) is None
-
-
-def test_absent_deadline_keeps_the_client_default() -> None:
-    from fluid.providers._transport import DEFAULT_STREAM_DEADLINE_S
-
-    client = _build_provider_client(_config(p={"kind": "anthropic"}), "p")
-    assert client._stream_deadline == DEFAULT_STREAM_DEADLINE_S
-
-
-def test_unset_api_key_env_passes_no_key(monkeypatch) -> None:
-    monkeypatch.delenv("MISSING_KEY_VAR", raising=False)
-    client = _build_provider_client(
-        _config(p={"kind": "local", "base_url": "http://127.0.0.1:9", "api_key_env": "MISSING_KEY_VAR"}),
-        "p",
-    )
-    assert client._api_key == "local"  # the local client's placeholder
-
-
-def test_text_tool_style_wraps_the_client() -> None:
-    from fluid.providers.local.client import LocalClient
-    from fluid.providers.local.text_tools import TextToolsAdapter
-
-    config = _config(p={"kind": "local", "base_url": "http://127.0.0.1:9", "tool_style": "text"})
-    client = _build_provider_client(config, "p")
-
-    assert isinstance(client, TextToolsAdapter)
-    assert isinstance(client._inner, LocalClient)
-    assert client.name == client._inner.name

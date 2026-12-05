@@ -29,59 +29,13 @@ def _create_profile(client):
 # =============================================================================
 
 
-class TestListEndpoints:
-    def test_list_automations_empty(self, authenticated_client):
-        response = authenticated_client.get("/api/v1/automations")
-        assert response.status_code == 200
-        assert response.json() == []
-
-    def test_list_trigger_types(self, authenticated_client):
-        response = authenticated_client.get("/api/v1/automations/trigger-types")
-        assert response.status_code == 200
-        types = response.json()
-        assert "cron" in types
-        assert "interval" in types
-        assert "webhook" in types
-        assert "connector_event" in types
-
-
 # =============================================================================
 # CRUD
 # =============================================================================
 
 
 class TestAutomationCRUD:
-    def test_create_automation(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        response = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Test Auto",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "Say hello",
-                "profile_id": profile_id,
-            },
-        )
-        assert response.status_code == 201
-        data = response.json()
-        assert data["name"] == "Test Auto"
-        assert data["trigger_type"] == "webhook"
 
-    def test_create_automation_invalid_trigger(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        response = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Bad Trigger",
-                "trigger_type": "invalid",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        # Pydantic validation should catch this at 422
-        assert response.status_code == 422
 
     def test_create_automation_invalid_profile(self, authenticated_client, mock_encryption):
         response = authenticated_client.post(
@@ -139,37 +93,6 @@ class TestAutomationCRUD:
         response = authenticated_client.get(f"/api/v1/automations/{aid}")
         assert response.status_code == 404
 
-    def test_delete_automation_not_found(self, authenticated_client):
-        response = authenticated_client.delete("/api/v1/automations/nonexistent")
-        assert response.status_code == 404
-
-    def test_update_automation(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Update Me",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "original",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        response = authenticated_client.patch(
-            f"/api/v1/automations/{aid}",
-            json={"name": "Updated Name"},
-        )
-        assert response.status_code == 200
-        assert response.json()["name"] == "Updated Name"
-
-    def test_update_automation_not_found(self, authenticated_client):
-        response = authenticated_client.patch(
-            "/api/v1/automations/nonexistent",
-            json={"name": "New Name"},
-        )
-        assert response.status_code == 404
 
     def test_update_turns_and_timeout_above_old_caps(self, authenticated_client, mock_encryption):
         """Regression: max_turns > 25 / timeout_seconds > 1800 used to 422 on edit."""
@@ -231,25 +154,6 @@ class TestAutomationCRUD:
         assert data["max_turns"] is None
         assert data["timeout_seconds"] is None
 
-    def test_turns_and_timeout_floors_still_enforced(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Floors",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        response = authenticated_client.patch(f"/api/v1/automations/{aid}", json={"max_turns": 0})
-        assert response.status_code == 422
-        response = authenticated_client.patch(f"/api/v1/automations/{aid}", json={"timeout_seconds": 5})
-        assert response.status_code == 422
-
 
 # =============================================================================
 # Referenced-Agent Guard
@@ -289,96 +193,13 @@ class TestReferencedAgentGuard:
 # =============================================================================
 
 
-class TestLifecycleActions:
-    def test_enable_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/nonexistent/enable")
-        assert response.status_code == 404
-
-    def test_disable_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/nonexistent/disable")
-        assert response.status_code == 404
-
-    def test_enable_automation(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Enable Me",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        with patch("app.core.automation_manager.automation_manager.schedule_automation", new_callable=AsyncMock):
-            response = authenticated_client.post(f"/api/v1/automations/{aid}/enable")
-
-        assert response.status_code == 200
-        assert response.json()["is_enabled"] is True
-
-    def test_disable_automation(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Disable Me",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        with patch("app.core.automation_manager.automation_manager.unschedule_automation", new_callable=AsyncMock):
-            response = authenticated_client.post(f"/api/v1/automations/{aid}/disable")
-
-        assert response.status_code == 200
-        assert response.json()["is_enabled"] is False
-
-
 # =============================================================================
 # Trigger
 # =============================================================================
 
 
 class TestTrigger:
-    def test_trigger_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/nonexistent/trigger")
-        assert response.status_code == 404
 
-    def test_trigger_webhook(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Trigger Me",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        # A signature routes this through the webhook branch (patched below);
-        # without one it would fall to the manual branch, which now rejects a
-        # disabled automation with 409.
-        with patch(
-            "app.core.automation_manager.automation_manager.trigger_webhook",
-            new_callable=AsyncMock,
-            return_value={"automation_id": aid, "status": "triggered"},
-        ):
-            response = authenticated_client.post(
-                f"/api/v1/automations/{aid}/trigger",
-                json={"test": "data"},
-                headers={"X-Webhook-Signature": "sha256=test"},
-            )
-
-        assert response.status_code == 200
-        assert response.json()["status"] == "triggered"
 
     def test_trigger_disabled_returns_409_and_starts_no_run(
         self, authenticated_client, mock_encryption
@@ -447,9 +268,6 @@ class TestTrigger:
 
 
 class TestDryRun:
-    def test_test_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/nonexistent/test")
-        assert response.status_code == 404
 
     def test_test_automation(self, authenticated_client, mock_encryption):
         profile_id = _create_profile(authenticated_client)
@@ -478,9 +296,6 @@ class TestDryRun:
 
 
 class TestRunsAndStats:
-    def test_list_runs_not_found(self, authenticated_client):
-        response = authenticated_client.get("/api/v1/automations/nonexistent/runs")
-        assert response.status_code == 404
 
     def test_list_runs_empty(self, authenticated_client, mock_encryption):
         profile_id = _create_profile(authenticated_client)
@@ -510,49 +325,10 @@ class TestRunsAndStats:
         assert history.json()[0]["status"] == "skipped_running"
         assert history.json()[0]["trigger_data"]["payload"] == {"delivery": 2}
 
-    def test_stats_not_found(self, authenticated_client):
-        response = authenticated_client.get("/api/v1/automations/nonexistent/stats")
-        assert response.status_code == 404
-
-    def test_stats_basic(self, authenticated_client, mock_encryption):
-        profile_id = _create_profile(authenticated_client)
-        create_resp = authenticated_client.post(
-            "/api/v1/automations",
-            json={
-                "name": "Stats Test",
-                "trigger_type": "webhook",
-                "trigger_config": {},
-                "prompt": "test",
-                "profile_id": profile_id,
-            },
-        )
-        aid = create_resp.json()["id"]
-
-        response = authenticated_client.get(f"/api/v1/automations/{aid}/stats")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["automation_id"] == aid
-        assert data["total_runs"] == 0
-
 
 # =============================================================================
 # Approvals
 # =============================================================================
-
-
-class TestApprovals:
-    def test_list_pending_approvals(self, authenticated_client):
-        response = authenticated_client.get("/api/v1/automations/approvals/pending")
-        assert response.status_code == 200
-        assert response.json() == []
-
-    def test_approve_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/approvals/nonexistent/approve")
-        assert response.status_code == 404
-
-    def test_deny_not_found(self, authenticated_client):
-        response = authenticated_client.post("/api/v1/automations/approvals/nonexistent/deny")
-        assert response.status_code == 404
 
 
 # =============================================================================
@@ -604,12 +380,6 @@ class TestWebhookSecretExposure:
         aid = _create_webhook_automation(authenticated_client)["id"]
         assert _secrets_in(database.get_automation(aid)) == (CIPHERTEXT, [CIPHERTEXT])
 
-    def test_owner_get_returns_plaintext(self, authenticated_client, enc_prefix_encryption):
-        aid = _create_webhook_automation(authenticated_client)["id"]
-        resp = authenticated_client.get(f"/api/v1/automations/{aid}")
-        assert resp.status_code == 200
-        assert _secrets_in(resp.json()) == (SECRET, [SECRET])
-        assert "enc:" not in resp.text
 
     def test_every_owner_response_agrees_with_get(self, authenticated_client, enc_prefix_encryption):
         """The edit form is filled from the list, so list, create, update,

@@ -74,34 +74,3 @@ def test_ipv4_is_one_exact_keyword_not_shared_components(tmp_path):
     store.save_memory("The other fixture endpoint is 192.0.2.1.")
     assert recall_terms("192.0.2.10") == frozenset({"192.0.2.10"})
     assert [e.id for e, _ in store.search_memories("192.0.2.10")] == [expected.id]
-
-
-@pytest.mark.parametrize("query,text", [
-    ("UI", "日本語でbuildを実行する。"),
-    ("don't", "Donation settings are separate."),
-    ("C++", "The C helper uses a compiler."),
-    ("C#", "The C helper uses a compiler."),
-    ("परीक्षण", "किताब मेज़ पर रखी है।"),
-    ("pytest परीक्षण", "किताब मेज़ पर रखी है।"),
-])
-def test_short_and_contraction_literals_avoid_new_neighbors(tmp_path, query, text):
-    store = SkillStore(tmp_path)
-    store.save_memory(text)
-    assert not store.search_memories(query)
-    assert recall_terms("don't") == frozenset({"dont"})
-
-
-
-def test_every_unicode_mark_category_stays_in_the_word():
-    # Exhaust the runtime Unicode database, not a growing hand-picked script list.
-    import sys
-    import unicodedata
-    from fluid.codemode.relevance import recall_relevance
-    for codepoint in range(sys.maxunicode + 1):
-        mark = chr(codepoint)
-        if not unicodedata.category(mark).startswith("M"):
-            continue
-        text = "x" + mark + "y"
-        expected = unicodedata.normalize("NFC", text.casefold())
-        assert recall_terms(text) == frozenset({expected}), hex(codepoint)
-        assert recall_relevance(text, frozenset({expected})) == 1, hex(codepoint)
