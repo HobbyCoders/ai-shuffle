@@ -804,7 +804,9 @@
 				"frontend/src/lib/components/chat/composer-*",
 				"frontend/src/lib/components/layout/RunsOnPicker*",
 				"frontend/src/lib/components/GroupedSelector*",
-				"frontend/src/lib/components/ui/**"
+				"frontend/src/lib/components/ui/**",
+				"frontend/src/lib/components/chat/phone/ComposerContextLine*",
+				"frontend/src/lib/components/chat/phone/context-line*"
 			]
 		},
 		{
