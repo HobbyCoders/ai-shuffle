@@ -619,7 +619,8 @@
 				"frontend/tests/journeys/new-chat-row.journey.mjs",
 				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
 				"frontend/src/lib/components/layout/ExecutionModeBar.svelte",
-				"frontend/src/lib/components/chat/BranchSelector.svelte"
+				"frontend/src/lib/components/chat/BranchSelector.svelte",
+				"frontend/src/lib/stores/session/message-sender.ts"
 			]
 		},
 		{
