@@ -117,6 +117,8 @@ def _is_private_word(word: str) -> bool:
         groups = m.group().split(':')
         open_left = not _is_ascii_char(word, m.start() - 1)
         open_right = not _is_ascii_char(word, m.end())
+        # "[fdab::]:8080": a bracketed address needs no digit.
+        bracketed = word[m.start() - 1:m.start()] == '[' and word[m.end():m.end() + 1] == ']'
         for i, first in enumerate(groups):
             # An address starts with a group or with "::".
             if (len(first) > 4 or (i == 0 and not open_left)
@@ -133,7 +135,8 @@ def _is_private_word(word: str) -> bool:
                 if groups[j] == '' and groups[j - 1] != '':
                     continue
                 n = _ipv6_groups(span)
-                if (n >= 1 and (n >= 3 or any(c.isdigit() for c in span))
+                whole = bracketed and i == 0 and j == len(groups) - 1
+                if (n >= 1 and (whole or n >= 3 or any(c.isdigit() for c in span))
                         and (j < len(groups) - 1 or open_right)):
                     return True
     return False

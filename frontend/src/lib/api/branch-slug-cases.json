@@ -27,6 +27,7 @@
 	{ "message": "Pair device aa:bb:cc:dd:ee:ff now", "branch": "feat/pair-device" },
 	{ "message": "Debug NIC 2:0:0:7e:a:50", "branch": "feat/debug-nic" },
 	{ "message": "Debug bind [::1]:8080", "branch": "feat/debug-bind" },
+	{ "message": "Debug bind [fdab::]:8080", "branch": "feat/debug-bind" },
 	{ "message": "Debug router fd12::", "branch": "feat/debug-router" },
 	{ "message": "Fix Vec3::new and Http2::", "branch": "fix/vec3new-http2" },
 	{ "message": "Review \"Project Aurora Résumé.pdf\" before release", "branch": "feat/review" },

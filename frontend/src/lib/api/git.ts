@@ -646,6 +646,8 @@ function isPrivateWord(word: string): boolean {
         const groups = m[0].split(':');
         const openLeft = !ASCII_ALNUM.test(word[start - 1] ?? '');
         const openRight = !ASCII_ALNUM.test(word[start + m[0].length] ?? '');
+        // "[fdab::]:8080": a bracketed address needs no digit.
+        const bracketed = word[start - 1] === '[' && word[start + m[0].length] === ']';
         for (let i = 0; i < groups.length; i++) {
             // An address starts with a group or with "::".
             if (groups[i].length > 4 || (i === 0 && !openLeft) || (groups[i] === '' && groups[i + 1] !== '')) continue;
@@ -656,7 +658,8 @@ function isPrivateWord(word: string): boolean {
                 // ...and ends with a group or with "::".
                 if (groups[j] === '' && groups[j - 1] !== '') continue;
                 const n = ipv6Groups(span);
-                if (n >= 1 && (n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
+                const whole = bracketed && i === 0 && j === groups.length - 1;
+                if (n >= 1 && (whole || n >= 3 || /\d/.test(span)) && (j < groups.length - 1 || openRight)) return true;
             }
         }
     }
