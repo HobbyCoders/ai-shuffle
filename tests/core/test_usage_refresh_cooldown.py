@@ -627,6 +627,21 @@ def _w(kind, used, resets_at=None):
     ("chatgpt", [_w("seven_day", 90.0), _w("five_hour", 40.0)], 1, []),
     # An expired weekly reading is still a target; a retired 5-hour one never.
     ("chatgpt", [_w("five_hour", 100.0, _NOW - 3600), _w("seven_day", 100.0, _NOW - 60)], 1, ["seven_day"]),
+    ("chatgpt", [_w("seven_day", 100.0, _NOW - 60)], 1, ["seven_day"]),
+    # Within a rank, a live reading before an expired weekly one (it may have
+    # rolled over on its own): no tie between them.
+    ("chatgpt", [_w("seven_day", 100.0, _NOW - 60), _w("five_hour", 100.0, _NOW + 3600)], 1, ["five_hour"]),
+    ("chatgpt", [_w("seven_day", 100.0, _NOW - 60), _w("five_hour", 100.0, _NOW + 3600)], 2,
+     ["five_hour", "seven_day"]),
+    ("chatgpt", [_w("seven_day", 100.0, _NOW - 60), _w("five_hour", 100.0, _NOW + 3600)], None,
+     ["five_hour", "seven_day"]),
+    ("chatgpt", [_w("seven_day", 99.8, _NOW - 60), _w("five_hour", 99.6, _NOW + 3600)], 1, ["five_hour"]),
+    ("chatgpt", [_w("seven_day", 99.8, _NOW - 60), _w("five_hour", 99.6, _NOW + 3600)], 2,
+     ["five_hour", "seven_day"]),
+    ("chatgpt", [_w("seven_day", 99.8, _NOW - 60), _w("five_hour", 99.6, _NOW + 3600)], None,
+     ["five_hour", "seven_day"]),
+    # Fullness still comes first: an expired weekly 100% before a live 99.6%.
+    ("chatgpt", [_w("seven_day", 100.0, _NOW - 60), _w("five_hour", 99.6, _NOW + 3600)], 1, ["seven_day"]),
     # SuperGrok: product meters are never candidates, so they never tie.
     ("grok", [_w("seven_day", 100.0, _NOW - 3600), _w("grok_chat", 100.0)], 1, ["seven_day"]),
     ("grok", [_w("seven_day", 95.0), _w("grok_chat", 99.6)], None, []),
@@ -646,6 +661,17 @@ async def test_banked_reset_refills_a_weekly_reading_whose_deadline_passed(provi
     db.upsert_provider_usage_snapshot("reset-expired", provider_type, None, [weekly], None, {}, 1234)
     await provider_usage.note_banked_reset("reset-expired", {"outcome": "reset", "windows_reset": 1})
     assert _windows("reset-expired")["windows"] == [REFILLED]
+
+
+@pytest.mark.asyncio
+async def test_banked_reset_prefers_a_live_window_to_an_expired_weekly_one():
+    """Both cached at 100%; weekly has since rolled over and the provider reset
+    the 5-hour window (count 1): the 5-hour window is refilled."""
+    weekly = {"type": "seven_day", "utilization": 100.0, "resets_at": str(int(time.time()) - 60)}
+    five_hour = {"type": "five_hour", "utilization": 100.0, "resets_at": str(int(time.time()) + 3600)}
+    db.upsert_provider_usage_snapshot("reset-codex", "chatgpt", "prolite", [five_hour, weekly], None, {}, 1234)
+    await provider_usage.note_banked_reset("reset-codex", {"outcome": "reset", "windows_reset": 1})
+    assert _windows("reset-codex")["windows"] == [{**five_hour, "utilization": 0, "resets_at": None}, weekly]
 
 
 @pytest.mark.asyncio

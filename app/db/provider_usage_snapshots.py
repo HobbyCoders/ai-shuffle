@@ -298,7 +298,8 @@ def reset_targets(provider_type: str, windows: List[Any], windows_reset: Any) ->
        weekly window whose cached reset has passed stays a candidate: its
        reading may be from before a period that was used up again.
     2. Rank them: 100% used and up, then drawn as 100% (99.5 to 99.9), then
-       the rest.
+       the rest; within each, live readings before ones whose reset passed
+       (the passed one may have refilled on its own).
     3. Take whole ranks in that order while they fit in the reset count; stop
        at the first rank larger than what is left (the count cannot single
        out which of them was reset). A missing count means every window drawn
@@ -310,14 +311,12 @@ def reset_targets(provider_type: str, windows: List[Any], windows_reset: Any) ->
         and not (w.get("type") == "five_hour" and _passed(w))
         and (provider_type != "grok" or w.get("type") == "seven_day")
     ]
-    ranks = [
-        [w for w in candidates if _utilization(w) >= 100],
-        [w for w in candidates if _ROUNDED_FULL <= _utilization(w) < 100],
-        [w for w in candidates if _utilization(w) < _ROUNDED_FULL],
-    ]
+    fullness = [lambda u: u >= 100, lambda u: _ROUNDED_FULL <= u < 100, lambda u: u < _ROUNDED_FULL]
+    ranks = [[w for w in candidates if full(_utilization(w)) and _passed(w) is passed]
+             for full in fullness for passed in (False, True)]
     count = windows_reset
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-        count = len(ranks[0]) + len(ranks[1])
+        count = sum(len(rank) for rank in ranks[:4])
     targets: List[Dict[str, Any]] = []
     for rank in ranks:
         if len(rank) > count:

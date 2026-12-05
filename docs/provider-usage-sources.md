@@ -225,7 +225,8 @@ no reset time. They are picked in one ordered rule:
    window whose cached reset has passed stays a candidate: the period after it
    may have been used up before the reset.
 2. Rank them: 100% used and up, then shown as 100% (99.5 to 99.9), then the
-   rest.
+   rest. Within each, live readings come before ones whose reset has passed
+   (an expired weekly reading may have rolled over on its own).
 3. Take whole ranks in that order while each fits in the response's
    `windows_reset` count, and stop at the first rank larger than what is left:
    the count cannot single out which of its windows was reset (two windows at
