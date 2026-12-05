@@ -243,8 +243,8 @@ const webCases = mobileShell ? [] : [{
 	}
 }, {
 	// The Rewind confirmation is one Back step of its own, like the other
-	// overlays: Back cancels it and stays in the chat, and Cancel removes its
-	// entry.
+	// overlays: Back cancels it and stays in the chat, Forward shows it again,
+	// and Cancel removes its entry.
 	name: 'rewind-dialog-back-keeps-the-chat',
 	viewports: ['desktop', 'phone'],
 	throttles: ['fast'],
@@ -274,8 +274,13 @@ const webCases = mobileShell ? [] : [{
 		const now = (await chatState(page)).session;
 		expect(now === chat, `and keeps the chat open (expected ${chat}, got ${now})`);
 		expect((await countUserRows(page, state.words)) === 1, 'Back rewound nothing');
+		await mark('Forward shows it again');
+		await page.goForward();
+		await dialog.waitFor({ timeout: 5000 }).catch(() => {});
+		expect(await dialog.isVisible(), 'Forward onto its entry shows the Rewind dialog again');
+		expect((await chatState(page)).session === chat, 'Forward keeps the chat open');
+		await page.waitForTimeout(400);
 		await mark('Cancel closes it and takes its entry with it');
-		await openRewind();
 		await dialog.getByRole('button', { name: 'Cancel', exact: true }).last().click(); // the backdrop is a Cancel too
 		await dialog.waitFor({ state: 'hidden', timeout: 5000 });
 		await page.waitForFunction(() => !JSON.stringify(history.state ?? {}).includes('rewindDialog'), null, { timeout: 5000 })

@@ -186,9 +186,15 @@
 		// whatever had it when the dialog opened, so make that the rewind button.
 		const opener = e.currentTarget;
 		if (opener instanceof HTMLElement && document.activeElement !== opener) opener.focus({ preventScroll: true });
+		openRewindDialog();
+	}
+
+	function openRewindDialog(): boolean {
+		if (!sessionId || !rewindEligible || !canAct()) return false;
 		rewindCancelled = false;
 		showRewindDialog = true;
 		rewindError = null;
+		return true;
 	}
 
 	// A row whose chat has left the screen never calls its callback: the parent
@@ -365,8 +371,9 @@
 		showRewindDialog = false;
 		rewindError = null;
 	}
-	// Browser Back cancels the dialog and stays in the chat, like the other overlays.
-	closeOnBack('rewindDialog', () => showRewindDialog && $actionsAllowed, handleRewindCancel);
+	// Browser Back cancels the dialog and stays in the chat, like the other
+	// overlays; Forward shows it again while this row can still rewind.
+	closeOnBack('rewindDialog', () => showRewindDialog && $actionsAllowed, handleRewindCancel, openRewindDialog);
 
 	// Truncate message for preview
 	function getMessagePreview(content: string, maxLength: number = 100): string {

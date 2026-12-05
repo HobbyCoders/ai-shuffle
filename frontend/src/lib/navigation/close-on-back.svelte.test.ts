@@ -1,6 +1,7 @@
 /**
  * A dialog made one Back step of its own with `closeOnBack`: Back closes it
- * and stays on the page under it; closing it in the app pops its entry.
+ * and stays on the page under it; closing it in the app pops its entry;
+ * Forward onto its entry shows it again.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
@@ -34,6 +35,13 @@ function browserBack() {
 	followOverlays(page.state as Entry);
 }
 
+/** The reader's Forward. */
+function browserForward() {
+	h.index = Math.min(h.stack.length - 1, h.index + 1);
+	page.state = h.stack[h.index] as App.PageState;
+	followOverlays(page.state as Entry);
+}
+
 /** Wait until the shared history queue has run every queued step. */
 async function settled() {
 	await new Promise((r) => setTimeout(r, 0));
@@ -41,12 +49,14 @@ async function settled() {
 }
 
 const open = $state({ value: false });
+const other = $state({ value: false });
 let close: ReturnType<typeof vi.fn>;
+let reopen: ReturnType<typeof vi.fn>;
 let teardown: (() => void) | null = null;
 
 function mountDialog() {
 	teardown = $effect.root(() => {
-		closeOnBack('testDialog', () => open.value, close);
+		closeOnBack('testDialog', () => open.value, close, reopen);
 	});
 	flushSync();
 }
@@ -57,8 +67,13 @@ beforeEach(() => {
 	h.index = 0;
 	page.state = h.stack[0] as App.PageState;
 	open.value = false;
+	other.value = false;
 	close = vi.fn(() => {
 		open.value = false;
+	});
+	reopen = vi.fn(() => {
+		open.value = true;
+		return true;
 	});
 	vi.spyOn(history, 'back').mockImplementation(() =>
 		setTimeout(() => {
@@ -120,8 +135,12 @@ describe('closeOnBack', () => {
 		expect(close).not.toHaveBeenCalled();
 	});
 
-	it('a dialog that refuses to close keeps showing and adds no second entry when it closes later', async () => {
-		close.mockImplementation(() => {});
+	it('a dialog that refuses to close gets its entry back, so the next Back closes it', async () => {
+		// Back while its request runs: the dialog stays; the request then fails.
+		let busy = true;
+		close.mockImplementation(() => {
+			if (!busy) open.value = false;
+		});
 		mountDialog();
 		open.value = true;
 		flushSync();
@@ -130,13 +149,73 @@ describe('closeOnBack', () => {
 		flushSync();
 		await settled();
 		expect(open.value).toBe(true);
-		expect(h.index).toBe(0);
-		open.value = false;
+		expect(h.index).toBe(1);
+		expect(page.state).toEqual({ chatSession: 'a', testDialog: true });
+		busy = false;
+		browserBack();
 		flushSync();
 		await settled();
+		expect(open.value).toBe(false);
 		expect(h.index).toBe(0);
-		expect(history.back).not.toHaveBeenCalled();
-		expect(history.go).not.toHaveBeenCalled();
+		expect(page.state).toEqual({ chatSession: 'a' });
+	});
+
+	it('Forward onto its entry shows it again, adding no entry', async () => {
+		mountDialog();
+		open.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		browserForward();
+		flushSync();
+		await settled();
+		expect(reopen).toHaveBeenCalledOnce();
+		expect(open.value).toBe(true);
+		expect(h.stack).toHaveLength(2);
+		expect(h.index).toBe(1);
+		// And Back closes it again.
+		browserBack();
+		flushSync();
+		await settled();
+		expect(open.value).toBe(false);
+		expect(h.index).toBe(0);
+	});
+
+	it('of two owners sharing a marker, only the one that opened last reopens on Forward', async () => {
+		const otherReopen = vi.fn(() => {
+			other.value = true;
+			return true;
+		});
+		const otherClose = vi.fn(() => {
+			other.value = false;
+		});
+		mountDialog();
+		const otherTeardown = $effect.root(() => {
+			closeOnBack('testDialog', () => other.value, otherClose, otherReopen);
+		});
+		flushSync();
+		open.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		other.value = true;
+		flushSync();
+		await settled();
+		browserBack();
+		flushSync();
+		await settled();
+		browserForward();
+		flushSync();
+		await settled();
+		expect(otherReopen).toHaveBeenCalledOnce();
+		expect(reopen).not.toHaveBeenCalled();
+		expect(open.value).toBe(false);
+		expect(other.value).toBe(true);
+		otherTeardown();
 	});
 
 	it('its owner going away with the dialog open pops its entry', async () => {
