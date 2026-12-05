@@ -100,6 +100,35 @@ def test_no_peer_section_when_no_channel_exists() -> None:
         "claude", deferred=RUN_DEFERRED - {"SendMessage"})
 
 
+def test_delegated_unattended_prompt_and_monitor_description_agree() -> None:
+    """`fluid run --provider claude` off a terminal keeps Task and Monitor
+    loaded (no ToolSearch on that leg); both texts say builds run in the
+    foreground, and delegation advice still appears."""
+    from types import SimpleNamespace
+
+    from fluid.cli.config import mark_unattended
+    from fluid.cli.prompt import delegated_builtin_tools, unattended_deferrals
+    from fluid.tools.builtins import refine_builtin_descriptions, register_builtins
+    from fluid.tools.registry import ToolRegistry
+
+    tools = delegated_builtin_tools(_FULL_TOOLSET)
+    assert {"Task", "Monitor"} <= tools and "ToolSearch" not in tools
+    assert unattended_deferrals(tools, attended=False) == frozenset()
+    text = compose_base_prompt(PromptProfile(
+        tools=tools, delegated=True, model="claude", attended=False))
+    assert text.count(FOREGROUND) == 1
+    assert "Use Monitor for slow shell work" not in text
+    assert "Use Task to delegate" in text
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    refine_builtin_descriptions(registry, allowed=sorted(tools))
+    mark_unattended(SimpleNamespace(ctx=SimpleNamespace(extra={}), registry=registry))
+    description = registry.get("Monitor").description
+    assert monitor.USE_FOR_UNATTENDED in description
+    assert monitor.USE_FOR_ATTENDED not in description
+
+
 def _monitor_description(request) -> str:
     return next(t["description"] for t in request.tools if t["name"] == "Monitor")
 

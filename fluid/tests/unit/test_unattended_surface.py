@@ -101,6 +101,7 @@ async def test_configured_agent_types_keep_task_loaded(tmp_path, monkeypatch):
     tools = {t["name"] for t in first.tools}
     assert "Task" in tools
     assert tools == ATTENDED_TOOLS - (UNATTENDED_DEFERRED_TOOLS - {"Task"})
+    assert "Use Task to delegate" in system
 
 
 async def test_attended_run_keeps_the_full_tool_list(tmp_path, monkeypatch):

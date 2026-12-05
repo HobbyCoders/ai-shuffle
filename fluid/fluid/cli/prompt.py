@@ -805,19 +805,26 @@ def _tools_section(p: PromptProfile) -> str | None:
             "offer one, either works, and the prefixed one runs under this "
             "harness's permission rules."
         )
-    if "Monitor" in t and "Task" in t:
-        bullets.append(
-            "- Use Monitor for slow shell work and Task for self-contained, "
-            "context-heavy assignments when agent types are listed. Do not "
-            "duplicate delegated or background work."
-        )
-    elif "Monitor" in t and not p.attended:
+    task_bullet = (
+        "- Use Task to delegate self-contained, context-heavy work when "
+        "agent types are listed. Do not duplicate work you delegated."
+    )
+    if "Monitor" in t and not p.attended:
         # Nobody needs the turn back early, and a parked build is a turn ended
-        # on work whose result the next step needs.
+        # on work whose result the next step needs. Monitor's description
+        # says the same (mark_unattended), on either engine leg.
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
             "Bash with a generous timeout: the next step needs their result. "
             "Monitor is for servers, watchers and jobs that outlast a Bash call."
+        )
+        if "Task" in t:
+            bullets.append(task_bullet)
+    elif "Monitor" in t and "Task" in t:
+        bullets.append(
+            "- Use Monitor for slow shell work and Task for self-contained, "
+            "context-heavy assignments when agent types are listed. Do not "
+            "duplicate delegated or background work."
         )
     elif "Monitor" in t:
         bullets.append(
@@ -826,10 +833,7 @@ def _tools_section(p: PromptProfile) -> str | None:
             "work you started in the background."
         )
     elif "Task" in t:
-        bullets.append(
-            "- Use Task to delegate self-contained, context-heavy work when "
-            "agent types are listed. Do not duplicate work you delegated."
-        )
+        bullets.append(task_bullet)
     if "Task" in t and "Swarm" in t:
         from fluid.tools.fragments import SWARM_ROUTING_SUMMARY
 
