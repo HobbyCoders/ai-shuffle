@@ -24,6 +24,7 @@
 	 */
 	import { getContext, onDestroy, tick, untrack } from 'svelte';
 	import { page } from '$app/state';
+	import { appHistory } from '$lib/navigation/app-history.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { FEATURE_PANEL_CONTEXT, type FeaturePanelContext } from '$lib/components/layout/feature-panel-context';
@@ -131,6 +132,12 @@
 			firstHistory = false;
 			return;
 		}
+		// The app's own queued steps land on places Settings already moved to, or
+		// pass through entries below it while it opens (a drawer or feature detail
+		// leaving first). Following them would reset a deep link to the index.
+		// Off screen, a chat entry still ends the kept stack.
+		const onScreen = untrack(() => active);
+		if (appHistory.busy && (onScreen || (state as { settingsOpen?: boolean } | null)?.settingsOpen)) return;
 		untrack(() => settingsNav.followHistory(state, active));
 	});
 

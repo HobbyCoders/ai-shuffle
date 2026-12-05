@@ -108,7 +108,7 @@ def test_unmaterialized_session_does_not_fall_back_to_dirty_base(checkout_client
     database.set_session_branch("pending", "feature/pending", project["id"])
     response = client.get("/api/v1/projects/p1/git/status", params={"session_id": "pending"})
     assert response.status_code == 409, response.text
-    assert "checkout is not available" in response.json()["detail"]
+    assert response.json()["detail"]["error_code"] == "checkout_absent"
     assert checkouts.get_checkout(
         project["id"], config.settings.effective_instance_id, branch="feature/pending",
     ) is None
@@ -145,7 +145,7 @@ def test_ship_cleanup_status_is_unavailable_and_resume_restores_it(checkout_clie
     for _ in range(2):
         response = client.get(url, params=params)
         assert response.status_code == 409, response.text
-        assert "checkout is not available" in response.json()["detail"]
+        assert response.json()["detail"]["error_code"] == "checkout_absent"
     assert not (branch / ".git").exists()  # Reads never rematerialize it.
 
     # Mutations still fail closed, rather than touching the dirty base checkout.
@@ -153,7 +153,7 @@ def test_ship_cleanup_status_is_unavailable_and_resume_restores_it(checkout_clie
         "/api/v1/projects/p1/git/stage", params=params, json={"files": ["."]},
     )
     assert response.status_code == 409, response.text
-    assert "checkout is not available" in response.json()["detail"]
+    assert response.json()["detail"]["error_code"] == "checkout_absent"
     assert _git(base, "diff", "--cached", "--name-only") == ""
 
     restored = Path(checkout_manager.ensure_checkout(project, branch="feature/new"))

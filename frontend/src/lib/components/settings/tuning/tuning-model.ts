@@ -227,7 +227,7 @@ export function tuningSummary(model: TuningModel, rows: readonly ModelProvider[]
 	const parts: string[] = [];
 	const effort = effortState(model);
 	if (effort.kind === 'adjustable') parts.push(`Effort ${effortText(effort, selectedEffort(model))}`);
-	else if (effort.kind === 'unknown') parts.push('Effort not known yet');
+	else if (effort.kind === 'unknown') parts.push('Effort unknown');
 	const speed = composerPreferences.speedForModel(model.routes[0].value);
 	if (speed && fastRoutes(model).length) {
 		const tier = speed === 'ultrafast' && !model.routes.some((r) => r.fast && r.ultrafast) ? 'fast' : speed;

@@ -939,6 +939,43 @@ async def _dispatch_worker_with_retries(
 ):
     """Run one Task dispatch, re-dispatching a worker that never started.
 
+    See :func:`_dispatch_attempts`. While a re-dispatch is pending, the session
+    that called Task keeps this child counted as live background work
+    (:func:`app.core.provider_agent.hold_pending_retry`); the hold is released
+    on every way out, a cancellation included.
+    """
+    from app.core import provider_agent
+
+    owner = kwargs.get("context_session_id") or parent_session_id or ""
+    held: List[str] = []
+    try:
+        return await _dispatch_attempts(
+            kwargs=kwargs, background=background, lane=lane,
+            provider_id=provider_id, parent_session_id=parent_session_id,
+            dispatcher=dispatcher, overall_deadline=overall_deadline,
+            stop_generation=stop_generation, sync_handoff=sync_handoff,
+            retry_hold=(owner, held),
+        )
+    finally:
+        while held:
+            provider_agent.release_pending_retry(owner, held.pop())
+
+
+async def _dispatch_attempts(
+    *,
+    kwargs: Dict[str, Any],
+    background: bool,
+    lane: str,
+    provider_id: Optional[str],
+    parent_session_id: Optional[str],
+    dispatcher: Callable[..., Any],
+    overall_deadline: Optional[float] = None,
+    stop_generation: Optional[int] = None,
+    sync_handoff: Any = None,
+    retry_hold: Tuple[str, List[str]] = ("", []),
+):
+    """The attempt loop behind :func:`_dispatch_worker_with_retries`.
+
     Returns the FINAL :class:`app.core.provider_agent.WorkerOutcome`. The first
     attempt's reservation is already held by the caller; every later attempt
     takes (and releases) its own.
@@ -990,6 +1027,17 @@ async def _dispatch_worker_with_retries(
     base_label = kwargs.get("label")
     attempt_kwargs = dict(kwargs)
     outcome = None
+    hold_owner, held = retry_hold
+
+    def take_retry_hold(attempt_id: str) -> None:
+        provider_agent.hold_pending_retry(hold_owner, attempt_id, base_label)
+        if attempt_id not in held:
+            held.append(attempt_id)
+
+    def release_earlier_holds(current: str) -> None:
+        for attempt_id in [a for a in held if a != current]:
+            held.remove(attempt_id)
+            provider_agent.release_pending_retry(hold_owner, attempt_id)
 
     while True:
         worker_id = attempt_kwargs["worker_session_id"]
@@ -1014,12 +1062,19 @@ async def _dispatch_worker_with_retries(
         def _will_retry(
             status: str, preview: Optional[str], frames: int,
             limit: Optional[Dict[str, Any]] = None,
+            _attempt: str = worker_id,
         ) -> bool:
-            return _retry_kind(
+            retrying = _retry_kind(
                 status, preview, frames, used,
                 start_max=start_max, rate_max=rate_max, rate_wait_cap=backoff_cap,
                 limit=limit,
             ) is not None
+            if retrying:
+                # Called in the attempt's ``finally`` BEFORE the owner's row
+                # turns terminal: hold the owner's wait from here, so no park
+                # probe sees a gap while that attempt cleans up.
+                take_retry_hold(_attempt)
+            return retrying
 
         try:
             from app.core.swarm import bind_worker
@@ -1032,6 +1087,9 @@ async def _dispatch_worker_with_retries(
             )
         finally:
             _release_admission(worker_id)
+            # The retry's own row carried the owner's wait while it ran; keep
+            # only this attempt's hold, taken if it is being retried in turn.
+            release_earlier_holds(worker_id)
 
         if sync_handoff is not None and sync_handoff.moved:
             # Settled as a background dispatch: its terminal already went to
@@ -1053,6 +1111,12 @@ async def _dispatch_worker_with_retries(
             if _unwaitable_rate_wait(status, outcome, backoff_cap) is not None:
                 return _waited_out_worded(outcome, used["rate"])
             return _with_retry_time(_capacity_worded(outcome, used["rate"]))
+
+        # Until the retry runs, the failed attempt's row is terminal and the
+        # retry's does not exist: hold the owner's wait, or a worker parked on
+        # this child reads as stranded and is booked ``completed``. Normally
+        # already taken by ``_will_retry``; idempotent.
+        take_retry_hold(worker_id)
 
         # The failed attempt may already have accepted a follow-up. Use the
         # locked finisher's fresh busy check before reclaiming its checkout.
@@ -1124,6 +1188,10 @@ async def _dispatch_worker_with_retries(
                 **_outcome_limit(outcome),
             ))
             if background:
+                # The hold stays until the wrapper returns: the wake below is
+                # what replaces it, so a park probe must not settle the owner
+                # before that wake is written.
+                #
                 # The failed attempt's wake was suppressed on the promise of
                 # this retry. The retry is not happening, so somebody has to
                 # tell the parent — otherwise it stays parked on a receipt
@@ -1134,6 +1202,13 @@ async def _dispatch_worker_with_retries(
                     final.error[:240],
                 )
             return final
+        # Not ``owner``: the ``stopped()`` closure reads that name for the
+        # root's Stop generation.
+        launch_owner = kwargs.get("context_session_id")
+        if background and launch_owner and launch_owner != parent_session_id:
+            # The retry now carries the owner's wait; the failed attempt's kept
+            # launch id (see provider_agent._settle_owner_row) is done.
+            provider_agent.retire_superseded_attempt(launch_owner, worker_id)
 
 
 # ---------------------------------------------------------------------------

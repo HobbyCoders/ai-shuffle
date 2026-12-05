@@ -89,10 +89,17 @@ from scripts.measure_prompt_catalog import compile_fixture, measure
 # Actions secret. Remeasured with scripts/measure_prompt_catalog.py on
 # 2026-11-27: pre-Plan full 136,343 -> 137,393 (+1,050 for the tool; main had
 # drifted from 135,468 within the allowance); eager and delegated unchanged.
-MEASURED_FULL = 137_393
-MEASURED_EAGER = 52_253
+# Rule dedupe (Dec 2026, prompt-dedupe): the park sentence lives once in the
+# "# Background work" block (Monitor and Swarm stop repeating it when the
+# host prompt carries it), Edit alone states the read-before-edit gate, Bash
+# alone the fresh-process and pipe rules (Monitor points at Bash). Remeasured
+# on 2026-12-04: pre-Plan full 137,666 -> 136,746, eager 52,418 -> 51,641,
+# delegated loaded tools 7,289 -> 7,141; the delegated append is unchanged
+# (21,594, already within the older ceiling, so that baseline stays).
+MEASURED_FULL = 136_746
+MEASURED_EAGER = 51_641
 MEASURED_DELEGATED_APPEND = 21_392
-MEASURED_DELEGATED_LOADED_TOOLS = 7_327
+MEASURED_DELEGATED_LOADED_TOOLS = 7_141
 
 
 @pytest.mark.parametrize("native", [True, False])
@@ -267,17 +274,15 @@ def test_measurement_is_repeatable_and_deferred_catalog_is_not_sent() -> None:
 
 @pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
 def test_no_long_sentence_repeats_in_the_eager_prefix(native):
-    """Every repeated sentence is paid for on every request. Only deliberate
-    shared fragments may appear twice: a rule stated in each tool it governs
-    (fluid.tools.fragments) and a parameter description shared by schema."""
+    """Every repeated sentence is paid for on every request. Only a parameter
+    description shared by schema may appear twice."""
     import collections
     import re
 
-    from fluid.tools.fragments import END_TURN_ON_BACKGROUND, READ_BEFORE_EDIT
-
-    allowed = {END_TURN_ON_BACKGROUND, "- " + READ_BEFORE_EDIT,
-               "- cwd (str, optional): Working directory for this command "
-               "(default: the session cwd)."}
+    # The park sentence and the read-before-edit gate no longer repeat
+    # (prompt-dedupe); only a schema-shared parameter line may.
+    allowed = {("- cwd (str, optional): Working directory for this command "
+                "(default: the session cwd).")}
     compiled, _full, _specs = compile_fixture(native=native)
     sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n", compiled.text)
                  if len(part.strip()) >= 80]

@@ -110,6 +110,40 @@ _RISE_TEMPLATE = ("Settled RSS rose from %.0fMB to %.0fMB over three consecutive
                   "hours - possible memory leak (warned once per run)")
 _SIZE_TEMPLATE = "Settled RSS is %.0fMB, over %.0f%% of the %.0fMB memory available (%s)"
 
+# --- Long streaming: a warning only when the turn has gone quiet ---
+# A busy orchestration streams for hours while producing output all the time,
+# so elapsed streaming time alone is an observation (INFO). A turn with no
+# output for this long, and not waiting on the person, is likely wedged: a
+# warning, well before the progress watchdog ends it (30 minutes by default).
+_STALLED_STREAM_SECONDS = 600
+# More asyncio tasks than this is only a warning when the event loop also lags
+# by more than _LOOP_LAG_WARN_MS: many tasks on a responsive loop are load
+# (busy sessions, sync, watches), not a leak that hurts anything yet.
+_TASKS_WARN_COUNT = 100
+_LOOP_LAG_WARN_MS = 100
+
+
+def _silent_seconds(session_id: str) -> Optional[float]:
+    """Seconds since this session's live turn last produced any event; 0 while
+    it waits on the person; None when no live turn here can say (unknown)."""
+    try:
+        from app.core import session_runtime
+
+        runtime = session_runtime.get_live_runtime(session_id)
+        if runtime is None:
+            return None
+        if session_runtime._awaiting_user_input(session_id):
+            return 0.0
+        return max(0.0, time.perf_counter() - runtime._last_progress_at)
+    except Exception:  # noqa: BLE001 - unknown, which keeps the warning
+        return None
+
+
+def _stream_is_stalled(silent: Optional[float]) -> bool:
+    """Unknown counts as stalled, so a turn nothing can vouch for still warns."""
+    return silent is None or silent >= _STALLED_STREAM_SECONDS
+
+
 _memory_limit_cache: Optional[tuple[float, str]] = None
 _memory_limit_read = False
 
@@ -233,6 +267,9 @@ async def _collect_metrics() -> dict:
     try:
         from app.core.session_pool import _session_pool
         pooled = {id(state.adapter) for state in _session_pool._pool.values()} if _session_pool else set()
+        # Every adapter the pool does not hold, store or not: a disconnected
+        # adapter kept alive by a leftover reference has no store (#2082).
+        metrics["harness_adapters_outside_pool"] = sum(id(a) not in pooled for a in adapters)
         metrics["harness_stored_adapters_outside_pool"] = sum(
             a._store is not None and id(a) not in pooled for a in adapters)
     except Exception as e:
@@ -280,15 +317,22 @@ async def _collect_metrics() -> dict:
             )
             metrics["pool_dead_subprocesses"] = pool_dead
             # Track longest-running streaming session duration
+            # and how many of the long ones have gone quiet (or have no live
+            # turn to ask): the ones the long-streaming warning is for.
             now_utc = dt_cls.now(tz_cls.utc)
             max_streaming_secs = 0.0
-            for s in pool._pool.values():
+            stalled = 0
+            for sid, s in list(pool._pool.items()):
                 if s.is_streaming:
                     started = s.streaming_started_at or s.last_activity
                     duration = (now_utc - started).total_seconds()
                     max_streaming_secs = max(max_streaming_secs, duration)
+                    if duration >= _STALLED_STREAM_SECONDS and _stream_is_stalled(_silent_seconds(sid)):
+                        stalled += 1
             if max_streaming_secs > 0:
                 metrics["pool_max_streaming_seconds"] = round(max_streaming_secs, 0)
+            if stalled:
+                metrics["pool_stalled_streaming"] = stalled
     except Exception as e:
         logger.debug(f"{_PREFIX} Failed to collect session pool metrics: {e}")
 
@@ -596,10 +640,12 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
                 (host_available, floor_mb),
             ))
 
-    # Too many asyncio tasks
+    # Too many asyncio tasks while the loop lags (alone: _check_info_records)
     task_count = metrics.get("asyncio_tasks", 0)
-    if task_count > 100:
-        warnings.append(("%s asyncio tasks active - possible task leak", (task_count,)))
+    lag = metrics.get("event_loop_lag_ms", 0)
+    if task_count > _TASKS_WARN_COUNT and lag > _LOOP_LAG_WARN_MS:
+        warnings.append(("%s asyncio tasks active with %sms event loop lag - possible task leak",
+                         (task_count, lag)))
 
     # Subprocess leak: a session CLI still running that no pooled session owns.
     # child_processes is NOT compared with the pool: it counts every descendant
@@ -638,12 +684,15 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
 
     # Long-streaming sessions (OBSERVE-ONLY — the monitor does NOT evict these;
     # a long stream may be a legitimately busy multi-subagent orchestration).
+    # A warning only while some streaming session has gone quiet (see
+    # _STALLED_STREAM_SECONDS); otherwise an observation in _check_info_records.
     max_stream_secs = metrics.get("pool_max_streaming_seconds", 0)
-    if max_stream_secs > 600:  # 10 minutes
+    stalled = metrics.get("pool_stalled_streaming", 0)
+    if max_stream_secs > 600 and stalled:  # 10 minutes
         warnings.append((
-            "Longest streaming session: %.0fs "
-            "(observe-only — not evicted; may be a long orchestration)",
-            (max_stream_secs,),
+            "Longest streaming session: %.0fs; %s streaming session(s) with no output "
+            "for %ss (observe-only — not evicted)",
+            (max_stream_secs, stalled, _STALLED_STREAM_SECONDS),
         ))
 
     # Settled level rising hour after hour (see _SettledMemory.rise)
@@ -652,8 +701,7 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
         warnings.append((_RISE_TEMPLATE, (rise_from, settled)))
 
     # Event loop lag
-    lag = metrics.get("event_loop_lag_ms", 0)
-    if lag > 100:
+    if lag > _LOOP_LAG_WARN_MS:
         warnings.append(("Event loop lag is %sms - asyncio may be congested", (lag,)))
 
     # File descriptor growth
@@ -672,6 +720,20 @@ def _check_warning_records(metrics: dict) -> list[tuple[str, tuple]]:
         warnings.append(("Git thread pool queue depth is %s - operations are backing up", (git_queue,)))
 
     return warnings
+
+
+def _check_info_records(metrics: dict) -> list[tuple[str, tuple]]:
+    """Observations below the warning bar, as (template, args) for an INFO
+    line: the same conditions _check_warning_records reports once they come
+    with a stall or loop lag."""
+    infos = []
+    task_count = metrics.get("asyncio_tasks", 0)
+    if task_count > _TASKS_WARN_COUNT and metrics.get("event_loop_lag_ms", 0) <= _LOOP_LAG_WARN_MS:
+        infos.append(("%s asyncio tasks active (event loop responsive)", (task_count,)))
+    max_stream_secs = metrics.get("pool_max_streaming_seconds", 0)
+    if max_stream_secs > 600 and not metrics.get("pool_stalled_streaming", 0):
+        infos.append(("Longest streaming session: %.0fs (still producing output)", (max_stream_secs,)))
+    return infos
 
 
 async def _cleanup_evicted_sessions(session_ids: list[str], cleaned: dict, reason: str) -> None:
@@ -878,17 +940,22 @@ async def _periodic_cleanup() -> dict:
     # very leak it existed to detect. The SDK owns query lifecycle and is the
     # ONLY thing that ends a live session (completion or user interrupt);
     # genuinely dead subprocesses are handled by evict_dead() + the dead-tree
-    # reaper below. So here we only emit a warning observation.
+    # reaper below. So here we only emit an observation: INFO while the turn
+    # keeps producing output, a warning once it has gone quiet (or no live turn
+    # here can say), see _STALLED_STREAM_SECONDS.
     try:
         from app.core.session_pool import get_session_pool, _session_pool
         if _session_pool is not None:
             pool = get_session_pool()
             long_streaming = pool.report_long_streaming(warn_after_seconds=600)
             for session_id, secs in long_streaming:
-                logger.warning(
-                    "%s session %s streaming for %.0fs "
+                silent = _silent_seconds(session_id)
+                logger.log(
+                    logging.WARNING if _stream_is_stalled(silent) else logging.INFO,
+                    "%s session %s streaming for %.0fs, last output %s "
                     "(observe-only — NOT evicting; SDK owns lifecycle)",
                     _PREFIX, session_id, secs,
+                    "unknown" if silent is None else f"{silent:.0f}s ago",
                     extra={"session_id": session_id},
                 )
             if long_streaming:
@@ -1039,11 +1106,15 @@ async def _monitor_loop(interval_seconds: int):
 
             metrics = await _collect_metrics()
             formatted = _format_metrics(metrics)
-            logger.info(f"{_PREFIX} snapshot={_snapshot_count} uptime={uptime_minutes}m {formatted}")
+            # About 8 KB every tick: DEBUG. GET /api/v1/diagnostics
+            # returns the same metrics on demand, and LOG_LEVEL=DEBUG logs them.
+            logger.debug(f"{_PREFIX} snapshot={_snapshot_count} uptime={uptime_minutes}m {formatted}")
 
             # Check for warning conditions
             for template, args in _log_once(_check_warning_records(metrics)):
                 logger.warning(f"{_PREFIX} {template}", *args)
+            for template, args in _check_info_records(metrics):
+                logger.info(f"{_PREFIX} {template}", *args)
 
             # Run periodic cleanup sweeps
             cleaned = await _periodic_cleanup()

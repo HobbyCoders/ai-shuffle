@@ -500,7 +500,7 @@ async def _create_remote_branch_session(
                 "session": {**row, "branch": branch_name, "provenance_owner": label},
                 "uploads": await network_git.export_uploads(upload_blob_ids),
             })
-        except (control.RunnerUnreachable, control.ControlRefused) as exc:
+        except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: "did not confirm"
             raise HTTPException(
                 status_code=503 if isinstance(exc, control.RunnerUnreachable) else 409,
                 detail=(f"The other worker did not confirm session creation. Session {session_id} "

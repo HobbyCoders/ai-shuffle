@@ -20,12 +20,16 @@ import { buildModelPickerCatalog } from '$lib/constants/model-picker';
 import { __resetWatches } from '$lib/stores/watches';
 import { vaultSummary, type VaultSummary } from '$lib/stores/vault';
 import { page } from '$app/state';
+import { appHistory, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 vi.hoisted(() => {
 	vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404, json: async () => ({}) }));
 });
 afterAll(() => vi.unstubAllGlobals());
-beforeEach(() => platform.set('mobile'));
+beforeEach(() => {
+	resetAppHistoryForTests();
+	platform.set('mobile');
+});
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
@@ -648,6 +652,7 @@ describe('Chat controls panel', () => {
 		onOpenChange.mockClear();
 		await fireEvent.click(within(panel()).getByRole('button', { name: /^Context and usage/ }));
 		expect(panel().getAttribute('aria-label')).toBe('Context and usage');
+		await appHistory.settled();
 		// The page pushed its own entry over the panel's; Back pops just that one.
 		page.state = { mobileControls: true, mobileControlsPage: 'usage' };
 		await tick();
@@ -675,6 +680,7 @@ describe('Chat controls panel', () => {
 		page.state = { mobileControls: true };
 		render(MobileComposerControlsSheet, { props: props({ open: true }) });
 		await fireEvent.click(within(panel()).getByRole('button', { name: /^Context and usage/ }));
+		await appHistory.settled();
 		// The page pushed its entry (the stubbed router only records it here).
 		page.state = { mobileControls: true, mobileControlsPage: 'usage' };
 		await tick();
@@ -683,7 +689,7 @@ describe('Chat controls panel', () => {
 		await fireEvent.click(within(panel()).getByRole('button', { name: 'Back to chat controls' }));
 		expect(panel().getAttribute('aria-label')).toBe('Chat controls');
 		// One pop, for the page: the panel's own entry stays for Android Back.
-		expect(back).toHaveBeenCalledOnce();
+		await waitFor(() => expect(back).toHaveBeenCalledOnce());
 		expect(go).not.toHaveBeenCalled();
 	});
 
@@ -691,20 +697,24 @@ describe('Chat controls panel', () => {
 		page.state = { mobileControls: true };
 		const { rerender } = render(MobileComposerControlsSheet, { props: props({ open: true }) });
 		await fireEvent.click(within(panel()).getByRole('button', { name: /^Context and usage/ }));
+		await appHistory.settled();
 		page.state = { mobileControls: true, mobileControlsPage: 'usage' };
 		await tick();
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		const go = vi.spyOn(history, 'go').mockImplementation(() => {});
 		await rerender(props({ open: false }));
-		expect(go).toHaveBeenCalledExactlyOnceWith(-2);
+		await waitFor(() => expect(go).toHaveBeenCalledExactlyOnceWith(-2));
 		expect(back).not.toHaveBeenCalled();
+		page.state = {}; // the router lands on the entry under both
+		await appHistory.settled();
 
 		// Reopened and closed from the list: only the panel's entry to pop.
 		go.mockClear();
 		page.state = { mobileControls: true };
 		await rerender(props({ open: true }));
 		await rerender(props({ open: false }));
-		expect(go).toHaveBeenCalledExactlyOnceWith(-1);
+		await waitFor(() => expect(back).toHaveBeenCalledOnce());
+		expect(go).not.toHaveBeenCalled();
 	});
 
 	describe('the Vault action', () => {

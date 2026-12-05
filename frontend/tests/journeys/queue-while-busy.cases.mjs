@@ -749,7 +749,7 @@ export const journey = {
 				expect((await page.locator('.pending-messages [role="article"]').count()) === 0, 'no pending bubble left behind');
 				expect((await composerText()).includes(draft), 'Stop left the draft in the composer alone');
 				expect(!(await composerText()).includes(first), 'Stop did not write queued text into the composer');
-				await page.getByText('[Stopped]', { exact: false }).first().waitFor({ timeout: 5000 });
+				await page.locator('[data-testid="reply-stopped"]').first().waitFor({ timeout: 5000 });
 
 				// Stay stopped: neither message may start a turn on its own.
 				await page.waitForTimeout(3000);
@@ -766,17 +766,17 @@ export const journey = {
 				await notSent(first).waitFor({ timeout: 30_000 });
 				await notSent(second).waitFor({ timeout: 5000 });
 				await waitChat(page, { streaming: 'false' }, { timeout: 15_000 });
-				await page.getByText('[Stopped]', { exact: false }).first().waitFor({ timeout: 5000 });
+				await page.locator('[data-testid="reply-stopped"]').first().waitFor({ timeout: 5000 });
 				// A not-sent row must not take over the viewport: the reply it follows
 				// stays on screen with it after a reload.
 				await page.waitForTimeout(500);
 				const onScreen = await page.evaluate(() => {
 					const box = document.querySelector('.msg-scroll').getBoundingClientRect();
-					const stopped = [...document.querySelectorAll('.msg-scroll *')].find((el) => !el.children.length && el.textContent.includes('[Stopped]'));
+					const stopped = document.querySelector('.msg-scroll [data-testid="reply-stopped"]');
 					const top = stopped.getBoundingClientRect().top;
 					return top >= box.top && top < box.bottom;
 				});
-				expect(onScreen, 'the [Stopped] reply is in view after reload');
+				expect(onScreen, 'the stopped reply is in view after reload');
 
 				// A composer that already holds text keeps it when a row is restored.
 				await page.locator('[contenteditable="true"]').first().click();

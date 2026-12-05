@@ -290,6 +290,64 @@ await runJourney({
 			}
 		},
 		{
+			// The MCP server form is a modal on the shared focus trap: opened from
+			// the keyboard it takes focus, keeps Tab inside, and Escape gives focus
+			// back to Add server.
+			name: 'mcp-form-keyboard',
+			async setup(ctx) { await gotoApp(ctx.page, ctx.status); },
+			async act({ page, mark, variant }) {
+				await mark('open Projects');
+				await openProjects(page, variant);
+				await mark('open the project and its MCP servers');
+				await projectRow(page, PROJECT).click();
+				await page.getByRole('heading', { level: 2, name: PROJECT, exact: true }).waitFor();
+				await page.getByRole('tab', { name: 'Resources', exact: true }).click();
+				await page.locator('[data-ui-project-resources]').getByRole('button', { name: /^MCP( |$)/ }).click();
+				const add = page.getByRole('button', { name: 'Add server', exact: true }).filter({ visible: true }).first();
+				await add.waitFor();
+				await mark('open the form from the keyboard');
+				await add.focus();
+				await page.keyboard.press('Enter');
+				const form = page.getByRole('dialog', { name: 'Add MCP Server', exact: true });
+				await form.waitFor();
+				await page.waitForFunction(() => document.activeElement?.id === 'mcp-name', null, { timeout: 5_000 });
+				const inForm = () => page.evaluate(() => {
+					const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+					const el = document.activeElement;
+					return { inside: !!dialog?.contains(el), name: el?.id || el?.getAttribute('aria-label') || el?.textContent?.trim() || el?.tagName };
+				});
+				await mark('Tab and Shift+Tab stay inside the form');
+				const seen = new Set();
+				for (let i = 0; i < 16; i++) {
+					await page.keyboard.press('Tab');
+					const now = await inForm();
+					expect(now.inside, `Tab ${i + 1} keeps focus in the form (on ${now.name})`);
+					seen.add(now.name);
+				}
+				expect(seen.has('mcp-name'), `Tab comes back round to the name field (${[...seen].join(', ')})`);
+				for (let i = 0; i < 4; i++) {
+					await page.keyboard.press('Shift+Tab');
+					const now = await inForm();
+					expect(now.inside, `Shift+Tab ${i + 1} keeps focus in the form (on ${now.name})`);
+				}
+				await mark('remove a variable from the keyboard: focus stays in the form');
+				await form.getByRole('button', { name: /Add variable/ }).focus();
+				await page.keyboard.press('Enter');
+				const remove = form.getByRole('button', { name: 'Remove variable', exact: true });
+				await remove.focus();
+				await page.keyboard.press('Enter');
+				await remove.waitFor({ state: 'detached' });
+				await page.waitForFunction(() => document.activeElement?.matches('[role="dialog"][aria-modal="true"]'), null, { timeout: 5_000 });
+				await page.keyboard.press('Tab');
+				const afterRemove = await inForm();
+				expect(afterRemove.inside, `Tab after removing the variable stays in the form (on ${afterRemove.name})`);
+				await mark('Escape closes it and focus returns to Add server');
+				await page.keyboard.press('Escape');
+				await form.waitFor({ state: 'detached' });
+				expect(await add.evaluate((el) => el === document.activeElement), `focus returns to Add server (on ${(await inForm()).name})`);
+			}
+		},
+		{
 			name: 'fail-open',
 			async setup(ctx) {
 				await simulateWorkers(ctx.page, { overview404: true });

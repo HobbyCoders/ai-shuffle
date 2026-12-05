@@ -414,7 +414,7 @@ async def set_remote(owner: str, session_id: str, active: bool, archived: Option
         if archived is not None:
             payload["archived"] = archived
         response = await control.call(owner, "session-active", payload)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: setting it again is harmless
         # The transport reason ("PeerError: HTTP 530") says nothing to the
         # person settling the session; name the worker they need back online.
         message = _offline_message(owner, str(exc))

@@ -79,9 +79,11 @@ def _shared_db_status(runner_id: str, project_v2_id: Optional[str]) -> Dict[str,
 
 
 async def _collect(installs: List[Dict[str, Any]], me: str,
-                   project_v2_id: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """``{install_id: view}``: each worker's status payload, or why there is none."""
-    from app.db import project_setup as setup_db
+                   project_v2_id: Optional[str] = None, *, cached: bool = False) -> Dict[str, Dict[str, Any]]:
+    """``{install_id: view}``: each worker's status payload, or why there is none.
+
+    *cached* (the overview only): a peer's answer up to a minute old is used.
+    """
     from app.network import control, engine, git as network_git
 
     networked = engine.context() is not None
@@ -100,29 +102,46 @@ async def _collect(installs: List[Dict[str, Any]], me: str,
             return view
         if not view["online"]:
             return view
-        async with semaphore:
+
+        async def read() -> Optional[Dict[str, Any]]:
+            """``{"status", "unsupported"}`` from the peer now; ``status`` None if unreadable."""
+            answer: Dict[str, Any] = {"status": None, "unsupported": False}
+            generation = setup.peer_status_generation(install_id)
+            async with semaphore:
+                try:
+                    answer["status"] = await control.call(
+                        install_id, setup.ACTION, {"action": "status", "project_v2_id": project_v2_id},
+                        timeout=setup.PEER_TIMEOUT_SECONDS)
+                except control.ControlRefused as exc:
+                    if setup._UNKNOWN_ACTION not in str(exc):
+                        logger.warning("Cannot read project setup state from worker %s: %s", install_id, exc)
+                    else:
+                        answer["unsupported"] = True
+                        try:
+                            ids = await network_git.catalog(install_id)
+                            answer["status"] = {"project_ids": ids, "workspace": None, "ops": [], "projects": {}}
+                        except Exception:  # noqa: BLE001 - fail open: unknown, never missing
+                            logger.warning("Cannot read project catalog from worker %s", install_id, exc_info=True)
+                except Exception:  # noqa: BLE001 - fail open: unknown, never missing
+                    logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
+            if answer["status"] is None:
+                return answer
+            has = set(answer["status"].get("project_ids") or []) | set((answer["status"].get("projects") or {}))
             try:
-                view["status"] = await control.call(
-                    install_id, setup.ACTION, {"action": "status", "project_v2_id": project_v2_id},
-                    timeout=setup.PEER_TIMEOUT_SECONDS)
-            except control.ControlRefused as exc:
-                if setup._UNKNOWN_ACTION not in str(exc):
-                    logger.warning("Cannot read project setup state from worker %s: %s", install_id, exc)
-                else:
-                    view["unsupported"] = True
-                    try:
-                        ids = await network_git.catalog(install_id)
-                        view["status"] = {"project_ids": ids, "workspace": None, "ops": [], "projects": {}}
-                    except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                        logger.warning("Cannot read project catalog from worker %s", install_id, exc_info=True)
-            except Exception:  # noqa: BLE001 - fail open: unknown, never missing
-                logger.warning("Cannot read project setup state from worker %s", install_id, exc_info=True)
-        if view["status"] is not None:
-            has = set(view["status"].get("project_ids") or []) | set((view["status"].get("projects") or {}))
-            try:
-                await run_sync(setup_db.save_peer_catalog, install_id, sorted(has))
+                # Skipped if a removal or announced change happened while this
+                # read was out (it may finish in the background): its answer
+                # predates that change and must not undo it.
+                await run_sync(setup.save_peer_catalog_if_current, install_id, sorted(has), generation)
             except Exception:  # noqa: BLE001 - the cache is only for offline display
                 logger.debug("Peer catalog cache write failed for %s", install_id, exc_info=True)
+            return answer
+
+        # The overview serves a recent answer at once and refreshes it in the
+        # background; everything else (one project's Workers tab, the clone
+        # URL a setup needs, removal) asks now.
+        answer = await (setup.cached_peer_status(install_id, read) if cached else read())
+        view["status"] = answer["status"]  # None: unknown, never missing
+        view["unsupported"] = answer["unsupported"]
         return view
 
     views = await asyncio.gather(*(one(install) for install in installs))
@@ -379,12 +398,12 @@ def _listed_here(origin: str) -> bool:
     return _shown(pv2, {**pv2s, pv2["id"]: pv2}, workers, offline_has)
 
 
-async def _gather(project_v2_id: Optional[str] = None) -> tuple:
+async def _gather(project_v2_id: Optional[str] = None, *, cached: bool = False) -> tuple:
     from app.network import engine
 
     installs = await run_sync(_approved_workers)
     me = _self_install_id()
-    snapshot, views = await asyncio.gather(run_sync(_local_snapshot), _collect(installs, me, project_v2_id))
+    snapshot, views = await asyncio.gather(run_sync(_local_snapshot), _collect(installs, me, project_v2_id, cached=cached))
     offline_has = await run_sync(_offline_has, installs, engine.context() is not None)
     latest = _latest_requests(snapshot["requests"])
     return installs, me, snapshot, views, offline_has, latest
@@ -402,7 +421,7 @@ async def projects_overview(request: Request, token: str = Depends(require_auth)
     scoped_origin = await run_sync(_catalog_scoped_origin, user)
     if scoped_origin == "":
         return {"projects": []}
-    _, _, snapshot, views, offline_has, latest = await _gather()
+    _, _, snapshot, views, offline_has, latest = await _gather(cached=True)
     ordered = _ordered_views(views)
     projects = []
     for pv2 in snapshot["pv2s"].values():
@@ -907,7 +926,7 @@ async def cancel_setup(op_id: str, token: str = Depends(require_admin)) -> Dict[
                            timeout=setup.PEER_TIMEOUT_SECONDS)
     except control.ControlRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel by op id repeats safely
         raise HTTPException(status_code=409, detail=f"Can't reach that worker to cancel: {exc}") from exc
     setup.emit_changed()
     return {"status": "cancelled"}
@@ -945,7 +964,7 @@ async def _worker_folder_action(request: Request, install_id: str, project_id: O
             if "Unknown setup action" in str(exc) or setup._UNKNOWN_ACTION in str(exc):
                 raise HTTPException(409, setup.unsupported_message(target.get("device_name"))) from exc
             raise HTTPException(409, "That worker refused the folder request. Reload and try again.") from exc
-        except control.RunnerUnreachable as exc:
+        except control.RunnerUnreachable as exc:  # maybe-applied: the text says to check first
             raise HTTPException(409, "That worker did not answer. Check its current folder before trying again.") from exc
     if "error" in result:
         code = result.get("status", 409)
@@ -1083,9 +1102,27 @@ async def remove_from_worker(
                     "error_code": setup.UNSUPPORTED,
                     "error": setup.unsupported_message(target.get("device_name"))}) from exc
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except control.MaybeApplied as exc:
+            # The removal may have run there. A repeat is then refused ("no
+            # record") and would never reach the cleanup below, so drop this
+            # worker's failed setup rows now: if the record is still there, the
+            # peer's next status answer shows it again. A setup still waiting
+            # to be sent stays, and so does the offline catalog (left to that
+            # answer), since nothing confirmed the removal.
+            setup.invalidate_peer_status(target_id)
+            await run_sync(lambda: setup_db.delete_requests_for(pv2["id"], target_id,
+                                                                status=setup_db.REQUEST_ERROR))
+            setup.emit_changed()
+            name = target.get("device_name") or "That worker"
+            raise HTTPException(status_code=409, detail=(
+                f"{name} did not confirm the removal. It may have finished there; "
+                "reload to check before trying again.")) from exc
         except control.RunnerUnreachable as exc:
             raise HTTPException(status_code=409, detail={"error_code": setup.OFFLINE, "error": str(exc)}) from exc
-        await run_sync(setup_db.forget_peer_project, target_id, pv2["id"])
+        # First, so a status read of that peer still out cannot write its
+        # pre-removal catalog back after this forgets the project.
+        setup.invalidate_peer_status(target_id)
+        await run_sync(setup.forget_peer_project, target_id, pv2["id"])
         setup.emit_changed()
     await run_sync(setup_db.delete_requests_for, pv2["id"], target_id)
     # ``kept``: rows another worker claimed during the removal (left as they are).

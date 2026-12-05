@@ -388,6 +388,11 @@ def _apply_to_folder(folder: str, url: str, keep_upstream: bool) -> Dict[str, An
             failure = classify_clone_failure(fetch_error, url)
             out.update(status="fetch_failed", error=str(failure), error_code=failure.error_code)
             return out
+        if changed:
+            # The switch now sticks: the same path and branch name another
+            # repository's PRs, even if the bookkeeping below fails.
+            from app.api.git_operations import _invalidate_pr_state_cache
+            _invalidate_pr_state_cache()
         _git(folder, ["remote", "set-head", "origin", "--auto"], timeout=30)
         default = git_service.get_default_branch(folder)
         status = git_service.get_status(folder)
@@ -770,7 +775,7 @@ async def change_repository(pv2_id: str, url: str, *, keep_upstream: bool = Fals
                                         "repositories; it applies the change after updating."}
                 else:
                     outcome = {"status": "error", "ok": False, "error": str(exc)[:300]}
-            except control.RunnerUnreachable:
+            except control.RunnerUnreachable:  # maybe-applied: its reconcile applies the pinned generation
                 outcome = {"status": "offline", "ok": True}
             except Exception as exc:  # noqa: BLE001 - one worker never fails the whole change
                 outcome = {"status": "error", "ok": False, "error": type(exc).__name__}

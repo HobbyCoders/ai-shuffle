@@ -15,12 +15,14 @@ docs/internal/antigravity-acp-spike.md.
   ``session/new`` (the agent advertises ``_meta.antigravity.systemPrompt.append``;
   it does not advertise the standard ``sessionCapabilities.systemPrompt``).
 * A failed model call is reported as message text
-  ("Agent execution terminated due to error.") with ``stopReason: end_turn``.
+  ("Agent execution terminated due to error.") with ``stopReason: end_turn``,
+  and so is a spent quota ("⚠ Individual quota reached. ...").
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -52,6 +54,26 @@ EFFORT_TO_THOUGHT = {"minimal": "low", "low": "low", "medium": "medium", "high":
 THOUGHT_TO_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
                      "extra": "xhigh", "max": "max"}
 _ERROR_TEXT = "Agent execution terminated due to error"
+# agy writes its own refusals as a last reply line opening with a warning sign,
+# with stopReason end_turn: "⚠ Individual quota reached. Please upgrade your
+# subscription to increase your limits. Resets in 3h12m53s." (1.5.9, seen live).
+# Only a line opening with agy's own sentence fails the turn; a model's answer
+# that ends on a warning of its own (even one naming a quota) stays an answer.
+_NOTICE_SIGNS = "⚠️"
+_QUOTA_NOTICE = re.compile(r"(?:\w+ )?quota reached\. Please upgrade your subscription\b",
+                           re.IGNORECASE)
+_NOTICE_CHARS = 300
+
+
+def _refusal_notice(text: str | None) -> str | None:
+    """agy's quota notice when it is the last line of the reply, else None."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith("⚠"):
+        return None
+    notice = lines[-1].lstrip(_NOTICE_SIGNS).strip()
+    if not _QUOTA_NOTICE.match(notice):
+        return None
+    return notice[:_NOTICE_CHARS]
 # Environment the agent may inherit from the host; everything else (API keys,
 # database URLs, tokens) is left out.
 _PASS_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT",
@@ -264,6 +286,9 @@ class AntigravitySpec(AcpAgentSpec):
         if _ERROR_TEXT in (text or ""):
             return ("Antigravity ended the turn with an error. Check the provider's sign-in or "
                     "API key, and its quota.")
+        notice = _refusal_notice(text)
+        if notice:
+            return f"Antigravity ended the turn with an error: {notice}"
         return None
 
     def auth_message(self, exc: AcpError) -> str:
