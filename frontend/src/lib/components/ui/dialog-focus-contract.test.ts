@@ -91,20 +91,32 @@ function lacksTrap(path: string, source: string): boolean {
 
 	// A role taken from a variable or prop (role={role}, {role}) counts as a
 	// dialog when that name is given a dialog role in the script: its
-	// initializer, its prop default or an assignment to it.
+	// initializer, its prop default or an assignment to it, directly or
+	// through another such name (`let { role = DEFAULT_ROLE } = $props()`).
 	const dialogNames = new Set<string>();
 	const nameOf = (node: unknown) => ((node as AstNode | undefined)?.type === 'Identifier' ? String((node as AstNode).name) : null);
 	const hasDialogLiteral = (node: unknown) => [...nodesIn(node)].some(isDialogLiteral);
+	const namesDialog = (expression: unknown) =>
+		hasDialogLiteral(expression) || [...nodesIn(expression)].some((node) => dialogNames.has(nameOf(node) ?? ''));
+	const bindings: [string, unknown][] = [];
 	for (const node of nodesIn(scripts)) {
 		const [target, value] =
 			node.type === 'VariableDeclarator' ? [node.id, node.init]
 			: node.type === 'AssignmentPattern' || node.type === 'AssignmentExpression' ? [node.left, node.right]
 			: [null, null];
 		const name = nameOf(target);
-		if (name && hasDialogLiteral(value)) dialogNames.add(name);
+		if (name && value) bindings.push([name, value]);
 	}
-	const namesDialog = (expression: unknown) =>
-		hasDialogLiteral(expression) || [...nodesIn(expression)].some((node) => dialogNames.has(nameOf(node) ?? ''));
+	// Repeat until no name is added, so a chain of names resolves in any order.
+	for (let grew = true; grew; ) {
+		grew = false;
+		for (const [name, value] of bindings) {
+			if (!dialogNames.has(name) && namesDialog(value)) {
+				dialogNames.add(name);
+				grew = true;
+			}
+		}
+	}
 	let dialog = false;
 	let directive = false;
 	for (const node of nodesIn(ast.fragment)) {
@@ -187,6 +199,8 @@ describe('dialog detection', () => {
 		script("let { role = 'dialog' }: { role?: 'dialog' | 'menu' } = $props();") + '<div {role}></div>',
 		script("const kind = danger ? 'alertdialog' : 'dialog';") + '<div role={kind}></div>',
 		script("let kind = 'region';\n$effect(() => { if (open) kind = 'dialog'; });") + '<div role={kind}></div>',
+		script("const DEFAULT_ROLE = 'dialog';\nlet { role = DEFAULT_ROLE } = $props();") + '<div {role}></div>',
+		script("let { role = DEFAULT_ROLE } = $props();\nconst DEFAULT_ROLE = BASE;\nconst BASE = 'dialog';") + '<div {role}></div>',
 		"{#if open}<Sheet role=\"dialog\" />{/if}"
 	])('flags an untrapped dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
