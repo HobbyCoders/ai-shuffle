@@ -382,19 +382,22 @@ def test_a_huge_write_costs_about_the_same_as_without_the_trigger():
         cur = conn.cursor()
         for size in (session_recall.MAX_ROW_CHARS, 3_000_000):
             text = ("é漢字abcdefg " * (size // 11 + 1))[:size]
-            for trigger in (False, True):
-                cur.execute(f"ALTER TABLE fluid_session_nodes {'ENABLE' if trigger else 'DISABLE'} TRIGGER {name}")
-                started = time.perf_counter()
-                cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES (%s,%s,%s,%s)", (
-                    PREFIX + "huge", f"{size}-{trigger}", 1.0,
-                    _node("user", [{"kind": "toolresultblock", "content": [{"kind": "text", "text": text}]}])))
-                timings[size, trigger] = time.perf_counter() - started
+            # Paired trials, each side's fastest kept: one slow sample on a
+            # busy host is noise, not the trigger's cost.
+            for trial in range(3):
+                for trigger in (False, True):
+                    cur.execute(f"ALTER TABLE fluid_session_nodes {'ENABLE' if trigger else 'DISABLE'} TRIGGER {name}")
+                    started = time.perf_counter()
+                    cur.execute("INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES (%s,%s,%s,%s)", (
+                        PREFIX + "huge", f"{size}-{trigger}-{trial}", 1.0,
+                        _node("user", [{"kind": "toolresultblock", "content": [{"kind": "text", "text": text}]}])))
+                    elapsed = time.perf_counter() - started
+                    timings[size, trigger] = min(timings.get((size, trigger), elapsed), elapsed)
         cur.execute("SELECT row_key, COUNT(*) AS n, MIN(part) AS first FROM session_recall_text "
                     "WHERE session_id = %s GROUP BY row_key", (PREFIX + "huge",))
         rows = {r["row_key"]: (r["n"], r["first"]) for r in cur.fetchall()}
     cap = session_recall.MAX_ROW_CHARS
-    assert rows[f"{cap}-True"][0] > cap // 1000 and rows["3000000-True"] == (1, session_recall.PENDING)
-    # A whole row at the cap (pieces, trigram entries) stays well under a second...
+    assert rows[f"{cap}-True-0"][0] > cap // 1000 and rows["3000000-True-0"] == (1, session_recall.PENDING)    # A whole row at the cap (pieces, trigram entries) stays well under a second...
     assert timings[cap, True] < timings[cap, False] + 0.5, timings
     # ...and a 3 MB one costs about what the insert costs anyway.
     assert timings[3_000_000, True] < 2 * timings[3_000_000, False] + 0.1, timings

@@ -9,7 +9,7 @@ import type { ViewType } from '$lib/stores/layout.svelte';
 type ActiveView = { type: ViewType; sessionId?: string | null };
 
 const mocks = vi.hoisted(() => ({
- init: vi.fn(), newChat: vi.fn(), resolveComposerDefaultsAfterCatalog: vi.fn(), destroy: vi.fn(), reconcileSessionMode: vi.fn(), validateSelectedProfile: vi.fn(),
+ init: vi.fn(), newChat: vi.fn(), resolveComposerDefaultsAfterCatalog: vi.fn(), destroy: vi.fn(), reconcileSessionMode: vi.fn(), reconcileDraftAgent: vi.fn(),
  load: vi.fn(), openFeaturePage: vi.fn(), openChat: vi.fn(), openSession: vi.fn(), initGlobalStt: vi.fn(),
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
@@ -24,7 +24,7 @@ vi.mock('$lib/stores/app-data.svelte', async () => {
  const { writable } = await import('svelte/store');
  return {
   profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null),
-  appData: { current: { profiles: [], sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
+  appData: { current: { profiles: [], profilesLoaded: true, sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
    loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load },
  };
 });
@@ -230,10 +230,11 @@ describe('AppPage initial landing', () => {
   let finishInit!: () => void; mocks.init.mockReturnValue(new Promise<void>(resolve => { finishInit = resolve; }));
   render(AppPage, { shell });
   await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(5));
-  expect(mocks.validateSelectedProfile).not.toHaveBeenCalled();
+  expect(mocks.reconcileDraftAgent).not.toHaveBeenCalled();
   expect(mocks.resolveComposerDefaultsAfterCatalog).not.toHaveBeenCalled();
   finishInit(); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce());
   expect(mocks.resolveComposerDefaultsAfterCatalog).toHaveBeenCalledOnce();
+  expect(mocks.reconcileDraftAgent).toHaveBeenCalledOnce();
  });
  it('retains the serial fallback behind the build-time kill switch', async () => {
   vi.stubEnv('VITE_PERF_PARALLEL_BOOTSTRAP', '0');

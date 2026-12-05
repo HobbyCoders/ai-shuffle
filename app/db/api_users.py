@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, TypedDict
 
@@ -181,9 +182,9 @@ def delete_api_user(user_id: str) -> bool:
         return cursor.rowcount > 0
 
 
-def get_api_user(user_id: str) -> Optional[ApiUserRow]:
-    """Get an API user by ID"""
-    with get_db() as conn:
+def get_api_user(user_id: str, _conn=None) -> Optional[ApiUserRow]:
+    """Get an API user by ID (on ``_conn`` when the caller holds a transaction)."""
+    with nullcontext(_conn) if _conn is not None else get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM api_users WHERE id = %s", (user_id,))
         user = row_to_dict(cursor.fetchone())
