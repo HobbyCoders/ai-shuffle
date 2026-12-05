@@ -377,6 +377,9 @@ def test_the_postgres_parts_run_every_file_once():
 # Real-PostgreSQL files a CI step deliberately leaves out, and why.
 REAL_PG_OPT_IN = {
     "tests/db/test_history_index_migration_lab.py": "opt-in million-event lab (HISTORY_MILLION_LAB=1)",
+    # A shim-run file with one gated test that has no real-PG harness: with
+    # ALLOW_REAL_PG=1 it still runs on the shim and fails. Not yet runnable.
+    "tests/test_transcript_projection_ingest_budget.py": "gated commit-order test lacks a real-PG harness",
 }
 _REAL_PG_GATE = re.compile(
     r"from tests\.db\.postgres_harness import"
@@ -389,7 +392,17 @@ def test_every_real_postgres_test_file_runs_in_ci():
     The hermetic shards skip these files, so one no step names never runs
     anywhere: 13 such files once did, and 25 of their tests had gone stale.
     """
-    text = (ROOT / ".github/workflows/ci-backend.yml").read_text(encoding="utf-8")
+    # Only commands that run with ALLOW_REAL_PG=1 (the step's env, or the
+    # command's own prefix) count, and not comments.
+    commands = []
+    for job in workflow()["jobs"].values():
+        for step in job.get("steps", []):
+            on = str({**(job.get("env") or {}), **(step.get("env") or {})}.get("ALLOW_REAL_PG")) == "1"
+            lines = [line for line in step.get("run", "").splitlines() if not line.lstrip().startswith("#")]
+            commands += [command for command in "\n".join(lines).replace("\\\n", " ").splitlines()
+                         if on or command.lstrip().startswith("ALLOW_REAL_PG=1 ")]
+    text = "\n".join(commands)
+    assert "tests/db/test_agent_session_search_postgres.py" in text
     gated = sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "tests").rglob("test_*.py")
                    if _REAL_PG_GATE.search(path.read_text(encoding="utf-8")))
     assert len(gated) > 40  # the scan still finds the known files

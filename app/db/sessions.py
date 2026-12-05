@@ -655,7 +655,7 @@ def create_session(
         # the key's project, exactly as the REST create routes do. Every
         # create path — chat WebSocket, REST, workers — goes through here.
         from app.db.api_users import get_api_user
-        _api_user = get_api_user(api_user_id)
+        _api_user = get_api_user(api_user_id, _conn=_conn)
         if _api_user and _api_user.get("project_id"):
             project_id = _api_user["project_id"]
     instance_id = target_instance_id or settings.effective_instance_id
