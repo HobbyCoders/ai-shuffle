@@ -11,8 +11,40 @@ from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 MAX_QUESTIONS = 4
 MAX_OPTIONS = 4
 
-def describe(tools: frozenset[str] | None = None) -> str:
-    """AskUser's description, specialized to the session's tool surface."""
+# What a question receives when no human is attached (a one-shot ``fluid run``
+# off a terminal). Worded for the model: proceed rather than wait.
+NO_USER_ANSWER = (
+    "(no interactive user is attached to this session, so nobody will answer — "
+    "proceed with your best judgment, taking your recommended option where you "
+    "gave one, and state the assumption you made)"
+)
+
+# The same rule for the prompt and the description when nobody can answer.
+UNATTENDED_RULE = (
+    "No user is attached to this run, so nobody can answer a question: when a "
+    "decision would be the user's, take your recommended option (or the "
+    "conventional reversible default), state the assumption, and keep going. "
+    "Never end your turn to wait for an answer, and never ask in prose instead."
+)
+
+
+async def answer_unattended(questions: list[dict[str, Any]]) -> str:
+    """``ctx.extra["auto_answer_questions"]`` for a session nobody attends."""
+    return NO_USER_ANSWER
+
+
+def describe(tools: frozenset[str] | None = None, *, attended: bool = True) -> str:
+    """AskUser's description, specialized to the session's tool surface.
+
+    ``attended=False`` is the session no human can answer: the call is
+    answered at once (:func:`answer_unattended`), so nothing promises a reply.
+    """
+    if not attended:
+        return (
+            f"{UNATTENDED_RULE} This tool posts nothing and returns at once "
+            "saying the same. It does not grant permission for a tool call or "
+            "replace the harness permission prompt."
+        )
     return (
         "Use this tool only when you are blocked on a decision that is "
         "genuinely the user's to make: one you cannot resolve from the "

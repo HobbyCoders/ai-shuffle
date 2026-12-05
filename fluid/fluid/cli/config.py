@@ -43,6 +43,7 @@ def resolved_prompt(
     guidance_home: Path | None = None,
     wired: frozenset[str] | None = None,
     model: str | None = None,
+    attended: bool = True,
 ):
     """CLI prompt assembly, delegated to the shared compiler.
 
@@ -69,6 +70,8 @@ def resolved_prompt(
     ``wired`` names the host capabilities the session will carry (see
     :data:`~fluid.cli.prompt.TOOL_CAPABILITIES`); prose about a tool whose
     capability is absent is left out, as the tool's schema is.
+    ``attended=False`` says no human can answer AskUser (see
+    :func:`make_engine`).
 
     The compiler places the environment block after the instruction stack and
     the skills/agents indexes, so the daily date change invalidates only the
@@ -86,7 +89,7 @@ def resolved_prompt(
     elif config.base_prompt:
         base = default_base_prompt(
             config, provider_name=provider_name, guidance_home=guidance_home,
-            wired=wired,
+            wired=wired, attended=attended,
         )
     else:
         base = None
@@ -185,12 +188,16 @@ def make_engine(
     claude_cmd: list[str] | None = None,
     permission_responder: Any | None = None,
     background_host: bool = True,
+    attended: bool = True,
 ):
     """Construct the engine for a CLI run with the instruction stack injected.
 
     ``permission_responder`` answers permission prompts raised by child
     subagents (the REPL passes its own y/N prompt; one-shot runs deny).
     ``background_host=False`` skips the host, leaving Task/Monitor unavailable.
+    ``attended=False`` is a session no human can answer (a one-shot run off a
+    terminal): AskUser is answered at once with "nobody is attached", and
+    neither its description nor the prompt promises that answers arrive.
     """
     unavailable = code_mode_unavailable(config, provider_name)
     if unavailable:
@@ -200,6 +207,7 @@ def make_engine(
     )
     compiled = resolved_prompt(
         config, extra_system=extra_system, provider_name=provider_name, wired=wired,
+        attended=attended,
     )
     engine = build_engine(
         config,
@@ -219,8 +227,10 @@ def make_engine(
         # /model may switch families mid-session (refresh_rules_for_model).
         engine._cli_recompile = lambda model: resolved_prompt(
             config, extra_system=extra_system, provider_name=provider_name,
-            wired=wired, model=model,
+            wired=wired, model=model, attended=attended,
         )
+    if not attended:
+        mark_unattended(engine)
     if background_host:
         from fluid.cli.host import CliHost
 
@@ -229,6 +239,32 @@ def make_engine(
             permission_responder=permission_responder,
         ).attach(engine)
     return engine
+
+
+def mark_unattended(engine: Any) -> None:
+    """Answer ``engine``'s AskUser at once: no human can (see make_engine).
+
+    Posting would tell the model an answer will arrive, and nobody is there
+    to give one. The host's existing ``auto_answer_questions`` hook answers in
+    the same turn instead (native AskUser and the delegated CLI's question
+    tool), so no question is left pending, and AskUser's description stops
+    promising answers. Subagents of this engine inherit it (CliHost).
+    """
+    from fluid.tools.builtins import ask_user
+
+    engine.ctx.extra["auto_answer_questions"] = ask_user.answer_unattended
+    registry = getattr(engine, "registry", None)
+    if registry is not None:
+        registry.amend_spec("AskUser", description=ask_user.describe(attended=False))
+
+
+def is_unattended(engine: Any) -> bool:
+    """True when :func:`mark_unattended` applies to ``engine``."""
+    from fluid.tools.builtins import ask_user
+
+    ctx = getattr(engine, "ctx", None)
+    hook = ctx.extra.get("auto_answer_questions") if ctx is not None else None
+    return hook is ask_user.answer_unattended
 
 
 def wired_capabilities(

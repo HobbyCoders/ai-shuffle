@@ -255,6 +255,66 @@ async def test_repl_does_not_auto_answer_persistent_questions():
     await loop.aclose()
 
 
+async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch):
+    """`fluid run` piped (a benchmark container): nobody can answer, so the
+    model learns that in the same turn and continues; nothing is left posted."""
+    import sys
+
+    from fluid.cli.__main__ import run_once
+    from fluid.cli.prompt import default_base_prompt
+    from fluid.config.loader import BUILTIN_DEFAULTS
+    from fluid.config.model import HarnessConfig
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # not a terminal
+    config = HarnessConfig.from_dict(BUILTIN_DEFAULTS)
+    provider = ScriptedProvider([ask(), _text("Went with eu-west (assumed).")])
+    store = MemoryStore()
+    sid = (await store.create_session()).session_id
+    out = io.StringIO()
+
+    rc = await run_once(config, store, "deploy it", provider=provider, out=out, session_id=sid)
+
+    assert rc == 0
+    assert provider.calls == 2  # the model continued in the same turn
+    result_block = provider.requests[-1].messages[-1].content[-1]
+    answer = "".join(part.text for part in result_block.content)
+    assert answer == ask_user.NO_USER_ANSWER
+    assert "recommended option" in answer and "queued" not in answer
+    assert "Went with eu-west (assumed)." in out.getvalue()
+    assert "/answer" not in out.getvalue()
+    events = await store.events_since(sid, 0)
+    assert not any(isinstance(e, QuestionRequest) for e in events)
+
+    # What the model was shown never promises an answer.
+    request = provider.requests[0]
+    system = request.system if isinstance(request.system, str) else "\n".join(
+        str(b.get("text", "")) for b in request.system)
+    description = next(t["description"] for t in request.tools if t["name"] == "AskUser")
+    for text in (system, description):
+        assert ask_user.UNATTENDED_RULE in text
+        assert "answers arrive" not in text.lower()
+    # Nor does any other section tell it to stop for a human: asked in prose,
+    # the question would end the run unanswered.
+    stop_for_user = (
+        "stop and ask", "Ask before acting", "need the user's go-ahead",
+        "blocked on something only the user can provide",
+    )
+    assert not [s for s in stop_for_user if s in system]
+    assert "never end a turn to wait for a decision" in system
+    # A missing prerequisite is not authorization to change a shared machine.
+    assert "install it inside the checkout or a temporary directory first" in system
+    assert "is part of the task" not in system
+    # ...and a shared change the task did authorize is not reported as a blocker.
+    assert "When no local alternative works" not in system
+    assert "neither a local install nor a shared change permitted this way" in system
+    # An attended session (chat, a run on a terminal) keeps posting, and its
+    # prompt keeps the stop-and-ask wording.
+    attended = default_base_prompt(config)
+    assert all(s in attended for s in stop_for_user)
+    assert "Answers arrive automatically" in attended
+    assert "Answers arrive automatically" in ask_user.SPEC.description
+
+
 async def test_delegated_native_question_control_posts_and_idle_answer_wakes(tmp_path):
     from fluid.events import PermissionRequest
     from tests.unit.test_delegated import _make_loop

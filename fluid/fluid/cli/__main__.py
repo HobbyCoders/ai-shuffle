@@ -288,9 +288,13 @@ async def run_once(
     out = out or sys.stdout
     meta = await open_session(store, session_id, cwd=config.cwd)
     usage_bus = _UsageEventBus(meta.session_id, usage_out) if usage_out is not None else None
+    # Off a terminal nobody can answer a question: AskUser is answered in the
+    # same turn instead of posted (a posted question would wait forever).
+    ask = tty_question_responder()
     engine = make_engine(
         config, store, provider=provider, bus=usage_bus,
         session_id=meta.session_id, permission_responder=on_permission,
+        attended=ask is not None,
     )
     host = host_of(engine)
     sigints = 0
@@ -314,7 +318,7 @@ async def run_once(
         with sigint_scope(on_sigint):
             stop = await stream_turn(
                 engine, meta.session_id, prompt, out=out, on_permission=on_permission,
-                on_question=tty_question_responder() or auto_answer,
+                on_question=ask or auto_answer,
                 wait_background=True,
             )
     finally:

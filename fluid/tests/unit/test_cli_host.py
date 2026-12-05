@@ -442,6 +442,29 @@ async def test_task_background_child_text_reaches_parent_wake(tmp_path) -> None:
     assert len(store._sessions) == 2
 
 
+async def test_task_child_of_unattended_run_answers_askuser_in_turn(tmp_path, monkeypatch) -> None:
+    from fluid.events import QuestionRequest
+    from fluid.tools.builtins import ask_user
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # a piped one-shot run
+    question = json.dumps({"questions": [{"question": "Which region?"}]})
+    provider = RoutingProvider(
+        parent=[_task_call("sync"), _text("done")],
+        child=[_tool("child-ask", "AskUser", question), _text("picked one")],
+    )
+    store = MemoryStore()
+    await run_once(_config(tmp_path), store, "go", provider=provider,
+                   out=io.StringIO(), on_permission=_allow)
+    assert provider.child_calls == 2
+    child_tools = {t["name"]: t for t in provider.child_requests[0].tools}
+    assert child_tools["AskUser"]["description"] == ask_user.describe(attended=False)
+    block = provider.child_requests[-1].messages[-1].content[-1]
+    assert "".join(p.text for p in block.content) == ask_user.NO_USER_ANSWER
+    for sid in list(store._sessions):
+        events = await store.events_since(sid, 0)
+        assert not any(isinstance(e, QuestionRequest) for e in events)
+
+
 @pytest.mark.parametrize("mode", ["sync", "Sync", " sync "])
 async def test_task_sync_returns_child_text_inline(tmp_path, mode, isolate_home) -> None:
     provider = RoutingProvider(
