@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -208,8 +209,8 @@ def test_journeys_are_skipped_only_for_a_record_of_the_same_files_and_selection(
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")  # records are read on a push to main
     only = [NAMES[0], NAMES[3]]
-    key = ci.selection_key(only)
-    monkeypatch.setattr(ci, "selection_for_event", lambda event: (only, "test"))
+    key = ci.selection_key(only, ci.phone_selection(only, []))
+    monkeypatch.setattr(ci, "event_selection", lambda event: (only, "test", []))
     monkeypatch.setattr(proven, "head_tree", lambda root=ci.ROOT: "t" * 40)
     asked, said = [], []
 
@@ -300,15 +301,21 @@ def test_a_selection_is_split_exactly_and_the_shards_repeat_it():
 @pytest.mark.parametrize(("only", "expected_only", "count"), [
     (None, "*", ci.HOSTED_SHARDS), ([], "", 0), ([NAMES[0], NAMES[3]], None, 2),
 ])
-def test_matrix_prints_exactly_the_four_step_outputs(only, expected_only, count, event, monkeypatch, capsys):
+def test_matrix_prints_exactly_the_six_step_outputs(only, expected_only, count, event, monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
-    monkeypatch.setattr(ci, "selection_for_event", lambda event: (only, "test"))
+    monkeypatch.setattr(ci, "event_selection", lambda event: (only, "test", []))
     monkeypatch.setattr(ci, "already_proven", lambda key: None)
     assert ci.main(["matrix"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert [line.split("=", 1)[0] for line in lines] == ["only", "shards", "key", "parts"]
-    assert lines[2] == f"key={ci.selection_key(only)}"
+    assert [line.split("=", 1)[0] for line in lines] == ["only", "shards", "key", "parts", "phone_shards", "phone"]
+    phone = ci.phone_selection(only, [])
+    assert lines[2] == f"key={ci.selection_key(only, phone)}"
+    # The phone app shards are exactly the plan's, numbered from 1.
+    plan = ci.parse_phone(lines[5].split("=", 1)[1])
+    assert plan == ci.phone_plan(phone)
+    assert json.loads(lines[4].split("=", 1)[1]) == list(range(1, len(plan) + 1))
+    assert " " not in lines[4] and " " not in lines[5]
     shown, shards = lines[0].split("=", 1)[1], json.loads(lines[1].split("=", 1)[1])
     parts = ci.parse_parts(lines[3].split("=", 1)[1])
     if expected_only is None:
@@ -337,7 +344,7 @@ def test_only_a_pull_request_splits_a_heavy_selected_file(event, monkeypatch, ca
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("GITHUB_EVENT_NAME", event)
     heavy = _heaviest()
-    monkeypatch.setattr(ci, "selection_for_event", lambda event: ([heavy], "test"))
+    monkeypatch.setattr(ci, "event_selection", lambda event: ([heavy], "test", []))
     monkeypatch.setattr(ci, "already_proven", lambda key: None)
     assert ci.main(["matrix"]) == 0
     lines = capsys.readouterr().out.splitlines()
@@ -359,3 +366,82 @@ def test_an_empty_selection_plans_nothing_from_the_command_line(capsys):
     assert json.loads(capsys.readouterr().out) == [[] for _ in range(18)]
     assert ci.main(["plan", "--shards", "18", "--only", "", "--parts", "{}"]) == 0
     assert json.loads(capsys.readouterr().out) == [[] for _ in range(18)]
+
+
+def test_phone_app_journeys_are_those_whose_code_reads_the_flag():
+    phone = ci.phone_journeys()
+    # Its own code, and through a shared module (lib/stop-queue.mjs).
+    assert {"rewind-transcript.journey.mjs", "stop-with-queued-messages.journey.mjs"} <= set(phone)
+    # Names the flag only in a screenshot path: it has no phone app cases.
+    assert "update-runtime.journey.mjs" not in phone
+    assert all(ci.READS_MOBILE_SHELL in "".join((ci.ROOT / module).read_text() for module in modules)
+               for name, modules in ci.journey_modules().items() if name in phone)
+
+
+def test_phone_app_journeys_follow_the_selection_unless_the_phone_app_changed():
+    every = ci.phone_journeys()
+    other = next(name for name in NAMES if name not in every)
+    assert ci.phone_selection(None, ["docs/readme.md"]) == every
+    assert ci.phone_selection([], None) == every  # changed files unknown: run them all
+    assert ci.phone_selection([], ["mobile/src/App.svelte"]) == every
+    assert ci.phone_selection([], ["frontend/src/app.css"]) == []
+    assert ci.phone_selection([other, every[0]], ["frontend/src/app.css"]) == [every[0]]
+    # The record key names the phone app journeys; without any it is unchanged.
+    assert ci.selection_key([other], []) == ci.selection_key([other])
+    assert ci.selection_key([other], [every[0]]) != ci.selection_key([other])
+
+
+def test_the_phone_plan_runs_every_phone_width_case_once_in_balanced_shards():
+    names = ci.phone_journeys()
+    plan = ci.phone_plan(names)
+    assert 1 <= len(plan) <= ci.PHONE_MAX_SHARDS and ci.parse_phone(json.dumps(plan)) == plan
+    planned = [(name, id) for shard in plan for name, ids in shard.items() for id in ids]
+    expected = [(name, id) for name in names for id in ci.phone_case_ids(ci.JOURNEYS / name)]
+    assert sorted(planned) == sorted(expected) and len(set(planned)) == len(planned)
+    assert all(any(variant in id for variant in ci.PHONE_VARIANTS) for _, id in planned)
+    # The phone app's own cases (listed only with the flag) are included.
+    assert any(id.startswith("native-") for _, id in planned)
+    data = json.loads(ci.WEIGHTS.read_text())
+
+    def seconds(name):
+        if name in data["seconds"] and data["case_counts"].get(name):
+            return data["seconds"][name] / data["case_counts"][name]
+        return data["seconds_per_case"]
+    loads = [sum(seconds(name) * len(ids) for name, ids in shard.items()) for shard in plan]
+    # Cut by case: no shard is more than one case's cost over an even share.
+    assert max(loads) - sum(loads) / len(loads) <= max(seconds(name) for name in names)
+    assert ci.phone_plan([]) == []
+
+
+def test_a_journey_whose_phone_cases_cannot_be_listed_still_runs_whole(monkeypatch):
+    names = ci.phone_journeys()[:3]
+    listed = ci.phone_case_ids
+
+    def listing(path, timeout=60):
+        if path.name == names[1]:
+            raise subprocess.TimeoutExpired(["node", str(path)], 60)
+        return listed(path)
+    monkeypatch.setattr(ci, "phone_case_ids", listing)
+    plan = ci.phone_plan(names)
+    # In exactly one shard, with no ids: that shard lists it (parse_phone accepts it).
+    assert [shard[names[1]] for shard in plan if names[1] in shard] == [ci.LIST_WHEN_RUN]
+    assert ci.parse_phone(json.dumps(plan)) == plan
+    planned = {name for shard in plan for name in shard}
+    assert planned == set(names)
+
+
+def test_hung_phone_listings_share_one_deadline(monkeypatch):
+    names = ci.phone_journeys()
+    now, asked = [0.0], []
+
+    def hangs(path, timeout=60):
+        asked.append(timeout)
+        now[0] += timeout
+        raise ValueError(f"Cannot read case count for {path.name}: --list failed")
+    monkeypatch.setattr(ci, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(ci, "phone_case_ids", hangs)
+    plan = ci.phone_plan(names)
+    # The first hang spends the whole budget; the rest are left to their shards.
+    assert asked == [ci.PHONE_LIST_SECONDS] and now[0] == ci.PHONE_LIST_SECONDS
+    assert sorted(name for shard in plan for name, ids in shard.items() if ids == ci.LIST_WHEN_RUN) == sorted(names)
+    assert ci.parse_phone(json.dumps(plan)) == plan

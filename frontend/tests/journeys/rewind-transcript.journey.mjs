@@ -459,7 +459,11 @@ await runJourney({
 				log(`Retained reply returned at ${Math.round(after)}px after Settings.`);
 			}
 		},
-		{
+		// The phone app docks its composer under the empty hero too (uiComposer in
+		// ui-signature.ts), so there emptying the chat must not move it at all.
+		...((onlyTurn) => mobileShell
+			? [{ ...onlyTurn, viewports: ['phone'], expectShift: undefined }, { ...onlyTurn, viewports: ['desktop'] }]
+			: [onlyTurn])({
 			// Rewinding the only turn empties the chat: the one transcript change
 			// that may move the composer, and it may do so once.
 			name: 'only-turn',
@@ -487,7 +491,7 @@ await runJourney({
 			verify({ recording }) {
 				expectOneStepRewind(recording, { from: 2, to: 0, surfaces: ['active', 'cleared'] });
 			}
-		},
+		}),
 		{
 			// The reload this replaces also repaired a dead feed. The rewind's own
 			// answer must still bring the truncation in, well before the feed's

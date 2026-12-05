@@ -60,7 +60,8 @@ def driver(tmp_path, monkeypatch):
 
     real_command = ci.run_command
 
-    def run(first, second=None, *, opt=True, only=None, real_retry=False, command_timeout=None, parts=None):
+    def run(first, second=None, *, opt=True, only=None, real_retry=False, command_timeout=None, parts=None,
+            shard="1/4", phone=None):
         def command(argv, env, log, timeout):
             assert not instances[0].stopped  # same live instance on both attempts
             attempt = 2 if "attempt-2" in str(log) else 1
@@ -88,7 +89,7 @@ def driver(tmp_path, monkeypatch):
             return (1 if any(not r["ok"] for r in rows) else 0), 11.17
 
         monkeypatch.setattr(ci, "run_command", command)
-        argv = ["journeys", "--shard", "1/4", "--out", str(out)]
+        argv = ["journeys", "--shard", shard, "--out", str(out)]
         if opt:
             argv.append("--retry-failures")
         if only is not None:
@@ -97,6 +98,8 @@ def driver(tmp_path, monkeypatch):
             argv.extend(["--journey-timeout", str(command_timeout)])
         if parts is not None:
             argv.extend(["--parts", json.dumps(parts)])
+        if phone is not None:
+            argv.extend(["--phone", json.dumps(phone)])
         code = ci.main(argv)
         return code
 
@@ -201,6 +204,72 @@ def test_a_part_runs_exactly_its_assigned_cases(part_driver):
     mine = [case("a@desktop-fast", "pass"), case("c@phone-slow", "pass")]
     assert run({"flow.journey.mjs": mine}, {}) == 0
     assert [(a, n, ids) for a, n, ids, *_ in calls] == [(1, "flow.journey.mjs", MINE)]
+
+
+# The matrix job's phone app plan: two shards of exact phone-width cases.
+PHONE = [{"other.journey.mjs": ["z@phone-fast"]},
+         {"flow.journey.mjs": ["a@phone-fast", "b@fold-inner-slow"], "other.journey.mjs": ["y@phone-slow"]}]
+
+
+@pytest.fixture
+def phone_driver(driver, monkeypatch):
+    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [
+        Path("flow.journey.mjs"), Path("other.journey.mjs")])
+    monkeypatch.setattr(ci, "plan", lambda *a, **k: pytest.fail("a phone shard runs the plan it was given"))
+    monkeypatch.setattr(ci, "case_ids", lambda *a: pytest.fail("a phone shard must not re-list its cases"))
+    run, *rest = driver
+    return (lambda *a, shard="2/2", **k: run(*a, shard=shard, phone=PHONE, **k)), *rest
+
+
+def test_a_phone_shard_runs_and_retries_its_cases_in_the_phone_app(phone_driver):
+    run, calls, _, summary, *_ = phone_driver
+    first = {"flow.journey.mjs": [case("a@phone-fast"), case("b@fold-inner-slow", "pass")],
+             "other.journey.mjs": [case("y@phone-slow", "pass")]}
+    assert run(first, {"flow.journey.mjs": [case("a@phone-fast", "pass")]}) == 0
+    assert [(a, n, ids) for a, n, ids, *_ in calls] == [
+        (1, "flow.journey.mjs", ["--mobile-shell", "a@phone-fast", "b@fold-inner-slow"]),
+        (1, "other.journey.mjs", ["--mobile-shell", "y@phone-slow"]),
+        (2, "flow.journey.mjs", ["--mobile-shell", "a@phone-fast"])]
+    assert "phone app shard 2/2" in summary.read_text()
+
+
+@pytest.mark.parametrize("listed", [["a@phone-fast", "b@fold-inner-slow"], []])
+def test_a_journey_the_plan_could_not_list_is_listed_by_its_shard(driver, monkeypatch, listed):
+    run, calls, *_ = driver
+    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [
+        Path("flow.journey.mjs"), Path("other.journey.mjs")])
+    seen = []
+    monkeypatch.setattr(ci, "phone_case_ids", lambda path: seen.append(path.name) or list(listed))
+    plan = [{"flow.journey.mjs": ci.LIST_WHEN_RUN, "other.journey.mjs": ["y@phone-slow"]}]
+    if not listed:
+        # Still nothing to run in the phone app: the shard fails, it never passes empty.
+        with pytest.raises(ValueError, match="lists no phone-width cases"):
+            run({}, {}, shard="1/1", phone=plan)
+        assert calls == []
+        return
+    first = {"flow.journey.mjs": [case(id, "pass") for id in listed],
+             "other.journey.mjs": [case("y@phone-slow", "pass")]}
+    assert run(first, {}, shard="1/1", phone=plan) == 0
+    assert seen == ["flow.journey.mjs"]
+    assert [(a, n, ids) for a, n, ids, *_ in calls] == [
+        (1, "flow.journey.mjs", ["--mobile-shell", *listed]),
+        (1, "other.journey.mjs", ["--mobile-shell", "y@phone-slow"])]
+
+
+@pytest.mark.parametrize("shard, phone, error", [
+    ("1/1", PHONE, "2 shards, not 1"),
+    ("1/1", [{"gone.journey.mjs": ["a@phone-fast"]}], "unknown journey"),
+    ("1/1", [{"flow.journey.mjs": ["a@desktop-fast"]}], "not phone-width"),
+    ("1/1", [{"flow.journey.mjs": ["a@phone-fast", "a@phone-fast"]}], "not phone-width"),
+    ("1/1", [{}], "non-empty shards"),
+])
+def test_a_phone_plan_that_does_not_fit_fails_closed(driver, monkeypatch, shard, phone, error):
+    run, calls, *_ = driver
+    monkeypatch.setattr(ci, "journey_files", lambda directory=ci.JOURNEYS: [
+        Path("flow.journey.mjs"), Path("other.journey.mjs")])
+    with pytest.raises(ValueError, match=error):
+        run({}, {}, shard=shard, phone=phone)
+    assert calls == []
 
 
 def test_a_planned_part_without_assigned_cases_fails_closed(driver, monkeypatch):

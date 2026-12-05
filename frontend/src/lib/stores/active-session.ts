@@ -269,6 +269,10 @@ export interface ActiveSessionState {
 	 *  acknowledged (null: none saved; undefined: not known yet). Sent beside a
 	 *  send's window so the worker can tell an outdated window from a pick (#1895). */
 	contextWindowPin?: number | null;
+	/** The open chat's saved effort as this client last saw it acknowledged
+	 *  (null: Auto; undefined: not known yet). Sent beside a send's effort so
+	 *  the worker can tell an outdated level from a pick (#1609). */
+	effortPin?: string | null;
 	/** The open chat's stored legacy project id as `/live` reported it, with the
 	 *  chat and shared id it came with (#1725). Read by `openChatStoredProjectId`
 	 *  only while both still match, for a chat absent from the sidebar list. */
@@ -394,6 +398,8 @@ export interface PersistedSession {
 	modelOverride: string | null;
 	permissionModeOverride: string | null;
 	effortLevelOverride: string | null;
+	/** The saved effort `effortLevelOverride` was shown against (#1609). */
+	effortPin?: string | null;
 	fastMode?: boolean;
 	ultrafastMode?: boolean;
 	/** Which of profile / access / Fast this snapshot holds as real values.
@@ -1007,9 +1013,14 @@ async function setLiveRunSetting(field: RunSettingField, value: string | null | 
 				// an acknowledged pick there too, including across in-flight loads.
 				appData.mergeSessionPatch(sessionId, { context_window: saved.context_window });
 			}
+			// The effort now saved, even if a newer pick or a model switch keeps
+			// it off screen: the base the next send states (#1609).
+			const effortPin = field === 'effort' ? (saved.effort ?? null) : undefined;
+			if (effortPin !== undefined && _state.sessionId === sessionId) _update(s => ({ ...s, effortPin }));
 			const cached = sessionEphemeralCache.restore(sessionId);
 			if (cached) sessionEphemeralCache.save(sessionId, {
 				...cached, [stateKey]: selected,
+				...(effortPin !== undefined ? { effortPin } : {}),
 				...(speedField ? { bindingHydrated: { ...cached.bindingHydrated, fast: true },
 					ultrafastMode: !!selected && (ultrafast ?? !!cached.ultrafastMode) } : {}),
 			});

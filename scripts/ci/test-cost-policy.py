@@ -202,13 +202,17 @@ class CostPolicyTests(unittest.TestCase):
         self.assertEqual(plan["outputs"], {"only": "${{ steps.select.outputs.only }}",
                                            "shards": "${{ steps.select.outputs.shards }}",
                                            "key": "${{ steps.select.outputs.key }}",
-                                           "parts": "${{ steps.select.outputs.parts }}"})
+                                           "parts": "${{ steps.select.outputs.parts }}",
+                                           "phone": "${{ steps.select.outputs.phone }}",
+                                           "phone_shards": "${{ steps.select.outputs.phone_shards }}"})
         # Reads earlier CI runs, pass records and the merged pull request; never writes.
         self.assertEqual(plan["permissions"], {"contents": "read", "actions": "read", "pull-requests": "read"})
-        # The third step only names the selection for CI's gate (main_gate.py).
-        checkout, select, shown = plan["steps"]
+        # The last two steps only name the selections for CI's gate (main_gate.py).
+        checkout, select, shown, phone_shown = plan["steps"]
         self.assertEqual(shown, {"name": "Selected UI journey shards: ${{ steps.select.outputs.shards }}",
                                  "run": "true"})
+        self.assertEqual(phone_shown, {"name": "Selected phone journey shards: ${{ steps.select.outputs.phone_shards }}",
+                                       "run": "true"})
         # A pull request needs the merge commit's parents; a push the history
         # back to the last commit CI passed on.
         self.assertEqual(checkout["with"], {"fetch-depth": "${{ github.event_name == 'pull_request' && 2 || 0 }}"})
@@ -230,14 +234,28 @@ class CostPolicyTests(unittest.TestCase):
         for step in journeys["steps"]:
             if "scripts.devloop.ci" in step.get("run", ""):
                 self.assertIn('--parts "$JOURNEY_PARTS"', step["run"])
-        self.assertLessEqual({"journey-plan", "journeys"}, set(gate["needs"]))
+        # The phone app's shards run beside the desktop ones, chosen by the same plan job.
+        phone = jobs["phone-journeys"]
+        self.assertEqual(phone["needs"], "journey-plan")
+        self.assertEqual(phone["if"], "needs.journey-plan.outputs.phone_shards != '[]'")
+        self.assertNotIn("continue-on-error", phone)
+        self.assertEqual(phone["strategy"]["matrix"]["shard"],
+                         "${{ fromJSON(needs.journey-plan.outputs.phone_shards) }}")
+        runs = [step["run"] for step in phone["steps"] if "scripts.devloop.ci journeys" in step.get("run", "")]
+        self.assertEqual(len(runs), 1)
+        self.assertIn('--phone "$PHONE_PLAN"', runs[0])
+        self.assertFalse(any("SHUFFLE_SKIP_MOBILE_UI" in (step.get("env") or {}) for step in phone["steps"]))
+        self.assertLessEqual({"journey-plan", "journeys", "phone-journeys"}, set(gate["needs"]))
         check = gate["steps"][0]["run"]
         expected = json.loads(check.split("const expected = ", 1)[1].split(";", 1)[0])
-        self.assertLessEqual({"journey-plan", "journeys"}, set(expected))
+        self.assertLessEqual({"journey-plan", "journeys", "phone-journeys"}, set(expected))
         self.assertIn("const noJourneys = plan.result === 'success' && plan.outputs?.shards === '[]';", check)
+        self.assertIn("const noPhoneJourneys = plan.result === 'success' && plan.outputs?.phone_shards === '[]';", check)
         # The other checks skip only when CI found a recorded pass for them.
         self.assertIn("const proven = process.env.CHECKS_PROVEN === 'true';", check)
-        self.assertIn("const skipped = name === 'journeys' ? noJourneys : name !== 'journey-plan' && proven;", check)
+        self.assertIn("const skipped = name === 'journeys' ? noJourneys\n"
+                      "    : name === 'phone-journeys' ? noPhoneJourneys : name !== 'journey-plan' && proven;",
+                      check)
         self.assertIn("assert.equal(results[name].result, skipped ? 'skipped' : 'success', name);", check)
         self.assertEqual(check.count("'skipped'"), 1)
         self.assertEqual(gate["steps"][0]["env"]["CHECKS_PROVEN"], "${{ inputs.checks_proven }}")
