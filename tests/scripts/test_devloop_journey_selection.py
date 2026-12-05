@@ -362,10 +362,10 @@ def test_only_a_pull_request_splits_a_heavy_selected_file(event, monkeypatch, ca
 
 
 def test_an_empty_selection_plans_nothing_from_the_command_line(capsys):
-    assert ci.main(["plan", "--shards", "18", "--only", ""]) == 0
-    assert json.loads(capsys.readouterr().out) == [[] for _ in range(18)]
-    assert ci.main(["plan", "--shards", "18", "--only", "", "--parts", "{}"]) == 0
-    assert json.loads(capsys.readouterr().out) == [[] for _ in range(18)]
+    assert ci.main(["plan", "--shards", "19", "--only", ""]) == 0
+    assert json.loads(capsys.readouterr().out) == [[] for _ in range(19)]
+    assert ci.main(["plan", "--shards", "19", "--only", "", "--parts", "{}"]) == 0
+    assert json.loads(capsys.readouterr().out) == [[] for _ in range(19)]
 
 
 def test_phone_app_journeys_are_those_whose_code_reads_the_flag():

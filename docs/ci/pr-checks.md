@@ -49,7 +49,7 @@ draft skips. Which of them a run starts depends on the files the change touches
 - `ci-frontend.yml`: four full frontend Vitest shards, production build (including
   mobile postbuild), frontend/mobile typechecks, mobile tests, contracts/docs/audit,
   tools/WebCrypto vectors, Browser MCP, `Select UI journeys` with the
-  `UI journeys (N/18)` shards it starts, and `Visual regression (4 viewports)`
+  `UI journeys (N/19)` shards it starts, and `Visual regression (4 viewports)`
   run in parallel. The stable `JavaScript package checks` aggregate requires
   every branch to succeed (the journeys may be skipped only when the selection
   succeeded and chose none), so the selected journeys and the visual comparison
@@ -1361,7 +1361,7 @@ and shell overrides on this check, and keeps `contracts` in both the aggregate's
 `needs` and its expected-results list.
 This validates the selection metadata the pull request selection below relies on.
 
-`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 18`) decides
+`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 19`) decides
 what a run needs and prints three outputs: `only` (`*` for every journey, else
 the journey names), `shards` (the shard numbers that got a file) and `key`
 (`all`, or a hash of the selected names, which names the selection in a pass
@@ -1409,18 +1409,18 @@ each repeats the same split with `--only`. With an empty selection the
 success in every other case. A regression in a journey the pull request did
 not select is caught by the run on main before the nightly is published.
 
-`UI journeys (N/18)`: each shard installs the Python and JavaScript
+`UI journeys (N/19)`: each shard installs the Python and JavaScript
 dependencies (pip/npm caches) and Chromium (browser-mcp's pinned
 playwright-core build and its OS packages, both cached), builds and stamps the
 desktop UI, then runs
-`python -m scripts.devloop.ci journeys --shard N/18 --only <selection> --retry-failures`. That starts a fresh dev
+`python -m scripts.devloop.ci journeys --shard N/19 --only <selection> --retry-failures`. That starts a fresh dev
 instance (`python -m scripts.devloop up --ci`: real app, its own throwaway
 PostgreSQL 16 from the runner's `/usr/lib/postgresql/16/bin`, seed data, the
 scripted fake AI, loopback only), waits for its ready line and `status`, runs
 the shard's `frontend/tests/journeys/*.journey.mjs` files in Chromium, then
 `down`. The plan step splits the selected journey files across the eighteen shards by
 measured hosted runtime, longest first, each file exactly once
-(`python -m scripts.devloop.ci plan --shards 18 --only <selection>`). On a pull
+(`python -m scripts.devloop.ci plan --shards 19 --only <selection>`). On a pull
 request only, the plan job also splits a heavy file into parts of about 2.5
 minutes (`name.journey.mjs#k/n`, every n-th case from k) while that shortens the
 longest shard and no shard holds two parts of one file. It lists each split
@@ -1485,6 +1485,14 @@ and the terminal panel), so the stricter per-file workload rule below would
 accept only one of them from either revision, and neither from later trees. The
 checked-in medians stay as measured and reviewed; the next refresh should use
 runs on one revision.
+
+The Dec 5 nineteenth shard came with `settings-address` (27 cases on the
+case-count fallback, about 285 seconds). With it, eighteen shards still planned
+inside both reserves (fullest shard 976.8 seconds), but a one-percent refresh
+plus two new journeys came to 1502.6 planned seconds against the 1500-second
+step. Nineteen shards plan that case at 1451.5 seconds. A refresh from the
+newest green full main run at that revision raised the fullest shard rather than
+lowering it, so a refresh alone could not fix it.
 
 The earlier 9/10/11-shard changes guarded point estimates but not their allowed
 error. Across eleven main runs on Nov 7–8, the slowest measured steps took
