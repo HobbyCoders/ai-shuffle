@@ -533,6 +533,11 @@ class PromptProfile:
     # A human can answer AskUser. False on a one-shot run off a terminal,
     # where the call is answered at once with "nobody is attached".
     attended: bool = True
+    # Builtins on the session's surface whose schemas start deferred
+    # (unattended_deferrals): reachable through ToolSearch, so a section about
+    # what can happen (a peer message arriving) still applies; prose that
+    # sends the model to one of them is left out, as for an absent tool.
+    deferred: frozenset[str] = frozenset()
 
 
 def profile_for(
@@ -593,6 +598,7 @@ def profile_for(
         model_guidance=config.model_guidance,
         extra_guidance=extra_guidance,
         attended=attended,
+        deferred=deferred,
     )
 
 
@@ -1092,15 +1098,18 @@ def _peer_message_section(p: PromptProfile) -> str | None:
     """How to read a message from another agent — only where one can arrive.
 
     Gate tool names on the mounted channel, not on roster availability.
-    Independent peers have the same lower authority as family messages."""
-    if not {"SendMessage", "MessageSession", "StartSession"}.intersection(p.tools):
+    Independent peers have the same lower authority as family messages.
+    A channel whose schema starts deferred still delivers messages, so it
+    counts here as if loaded."""
+    channels_on = p.tools | p.deferred
+    if not {"SendMessage", "MessageSession", "StartSession"}.intersection(channels_on):
         return None
     from fluid.context.peer import PROMPT_BLOCK
 
     channels = []
-    if "SendMessage" in p.tools:
+    if "SendMessage" in channels_on:
         channels.append("Agents in this session can message you with SendMessage.")
-    if "MessageSession" in p.tools:
+    if "MessageSession" in channels_on:
         channels.append("Independent top-level peers can coordinate relevant work with MessageSession.")
     if not channels:
         channels.append("Independent top-level peers may send you coordination messages.")

@@ -59,7 +59,7 @@ async def test_unattended_run_starts_with_core_tools_and_defers_the_rest(tmp_pat
     assert second == first | {"Task"}
     # The prompt does not send the model to a tool it cannot see yet.
     system = _system(provider.requests[0])
-    for prose in ("Use Swarm", "Use Remember", "message you with SendMessage",
+    for prose in ("Use Swarm", "Use Remember", "Use Task to delegate",
                   "lists what the Task tool can delegate to"):
         assert prose not in system
 

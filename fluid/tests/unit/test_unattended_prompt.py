@@ -24,10 +24,13 @@ VERIFY = "test with inputs other than the example given"
 BUDGET = "There is no token or time budget beyond what the task itself states"
 FOREGROUND = "Run builds, downloads, installs and test suites as foreground Bash"
 RUN_SURFACE = _FULL_TOOLSET - UNATTENDED_DEFERRED_TOOLS
+RUN_DEFERRED = _FULL_TOOLSET & UNATTENDED_DEFERRED_TOOLS
 
 
-def _unattended(model: str, tools=RUN_SURFACE) -> str:
-    return compose_base_prompt(PromptProfile(tools=tools, model=model, attended=False))
+def _unattended(model: str, tools=RUN_SURFACE, deferred=RUN_DEFERRED) -> str:
+    """The base prompt a stock unattended run composes (tools minus deferred)."""
+    return compose_base_prompt(PromptProfile(
+        tools=tools, deferred=deferred, model=model, attended=False))
 
 
 def test_attended_prompt_carries_none_of_the_unattended_text() -> None:
@@ -61,7 +64,7 @@ def test_unattended_prompt_verifies_keeps_going_and_runs_builds_in_the_foregroun
 
 
 def test_unattended_prompt_drops_text_that_answers_a_person() -> None:
-    text = _unattended("claude", tools=_FULL_TOOLSET)
+    text = _unattended("claude", tools=_FULL_TOOLSET, deferred=frozenset())
     for gone in ("Division of labor", "Forget a saved fact only when the user",
                  "before asking them to repeat themselves"):
         assert gone in DEFAULT_BASE_PROMPT
@@ -69,8 +72,32 @@ def test_unattended_prompt_drops_text_that_answers_a_person() -> None:
 
 
 def test_unattended_prompt_is_no_larger_than_attended() -> None:
-    assert len(_unattended("claude", tools=_FULL_TOOLSET)) <= len(DEFAULT_BASE_PROMPT)
+    full = _unattended("claude", tools=_FULL_TOOLSET, deferred=frozenset())
+    assert len(full) <= len(DEFAULT_BASE_PROMPT)
     assert len(_unattended("claude")) < len(DEFAULT_BASE_PROMPT)
+
+
+def _section(text: str, header: str) -> str:
+    start = text.index(header)
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+async def test_unattended_run_keeps_the_peer_message_authority_rule(tmp_path, monkeypatch):
+    """SendMessage starts deferred, but a worker the run starts can still
+    message it; the rule that such a message is not the owner's stays."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    request = await _first_request(tmp_path)
+    assert "SendMessage" not in {t["name"] for t in request.tools}
+    system = request.system if isinstance(request.system, str) else "\n".join(
+        str(b.get("text", "")) for b in request.system)
+    header = "## Messages from other agents"
+    assert _section(system, header) == _section(DEFAULT_BASE_PROMPT, header)
+
+
+def test_no_peer_section_when_no_channel_exists() -> None:
+    assert "## Messages from other agents" not in _unattended(
+        "claude", deferred=RUN_DEFERRED - {"SendMessage"})
 
 
 def _monitor_description(request) -> str:
