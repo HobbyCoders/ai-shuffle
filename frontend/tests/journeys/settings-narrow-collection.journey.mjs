@@ -243,6 +243,8 @@ await runJourney({ name: 'settings-narrow-collection', browser: async () => ({ c
    expect(read.page > 0 || read.pane > 0, `the detail scrolls (${JSON.stringify(read)})`);
    await button(page, 'Back to Hooks').click();
    await hookRow(page).waitFor();
+   // The list can paint a frame before Back's address lands; the step ends on the address.
+   await waitAddress(page, '?settings=hooks');
    s = await waitScroll(page, { page: listTop });
    expect(Math.abs(s.page - listTop) <= 1, `Back returns to the list at ${listTop} (${s.page})`);
 
