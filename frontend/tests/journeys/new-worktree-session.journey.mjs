@@ -1027,8 +1027,9 @@ await runJourney({
 		chipSweep('short', () => `Fix ui ${tag()}`),
 		chipSweep('long', () => `Fix ${tag()} overlong staged branchlabel truncation regression`),
 		// Ordinary names with room to spare: a typical generated name
-		// (fix/composer-layout-shift-<tag>) must not be cut off by the chip's cap.
-		chipWideOrdinary(() => `Fix composer layout shift ${tag()}`)
+		// (fix/layout-shift-<tag>, 22 characters) must not be cut off by the
+		// chip's cap.
+		chipWideOrdinary(() => `Fix layout shift ${tag()}`)
 	],
 	allow: [
 		{
