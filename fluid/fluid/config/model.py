@@ -92,7 +92,12 @@ class ProviderConfig:
     base_url: str | None = None
     api_key_env: str | None = None
     compatible_provider: str | None = None
+    # "chatgpt" on the "openai_responses" kind: a ChatGPT subscription login
+    # (fluid.providers.openai_responses.codex_oauth) read from ``token_file``
+    # (absent → that module's DEFAULT_TOKEN_PATH) instead of an API key, sent
+    # to the ChatGPT Codex backend unless ``base_url`` says otherwise.
     auth_mode: str | None = None
+    token_file: str | None = None
     user_agent: str | None = None
     tool_style: str = "native"  # one of TOOL_STYLES
     # Wall-clock budget for ONE whole model call, in seconds. The httpx
@@ -131,6 +136,10 @@ class ProviderConfig:
             raise ValueError(
                 f"unknown tool_style: {tool_style!r} (expected one of {TOOL_STYLES})"
             )
+        if d.get("auth_mode") == "chatgpt" and kind != "openai_responses":
+            raise ValueError(
+                f"auth_mode 'chatgpt' needs kind 'openai_responses', not {kind!r}"
+            )
         return cls(
             kind=kind,
             model=d.get("model", ""),
@@ -138,6 +147,7 @@ class ProviderConfig:
             api_key_env=d.get("api_key_env"),
             compatible_provider=d.get("compatible_provider"),
             auth_mode=d.get("auth_mode"),
+            token_file=d.get("token_file"),
             user_agent=d.get("user_agent"),
             tool_style=tool_style,
             stream_deadline=_optional_seconds(d.get("stream_deadline")),
@@ -657,6 +667,7 @@ class HarnessConfig:
                     "api_key_env": pc.api_key_env,
                     "compatible_provider": pc.compatible_provider,
                     "auth_mode": pc.auth_mode,
+                    "token_file": pc.token_file,
                     "user_agent": pc.user_agent,
                     "tool_style": pc.tool_style,
                     "stream_deadline": pc.stream_deadline,
