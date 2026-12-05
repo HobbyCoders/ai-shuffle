@@ -643,6 +643,42 @@ def test_subscription_leg_runs_the_chatgpt_provider_without_any_key(adapter, tmp
     assert load_bundle(login).refresh_token == "rt_host_secret"
 
 
+def test_install_requests_the_compared_agents_system_packages(adapter, tmp_path, monkeypatch):
+    """Harbor 0.28's codex installer asks for curl, bash, nodejs, npm and
+    ripgrep; claude-code's for curl, bash, nodejs, npm and procps. fluid asks
+    for the union, so every agent starts from the same machine."""
+    wheel = tmp_path / "fluid-0-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    monkeypatch.setenv("FLUID_WHEEL", str(wheel))
+    requested = []
+
+    async def ensure_system_dependencies(environment, packages):
+        requested.extend(packages)
+
+    async def exec_as_agent(environment, command, env=None, **_):
+        return SimpleNamespace(stdout="")
+
+    class Environment:
+        async def upload_file(self, source_path, target_path):
+            return None
+
+    adapter.ensure_system_dependencies = ensure_system_dependencies
+    adapter.exec_as_agent = exec_as_agent
+    asyncio.run(adapter.install(Environment()))
+    codex = {"curl", "bash", "nodejs", "npm", "ripgrep"}
+    claude_code = {"curl", "bash", "nodejs", "npm", "procps"}
+    assert codex | claude_code <= set(requested)
+    assert {"ca_certificates", "coreutils"} <= set(requested)  # fluid's own
+
+
+def test_run_trusts_the_task_directory(adapter, tmp_path, monkeypatch):
+    """Codex and Claude Code read the task's AGENTS.md / CLAUDE.md unasked."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    login, _token = _host_login(tmp_path)
+    calls, _uploads = _subscription_run(adapter, tmp_path, login)
+    assert " --trust-project " in calls[-1][1]
+
+
 def test_subscription_leg_needs_an_openai_model(adapter, tmp_path):
     login, _ = _host_login(tmp_path)
     with pytest.raises(ValueError, match="openai/<model>"):

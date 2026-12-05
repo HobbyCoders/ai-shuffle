@@ -70,6 +70,19 @@ _PROVIDERS = {
     "openrouter": ("openrouter", "OPENROUTER_API_KEY"),
 }
 
+# System packages, the union of what Harbor's own codex and claude-code
+# installers request (Harbor 0.28: codex asks for curl, bash, nodejs, npm and
+# ripgrep, claude-code for curl, bash, nodejs, npm and procps), so all three
+# harnesses start a trial from the same machine. fluid does not use Node, but
+# on Debian and Ubuntu images nodejs and npm pull in a C toolchain (gcc, make),
+# python3 and xz-utils that the other harnesses' models then find on PATH.
+# ripgrep backs fluid's Grep; ca_certificates and coreutils (stdbuf for the
+# tee pipeline in run()) are fluid's own needs.
+_SYSTEM_PACKAGES = (
+    "curl", "bash", "nodejs", "npm", "ripgrep", "procps",
+    "ca_certificates", "coreutils",
+)
+
 _CONTAINER_LOG = "/logs/agent/fluid.txt"
 _METRICS_FILE = "fluid-usage.jsonl"
 _CONTAINER_METRICS = f"/logs/agent/{_METRICS_FILE}"
@@ -171,10 +184,7 @@ class FluidAgent(BaseInstalledAgent):
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:
-        # stdbuf (coreutils) is needed by the tee pipeline in run().
-        await self.ensure_system_dependencies(
-            environment, ("curl", "ca_certificates", "coreutils")
-        )
+        await self.ensure_system_dependencies(environment, _SYSTEM_PACKAGES)
         wheel = self._wheel_path()
         remote_wheel = f"/tmp/{wheel.name}"
         await environment.upload_file(wheel, remote_wheel)
@@ -240,6 +250,10 @@ class FluidAgent(BaseInstalledAgent):
         cli_flags = self.build_cli_flags()
         extra_flags = f"{cli_flags} " if cli_flags else ""
 
+        # --trust-project: Codex reads AGENTS.md and Claude Code reads
+        # CLAUDE.md from the task directory without asking; an untrusted
+        # fluid run would leave the task's instruction files out. The task
+        # container is disposable and exists only for this trial.
         await self.exec_as_agent(
             environment,
             command=(
@@ -248,6 +262,7 @@ class FluidAgent(BaseInstalledAgent):
                 f"--provider {fluid_provider} "
                 f"--model {shlex.quote(model)} "
                 "--approval-policy never_ask "
+                "--trust-project "
                 f"--usage-jsonl {_CONTAINER_METRICS} "
                 f"{extra_flags}"
                 f"{shlex.quote(instruction)} "

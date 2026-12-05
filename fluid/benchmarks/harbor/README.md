@@ -14,6 +14,19 @@ Fairness notes:
   which would just be Claude Code wearing a fluid hat.
 - `fluid run --approval-policy never_ask` mirrors
   `claude -p --dangerously-skip-permissions`: fully autonomous, no prompts.
+- Every agent starts from the same machine. The adapter asks Harbor for the
+  union of the system packages Harbor's own `codex` and `claude-code`
+  installers request: curl, bash, nodejs, npm, ripgrep and procps, plus
+  ca-certificates and coreutils for itself. fluid is Python and does not use
+  Node, but on Debian and Ubuntu task images `nodejs` and `npm` pull in a C
+  toolchain (gcc, make), python3 and xz-utils, and the other agents' models
+  find those on PATH. Leaving them out would hand fluid a barer machine than
+  the agents it is compared with. On some hosts this makes fluid's setup take
+  about 10 minutes; if setup times out, add
+  `--agent-setup-timeout-multiplier 3` (or higher).
+- The task directory is trusted (`fluid run --trust-project`): Codex reads
+  `AGENTS.md` and Claude Code reads `CLAUDE.md` from it without asking, so
+  fluid loads the task's own `AGENTS.md` too.
 - Resolve rate is only half the story. fluid's pitch is efficiency, so compare
   tokens, cost per solved task, and cache hit rate too — the adapter reports
   all of these into Harbor's results (see below).
