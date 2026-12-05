@@ -84,6 +84,7 @@ const mocks = vi.hoisted(() => {
 		refreshDiffStats: vi.fn(),
 		refreshChangedFiles: vi.fn(),
 		retryLoad: vi.fn(),
+		recheckCheckout: vi.fn(),
 		startBackgroundRefresh: vi.fn(),
 		stopBackgroundRefresh: vi.fn(),
 		gitOperationState: store({ active: false, status: 'idle', title: null as string | null, steps: [] as Record<string, unknown>[] })
@@ -98,6 +99,7 @@ vi.mock('$lib/stores/git.svelte', () => ({
 		refreshDiffStats: mocks.refreshDiffStats,
 		refreshChangedFiles: mocks.refreshChangedFiles,
 		retryLoad: mocks.retryLoad,
+		recheckCheckout: mocks.recheckCheckout,
 		startBackgroundRefresh: mocks.startBackgroundRefresh,
 		stopBackgroundRefresh: mocks.stopBackgroundRefresh
 	},
@@ -547,6 +549,63 @@ describe('GitHeaderActions panel rows', () => {
 		expect(screen.queryByRole('button', { name: /^Git actions:/ })).toBeNull();
 		expect(screen.queryByText('Init Repo')).toBeNull();
 		expect(screen.queryByText('Git unavailable · Retry')).toBeNull();
+	});
+
+	it.each([false, true])('shows a neutral line naming the worker for an absent checkout (compact=%s)', async compact => {
+		setSnapshot({
+			hydrated: false, stale: true,
+			checkoutState: { code: 'checkout_absent', workerName: 'worker-b', message: 'x' }
+		});
+		const { container } = renderHeader({ compact });
+		const sentence = "This chat's checkout lives on worker-b. It isn't set up there right now; the next time the chat runs, it will try to set it up.";
+		expect(screen.getByRole('status').textContent).toBe(sentence);
+		if (!compact) expect(screen.getByText('Checkout on worker-b')).toBeTruthy();
+		expect(screen.queryByText('Git unavailable · Retry')).toBeNull();
+		expect(screen.queryByLabelText('Git unavailable. Retry')).toBeNull();
+		expect(container.querySelector('.tone-blocked')).toBeNull();
+		expect(screen.queryByRole('button', { name: /^Git actions:/ })).toBeNull();
+		// Opening it again starts a new round of checks.
+		const details = container.querySelector('details.checkout-elsewhere') as HTMLDetailsElement;
+		details.open = true;
+		await fireEvent(details, new Event('toggle'));
+		expect(mocks.recheckCheckout).toHaveBeenCalledOnce();
+	});
+
+	it('says the checkout is being set up while the owner prepares it', () => {
+		setSnapshot({
+			hydrated: false, stale: true,
+			checkoutState: { code: 'checkout_preparing', workerName: 'worker-b', message: 'x' }
+		});
+		renderHeader({});
+		expect(screen.getByText('Setting up on worker-b')).toBeTruthy();
+		expect(screen.getByRole('status').textContent).toBe("This chat's checkout on worker-b is being set up.");
+	});
+
+	it('a new turn starts a new round of checks', async () => {
+		setSnapshot({ hydrated: false, checkoutState: { code: 'checkout_absent', workerName: null, message: 'x' } });
+		const { rerender } = renderHeader({ isStreaming: false });
+		expect(screen.getByText('Checkout not set up')).toBeTruthy();
+		mocks.recheckCheckout.mockClear();
+		await rerender({ isStreaming: true });
+		expect(mocks.recheckCheckout).toHaveBeenCalledOnce();
+	});
+
+	it.each([false, true])('a refused branch shows why on tap, with a separate Retry (compact=%s)', async compact => {
+		const message = "This chat's new branch could not be created on worker-b. Start a new chat.";
+		setSnapshot({ hydrated: true, checkoutRefusal: { message, workerName: 'worker-b' } });
+		const { container } = renderHeader({ compact, error: message });
+		// Not the generic "Git unavailable · Retry" button that retries on tap.
+		expect(screen.queryByText('Git unavailable · Retry')).toBeNull();
+		expect(screen.queryByLabelText('Git unavailable. Retry')).toBeNull();
+		if (compact) expect(screen.getByLabelText('Branch refused on worker-b. Show why')).toBeTruthy();
+		else expect(screen.getByText('Branch refused on worker-b')).toBeTruthy();
+		const details = container.querySelector('details.checkout-elsewhere') as HTMLDetailsElement;
+		expect(details).toBeTruthy();
+		await fireEvent.click(details.querySelector('summary') as HTMLElement);
+		expect(mocks.retryLoad).not.toHaveBeenCalled(); // Opening it only shows the reason.
+		expect(screen.getByRole('alert').textContent).toContain(message);
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(mocks.retryLoad).toHaveBeenCalledOnce();
 	});
 
 	it('offers a retry when a real repository is unavailable', async () => {
