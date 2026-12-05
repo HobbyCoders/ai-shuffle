@@ -28,12 +28,11 @@ import { parse } from 'svelte/compiler';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 
-const MAX_ALLOWLISTED = 5;
+const MAX_ALLOWLISTED = 4;
 const ALLOWLIST = new Set([
 	'frontend/src/lib/components/chat/RunningTasksList.svelte',
 	'frontend/src/lib/components/chat/VaultPanel.svelte',
 	'frontend/src/lib/components/git/ChangedFilesPanel.svelte',
-	'frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte',
 	'mobile/src/shell/ConnectedWorkerBar.svelte'
 ]);
 

@@ -15,8 +15,9 @@
 	 * row live by comparing the pointer with the other rows' midpoints and
 	 * commits once on release. The handle is also a real button: Up/Down move
 	 * the row one place among the visible rows, so the feature is in reach of
-	 * a keyboard. The keyed `{#each}` moves the existing DOM node, so the
-	 * handle that was moved keeps focus.
+	 * a keyboard. The keyed `{#each}` moves the existing DOM node, and the
+	 * moved handle is focused again afterwards (the browser drops focus from
+	 * a node it re-inserts).
 	 */
 	import { tick } from 'svelte';
 	import { ChevronLeft, Check, GripVertical, Settings, SquarePen } from 'lucide-svelte';
@@ -27,6 +28,7 @@
 		type WorkspaceItemId
 	} from '$lib/stores/sidebar-prefs.svelte';
 	import type { WorkspaceNavItem } from './workspace-items';
+	import { focusTrap } from '$lib/components/ui/focus-trap';
 
 	interface Props {
 		/** Destinations the current role may open (Settings excluded). */
@@ -53,13 +55,6 @@
 	});
 
 	let listRef = $state<HTMLDivElement | null>(null);
-	let doneRef = $state<HTMLButtonElement | null>(null);
-
-	// Focus moves into the dialog so Tab and Escape act on it, not on the
-	// rail behind the veil.
-	$effect(() => {
-		void tick().then(() => doneRef?.focus({ preventScroll: true }));
-	});
 
 	function onGripPointerDown(e: PointerEvent, id: WorkspaceItemId) {
 		if (!e.isPrimary || e.button !== 0) return;
@@ -110,6 +105,15 @@
 		if (from < 0 || to < 0 || to >= ids.length) return;
 		ids.splice(to, 0, ...ids.splice(from, 1));
 		sidebarWorkspace.arrange(ids);
+		// Moving a row down re-inserts the focused handle's own node, and the
+		// browser drops focus when it does; put it back on the moved handle and
+		// keep it in view when the list scrolls.
+		const handle = e.currentTarget as HTMLElement;
+		void tick().then(() => {
+			if (!handle.isConnected) return;
+			if (document.activeElement !== handle) handle.focus({ preventScroll: true });
+			handle.scrollIntoView?.({ block: 'nearest' });
+		});
 	}
 </script>
 
@@ -118,7 +122,9 @@
 	<div class="cust-veil" onclick={onClose}></div>
 {/if}
 
-<div class="cust" class:phone role="dialog" aria-modal="true" aria-label="Customize the rail">
+<!-- Focus starts on Done and Tab stays inside, so Tab and Escape act on the
+     dialog, not on the rail behind the veil; closing gives focus back. -->
+<div class="cust" class:phone role="dialog" aria-modal="true" aria-label="Customize the rail" tabindex="-1" use:focusTrap={{ initial: '.done' }}>
 	<div class="cust-head">
 		{#if phone}
 			<button class="back" type="button" aria-label="Back" onclick={onClose}>
@@ -126,7 +132,7 @@
 			</button>
 		{/if}
 		<b>Customize the rail</b>
-		<button class="done" type="button" bind:this={doneRef} onclick={onClose}>Done</button>
+		<button class="done" type="button" onclick={onClose}>Done</button>
 	</div>
 	<p class="cust-hint">Checked items sit on the rail. The rest wait under More. Drag a handle to reorder.</p>
 
