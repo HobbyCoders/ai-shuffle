@@ -7,6 +7,7 @@
 		isTransientProviderRetry,
 		supersededAttempt
 	} from '$lib/utils/provider-retry';
+	import { describeFailure, isRefusalFailure, isRefusalRetry, refusalRetryText } from '$lib/utils/provider-failure';
 	import { Marked } from 'marked';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { parseSwarm } from '$lib/utils/swarm';
@@ -27,6 +28,46 @@
 	}
 
 	let { message }: Props = $props();
+
+	/**
+	 * A failed turn shown as one plain-language line: what happened, what to do,
+	 * and the provider's own words folded underneath (``detail``).
+	 */
+	interface FailureView {
+		headline: string;
+		advice: string;
+		detail?: string;
+		/** The provider's "try again after" time the advice names (epoch ms). */
+		retryAtMs?: number | null;
+	}
+
+	// Ticks only while a retry is waiting out a rate limit or server error, so
+	// its "retrying in Ns" counts down.
+	let nowMs = $state(Date.now());
+	const refusalRetryLive = $derived(
+		isLivePreContentRetry(message) &&
+			isRefusalRetry(message.systemData as Record<string, unknown> | undefined)
+	);
+	$effect(() => {
+		if (!refusalRetryLive) return;
+		nowMs = Date.now();
+		const timer = setInterval(() => (nowMs = Date.now()), 500);
+		return () => clearInterval(timer);
+	});
+
+	/** When this row's failure was logged (epoch ms), or undefined. */
+	function failedAtMs(): number | undefined {
+		const at = Date.parse(message.timestamp ?? '');
+		return Number.isFinite(at) ? at : undefined;
+	}
+
+	/** Seconds left of a live retry's wait (clamped against clock skew). */
+	function retryWaitLeft(data: Record<string, unknown>): number {
+		const delay = typeof data.delay_seconds === 'number' && data.delay_seconds > 0 ? data.delay_seconds : 0;
+		const started = Date.parse(message.timestamp ?? '');
+		const elapsed = Number.isFinite(started) ? Math.max(0, (nowMs - started) / 1000) : 0;
+		return Math.min(delay, Math.max(0, delay - elapsed));
+	}
 
 	// ─── Hook event (SDK 0.1.81 hook pipeline) ────────────────────────────
 	// Detect the hook_event subtype before falling through to the generic
@@ -192,7 +233,7 @@
 	}
 
 	// Get formatted content based on subtype
-	function getFormattedContent(): { title: string; content: string; badge?: string; badgeColor?: string; hidden?: boolean; compact?: boolean; collapsible?: boolean; rawOutput?: string; rawInput?: string; taskStatus?: string } {
+	function getFormattedContent(): { title: string; content: string; badge?: string; badgeColor?: string; hidden?: boolean; compact?: boolean; collapsible?: boolean; rawOutput?: string; rawInput?: string; taskStatus?: string; failure?: FailureView } {
 		const subtype = message.systemSubtype || 'system';
 		const data: Record<string, unknown> = message.systemData || {};
 
@@ -792,6 +833,18 @@
 						compact: true
 					};
 				}
+				if (isPreContentRetry(message) && !data.exhausted && isRefusalRetry(data)) {
+					// The provider refused the request (rate limit or server
+					// error) and the client is waiting before it sends again.
+					const live = isLivePreContentRetry(message);
+					const text = refusalRetryText(data, live ? retryWaitLeft(data) : null, live);
+					return {
+						title: text.title,
+						content: retryModel ? `${text.content} · ${retryModel}` : text.content,
+						badgeColor: 'amber',
+						compact: true
+					};
+				}
 				if (isPreContentRetry(message) && !data.exhausted) {
 					// The provider failed before replying (an error in place of
 					// content, or only heartbeats for too long) and the request
@@ -821,6 +874,26 @@
 						content: superseded.text ? 'partial reply hidden' : toolNote,
 						collapsible: true,
 						rawOutput: [superseded.text, toolNote].filter(Boolean).join('\n\n') || undefined
+					};
+				}
+				if (data.exhausted && isRefusalFailure(data)) {
+					// The retries waited out a rate limit or server error. The
+					// wording comes from how the turn finally failed, never from the
+					// earlier refusals: a last attempt that timed out is not a rate
+					// limit. Say which, and when to try again if the provider said.
+					const error = typeof data.error === 'string' ? data.error : '';
+					const wording = describeFailure({ ...data, message: error, failed_at_ms: data.failed_at_ms ?? failedAtMs() }, nowMs);
+					const firstLine = error.split('\n')[0].trim();
+					const headline = wording?.headline
+						?? (firstLine ? `${firstLine.slice(0, 157)}${firstLine.length > 157 ? '…' : ''}` : 'Turn failed');
+					let advice = `Gave up after ${maxAttempts} retries. ${wording?.advice ?? 'Try again in a moment.'}`;
+					if (data.recovered) advice = `Recovered after a retry.`;
+					else if (data.superseded) advice = `Gave up after ${maxAttempts} retries.`;
+					return {
+						title: headline,
+						content: advice,
+						badgeColor: data.recovered ? 'green' : 'red',
+						failure: { headline, advice, detail: error || undefined, retryAtMs: wording?.retryAtMs ?? null }
 					};
 				}
 				if (data.exhausted) {
@@ -908,13 +981,29 @@
 			case 'validation_error':
 			case 'permission_error':
 			case 'timeout_error': {
-				// SDK errors and exceptions
+				// SDK errors and exceptions. A provider refusal reads as what
+				// happened and what to do; its raw text is folded underneath.
 				const errorMessage = (data.message as string) || (data.error as string) || message.content || 'An error occurred';
+				const wording = describeFailure({ ...data, message: errorMessage, failed_at_ms: failedAtMs() }, nowMs);
+				if (wording) {
+					return {
+						title: wording.headline,
+						content: wording.advice,
+						badgeColor: 'red',
+						failure: { headline: wording.headline, advice: wording.advice, detail: errorMessage, retryAtMs: wording.retryAtMs }
+					};
+				}
+				// Nothing recognisable: the message itself is the line, and only a
+				// long one is folded (a short one would just repeat).
+				const headline = subtype === 'timeout_error' ? 'Timed out' : 'Turn failed';
+				const firstLine = errorMessage.split('\n')[0];
+				const long = errorMessage.length > 160 || firstLine !== errorMessage;
+				const advice = long ? `${firstLine.slice(0, 157)}${firstLine.length > 157 ? '…' : ''}` : errorMessage;
 				return {
-					title: 'Error',
-					content: errorMessage,
-					badge: subtype.replace(/_/g, ' '),
-					badgeColor: 'red'
+					title: headline,
+					content: advice,
+					badgeColor: 'red',
+					failure: { headline, advice, detail: long ? errorMessage : undefined }
 				};
 			}
 
@@ -947,6 +1036,15 @@
 	}
 
 	const formatted = $derived(getFormattedContent());
+
+	// A failure row that names a time to try again after redraws once that time
+	// passes, so a chat left open does not keep naming yesterday's time.
+	$effect(() => {
+		const at = formatted.failure?.retryAtMs;
+		if (!at) return;
+		const timer = setTimeout(() => (nowMs = Date.now()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
+		return () => clearTimeout(timer);
+	});
 
 	// Background-task state patches render their collapsed header with the
 	// tool-card convention (three-way status icon + bot icon + status chip)
@@ -987,7 +1085,16 @@
 
 	// The way back stays on offer until the session genuinely recovers, or the
 	// user moves on. A resume that fails again re-arms it.
-	const canRetry = $derived(retryExhausted && !retryRecovered && !retrySuperseded);
+	// A spent usage allowance is left to the composer's limit banner (#1831):
+	// it says when the chat resumes, or to send a message once the limit
+	// resets. A Retry here would only meet the limit, and could cancel a
+	// resume already scheduled for the reset.
+	const canRetry = $derived(
+		retryExhausted &&
+			!retryRecovered &&
+			!retrySuperseded &&
+			(message.systemData as Record<string, unknown> | undefined)?.usage_limit !== true
+	);
 
 	// Covers the gap between the click and turn.started arriving; from then on
 	// the reducer's `resuming` drives the disabled state.
@@ -1124,7 +1231,68 @@
 		{/if}
 	</div>
 {:else if !formatted.hidden}
-	{#if formatted.collapsible}
+	{#if formatted.failure}
+		{@const failure = formatted.failure}
+		{#snippet failureRow()}
+			{#if retryResuming}
+				<svg class="w-4 h-4 mt-0.5 text-primary animate-spin shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+				</svg>
+			{:else if retryRecovered}
+				<svg class="w-4 h-4 mt-0.5 text-green-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+				</svg>
+			{:else}
+				<svg class="w-4 h-4 mt-0.5 text-red-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+				</svg>
+			{/if}
+			<span class="flex-1 min-w-0 flex flex-col">
+				<span class="text-sm font-medium text-foreground wrap-anywhere" data-testid="provider-failure-headline">{failure.headline}</span>
+				<span class="text-sm text-muted-foreground whitespace-normal wrap-anywhere" data-testid="provider-failure-advice">{failure.advice}</span>
+			</span>
+			{#if failure.detail}
+				<svg class="w-4 h-4 mt-0.5 text-muted-foreground shrink-0 transition-transform group-open/fail:rotate-180" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+				</svg>
+			{/if}
+		{/snippet}
+		<!--
+			A failed turn: one plain line for what happened and what to do, the
+			provider's own words folded underneath, and Retry when this chat can
+			re-run the failed turn (a spent provider-retry card on a Fluid chat).
+		-->
+		<div class="w-full sys-flat" data-testid="provider-failure">
+			<div class="flex items-start gap-2 min-w-0">
+				{#if failure.detail}
+					<details class="group/fail flex-1 min-w-0">
+						<summary class="fail-summary sys-row w-full flex items-start gap-2 min-w-0 cursor-pointer list-none">
+							{@render failureRow()}
+						</summary>
+						<div class="sys-body">
+							<div class="text-xs text-muted-foreground/70 mb-1 font-medium">What the provider said</div>
+							<pre class="text-xs text-muted-foreground overflow-x-auto max-h-48 whitespace-pre-wrap wrap-break-word font-mono" data-testid="provider-failure-detail">{failure.detail}</pre>
+						</div>
+					</details>
+				{:else}
+					<div class="fail-summary sys-row flex-1 flex items-start gap-2 min-w-0">
+						{@render failureRow()}
+					</div>
+				{/if}
+				{#if canRetry}
+					<button
+						type="button"
+						class="retry-chip shrink-0"
+						data-testid="provider-retry-button"
+						disabled={retryInFlight}
+						onclick={handleRetry}
+					>
+						{retryInFlight ? 'Retrying…' : 'Retry'}
+					</button>
+				{/if}
+			</div>
+		</div>
+	{:else if formatted.collapsible}
 		<!-- Collapsible rendering for hook responses — styled like tool messages -->
 		<div class="w-full sys-flat">
 			<details class="group/hook">
@@ -1442,6 +1610,18 @@
 		cursor: default;
 	}
 	.retry-chip:focus-visible {
+		outline: 2px solid var(--ring);
+		outline-offset: -2px;
+	}
+
+	/* Failed-turn row: the same tap target as the other rows. */
+	.fail-summary {
+		min-height: 44px;
+	}
+	.fail-summary::-webkit-details-marker {
+		display: none;
+	}
+	.fail-summary:focus-visible {
 		outline: 2px solid var(--ring);
 		outline-offset: -2px;
 	}

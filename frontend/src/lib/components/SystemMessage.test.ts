@@ -7,7 +7,9 @@
 import { describe, it, expect, afterEach, vi, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import SystemMessage from './SystemMessage.svelte';
+import { flushSync } from 'svelte';
 import type { ChatMessage } from '$lib/stores/types';
+import { formatClock } from '$lib/utils/provider-failure';
 
 // The Retry button on a spent retry card posts to the resume route with the
 // session the chat is currently on.
@@ -523,6 +525,278 @@ describe('SystemMessage — provider_retry exhausted', () => {
 
 		expect(notifyError).toHaveBeenCalled();
 		expect(notifyError.mock.calls[0][0]).toContain('a turn is already running');
+	});
+});
+
+describe('SystemMessage — provider refusals', () => {
+	beforeEach(() => {
+		resumeSession.mockReset();
+	});
+
+	it('counts down a rate-limit wait while the client waits it out', () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:01Z'));
+			const { container } = render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'provider_retry',
+						timestamp: '2026-12-03T12:00:00Z',
+						systemData: {
+							attempt: 2, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429', delay_seconds: 5
+						}
+					})
+				}
+			});
+			expect(screen.getByText('Rate limited')).toBeTruthy();
+			expect(container.textContent).toContain('Retrying in 4s (attempt 2 of 3)');
+			expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('turns a spent refusal retry into one plain line, the raw text folded, and Retry', async () => {
+		resumeSession.mockResolvedValue({});
+		const { container } = render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
+						exhausted: true, error: 'provider returned HTTP 500: upstream exploded'
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe(
+			'The provider had a server error (HTTP 500)'
+		);
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain('Gave up after 3 retries.');
+		const details = container.querySelector('[data-testid="provider-failure"] details') as HTMLDetailsElement;
+		expect(details.open).toBe(false);
+		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('upstream exploded');
+		// No doubled "Error" title and "error" badge.
+		expect(screen.queryByText('Error', { exact: true })).toBeNull();
+		await fireEvent.click(screen.getByTestId('provider-retry-button'));
+		expect(resumeSession).toHaveBeenCalledWith('sess-active');
+	});
+
+	it('gives the time the provider asked to wait until on a spent rate limit', () => {
+		const failedAt = Date.now();
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					timestamp: new Date(failedAt).toISOString(),
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'provider returned HTTP 429: slow down', retry_after_seconds: 90
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain(
+			`Try again after ${formatClock(failedAt + 90_000)}`
+		);
+	});
+
+	it('words a spent card by how the turn finally failed, not by the earlier refusals', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'Request timed out before the provider answered'
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe(
+			'Request timed out before the provider answered'
+		);
+		expect(screen.queryByText(/Rate limited/)).toBeNull();
+	});
+
+	it('drops the wait hint when its time passes while the row stays on screen', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T15:00:00Z'));
+			render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'error',
+						timestamp: '2026-12-03T15:00:00Z',
+						content: 'provider returned HTTP 429: slow down',
+						systemData: { api_error_status: 429, retry_after_seconds: 300 }
+					})
+				}
+			});
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(301_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+			expect(advice()).toContain('Wait a minute and try again');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('counts a spent card\'s wait from the final refusal, not from the card', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:50Z'));
+			render(SystemMessage, {
+				props: {
+					message: makeMessage({
+						systemSubtype: 'provider_retry',
+						timestamp: '2026-12-03T12:00:00Z',
+						systemData: {
+							attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 503',
+							exhausted: true, error: 'provider returned HTTP 503: busy', api_error_status: 503,
+							retry_after_seconds: 45, failed_at_ms: Date.parse('2026-12-03T12:00:21Z')
+						}
+					})
+				}
+			});
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			// 12:00:21 + 45 s = 12:01:06: still ahead at 12:00:50.
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(17_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('keeps a re-spent card\'s new wait to its own deadline after the card sat open', async () => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+			const spent = (extra: Record<string, unknown>) =>
+				makeMessage({
+					systemSubtype: 'provider_retry',
+					timestamp: '2026-12-03T12:00:00Z',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'HTTP 500',
+						exhausted: true, error: 'provider returned HTTP 500: boom', api_error_status: 500, ...extra
+					}
+				});
+			const { rerender } = render(SystemMessage, { props: { message: spent({}) } });
+			const advice = () => screen.getByTestId('provider-failure-advice').textContent ?? '';
+			expect(advice()).not.toContain('Try again after');
+			// Ten minutes later Retry meets a 503 asking for 45 s; the same row
+			// takes the new failure without a fresh mount.
+			await vi.advanceTimersByTimeAsync(600_000);
+			const failedAt = Date.now();
+			await rerender({
+				message: spent({
+					error: 'provider returned HTTP 503: busy', api_error_status: 503,
+					retry_after_seconds: 45, failed_at_ms: failedAt
+				})
+			});
+			flushSync();
+			expect(advice()).toContain('Try again after');
+			await vi.advanceTimersByTimeAsync(46_000);
+			flushSync();
+			expect(advice()).not.toContain('Try again after');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('shows a typed refusal that ended a turn after in-stream retries', () => {
+		const failedAt = Date.now();
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					timestamp: new Date(failedAt).toISOString(),
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'provider_error', reason: 'in-stream server_is_overloaded',
+						exhausted: true, error: 'provider returned HTTP 429: slow down', api_error_status: 429,
+						retry_after_seconds: 90, failed_at_ms: failedAt
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Rate limited by the provider');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toContain(
+			`Try again after ${formatClock(failedAt + 90_000)}`
+		);
+		expect(screen.getByTestId('provider-retry-button')).toBeTruthy();
+	});
+
+	it('leaves a spent card that ended on a usage limit to the limit banner, without Retry', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'provider_retry',
+					systemData: {
+						attempt: 3, max_attempts: 3, cause: 'rate_limited', reason: 'HTTP 429',
+						exhausted: true, error: 'usage limit reached', api_error_status: 429, usage_limit: true
+					}
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+	});
+
+	it('drops a wait hint whose time has passed', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					timestamp: new Date(Date.now() - 600_000).toISOString(),
+					content: 'provider returned HTTP 503: busy',
+					systemData: { api_error_status: 503, retry_after_seconds: 300 }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-advice').textContent).not.toContain('Try again after');
+	});
+
+	it('words a plain error row and folds the raw text, without Retry', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					content: 'provider returned HTTP 503: overloaded',
+					systemData: { api_error_status: 503 }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('The provider is overloaded');
+		expect(screen.getByTestId('provider-failure-detail').textContent).toContain('overloaded');
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+	});
+
+	it('leaves a usage limit to the scheduled resume', () => {
+		render(SystemMessage, {
+			props: {
+				message: makeMessage({
+					systemSubtype: 'error',
+					content: 'usage limit reached',
+					systemData: { api_error_status: 429, usage_limit: true }
+				})
+			}
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Usage limit reached');
+		expect(screen.queryByTestId('provider-retry-button')).toBeNull();
+	});
+
+	it('shows an unrecognised short error as the line itself, nothing folded', () => {
+		const { container } = render(SystemMessage, {
+			props: { message: makeMessage({ systemSubtype: 'error', content: 'something broke' }) }
+		});
+		expect(screen.getByTestId('provider-failure-headline').textContent).toBe('Turn failed');
+		expect(screen.getByTestId('provider-failure-advice').textContent).toBe('something broke');
+		expect(container.querySelector('[data-testid="provider-failure-detail"]')).toBeNull();
 	});
 });
 

@@ -42,7 +42,7 @@ async function watchFrames(page, { deferAssertions = false } = {}) {
 			const elements = {
 				composer: document.querySelector('.input-slot'), rail: document.querySelector('nav.turn-nav'),
 				send: document.querySelector('.send-cluster'), prose, anchor,
-				banner: document.querySelector('.chat-error-banner'), errorRow: [...document.querySelectorAll(errorRowProbe.rows)].filter(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === errorRowProbe.title)).at(-1), pending: document.querySelector('.pending-messages .userrow:last-child'),
+				banner: document.querySelector('.chat-error-banner'), errorRow: [...document.querySelectorAll(errorRowProbe.rows)].at(-1), pending: document.querySelector('.pending-messages .userrow:last-child'),
 				tailControls: document.querySelector('.tail-controls'), pendingList: document.querySelector('.pending-messages'),
 				tailError: document.querySelector('.tail-error'), tailSpacer: document.querySelector('.transcript-tail-spacer'),
 			};
@@ -706,7 +706,7 @@ cases.push({
 							key: tracked.row.dataset.transcriptKey ?? tracked.row.closest('[data-transcript-key]')?.dataset.transcriptKey,
 							text: tracked.range.toString(), rect: tracked.range.getBoundingClientRect().toJSON(), rowRect: tracked.row.getBoundingClientRect().toJSON() } : null };
 					p.frames.push(f);
-					if (tracked && [...document.querySelectorAll(errorRowProbe.rows)].filter(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === errorRowProbe.title)).some(d => tracked.row.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && view.dataset.uiStreaming === 'false' && p.errorAt === null) p.errorAt = t;
+					if (tracked && [...document.querySelectorAll(errorRowProbe.rows)].some(d => tracked.row.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING) && view.dataset.uiStreaming === 'false' && p.errorAt === null) p.errorAt = t;
 					return f;
 				};
 				p.observer = new PerformanceObserver(list => {
@@ -803,7 +803,7 @@ cases.push({
 			slot: parseFloat(document.querySelector('.tail-controls')?.style.minHeight),
 			error: !!document.querySelector('.chat-error-banner'),
 			// The failure is presented by its own Error row once the banner steps aside (#1341).
-			errorRow: [...document.querySelectorAll(probe.rows)].some(d => [...d.querySelectorAll(':scope > summary > span')].some(s => s.textContent.trim() === probe.title))
+			errorRow: document.querySelectorAll(probe.rows).length > 0
 		}), { token: freshQueueToken, probe: ERROR_ROW_PROBE });
 		await mark('fresh local send during the automatically delivered queued stream');
 		const before = await readState();
