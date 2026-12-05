@@ -2000,6 +2000,7 @@ async def _stream_to_websocket_turn(
     from app.core.startup_timing import TurnStartupTiming
 
     startup_timing = TurnStartupTiming(session_id, (loop_guard_turn or {}).get("id"))
+    _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield
     # (headless path has no 'error' dispatch handler and force-cleans the live
     # store), so the log line can be the only trace of the refusal.
@@ -2098,11 +2099,14 @@ async def _stream_to_websocket_turn(
     # the shared seam yields byte-for-byte identical options; hooks are attached
     # separately below (after can_use_tool is set, with an stderr callback).
     from app.core.sdk_options import build_session_options
-    from app.core.query_options import ensure_pending_checkout
+    from app.core.query_options import ensure_pending_checkout, time_options_build
+    # Stage boundaries for the perf.agent_startup.options line below.
+    _t_checkout = time.perf_counter()
     # Async wait for an in-flight ensure_worktree. Must stay on the event
     # loop: a sync poll would occupy a run_sync worker for 30s.
     if session:
         await ensure_pending_checkout(session)
+    _t_reread = time.perf_counter()
     # Checkout setup can suspend while the owner changes the binding or
     # revokes an explicit choice on this live turn.
     session = await run_sync(database.get_session, session_id)
@@ -2112,12 +2116,26 @@ async def _stream_to_websocket_turn(
         permission_context = runtime.turn.get("overrides") or {}
     permission_mode = turn_permission_mode(permission_context, session, config, resume=resume)
     overrides = {**(overrides or {}), "permission_mode": permission_mode}
+    _build_timing: dict = {}
+
+    def _timed_build(**kwargs):
+        # Runs on the worker thread: the gap from submit to here is the
+        # dispatch (event-loop scheduling plus the thread pool's queue wait),
+        # then the build's own phases.
+        _build_timing["thread_start"] = time.perf_counter()
+        with time_options_build() as phases:
+            _build_timing["phases"] = phases
+            result = build_session_options(**kwargs)
+        _build_timing["thread_end"] = time.perf_counter()
+        return result
+
     _build_opts_start = time.monotonic()
+    _t_submit = time.perf_counter()
     try:
         # Off the event loop — see execute_query: the build can run git
         # fetch/worktree add and several DB reads synchronously.
         options, agents_dict = await async_database.run_sync(
-            build_session_options,
+            _timed_build,
             profile=profile,
             project=project,
             overrides=overrides,
@@ -2143,10 +2161,30 @@ async def _stream_to_websocket_turn(
         }
         return
     _build_opts_elapsed = time.monotonic() - _build_opts_start
+    _t_built = time.perf_counter()
     startup_timing.mark("options_built")
+    if "thread_end" in _build_timing:
+        # The options_built stage split into its parts, so the slow one can be
+        # named from real turns: reads before the checkout wait, the checkout
+        # wait, the session re-read, the dispatch to a worker, each build phase,
+        # and the hop back onto the event loop.
+        logger.info(
+            "perf.agent_startup.options session=%s turn=%s prelude_ms=%.1f checkout_ms=%.1f "
+            "reread_ms=%.1f dispatch_ms=%.1f build_ms=%.1f resume_ms=%.1f phases=%s",
+            session_id, (loop_guard_turn or {}).get("id"),
+            (_t_checkout - _turn_t0) * 1000, (_t_reread - _t_checkout) * 1000,
+            (_t_submit - _t_reread) * 1000,
+            (_build_timing["thread_start"] - _t_submit) * 1000,
+            (_build_timing["thread_end"] - _build_timing["thread_start"]) * 1000,
+            (_t_built - _build_timing["thread_end"]) * 1000,
+            _build_timing["phases"].summary(),
+        )
     if _build_opts_elapsed > 0.5:
-        logger.warning("[WS] build_options_from_profile took %.2fs for session %s",
-                       _build_opts_elapsed, session_id, extra={"session_id": session_id})
+        # A warning only past 3 s, where it delays the turn's first token
+        # noticeably; shorter builds stay in the log as timings.
+        logger.log(logging.WARNING if _build_opts_elapsed >= 3.0 else logging.INFO,
+                   "[WS] build_options_from_profile took %.2fs for session %s",
+                   _build_opts_elapsed, session_id, extra={"session_id": session_id})
 
     # Credential gate: every turn starts here whatever its source (chat,
     # connector, automation, wake-up, worker, a turn handed over from another

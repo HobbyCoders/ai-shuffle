@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import ClientDisconnect
 
 from app.core.config import settings
 from app.core.cors import configured_origins
@@ -111,6 +112,13 @@ if os.environ.get("TESTING") != "1" and not any(
     root_logger.addHandler(console_handler)
 
 logger = logging.getLogger(__name__)
+
+# httpx logs every outbound request at INFO: about two thirds of all app.log
+# lines on an always-on worker (mostly LAN sync calls and tunnel auth probes).
+# A failed request raises, and its caller logs the failure. LOG_LEVEL=DEBUG
+# keeps the request lines for debugging.
+if log_level > logging.DEBUG:
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Filter out noisy WebSocket connection logs from uvicorn
 # (e.g., "('127.0.0.1', 55839) - "WebSocket /api/v1/ws/chat..." [accepted]")
@@ -369,6 +377,10 @@ async def lifespan(app: FastAPI):
     # Shutdown cancels/awaits this with the other owned background tasks.
     from app.core.resume_memory import maintain_heap_memory
     bg_tasks.append(asyncio.create_task(maintain_heap_memory(), name="heap-reclaim"))
+    # The first turn's tool-server imports, done off the event loop shortly
+    # after the start.
+    from app.core.query_options import warm_turn_imports_after_start
+    bg_tasks.append(asyncio.create_task(warm_turn_imports_after_start(), name="turn-import-warmup"))
 
     # One-time, unbounded backfill: heal any sessions orphaned by a past
     # mid-turn crash (NULL sdk_session_id but an intact transcript in the store →
@@ -525,15 +537,28 @@ app = FastAPI(
 # Global exception handler — surface actual error details instead of generic
 # "Internal Server Error" for unhandled exceptions.  The detail is already
 # logged by the AccessLogMiddleware; this just ensures the *client* sees it too.
+@app.exception_handler(ClientDisconnect)
+async def client_disconnect_handler(request: Request, exc: Exception):
+    # The client went away mid-body. Expected, not a server bug, and no
+    # traceback: formatting one stats every frame file on the event loop,
+    # which stalled the loop under disk pressure (#2112). Registered for the
+    # class itself, so the inner exception middleware answers it and nothing
+    # escapes: the Exception handler runs in ServerErrorMiddleware, which
+    # re-raises after answering, and uvicorn then logs an ERROR traceback.
+    logger.info("Client disconnected during %s %s", request.method, request.url.path)
+    # This line is the record; AccessLogMiddleware adds no "400" line for it.
+    request.state.client_disconnected = True
+    return Response(status_code=400)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    from starlette.requests import ClientDisconnect
     if isinstance(exc, ClientDisconnect):
-        # The client went away mid-body. Expected, not a server bug, and no
-        # traceback: formatting one stats every frame file on the event loop,
-        # which stalled the loop under disk pressure (#2112).
-        logger.info("Client disconnected during %s %s", request.method, request.url.path)
-        return Response(status_code=400)
+        # Raised by a middleware, outside the exception middleware: at least
+        # this handler adds no traceback of its own.
+        return await client_disconnect_handler(request, exc)
+    # "No response returned." after the client left never gets here:
+    # AccessLogMiddleware answers it (see its dispatch).
     logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=500,
@@ -601,6 +626,10 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
 
     Replaces uvicorn's default access log (disabled via access_log=False)
     to eliminate noise from frequent successful polling requests.
+
+    5xx is a WARNING. 4xx is INFO: an expired token, a missing artifact, a
+    refused or not-ready action are answers the client handles, and a handler
+    that fails behind a 4xx logs its own warning.
     """
 
     # Lowered from 5000ms so 2-4s "sluggish" actions become visible in the
@@ -610,47 +639,96 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
 
     SKIP_PATHS = frozenset({"/health", "/api/v1/health", "/favicon.ico", "/favicon.svg"})
     SKIP_PREFIXES = ("/_app/", "/static/")
+    # Successful POSTs here are slow by design, never a SLOW line: the panel
+    # poll waits for commands (20s), and rpc runs the agent's own browser tool
+    # calls (a page load, a wait). Their failures still log.
+    SLOW_BY_DESIGN = frozenset({
+        "/api/v1/browser/panel/control/poll",
+        "/api/v1/browser/panel/rpc",
+    })
+    # How long to listen for the client's disconnect after a request ended
+    # with no response (see dispatch). Only that rare path pays it.
+    DISCONNECT_PROBE_SECONDS = 0.1
 
     async def dispatch(self, request: Request, call_next):
         start = time.monotonic()
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except RuntimeError as exc:
+            # "No response returned.": the app below ended without answering.
+            # With the client gone that is a disconnect, not a server fault:
+            # log it and answer here. Re-raising would reach
+            # ServerErrorMiddleware, which re-raises after any handler so
+            # uvicorn logs an ERROR traceback anyway. request.is_disconnected()
+            # cannot tell here: its zero-wait read is cancelled inside the
+            # BaseHTTPMiddleware receive above us before the disconnect
+            # arrives, and the exception handler's request has no receive.
+            if str(exc) == "No response returned." and await self._client_gone(request):
+                route = getattr(request.scope.get("route"), "path", None) or request.url.path
+                logger.info("Client disconnected before %s %s answered (%s)", request.method, route, exc)
+                return Response(status_code=400)
+            raise
         duration_ms = (time.monotonic() - start) * 1000
 
         path = request.url.path
         status_code = response.status_code
 
-        if path in self.SKIP_PATHS or path.startswith(self.SKIP_PREFIXES):
+        if (path in self.SKIP_PATHS or path.startswith(self.SKIP_PREFIXES)
+                or getattr(request.state, "client_disconnected", False)):
             return response
 
         # Both lines share one template per call site, so the error log would
         # put every route in one row; group them by route pattern and status.
         route = getattr(request.scope.get("route"), "path", None) or path
+        # An envelope route (the LAN peer call) names the call it carried, so
+        # a slow line says which call was slow and groups per inner call.
+        inner = getattr(request.state, "access_log_inner", None)
+        if inner:
+            route = f"{route} [{inner}]"
+            path = f"{path} [{inner}]"
         group = {"error_log_group": f"{request.method} {route} {status_code}"}
-        if status_code >= 400:
-            logger.warning(
-                '%s - "%s %s" %d (%.0fms)',
-                request.client.host if request.client else "-",
-                request.method, path, status_code, duration_ms,
-                extra=group,
-            )
-        elif (
-            duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS
-            and not (
-                request.method == "POST"
-                and path == "/api/v1/browser/panel/control/poll"
-                and 200 <= status_code < 300
-            )
-        ):
-            # A successful panel poll deliberately waits for commands (20s).
-            # Failures above and slow requests on other routes stay visible.
+        # A handler that waits on purpose (the hand-off status long poll)
+        # declares that wait; only time beyond it counts as slow when it succeeds.
+        expected_ms = getattr(request.state, "access_log_expected_ms", 0) if 200 <= status_code < 300 else 0
+        slow = duration_ms >= self.SLOW_REQUEST_THRESHOLD_MS + expected_ms and not (
+            request.method == "POST"
+            and request.url.path in self.SLOW_BY_DESIGN
+            and 200 <= status_code < 300
+        )
+        # A slow request warns whatever its status (a slow 4xx is still a
+        # stall); a fast one warns only for 5xx.
+        if slow:
             logger.warning(
                 'SLOW %s - "%s %s" %d (%.0fms)',
                 request.client.host if request.client else "-",
                 request.method, path, status_code, duration_ms,
                 extra=group,
             )
+        elif status_code >= 400:
+            logger.log(
+                logging.WARNING if status_code >= 500 else logging.INFO,
+                '%s - "%s %s" %d (%.0fms)',
+                request.client.host if request.client else "-",
+                request.method, path, status_code, duration_ms,
+                extra=group,
+            )
 
         return response
+
+    @classmethod
+    async def _client_gone(cls, request: Request) -> bool:
+        """True when the client has disconnected. The server answers a gone
+        client's read at once; a connected client's read waits, so a short
+        bounded wait tells the two apart. The app below has finished, so
+        nothing else reads this request any more."""
+        import anyio
+
+        with anyio.move_on_after(cls.DISCONNECT_PROBE_SECONDS):
+            try:
+                return (await request.receive()).get("type") == "http.disconnect"
+            except Exception:  # noqa: BLE001 - unknown is "not gone": keep the ERROR
+                return False
+        return False
 
 app.add_middleware(AccessLogMiddleware)
 
@@ -865,6 +943,10 @@ if not install_preview(app) and static_dir.exists():
 
 
 if __name__ == "__main__":
+    from app.core.instance_lock import acquire_or_exit
     from app.serve import run
 
+    # One process per data directory (#2050): before any listener, log file,
+    # migration, registration or background loop. Exits if another holds it.
+    acquire_or_exit(settings.effective_data_dir)
     run(app, settings)

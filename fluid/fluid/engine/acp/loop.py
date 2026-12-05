@@ -53,6 +53,7 @@ from fluid.engine.acp.client import (
 from fluid.engine.acp.mapping import KIND_TOOL_NAMES, TurnMapper, safe_server_name
 from fluid.context.usage import CATEGORY_COLORS, FREE_SPACE, MESSAGES
 from fluid.engine.base import EngineCaps
+from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     DelegatedDiagnostic,
@@ -90,8 +91,8 @@ from fluid.store.base import (
     flush_events,
     iter_events_of_class,
     new_id,
-    persist_event,
 )
+from fluid.tools.mcp.bundled_server import BridgeWork
 
 logger = logging.getLogger(__name__)
 
@@ -435,6 +436,10 @@ class AcpLoop:
         self.hooks = hooks
         self.tool_policy = tool_policy
         self.bus = bus or EventBus()
+        self._recorder = SessionRecorder(self)
+        # The first event of this turn's agent updates the store did not take:
+        # the turn then ends on an error, never as complete (_record_update).
+        self._turn_unsaved: EventNotSaved | None = None
         self.system_append = system_append
         self.request_extra: dict[str, Any] = {}
         self.system: str | None = None
@@ -459,9 +464,16 @@ class AcpLoop:
         self._resume_versions: list[str] = []
         self._resume_extra = 0
         self._resume_state_loaded = False
+        # The resume state must be read before a turn (after settling on the
+        # store's conversation): a failed read fails the setup.
+        self._resume_state_required = False
         # Set when a new agent conversation replaced a saved one: the notice
         # the next turn shows (``_run_turn``).
         self._context_reset: str | None = None
+        # A replacement's handle write whose outcome is unknown: the store may
+        # hold it or the saved one, so the next setup asks the store which
+        # conversation to continue (_settle_unknown_handle).
+        self._handle_unknown = False
         # A ``session/set_mode`` went unanswered: the agent may or may not have
         # switched, so its process is not used for another prompt.
         self._mode_unknown = False
@@ -488,6 +500,8 @@ class AcpLoop:
         # held from placement until the prompt is written, not its reply).
         self._steer_order = asyncio.Lock()
         self._socket_server: Any = None
+        # Requests the bridge is answering now (the host's idle check reads it).
+        self.bridge_work = BridgeWork()
         self._socket_path: str | None = None
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._bridge_token = secrets.token_urlsafe(24)
@@ -546,9 +560,22 @@ class AcpLoop:
         return self.bus.subscribe(self.session_id, since_seq=since_seq)
 
     async def _emit(self, event: Event) -> Event:
-        sequenced = await self.bus.publish(event)
-        await persist_event(self.store, sequenced)
-        return sequenced
+        """Save, then announce, through the session recorder: an event the
+        store did not take raises :class:`EventNotSaved`, unannounced (see
+        :mod:`fluid.engine.recorder`)."""
+        return await self._recorder.record(event)
+
+    async def _record_update(self, event: Event) -> None:
+        """Record an event mapped from the agent's own messages. These run in
+        the connection's callbacks, which log and drop an exception, so a
+        refused one is latched here instead and ends the turn on an error:
+        the stored turn is missing it."""
+        try:
+            await self._emit(event)
+        except EventNotSaved as exc:
+            if self._turn_unsaved is None:
+                self._turn_unsaved = exc
+            logger.warning("ACP session %s: %s", event.session_id, exc)
 
     async def cancel_steer(self, steer_id: str) -> bool:
         return False  # a steer is written to the agent at once
@@ -809,6 +836,7 @@ class AcpLoop:
                 self.registry, self._socket_path, self.ctx, token=self._bridge_token,
                 tool_filter=self._bridge_permitted, permissions=self.permissions, hooks=self.hooks,
                 call_through=self.deferred, on_input_required=self._bridge_input,
+                work=self.bridge_work,
             )
             if not use_unix:
                 port = self._socket_server.sockets[0].getsockname()[1]
@@ -967,6 +995,7 @@ class AcpLoop:
             self._acp_models = None  # a resume reply may omit it: not the old agent's
             self._starting = True  # the agent speaks only after initialize
             try:
+                await self._settle_unknown_handle()
                 conn, info = await self._open_connection()
                 await self._load_resume_state()
                 servers = await self._mcp_servers(info)
@@ -1115,24 +1144,80 @@ class AcpLoop:
             # say so in the chat, never silently.
             notice = ("The agent could not reopen its earlier conversation, so it starts fresh "
                       f"without the context of earlier messages ({lost[:200]}).")
+        streak = (self._resume_failures, self._resume_error,
+                  self._resume_versions, self._resume_extra)
         self._clear_resume_streak()
+        failed: str | None = None
+        outcome = Outcome.COMMITTED
+        try:
+            # Keyed to the new handle: harmless if that handle is not saved. A
+            # replacement is never saved without its warning, or a chat
+            # reopened before the next turn would continue it without saying
+            # the agent lost its earlier context.
+            if previous and not await self._save_resume_state(new_sid, notice=notice):
+                failed = "this chat could not save the warning that the agent lost its earlier conversation"
+            elif self._session is not None:
+                outcome = await self._recorder.save_handle(self._session.session_id, new_sid)
+                if outcome is not Outcome.COMMITTED:
+                    failed = "this chat could not save the agent's new conversation"
+        except asyncio.CancelledError:
+            # Stopped mid-write: the store may hold either handle.
+            self._handle_unknown = self._session is not None
+            (self._resume_failures, self._resume_error,
+             self._resume_versions, self._resume_extra) = streak
+            raise
+        if failed is not None:
+            # Adopted unsaved, the live chat would continue a conversation a
+            # restart cannot resume: nothing is adopted and the turn fails, to
+            # be sent again on the saved session and its streak. A write that
+            # may have landed makes the next setup ask the store which one it
+            # holds (_settle_unknown_handle).
+            self._handle_unknown = outcome is Outcome.UNKNOWN
+            (self._resume_failures, self._resume_error,
+             self._resume_versions, self._resume_extra) = streak
+            raise _SetupFailed(AcpError(-32603, failed))
+        self._handle_unknown = False
         self._context_reset = notice
-        if previous:
-            await self._save_resume_state(new_sid, notice=notice)
         self.cli_session_id = new_sid
-        if self._session is not None:
-            with contextlib.suppress(Exception):
-                await self.store.set_cli_session_id(self._session.session_id, new_sid)
+
+    async def _settle_unknown_handle(self) -> None:
+        """After a handle write whose outcome is unknown, continue the
+        conversation the store holds, the one a reopened chat would resume,
+        with its own resume state (streak and unshown warning). A store that
+        cannot say fails the setup: the turn fails, to be sent again."""
+        if not self._handle_unknown or self._session is None:
+            return
+        try:
+            held = await self._recorder.stored_handle(self._session.session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — reported as the turn's error
+            raise _SetupFailed(AcpError(
+                -32603, "this chat could not read which agent conversation it saved")) from exc
+        self._handle_unknown = False
+        if held != self.cli_session_id:
+            logger.warning("ACP session %s: continuing the agent conversation the store holds",
+                           self._session.session_id)
+            self.cli_session_id = held
+            self._clear_resume_streak()
+            self._context_reset = None
+            self._resume_state_loaded = False
+            # Its warning lives only in the store now: no turn runs on it
+            # until that state has been read.
+            self._resume_state_required = True
 
     async def _load_resume_state(self) -> None:
         """Carry on from the saved session's recorded resume state, once per
         engine (``RESUME_STATE_KIND``): its failure streak, and a reset warning
-        a replaced engine recorded but never showed."""
+        a replaced engine recorded but never showed. Usually best-effort; after
+        settling on the store's conversation it must be read (a failed read
+        fails the setup and is tried again on the next turn)."""
         if self._resume_state_loaded or self._session is None:
             return
         self._resume_state_loaded = True
         handle = self.cli_session_id
         if not handle:
+            self._resume_state_required = False
             return
         state: Mapping[str, Any] | None = None
         shown = False
@@ -1145,10 +1230,17 @@ class AcpLoop:
                 elif event.kind == CONTEXT_RESET_KIND:
                     shown = True
         except asyncio.CancelledError:
+            if self._resume_state_required:
+                self._resume_state_loaded = False
             raise
-        except Exception:  # noqa: BLE001 — the state only shortens a retry streak
+        except Exception as exc:  # noqa: BLE001 — the state only shortens a retry streak
+            if self._resume_state_required:
+                self._resume_state_loaded = False
+                raise _SetupFailed(AcpError(
+                    -32603, "this chat could not read the saved state of its agent conversation")) from exc
             logger.warning("could not read the ACP session's resume state", exc_info=True)
             return
+        self._resume_state_required = False
         if state is None:
             return
         failures = state.get("failures")
@@ -1180,11 +1272,17 @@ class AcpLoop:
         self._resume_failures, self._resume_error = 0, None
         self._resume_versions, self._resume_extra = [], 0
 
-    async def _save_resume_state(self, handle: str, *, notice: str | None = None) -> None:
-        """Record ``handle``'s resume state with the session's events."""
+    async def _save_resume_state(self, handle: str, *, notice: str | None = None) -> bool:
+        """Record ``handle``'s resume state with the session's events and say
+        whether the store took it. The retry streak alone is best-effort (this
+        engine still holds it); a caller that saves a warning checks."""
         if self._session is None:
-            return
+            return True
         sid = self._session.session_id
+        if notice is None and handle == self.cli_session_id:
+            # A newer state replaces the older one on reload: a warning not
+            # yet shown for this handle goes with it.
+            notice = self._context_reset
         try:
             await self._emit(DelegatedDiagnostic(
                 session_id=sid, kind=RESUME_STATE_KIND,
@@ -1195,8 +1293,10 @@ class AcpLoop:
             await flush_events(self.store, sid)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 — this engine still holds the state
+        except Exception:  # noqa: BLE001 — reported to the caller
             logger.warning("could not record the ACP session's resume state", exc_info=True)
+            return False
+        return True
 
     async def _report_models(self) -> None:
         """Tell ``on_models`` what the agent offers, when that changed."""
@@ -1372,6 +1472,9 @@ class AcpLoop:
         meta = await self._ensure_session()
         sid = meta.session_id
         turn_id = new_id("turn")
+        # The turn's prompt is stored (resumable): a retry's prompt already is,
+        # even when reading it back fails.
+        prompt_saved = isinstance(op, Resume)
         try:
             try:
                 await self._ensure_process()
@@ -1406,13 +1509,16 @@ class AcpLoop:
                     **({"ts": op.accepted_at} if op.accepted_at is not None else {}),
                 )
                 await self.store.append(sid, user_node)
+                prompt_saved = True
             await self._emit(TurnStarted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                                          model=self.model or self._current_config("model") or "",
                                          provider=self.provider, source=op.source))
-            notice, self._context_reset = self._context_reset, None
+            notice = self._context_reset
             if notice:
                 await self._emit(DelegatedDiagnostic(session_id=sid, turn_id=turn_id,
                                                      kind=CONTEXT_RESET_KIND, message=notice))
+                # Only once shown: a refused notice is shown by the next turn.
+                self._context_reset = None
             if self._interrupted.is_set():
                 await self._emit(Interrupted(session_id=sid, node_id=user_node.node_id, turn_id=turn_id))
                 return
@@ -1431,7 +1537,13 @@ class AcpLoop:
             raise
         except Exception as exc:  # noqa: BLE001 — every turn ends on a terminal event
             logger.warning("ACP turn failed", exc_info=True)
-            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=repr(exc)))
+            # The native loop's words, never repr(exc): the owner reads this,
+            # and a Task stores it as the worker's outcome. A prompt whose own
+            # insert failed is not resumable: the words say to send it again.
+            from fluid.engine.delegated import _engine_failure_message
+
+            message, _transient = _engine_failure_message(exc, prompt_saved=prompt_saved)
+            await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=message))
         finally:
             self._steering_open = False
             self._mapper = None
@@ -1446,6 +1558,10 @@ class AcpLoop:
         mapper = TurnMapper(session_id=sid, turn_id=turn_id, bridged_name=self._bridged_name,
                             unwrap_bridged=self._unwrap_bridged)
         self._mapper = mapper
+        self._turn_unsaved = None
+        # The model this prompt goes to, stored on its replies (#1643): a
+        # switch while the turn runs applies to the next prompt.
+        answered_by = self._served_model()
         self._steering_open = True
         failure: AcpError | None = None
         result: Any = None
@@ -1479,8 +1595,10 @@ class AcpLoop:
         parent = user_node
         reply: list[Any] = []
         for role, blocks in segments:
+            meta = {"model": answered_by} if role == "assistant" and answered_by else {}
             node = SessionNode(node_id=new_id("node"), parent_id=parent.node_id,
-                               message=Message(role="assistant" if role == "assistant" else "user", content=blocks))
+                               message=Message(role="assistant" if role == "assistant" else "user",
+                                               content=blocks, provider_meta=meta))
             await self.store.append(sid, node)
             parent = node
             if role == "assistant":
@@ -1532,6 +1650,13 @@ class AcpLoop:
         if silent:
             await self._emit(ErrorEvent(session_id=sid, turn_id=turn_id, message=silent,
                                         usage=usage, cost_usd=cost))
+            return
+        unsaved, self._turn_unsaved = self._turn_unsaved, None
+        if unsaved is not None:
+            await self._emit(ErrorEvent(
+                session_id=sid, turn_id=turn_id, usage=usage, cost_usd=cost,
+                message=f"the turn stopped because this chat could not save part of it ({unsaved}).",
+            ))
             return
         await self._emit(TurnComplete(session_id=sid, node_id=parent.node_id, turn_id=turn_id,
                                       stop_reason=stop, num_model_calls=1 if mapper.text or segments else 0,
@@ -1736,7 +1861,7 @@ class AcpLoop:
         if update.get("sessionUpdate") == "current_mode_update" and update.get("currentModeId"):
             self._agent_mode = str(update["currentModeId"])
         for event in mapper.map_update(update):
-            await self._emit(event)
+            await self._record_update(event)
         if mapper.config_options is not None:
             self._config_options, mapper.config_options = mapper.config_options, None
             await self._report_models()
@@ -1789,7 +1914,7 @@ class AcpLoop:
             # The prompt's own tool card: start it now so the transcript
             # shows what is being asked about.
             for event in mapper.map_update({"sessionUpdate": "tool_call", **call}):
-                await self._emit(event)
+                await self._record_update(event)
         # Judged by the request's own payload alone: a request carrying only
         # an id names an unknown tool, never the call announced before it.
         name, data, titled = (mapper or TurnMapper(

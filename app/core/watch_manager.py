@@ -199,7 +199,7 @@ class WatchManager:
             for watch in rows:
                 try:
                     await self._run_watch(watch)
-                except RunnerUnreachable:
+                except RunnerUnreachable:  # maybe-applied: retried next pass, keyed by event id
                     logger.info("Watch %s delivery awaits its peer", watch["id"])
                 except Exception as exc:
                     logger.warning("Watch %s failed: %s", watch["id"], type(exc).__name__)

@@ -15,6 +15,8 @@ here:
   already landed, so completed Edits are not re-issued.
 """
 
+import re
+
 import pytest
 
 from fluid.codemode.kernel import HostReply
@@ -68,12 +70,133 @@ def test_fair_share_small_prints_survive_whole() -> None:
     assert "across 12 prints" in out
 
 
-def test_fair_share_degenerate_share_still_marks_every_print() -> None:
-    segments = [f"line {i} " + "q" * 200 + "\n" for i in range(300)]
-    out = fair_share_stdout(segments, 1_000)
-    assert "across 300 prints" in out
-    # Every print is represented by at least an ellipsis marker.
-    assert out.count("…") >= 300
+_CUT_MARKER = re.compile(r"…\[([\d,]+) lines cut, ([\d,]+) chars\]…")
+
+
+def test_many_prints_show_first_and_last_lines_with_one_counted_marker() -> None:
+    # #1687: 1,202 prints left each a few chars, and the cell came back as
+    # 1,202 lines of bare "…" with neither the first nor the last line.
+    segments = ["FIRST-LINE\n"]
+    segments += [f"cell stdout line {i} {'x' * 20}\n" for i in range(1200)]
+    segments.append("CELL-LAST-LINE\n")
+    cap = 8_000
+
+    out = fair_share_stdout(segments, cap)
+    payload, notice = out.rsplit("\n", 1)
+
+    assert len(payload) <= cap
+    assert payload.startswith("FIRST-LINE\ncell stdout line 0 ")
+    assert payload.endswith("cell stdout line 1199 " + "x" * 20 + "\nCELL-LAST-LINE")
+    # Exactly one elision, and it counts what it stands for.
+    markers = _CUT_MARKER.findall(payload)
+    assert len(markers) == 1
+    shown = [line for line in payload.split("\n") if not _CUT_MARKER.fullmatch(line)]
+    assert payload.count("…") == 2  # the marker's own pair, no bare "…" lines
+    assert all(line + "\n" in segments for line in shown)  # verbatim lines
+    cut_lines = int(markers[0][0].replace(",", ""))
+    assert len(shown) + cut_lines == len(segments)
+    cut_chars = int(markers[0][1].replace(",", ""))
+    assert cut_chars == sum(map(len, segments)) - sum(len(line) + 1 for line in shown)
+    # The budget is spent on text, not on markers.
+    assert sum(len(line) + 1 for line in shown) > cap * 0.9
+    assert notice.startswith("…[stdout truncated: kept ")
+    assert "across 1202 prints" in notice
+    assert f"first and last lines are shown and the {cut_lines:,} between them cut" in notice
+
+
+def test_many_prints_with_one_huge_line_still_show_a_piece_of_it() -> None:
+    # The head's first line is longer than its whole share: a clipped piece of
+    # it beats a head that shows nothing.
+    segments = ["H" * 20_000 + "\n"] + [f"row {i}\n" for i in range(3_000)] + ["DONE\n"]
+    out = fair_share_stdout(segments, 4_000)
+    payload = out.rsplit("\n", 1)[0]
+    assert len(payload) <= 4_000
+    assert payload.startswith("H" * 1_000)
+    assert payload.endswith("row 2999\nDONE")
+    assert len(_CUT_MARKER.findall(payload)) == 1
+
+
+def test_many_prints_spend_the_budget_around_long_lines() -> None:
+    # A long first line and a long last diagnostic: neither side may hand its
+    # room away because no whole line fits it.
+    rows = [f"row {i:04d} {'r' * 20}\n" for i in range(1_000)]
+    segments = ["F" * 5_000 + "\n", *rows, "D" * 6_000 + "\n", "DONE\n"]
+    payload, notice = fair_share_stdout(segments, 8_000).rsplit("\n", 1)
+    assert 8_000 * 0.95 <= len(payload) <= 8_000
+    assert payload.startswith("F" * 1_000)
+    assert payload.endswith("D" * 1_000 + "\nDONE")
+    (cut,) = _CUT_MARKER.findall(payload)
+    total = sum(map(len, segments))
+    kept = int(re.search(r"kept (\d+) of (\d+) chars", notice).group(1))
+    assert kept + int(cut[1].replace(",", "")) == total
+    assert kept > 8_000 * 0.95
+
+
+def test_a_long_final_verdict_survives_a_trailing_blank_line() -> None:
+    # print(text) where text already ends in a newline leaves a blank line
+    # after the verdict; the verdict must still arrive.
+    segments = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    segments.append("v" * 6_000 + " SUMMARY: SUCCESS\n\n")
+    payload = fair_share_stdout(segments, 4_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 4_000
+    assert payload.rstrip("\n").endswith("SUMMARY: SUCCESS")
+    assert payload.startswith("row 0 r")
+    assert len(_CUT_MARKER.findall(payload)) == 1
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n\r\n"])
+def test_a_long_final_line_arrives_whole_when_it_fits(ending: str) -> None:
+    # The verdict leads the last line; a fixed tail share would cut its start.
+    rows = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    last = "FAILED: " + "d" * 4_900 + ending
+    segments = ["START\n", "L" * 6_000 + "\n", *rows, last]
+    payload = fair_share_stdout(segments, 8_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 8_000
+    assert payload.startswith("START\n" + "L" * 100)
+    assert "\nFAILED: " + "d" * 4_900 in payload
+
+
+def test_a_wide_first_line_arrives_whole_when_both_ends_fit() -> None:
+    # A header wider than the head's share still fits beside the last line:
+    # both arrive whole, and the rows between them share what is left.
+    header = "HEADER " + "h" * 3_806 + " END-OF-HEADER\n"
+    rows = [f"row {i:04d} {'r' * 30}\n" for i in range(1_200)]
+    segments = [header, *rows, "DONE\n"]
+    payload = fair_share_stdout(segments, 8_000).rsplit("\n", 1)[0]
+    assert len(payload) <= 8_000
+    assert payload.startswith(header)
+    assert payload.endswith("\nDONE")
+    assert len(_CUT_MARKER.findall(payload)) == 1
+
+
+@pytest.mark.parametrize("cap", [300, 4_000])
+def test_the_tail_never_snaps_onto_blank_lines_alone(cap: int) -> None:
+    segments = [f"row {i} {'r' * 20}\n" for i in range(1_000)]
+    segments.append("v" * 6_000 + " SUMMARY: SUCCESS\n\n")
+    payload = fair_share_stdout(segments, cap).rsplit("\n", 1)[0]
+    assert len(payload) <= cap
+    assert payload.rstrip("\n").endswith("SUMMARY: SUCCESS")
+
+
+def test_a_handful_of_long_prints_keeps_the_fair_share() -> None:
+    # Shares wide enough to read keep the per-print fair share: something from
+    # every print, each with its own counted marker.
+    segments = [f"print-{i}:" + "p" * 1_000 + "\n" for i in range(50)]
+    out = fair_share_stdout(segments, 8_000)
+    for i in range(50):
+        assert f"print-{i}:" in out
+    assert not _CUT_MARKER.search(out)
+    assert "heaviest drops: print" in out
+
+
+@pytest.mark.parametrize("count,width,cap", [
+    (300, 200, 1_000), (1_202, 40, 8_000), (20_000, 8, 16_384), (5, 30_000, 120), (400, 60, 30),
+])
+def test_cut_payload_stays_inside_the_cap(count: int, width: int, cap: int) -> None:
+    segments = [f"{i}:" + "w" * width + "\n" for i in range(count)]
+    payload = fair_share_stdout(segments, cap).rsplit("\n", 1)[0]
+    assert len(payload) <= cap
+    assert payload.count("…\n…") == 0  # never a run of bare ellipses
 
 
 # ── pure policy: ref threshold boundary ───────────────────────────────────
@@ -406,4 +529,5 @@ def test_fair_share_payload_never_exceeds_the_cap() -> None:
     payload = out.rsplit("\n", 1)[0]  # everything before the closing notice
     assert len(payload) <= cap
     assert "across 20000 prints" in out
-    assert "…" in payload  # the drop is still visible
+    assert payload.startswith("line 0\n") and payload.endswith("line 19999")
+    assert len(_CUT_MARKER.findall(payload)) == 1  # the drop is still visible

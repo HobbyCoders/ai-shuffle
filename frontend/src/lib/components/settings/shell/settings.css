@@ -9,6 +9,16 @@
  * mobile/src/mobile.css under "Settings".
  */
 
+/*
+ * Tailwind's layer order, restated. A build links this file's chunk before
+ * the main stylesheet whenever an eagerly loaded component imports it, and
+ * cascade layers are ordered by first appearance: without this line the
+ * `@layer base` below would put base under Tailwind's theme layer, whose
+ * default --font-sans/--font-serif/--font-mono would then beat app.css's
+ * Inter and JetBrains Mono across the whole app.
+ */
+@layer properties, theme, base, components, utilities;
+
 .settings-shell {
 	--st-bg: var(--background);
 	--st-card: var(--card);

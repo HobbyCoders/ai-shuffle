@@ -7,13 +7,14 @@
  * call `settingsNav.go(target)` (links between categories, search results),
  * `selectCategory`, `selectItem` and `setTab`.
  *
- * Stacked (phone) mode: each step deeper pushes a history entry with SvelteKit
- * `pushState`, so Android Back pops one level. SettingsShell feeds
- * `page.state` back in through `followHistory`.
+ * Opening Settings is one history entry of its own (navigation/overlay-history),
+ * so Back from it returns to the chat it was opened over. Stacked (phone) mode:
+ * each step deeper pushes another entry through the shared history queue, so
+ * Android Back pops one level. SettingsShell feeds `page.state` back in
+ * through `followHistory`. Every Settings entry carries `settingsOpen`.
  */
 import { get } from 'svelte/store';
-import { pushState, replaceState } from '$app/navigation';
-import { ignoreRouterNotReady } from '$lib/utils/shallow-history';
+import { appHistory, claimOverlayEntry, registerOverlayKeys, type HistoryState } from '$lib/navigation/app-history.svelte';
 import { activeView, layout } from '$lib/stores/layout.svelte';
 import { isCategoryId, PAGE_TYPES, type CategoryId, type SettingsTarget, type SettingsView } from './types';
 
@@ -25,7 +26,12 @@ export interface SettingsHistoryState {
 	settingsItem?: string;
 	/** Entries below this depth belong to an earlier stack (see `staleBelow`). */
 	settingsStaleBelow?: number;
+	/** The stack stands on the entry Settings' overlay pushed (`SETTINGS_OWNED`). */
+	settingsOwned?: boolean;
 }
+
+// A Settings position belongs to Settings' entries only: a chat entry never copies one.
+registerOverlayKeys('settingsOpen', 'settingsView', 'settingsDepth', 'settingsCategory', 'settingsItem', 'settingsStaleBelow', 'settingsOwned');
 
 /** Old `openSettingsTab(tab)` names and where they live now. */
 export const LEGACY_TAB_MAP: Readonly<Record<string, SettingsTarget>> = {
@@ -165,6 +171,25 @@ function currentEntryId(): number | null {
 	return typeof id === 'number' ? id : null;
 }
 
+/**
+ * The entry Settings writes over or above `current`: `state`, in the stack
+ * `current` belongs to. Each entry of a stack says whether Settings' overlay
+ * pushed its first one (`settingsOwned`), so a reload knows whether closing
+ * Settings may pop them. Set on `state` too, which `noteEntry` remembers.
+ */
+function inStack(state: SettingsHistoryState, current: HistoryState): HistoryState {
+	if (current.settingsOwned === true) state.settingsOwned = true;
+	else delete state.settingsOwned;
+	return { ...state, settingsOpen: true };
+}
+
+/** A queued step as `noteEntry` expects it: settles once the entry exists, rejects when none was written. */
+function landedOrThrow(step: Promise<boolean>): Promise<void> {
+	return step.then((ok) => {
+		if (!ok) throw new Error('no history entry');
+	});
+}
+
 function isChatEntry(state: unknown): boolean {
 	return !!(state as { chatSession?: string } | null | undefined)?.chatSession;
 }
@@ -297,12 +322,8 @@ export class SettingsNavigation {
 			settingsItem: item,
 			...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
 		};
-		try {
-			// Settings' own entry, the one it is standing on.
-			this.noteEntry(state, replaceState('', state as App.PageState));
-		} catch {
-			// Router not ready (tests, early boot): the item still shows.
-		}
+		// Settings' own entry, the one it is standing on.
+		this.noteEntry(state, landedOrThrow(appHistory.replace((current) => inStack(state, current))));
 		this.requestFocus('detail');
 		this.persist();
 	}
@@ -336,8 +357,8 @@ export class SettingsNavigation {
 
 	/** In-UI back button (stacked mode). Pops the history entry it pushed. */
 	back(): void {
-		if (this.stacked && this.depth > 0 && typeof history !== 'undefined') {
-			history.back();
+		if (this.stacked && this.depth > 0) {
+			this.stepBack(1);
 			return;
 		}
 		this.view = this.view === 'detail' ? 'page' : 'index';
@@ -358,8 +379,8 @@ export class SettingsNavigation {
 	/** Return to the index (stacked mode), e.g. before focusing search. */
 	showIndex(): void {
 		if (!this.stacked || this.view === 'index') return;
-		if (this.depth > 0 && typeof history !== 'undefined') {
-			history.go(-this.depth);
+		if (this.depth > 0) {
+			this.stepBack(this.depth);
 			return;
 		}
 		this.view = 'index';
@@ -387,7 +408,7 @@ export class SettingsNavigation {
 		if (this.depth > 0 && this.depth < this.staleBelow) {
 			this.view = 'index';
 			this.notePlace();
-			if (typeof history !== 'undefined') history.go(-this.depth);
+			this.stepBack(this.depth, onScreen);
 			return;
 		}
 		if (position?.settingsCategory && isCategoryId(position.settingsCategory)) {
@@ -396,6 +417,17 @@ export class SettingsNavigation {
 		}
 		this.view = view;
 		this.notePlace();
+	}
+
+	/**
+	 * Step back through Settings' own entries. The shell does not follow the
+	 * app's own steps (another overlay's pop must not move Settings), so the
+	 * place this one lands on is applied here.
+	 */
+	private stepBack(steps: number, onScreen = true): void {
+		void appHistory.back(steps).then((landed) => {
+			if (landed) this.followHistory(landed as SettingsHistoryState, onScreen);
+		});
 	}
 
 	/**
@@ -447,11 +479,12 @@ export class SettingsNavigation {
 	}
 
 	private restoreEntry(position: SettingsHistoryState): void {
-		try {
-			ignoreRouterNotReady(replaceState('', position as App.PageState));
-		} catch {
-			// Router not ready: this entry stays empty until the next visit.
-		}
+		// Written back, the entry is the overlay's again when its stack was (it
+		// says so), so closing Settings in the app pops it and the pages under it.
+		// Router not ready: this entry stays empty until the next visit.
+		void appHistory.replace(() => ({ ...position, settingsOpen: true })).then((ok) => {
+			if (ok && position.settingsOwned === true && get(activeView)?.type === 'settings') claimOverlayEntry('settingsOpen');
+		});
 	}
 
 	/**
@@ -544,13 +577,10 @@ export class SettingsNavigation {
 				...(view === 'detail' && this.selected[this.category] ? { settingsItem: this.selected[this.category] } : {}),
 				...(this.staleBelow ? { settingsStaleBelow: this.staleBelow } : {})
 			};
-			try {
-				landed = pushState('', state as App.PageState);
-				this.depth = depth;
-				pushed = state;
-			} catch {
-				// Router not ready (tests, early boot): the in-UI back still works.
-			}
+			// Router not ready (tests, early boot): the in-UI back still works.
+			landed = landedOrThrow(appHistory.push((current) => inStack(state, current)));
+			this.depth = depth;
+			pushed = state;
 		}
 		this.view = view;
 		if (pushed) this.noteEntry(pushed, landed);

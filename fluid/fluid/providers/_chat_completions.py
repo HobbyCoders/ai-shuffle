@@ -469,7 +469,11 @@ class ChatCompletionsNormalizer:
         out += self._consume_choices(choices, failed=failed)
         if failed:
             self.errored = True
-            out.append(StreamChunk("error", self._error_payload(err)))
+            error = self._error_payload(err)
+            if self._response_meta.get("effective_model"):
+                # Labels the cut-off reply with the model that wrote it.
+                error["reply_model"] = self._response_meta["effective_model"]
+            out.append(StreamChunk("error", error))
             return out
 
         # The terminal chunk (include_usage) carries usage with empty choices —
@@ -569,8 +573,14 @@ class ChatCompletionsNormalizer:
         terminal: dict[str, Any] = {}
         if self.native_stop_reason:
             terminal["native_stop_reason"] = self.native_stop_reason
+        answered: dict[str, Any] = {}
+        if self._response_meta.get("effective_model"):
+            # Labels the stored reply; the guardrail's served_model check
+            # stays on the usage path it has always used.
+            answered["reply_model"] = self._response_meta["effective_model"]
         out.append(StreamChunk(
-            "usage", {"usage": usage, "stop_reason": self._stop_reason, **terminal},
+            "usage",
+            {"usage": usage, "stop_reason": self._stop_reason, **terminal, **answered},
         ))
         out.append(StreamChunk("message_stop", dict(terminal)))
         self.finished = True

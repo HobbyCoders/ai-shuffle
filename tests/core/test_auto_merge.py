@@ -84,8 +84,10 @@ async def test_merge_never_uses_delete_branch_and_records_merged():
     deleted = type("R", (), {"returncode": 0})()
     with patch.object(github_service, "merge_pull", return_value=(True, None)) as merge, \
             patch.object(github_service, "_run_gh", return_value=deleted) as gh, \
-            patch("app.core.session_pr_state.persist_pr_state", AsyncMock()) as persist:
+            patch("app.core.session_pr_state.persist_pr_state", AsyncMock()) as persist, \
+            patch("app.api.git_operations._invalidate_pr_state_cache") as drop_pr_state:
         text = await am._merge(_watch(), GREEN)
+    drop_pr_state.assert_called_once_with()  # the Git panel's next poll sees the merge
     merge.assert_called_once_with("o/r", 7, "squash")
     assert gh.call_args.args[0] == ["api", "-X", "DELETE", "repos/o/r/git/refs/heads/fix/x"]
     assert persist.await_args.kwargs["pr_state"] == "merged"

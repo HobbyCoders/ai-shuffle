@@ -114,7 +114,7 @@ export function explicitlyRequested(command: string, userText: string): boolean 
 export function refusal(command: string, tools: Iterable<string>, userText = ''): string | null {
   const found = classify(command)
   if (!found || !new Set(tools).has(found.tool) || explicitlyRequested(command, userText)) return null
-  return `Use ${found.tool} (or a pipeline if ${found.tool} can't do this).`
+  return `Use ${found.tool} (or another command if ${found.tool} can't do this).`
 }
 
 type IntentRow = { role: string; text?: string; toolResults?: readonly unknown[]; origin?: string }

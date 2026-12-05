@@ -2397,6 +2397,11 @@
     "reason": "Locate image trust metadata during source handover",
     "base_settings": false
   },
+  "SHUFFLE_INSTANCE_LOCK_WAIT_SECONDS": {
+    "kind": "internal",
+    "reason": "Bounded wait for the data-directory instance lock while a previous app process finishes shutting down (#2050); defaults to 40 s, overridden only by tests and diagnostics; not a user preference or behaviour switch",
+    "base_settings": false
+  },
   "SHUFFLE_LAN_PORT": {
     "kind": "infra",
     "reason": "Port of the LAN-sync-only listener a loopback-bound worker opens on all interfaces; off unless set (the desktop app sets it), 0/off disables",

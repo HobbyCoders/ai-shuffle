@@ -167,7 +167,9 @@ async def test_tool_call_without_a_registry_ends_the_turn() -> None:
 
     events = loop.bus.log(loop.session_id)
     assert provider.calls == 1
-    assert not any(isinstance(e, ToolResult) for e in events)
+    # Nothing ran it, but the announced call is still answered (#1770).
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.is_error and "did not complete" in result.output
     done = next(e for e in events if isinstance(e, TurnComplete))
     assert done.stop_reason == "tool_use"
 
@@ -1366,8 +1368,10 @@ async def test_interrupt_during_model_call_reports_partial_model_calls() -> None
     assert not any(isinstance(e, TurnComplete) for e in events)
     # The call itself was marked interrupted, so the loop stopped before
     # dispatching the tool it asked for — a different emission point from the
-    # interrupt-during-dispatch test above.
-    assert not any(isinstance(e, ToolResult) for e in events)
+    # interrupt-during-dispatch test above. Reply settlement still answers
+    # the announced call, as not completed (#1770).
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.is_error and "the turn was stopped" in result.output
     ev = next(e for e in events if isinstance(e, Interrupted))
     assert ev.num_model_calls == 1
 

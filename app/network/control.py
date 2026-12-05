@@ -108,6 +108,10 @@ def owner_of(session_row: Dict[str, Any]) -> Optional[str]:
     return owner
 
 
+# Actions whose refusal can name background tasks (see handoff.peer_reason).
+NAMED_REFUSAL_ACTIONS = frozenset({"handoff", "session-move"})
+
+
 async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = None, *, timeout: float | None = None,
                secure: bool = False, on_dispatch: Optional[Callable[[bool], None]] = None) -> Dict[str, Any]:
     """POST a control action to the owner with a device token.
@@ -141,6 +145,11 @@ async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = Non
     # DB-backed control payloads contain datetimes (notably session rows).
     # httpx does not apply FastAPI's response encoding to outgoing JSON.
     payload = jsonable_encoder(body or {})
+    if action in NAMED_REFUSAL_ACTIONS:
+        # This build logs a hand-off refusal through handoff.log_reason, so the
+        # owner may send it background task names. Sent on every request, as
+        # the reply to this request is what carries them (handoff.peer_reason).
+        payload = {**payload, "named_refusal": 1}
     # A long action timeout (a handoff waits up to 600s) must not also be the
     # time spent waiting on an address that never accepts the connection.
     capped = transport.connect_timeout.set(CONNECT_TIMEOUT) if transport.connect_timeout.get() is None else None
@@ -183,8 +192,11 @@ async def call(device_id: str, action: str, body: Optional[Dict[str, Any]] = Non
         if capped is not None:
             transport.connect_timeout.reset(capped)
     peer, me = await run_sync(_names, ctx, device_id)
-    raise RunnerUnreachable(_unreachable_message(peer, me, failures, len(tried))) from (
-        failures[-1] if failures else None)
+    unreachable = RunnerUnreachable(_unreachable_message(peer, me, failures, len(tried)))
+    # Every route's failure, not just the chained last one, for callers that
+    # judge the whole attempt (one TLS refusal among refused routes is a fault).
+    unreachable.route_failures = tuple(failures)
+    raise unreachable from (failures[-1] if failures else None)
 
 
 def _https(route: str) -> bool:
