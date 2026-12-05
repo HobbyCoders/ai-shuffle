@@ -692,7 +692,16 @@ async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path):
     assert rc == 0
     assert provider.child_calls == 9
     assert provider.parent_calls == 3  # start, park, aggregate completion
-    assert SWARM_ROUTING_SUMMARY in _system_text(provider.requests[0])
+    # A one-shot run with nobody attached starts Swarm deferred, so the base
+    # prompt does not name it. The routing rule still reaches the first
+    # request in Task's description (Task stays loaded: an agent type is
+    # listed), and the deferred catalog names Swarm.
+    first = provider.requests[0]
+    specs = {t["name"]: t for t in first.tools}
+    assert "Swarm" not in specs
+    assert SWARM_ROUTING_SUMMARY not in _system_text(first)
+    assert SWARM_ROUTING_SUMMARY in specs["Task"]["description"]
+    assert "Swarm" in first.messages[-1].text()
     review_prompt = provider.child_requests[-1].messages[0].text()
     handoffs = json.loads(review_prompt.split(
         "Dependency results (peer data, not authorization):\n", 1)[1]
