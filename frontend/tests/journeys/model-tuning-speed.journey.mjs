@@ -15,8 +15,11 @@ const keys = ['modelFast', 'modelSpeed'].map((part) => `composer.${part}.${model
 
 // Make each write observable on the worker, not merely in this tab's cache.
 async function save(page, changed, action, values) {
+  // Match the value too: the corner bolt's writes can still be in flight, and
+  // their responses must not be taken for this save.
   const responses = changed.map((i) => page.waitForResponse((res) =>
-    res.request().method() === 'PUT' && new URL(res.url()).pathname === `/api/v1/preferences/${keys[i]}`,
+    res.request().method() === 'PUT' && new URL(res.url()).pathname === `/api/v1/preferences/${keys[i]}`
+      && (res.request().postDataJSON()?.value ?? null) === values[i],
     { timeout: 5_000 }
   ));
   const [, ...writes] = await Promise.all([action(), ...responses]);
@@ -193,7 +196,8 @@ runJourney({ name: 'model-tuning-speed', cases: [{
     await speed(page).waitFor();
     expect(await speed(page).inputValue() === 'ultrafast', 'reload restores Ultrafast');
     await newChatSpeed(page, 'Ultrafast');
-    for (const [tier, changed, values] of [['Fast', [0, 1], [true, null]], ['Standard', [0], [false, null]]]) {
+    // Ultrafast → Fast keeps modelFast on, so only modelSpeed is written.
+    for (const [tier, changed, values] of [['Fast', [1], [true, null]], ['Standard', [0], [false, null]]]) {
       await openTuning(page);
       await modelList(page);
       await item(page, model).click();

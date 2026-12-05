@@ -87,6 +87,12 @@ interface GitState {
 	/** GitHub-backed features (PR / CI) are usable. Independent of whether LOCAL
 	 *  git works — see `setGithubAuth`. */
 	githubAvailable: boolean;
+	/** The chat's checkout is absent or being prepared on the worker that owns
+	 *  it: an expected state shown as a neutral line, not an error. */
+	checkoutState: CheckoutState | null;
+	/** The owner refused this chat's checkout for good (`checkout_refused`):
+	 *  shown readable on tap with a separate manual Retry. */
+	checkoutRefusal: CheckoutRefusal | null;
 }
 
 // Subset of GitState that we cache per checkout identity
@@ -121,7 +127,9 @@ const EMPTY_STATE: GitState = {
 	stale: false,
 	hydrated: false,
 	prStateStale: false,
-	githubAvailable: true
+	githubAvailable: true,
+	checkoutState: null,
+	checkoutRefusal: null
 };
 
 const MAX_CACHE_ENTRIES = 10;
@@ -272,29 +280,128 @@ function _isServerError(e: unknown): boolean {
 	return isApiError(e) && e.status !== undefined && e.status >= 500;
 }
 
-/** How soon to look again while a session's checkout is still being created. */
-export const CHECKOUT_PREPARING_RETRY_MS = 1000;
-let _preparingRetry: ReturnType<typeof setTimeout> | null = null;
+/** How soon to look again while the chat's checkout is absent or still being
+ *  created on the worker that owns it: 1 s, 2 s, 5 s, then every 15 s. */
+export const CHECKOUT_RETRY_DELAYS_MS = [1000, 2000, 5000, 15000] as const;
+/** Stop looking after this long. Opening the Git control again, or the chat's
+ *  next turn, starts a new round. */
+export const CHECKOUT_RETRY_WINDOW_MS = 3 * 60_000;
+let _checkoutRetry: ReturnType<typeof setTimeout> | null = null;
+/** The round of retries in progress: which checkout, when it began, how many. */
+let _checkoutWait: { key: string | null; startedAt: number; attempt: number } | null = null;
 
-/** The owning worker's 409 for a session checkout it is still creating (#1342):
- *  `{error_code: 'checkout_preparing'}`. A plain 409 (a real failure, or a
- *  worker from before this code) is not this. */
-function _isCheckoutPreparing(e: unknown): boolean {
-	if (!isApiError(e) || e.status !== 409) return false;
-	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
-	return !!detail && typeof detail === 'object' && (detail as { error_code?: unknown }).error_code === 'checkout_preparing';
+/** An expected checkout state answered by the worker that owns the chat's
+ *  checkout: absent there right now, or still being prepared (#1342). */
+export interface CheckoutState {
+	code: 'checkout_absent' | 'checkout_preparing';
+	/** The owning worker's display name, when known. */
+	workerName: string | null;
+	/** The owner's sentence, for clients that only show text. */
+	message: string;
 }
 
-/** Show the neutral not-loaded state, never "Git unavailable" or another
- *  checkout's status, and look again shortly for the same context. */
-function _awaitPreparingCheckout(): void {
-	_update((s) => ({ ...s, status: null, loading: false, hydrated: false, stale: true, error: null }));
-	if (_preparingRetry !== null) clearTimeout(_preparingRetry);
+/** The typed 409 for an expected checkout state, or null for anything else
+ *  (a plain 409 is a real failure). */
+function _checkoutStateOf(e: unknown): CheckoutState | null {
+	if (!isApiError(e) || e.status !== 409) return null;
+	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
+	if (!detail || typeof detail !== 'object') return null;
+	const d = detail as { error_code?: unknown; worker_name?: unknown; error?: unknown };
+	if (d.error_code !== 'checkout_absent' && d.error_code !== 'checkout_preparing') return null;
+	return {
+		code: d.error_code,
+		workerName: typeof d.worker_name === 'string' && d.worker_name ? d.worker_name : null,
+		message: typeof d.error === 'string' ? d.error : e.detail
+	};
+}
+
+/** The scope whose owner refused its checkout for good (`checkout_refused`:
+ *  the chat's own new-branch checkout failed, #2045). Its refusal stays on
+ *  screen, but automatic polling stops for that scope only; a manual Retry or
+ *  any new load clears it. */
+let _refusedScope: string | null = null;
+
+/** Whether the loaded context's checkout was refused for good (polls skip it). */
+function _refused(): boolean {
+	return _refusedScope !== null && _refusedScope === _loadedScope;
+}
+
+/** A final `checkout_refused` answer: the owner's words and its name. */
+export interface CheckoutRefusal {
+	message: string;
+	/** The worker that refused, when known. */
+	workerName: string | null;
+}
+
+/** The typed 409 for a final refusal, or null for anything else. */
+function _checkoutRefusalOf(e: unknown, fallback: string): CheckoutRefusal | null {
+	if (!isApiError(e) || e.status !== 409) return null;
+	const detail = (e.body as { detail?: unknown } | null | undefined)?.detail;
+	if (!detail || typeof detail !== 'object') return null;
+	const d = detail as { error_code?: unknown; worker_name?: unknown; error?: unknown };
+	if (d.error_code !== 'checkout_refused') return null;
+	return {
+		message: (typeof d.error === 'string' && d.error) || e.detail || fallback,
+		workerName: typeof d.worker_name === 'string' && d.worker_name ? d.worker_name : null
+	};
+}
+
+/** The owner refused this scope's checkout for good: show the refusal with its
+ *  manual Retry, and drop any repo state still on screen (another chat's, or
+ *  this one's from before) so no diff, branch or PR poll keeps running on it. */
+function _refuseCheckout(scope: string, refusal: CheckoutRefusal): void {
+	_refusedScope = scope;
+	// A poll already in flight must not land over the refusal (nothing would
+	// correct it: polling stops here). Aborted requests exit silently.
+	_statusAbort?.abort();
+	_diffStatsAbort?.abort();
+	_branchesAbort?.abort();
+	_claimSeq('status', 'diffStats', 'branches', 'prState', 'changedFiles', 'commits', 'worktrees');
+	_update((s) => ({
+		...s,
+		..._cacheableSlice(EMPTY_STATE),
+		loading: false,
+		stale: false,
+		hydrated: true,
+		error: refusal.message,
+		checkoutRefusal: refusal
+	}));
+	if (_loadedKey) {
+		_cache.delete(_loadedKey);
+		_lastPrStateFetch.delete(_loadedKey);
+	}
+}
+
+function _stopCheckoutRetry(): void {
+	if (_checkoutRetry !== null) clearTimeout(_checkoutRetry);
+	_checkoutRetry = null;
+	_checkoutWait = null;
+}
+
+/** Show the neutral checkout line, never "Git unavailable" or another
+ *  checkout's status, and look again with backoff for the same context until
+ *  the retry window closes. */
+function _awaitCheckout(state: CheckoutState): void {
+	_update((s) => ({ ...s, status: null, loading: false, hydrated: false, stale: true, error: null, checkoutState: state }));
 	const key = _loadedKey;
-	_preparingRetry = setTimeout(() => {
-		_preparingRetry = null;
+	const now = Date.now();
+	if (!_checkoutWait || _checkoutWait.key !== key) _checkoutWait = { key, startedAt: now, attempt: 0 };
+	if (_checkoutRetry !== null) clearTimeout(_checkoutRetry);
+	_checkoutRetry = null;
+	const wait = _checkoutWait;
+	const delay = CHECKOUT_RETRY_DELAYS_MS[Math.min(wait.attempt, CHECKOUT_RETRY_DELAYS_MS.length - 1)];
+	if (now + delay - wait.startedAt > CHECKOUT_RETRY_WINDOW_MS) return; // Stop until restarted.
+	wait.attempt += 1;
+	_checkoutRetry = setTimeout(() => {
+		_checkoutRetry = null;
 		if (_loadedKey === key) void git.retryLoad();
-	}, CHECKOUT_PREPARING_RETRY_MS);
+	}, delay);
+}
+
+/** The checkout state is settled (loaded, a real error, or a new context). */
+function _leaveCheckoutState(): void {
+	_stopCheckoutRetry();
+	if (_state.checkoutState) _update((s) => ({ ...s, checkoutState: null }));
 }
 
 // ============================================================================
@@ -538,6 +645,10 @@ async function _loadCore(
 	const cached = _restoreFromCache(key) ?? (!worktreeId && !_branchSessions.has(sessionId ?? '') ? _nonRepoProjects.get(projectId) : undefined);
 	_loadedScope = scope;
 	_loadedKey = key;
+	_refusedScope = null; // Every load asks again (a manual Retry included).
+	// A retry of the same checkout keeps its neutral checkout line on screen; a
+	// new context drops it and its round of retries.
+	if (_checkoutWait && _checkoutWait.key !== key) _stopCheckoutRetry();
 	_update((s) => ({
 		...s,
 		...(s.projectId !== projectId ? _cacheableSlice(EMPTY_STATE) : {}),
@@ -552,7 +663,9 @@ async function _loadCore(
 		stale: true,
 		hydrated: cached ? true : s.contextKey === key && s.hydrated,
 		loading: true,
-		error: null
+		error: null,
+		checkoutState: s.contextKey === key ? s.checkoutState : null,
+		checkoutRefusal: null
 	}));
 
 	const statusSeq = _nextSeq();
@@ -627,8 +740,10 @@ async function _loadCore(
 				contextKey: key,
 				stale: false,
 				hydrated: true,
-				loading: false
+				loading: false,
+				checkoutState: null
 			}));
+			_stopCheckoutRetry();
 
 			_saveToCache(key, newState);
 
@@ -655,8 +770,10 @@ async function _loadCore(
 				contextKey: key,
 				stale: false,
 				hydrated: true,
-				prStateStale: false
+				prStateStale: false,
+				checkoutState: null
 			}));
+			_stopCheckoutRetry();
 			const empty = _cacheableSlice(_state);
 			_saveToCache(key, empty);
 			if (!worktreeId && !_branchSessions.has(sessionId ?? '')) _rememberNonRepo(projectId, empty);
@@ -664,14 +781,21 @@ async function _loadCore(
 		}
 	} catch (e) {
 		if (!isCurrent()) return;
+		const checkout = _checkoutStateOf(e);
+		if (checkout) {
+			_awaitCheckout(checkout);
+			return;
+		}
+		_leaveCheckoutState();
+		const refusal = _checkoutRefusalOf(e, 'Failed to load repository');
+		if (refusal) {
+			_refuseCheckout(scope, refusal);
+			return;
+		}
 		// A 404 on the initial load means the worktree's folder is gone (cleaned-up
 		// / reused worktree session). _checkWorktreeGone clears state to a definitive
 		// no-repo status so the header hides Ship It rather than showing stale controls.
 		if (_checkWorktreeGone(e)) {
-			return;
-		}
-		if (_isCheckoutPreparing(e)) {
-			_awaitPreparingCheckout();
 			return;
 		}
 		const errObj = e as { detail?: string; message?: string; status?: number };
@@ -827,7 +951,7 @@ function _tabHidden(): boolean {
 async function _bgRefreshTick(): Promise<void> {
 	if (_bgRefreshHolders === 0 || _tabHidden()) return;
 	// Never compete with a user-initiated operation or a dead/backing-off context.
-	if (_operationInProgress || _worktreeGone || _isBackingOff()) return;
+	if (_operationInProgress || _worktreeGone || _refused() || _isBackingOff()) return;
 
 	const projectId = _state.projectId;
 	if (!projectId || _state.status?.is_git_repo !== true || _state.status.enclosing_repository_root) return;
@@ -971,6 +1095,10 @@ export const git = {
 		// replaces it would make that effect re-trigger itself forever
 		// (effect_update_depth_exceeded).
 		const prev = untrack(() => ({ ..._state }));
+		// Another chat's "checkout lives on <worker>" line and its retry never
+		// carry over to this one; _loadCore keeps them only for the same key.
+		const sameCheckout = prev.contextKey === key;
+		if (_checkoutWait && _checkoutWait.key !== key) _stopCheckoutRetry();
 		const base = {
 			projectId,
 			worktreeId: worktreeId ?? null,
@@ -979,7 +1107,9 @@ export const git = {
 			loading: true,
 			error: null,
 			contextKey: key,
-			githubAvailable: prev.githubAvailable
+			githubAvailable: prev.githubAvailable,
+			checkoutState: sameCheckout ? prev.checkoutState : null,
+			checkoutRefusal: null
 		};
 		if (cached) {
 			_set({
@@ -1074,8 +1204,11 @@ export const git = {
 	async refreshStatus() {
 		if (!_state.projectId) return;
 		if (_statusInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
+		// The chat's checkout is absent or being prepared on its owner: the
+		// backoff in _awaitCheckout owns the retries, not the regular poll.
+		if (_state.checkoutState) return;
 		// Status alone cannot hydrate the header after an initial owner/network
 		// failure. Retry the coherent load (including branches and PR state),
 		// preserving the session target and the load's overlap/stale-response guards.
@@ -1148,7 +1281,13 @@ export const git = {
 			if (_loadedKey !== key) return;
 			if (_checkWorktreeGone(e)) return; // Worktree deleted — stop polling
 			if (_isServerError(e)) { _recordServerError(); return; }
-			if (_isCheckoutPreparing(e)) { _awaitPreparingCheckout(); return; }
+			const checkout = _checkoutStateOf(e);
+			if (checkout) { _awaitCheckout(checkout); return; }
+			const refusal = _checkoutRefusalOf(e, 'Failed to refresh status');
+			if (refusal) {
+				_refuseCheckout(scope, refusal);
+				return;
+			}
 			const error = e as { detail?: string };
 			_update((s) => ({ ...s, error: error.detail || 'Failed to refresh status' }));
 		} finally {
@@ -1161,7 +1300,7 @@ export const git = {
 	async loadBranches() {
 		if (!_state.projectId) return;
 		if (_branchesInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		const scope = _loadedScope ?? _scopeKey(_state.projectId, _state.worktreeId, _state.sessionId);
 		const key = _identityFor(scope);
 
@@ -1414,7 +1553,7 @@ export const git = {
 	async refreshDiffStats() {
 		if (!_state.projectId) return;
 		if (_diffStatsInFlight) return; // Prevent overlapping requests
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
 		const key = _loadedKey;
 
@@ -1469,7 +1608,7 @@ export const git = {
 	async refreshPrState(force: boolean = false): Promise<boolean | undefined> {
 		if (!_state.projectId) return undefined;
 		if (_prStateInFlight) return undefined;
-		if (_worktreeGone) return undefined; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return undefined; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return undefined;
 		const key = _loadedKey;
 		if (!key) return undefined;
@@ -1595,7 +1734,7 @@ export const git = {
 	async refreshChangedFiles() {
 		if (!_state.projectId) return;
 		if (_changedFilesInFlight) return;
-		if (_worktreeGone) return; // Worktree deleted — stop polling
+		if (_worktreeGone || _refused()) return; // Worktree deleted or checkout refused — stop polling
 		if (_isBackingOff()) return; // Server error backoff — skip this cycle
 		const key = _loadedKey;
 
@@ -1694,6 +1833,8 @@ export const git = {
 		_lastPrStateFetch.clear();
 		_appliedSeq.clear();
 		_worktreeGone = false;
+		_stopCheckoutRetry();
+		_refusedScope = null;
 		_set({ ...EMPTY_STATE });
 	},
 
@@ -1750,6 +1891,25 @@ export const git = {
 		}
 	},
 
+	/** Start a new round of checkout retries (1 s, 2 s, 5 s, 15 s ...) when the
+	 *  chat's checkout is absent or being prepared on its owner: the user opened
+	 *  the Git control again, or the chat's turn started or ended. */
+	recheckCheckout() {
+		if (!_state.checkoutState) return;
+		_stopCheckoutRetry();
+		return git.retryLoad();
+	},
+
+	/** Whether automatic polling is stopped by a `checkout_refused` answer (for tests). */
+	get checkoutRefused() {
+		return _refused();
+	},
+
+	/** Whether a round of checkout retries is scheduled (for tests). */
+	get checkoutRetryPending() {
+		return _checkoutRetry !== null;
+	},
+
 	/** Retry against the current session owner after an unavailable-worker error. */
 	retryLoad() {
 		if (!_state.projectId) return;
@@ -1777,6 +1937,8 @@ export const git = {
 		_statusInFlight = false;
 		_diffStatsInFlight = false;
 		_branchesInFlight = false;
+		// The chat's turn ended: its owner may have prepared the checkout now.
+		if (_state.checkoutState) { void git.recheckCheckout(); return; }
 		// refreshStatus releases a pending fetch only after its response, never
 		// from the cached status that may belong to the chat we just left.
 		git.refreshStatus();
@@ -1870,6 +2032,8 @@ export interface GitSnapshot {
 	stale: boolean;
 	hydrated: boolean;
 	githubAvailable: boolean;
+	checkoutState: CheckoutState | null;
+	checkoutRefusal: CheckoutRefusal | null;
 }
 
 export const gitSnapshot = createDerived<GitSnapshot>(() => ({
@@ -1885,5 +2049,7 @@ export const gitSnapshot = createDerived<GitSnapshot>(() => ({
 	prStateStale: _state.prStateStale,
 	stale: _state.stale,
 	hydrated: _state.hydrated,
-	githubAvailable: _state.githubAvailable
+	githubAvailable: _state.githubAvailable,
+	checkoutState: _state.checkoutState,
+	checkoutRefusal: _state.checkoutRefusal
 }));

@@ -9,6 +9,7 @@ import logging
 import os
 import stat
 import subprocess
+import time
 from collections import OrderedDict
 from functools import wraps
 from typing import get_type_hints
@@ -26,11 +27,19 @@ logger = logging.getLogger(__name__)
 # Suppress repeated polling failures without silencing new causes at capacity.
 _forward_failures = OrderedDict()
 _FORWARD_FAILURE_LIMIT = 2048
+# A forwarded Git call at least this slow (round trip or owner side) is logged
+# at INFO with its inner action; the access log only names the control URL.
+_SLOW_GIT_MS = float(os.environ.get("ACCESS_LOG_SLOW_MS", "1500"))
 
 
 def _warn_forward_failure(target, action, values, status, detail):
+    """Warn once per (worker, action, status); repeats go to DEBUG.
+
+    Keyed on the action and status, not the free-text reason: a reason that
+    names a chat, path or timing would otherwise warn on every variation.
+    """
     reason = str(detail)
-    key = (target, action, values.get("project_id"), values.get("session_id"), status, reason)
+    key = (target, action, status)
     repeat = key in _forward_failures
     _forward_failures[key] = None
     _forward_failures.move_to_end(key)
@@ -38,6 +47,69 @@ def _warn_forward_failure(target, action, values, status, detail):
         _forward_failures.popitem(last=False)
     log = logger.debug if repeat else logger.warning
     log("Forwarded Git action %s to %s: inner status=%s reason=%s", action, target, status, reason)
+
+
+def _worker_name(device_id):
+    """The display name this worker knows for *device_id*, or ``None``."""
+    try:
+        from app.network import engine
+
+        ctx = engine.context()
+        member = ctx.member(device_id) if ctx else None
+        return (member.name or None) if member else None
+    except Exception:  # noqa: BLE001 - a name is cosmetic
+        return None
+
+
+def _checkout_state(status, detail, owner):
+    """The typed checkout state of an owner's 409, or ``None`` for anything else.
+
+    Owners from before typed states answer ``checkout_preparing`` without a
+    worker name and an absent checkout as plain text; both still map here, with
+    the name this worker knows for the owner.
+    """
+    from app.api.git_helpers import CHECKOUT_ABSENT, CHECKOUT_STATES, checkout_state_detail
+
+    if status != 409:
+        return None
+    if isinstance(detail, dict) and detail.get("error_code") in CHECKOUT_STATES:
+        code, name = detail["error_code"], detail.get("worker_name")
+    elif isinstance(detail, str) and detail.startswith("This session's checkout is not available on this device."):
+        code, name = CHECKOUT_ABSENT, None
+    else:
+        return None
+    return checkout_state_detail(code, name or _worker_name(owner), fallback="the worker that runs this chat")
+
+
+def _log_forward_timing(target, action, started, result):
+    """Name the inner action of a forwarded Git call, and where its time went."""
+    total_ms = (time.monotonic() - started) * 1000
+    owner_ms = result.get("owner_ms") if isinstance(result, dict) else None
+    slow = total_ms >= _SLOW_GIT_MS or (isinstance(owner_ms, (int, float)) and owner_ms >= _SLOW_GIT_MS)
+    (logger.info if slow else logger.debug)(
+        "Forwarded Git action %s to %s took %.0f ms (owner side %s ms, status %s)",
+        action, target, total_ms,
+        "unknown" if not isinstance(owner_ms, (int, float)) else f"{owner_ms:.0f}",
+        result.get("status") if isinstance(result, dict) else None,
+    )
+
+
+async def _timed_owner_call(kind, body, call):
+    """Run an owner-side Git action, report its duration as ``owner_ms``, and
+    log a slow one with its action so the slow request can be named here too."""
+    started = time.monotonic()
+    result = None
+    try:
+        result = await call
+        return result
+    finally:
+        owner_ms = round((time.monotonic() - started) * 1000, 1)
+        if isinstance(result, dict):
+            result["owner_ms"] = owner_ms
+        (logger.info if owner_ms >= _SLOW_GIT_MS else logger.debug)(
+            "%s Git action %s ran here in %.0f ms (status %s)", kind, body.get("action"), owner_ms,
+            result.get("status") if isinstance(result, dict) else "refused",
+        )
 
 
 def checkout_probe_error(exc):
@@ -206,6 +278,7 @@ def session_git_action(endpoint):
         # by its shared id, which the owner maps to its own checkout.
         if session.get("project_v2_id"):
             params["project_id"] = session["project_v2_id"]
+        started = time.monotonic()
         try:
             result = await control.call(owner, "session-git", {
                 "action": endpoint.__name__, "session_id": session_id, "params": params,
@@ -218,15 +291,35 @@ def session_git_action(endpoint):
         except control.ControlRefused as exc:
             _warn_forward_failure(owner, endpoint.__name__, values, 409, str(exc))
             raise HTTPException(409, str(exc)) from exc
+        _log_forward_timing(owner, endpoint.__name__, started, result)
         if result["status"] >= 400:
+            state = _checkout_state(result["status"], result["detail"], owner)
+            if state is not None:
+                # Expected: the checkout lives on the owner and is absent or
+                # still being prepared there. Not a failure worth a warning.
+                logger.debug("Forwarded Git action %s to %s: %s", endpoint.__name__, owner, state["error_code"])
+                raise HTTPException(409, state)
             _warn_forward_failure(owner, endpoint.__name__, values, result["status"], result["detail"])
-            raise HTTPException(result["status"], result["detail"])
+            detail = result["detail"]
+            if isinstance(detail, dict) and detail.get("error_code") == "checkout_refused" \
+                    and not detail.get("worker_name"):
+                # Name the worker that refused (an older owner does not), in
+                # the badge and in the reason it shows on tap.
+                name = _worker_name(owner)
+                detail = {**detail, "worker_name": name}
+                if name and isinstance(detail.get("error"), str):
+                    detail["error"] = detail["error"].replace(" on this device", f" on {name}", 1)
+            raise HTTPException(result["status"], detail)
         return result["result"]
 
     return routed
 
 
 async def handle_session_git(body, from_device):
+    return await _timed_owner_call("Session", body, _handle_session_git(body, from_device))
+
+
+async def _handle_session_git(body, from_device):
     # Import only the explicit action catalog, never a peer-selected module or URL.
     from app.api import git, git_ai, git_operations, github  # noqa: F401
 
@@ -326,8 +419,9 @@ async def _route_project_git(endpoint, values, worker_id, branch):
     params = jsonable_encoder({k: v for k, v in values.items() if k not in {"request", "token"}})
     params["project_id"] = identity["project_v2"]["id"]
     payload = {"action": endpoint.__name__, "project_id": params["project_id"], "branch": branch, "params": params}
+    started = time.monotonic()
     try:
-        result = (await handle_project_git(payload, local) if target == local else
+        result = (await _handle_project_git(payload, local) if target == local else
                   await control.call(target, "project-git", payload,
                                      timeout=20.0 if values["request"].method == "GET" else 300.0))
     except control.RunnerUnreachable as exc:  # maybe-applied: _unconfirmed_detail words it
@@ -339,6 +433,8 @@ async def _route_project_git(endpoint, values, worker_id, branch):
     except control.ControlRefused as exc:
         _warn_forward_failure(target, endpoint.__name__, values, 409, str(exc))
         raise HTTPException(409, str(exc)) from exc
+    if target != local:
+        _log_forward_timing(target, endpoint.__name__, started, result)
     if result["status"] >= 400:
         _warn_forward_failure(target, endpoint.__name__, values, result["status"], result["detail"])
         raise HTTPException(result["status"], result["detail"])
@@ -448,6 +544,10 @@ def _is_plain_project_folder(path):
 
 
 async def handle_project_git(body, from_device):
+    return await _timed_owner_call("Project", body, _handle_project_git(body, from_device))
+
+
+async def _handle_project_git(body, from_device):
     from app.api import git  # noqa: F401
     from app.api.git_helpers import _worker_checkout_scope
     from app.core.checkout_manager import _dir_is_worktree, _resolve_checkout_path
@@ -511,7 +611,7 @@ async def handle_project_git(body, from_device):
         # read. Retry only an exact, proven replacement, never another folder.
         current = await run_sync(resolve_catalog_project, project_id)
         if current and current["id"] != project["id"]:
-            return await handle_project_git({
+            return await _handle_project_git({
                 **body, "project_id": current["id"],
                 "params": {**params, "project_id": current["id"]},
             }, from_device)

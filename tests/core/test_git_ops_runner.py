@@ -625,3 +625,104 @@ def test_executor_heartbeats_updated_at_at_start(project):
 
 def test_sweep_once_reports_both_tables(mock_db):
     assert set(git_ops_runner.sweep_once()) == {"git_ops", "upload_blobs", "project_setup_requests"}
+
+
+# ═══ queued age limit ════════════════════════════════════════════════════════
+
+
+def _backdate_created(op_id: str, minutes: int):
+    from datetime import datetime, timedelta, timezone
+    from app.db.base import get_db
+
+    old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=minutes)
+    with get_db() as conn:
+        conn.cursor().execute(
+            "UPDATE git_ops SET created_at = %s, updated_at = %s WHERE id = %s", (old, old, op_id)
+        )
+
+
+async def test_a_queued_op_never_claimed_expires_with_a_terminal_state(project):
+    """Also right after a start: an op queued while this worker was offline
+    for hours, for a chat deleted since, expires before the claim, never runs late."""
+    old = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                               params={"branch": "feat/old", "create_new_branch": True, "session_id": "gone-chat"})
+    fresh = _queue(project, branch="feat/new")
+    _backdate_created(old["id"], 31)
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-new")):
+        assert await git_ops_runner.claim_once() == 1  # Only the fresh one runs.
+    expired = _got(old["id"])
+    assert expired["status"] == "error"
+    assert expired["result"]["error_code"] == git_ops_db.EXPIRED_CODE
+    assert _got(fresh["id"])["status"] == "done"
+
+
+def test_a_chats_queued_new_branch_op_is_kept_but_stops_reading_as_preparing(project):
+    """#2045: a chat's own new-branch op is its durable intent; a failed one
+    refuses its turns. It stays queued for the next turn to claim inline, but a
+    status read no longer waits on it."""
+    from app.db import database
+
+    database.create_session("chat-1", "default", project_v2_id=project["id"])
+    op = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                              params={"branch": "feat/x", "create_new_branch": True, "session_id": "chat-1"})
+    orphan = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                                  params={"branch": "feat/y", "session_id": "gone-chat"})
+    for row in (op, orphan):
+        _backdate_created(row["id"], 31)
+    assert [r["id"] for r in git_ops_db.expire_stale_queued(ME)] == [orphan["id"]]
+    assert _got(op["id"])["status"] == "queued"
+    # Pure reads: the intent still exists, but it is not "coming".
+    assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
+    assert git_ops_db.find_matching(ME, project["id"], "ensure_worktree", "feat/x", skip_stale_queued=True) is None
+    assert git_ops_db.find_queued(ME, project["id"], "ensure_worktree", "feat/x")["id"] == op["id"]
+
+
+async def test_an_old_peers_unnamed_new_branch_op_never_expires(project):
+    """A pre-#1528 peer queues a new-branch op with no ``session_id``. Nothing
+    says its chat is gone, so a late start still creates the branch."""
+    op = git_ops_db.insert_op(ME, "ensure_worktree", project_v2_id=project["id"],
+                              params={"branch": "feat/old-peer", "create_new_branch": True})
+    _backdate_created(op["id"], 600)
+    assert git_ops_db.expire_stale_queued(ME) == []
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-old-peer")):
+        assert await git_ops_runner.claim_once() == 1
+    assert _got(op["id"])["status"] == "done"
+
+
+async def test_an_unnamed_existing_branch_op_still_expires(project):
+    """Current workers queue existing-branch checkouts without a ``session_id``;
+    one left queued for hours (worker down, chat deleted meanwhile) expires
+    rather than making a checkout nobody waits for."""
+    op = _queue(project, branch="feat/existing", create_new_branch=False)
+    _backdate_created(op["id"], 600)
+    assert [r["id"] for r in git_ops_db.expire_stale_queued(ME)] == [op["id"]]
+    assert _got(op["id"])["result"]["error_code"] == git_ops_db.EXPIRED_CODE
+
+
+async def test_a_setup_queued_for_an_offline_worker_never_expires(project, monkeypatch):
+    """A Workers-tab setup for a worker that is offline (shared database) is
+    meant to run when it is back, however long that takes."""
+    from app.core import project_setup
+
+    op = git_ops_db.insert_op(ME, "setup_project", project_v2_id=project["id"],
+                              params={"origin": "git:example/repo"})
+    _backdate_created(op["id"], 600)
+    assert git_ops_db.expire_stale_queued(ME) == []
+    spawned = MagicMock()
+    monkeypatch.setattr(project_setup, "spawn", spawned)
+    assert await git_ops_runner.claim_once() == 1
+    assert spawned.call_args.args[0]["id"] == op["id"]
+
+
+async def test_a_failed_expiry_never_stops_the_claim_pass(project, monkeypatch):
+    op = _queue(project)
+    monkeypatch.setattr(git_ops_db, "expire_stale_queued", MagicMock(side_effect=RuntimeError("db hiccup")))
+    from app.core import checkout_manager
+
+    with patch.object(checkout_manager, "ensure_checkout", MagicMock(return_value="/w/feat-x")):
+        assert await git_ops_runner.claim_once() == 1
+    assert _got(op["id"])["status"] == "done"
