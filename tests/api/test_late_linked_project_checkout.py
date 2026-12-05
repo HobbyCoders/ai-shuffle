@@ -117,7 +117,8 @@ def test_cleanup_busy_check_sees_chats_on_either_identity(repo, monkeypatch):
 # first git/status of a new worktree chat on another worker can arrive before
 # that worker's queued ``ensure_worktree`` op has created the checkout; that
 # 409 carries ``error_code: checkout_preparing`` so the UI waits instead of
-# showing "Git unavailable". With no such op it stays the plain 409.
+# showing "Git unavailable". With no such op (or a failed lookup) it answers
+# ``checkout_absent``: the chat's next turn prepares it.
 
 PREPARING_SESSION = {"id": "s1", "project_v2_id": "pv2", "branch": "feature/x"}
 
@@ -128,8 +129,8 @@ def no_checkout(monkeypatch):
     monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda session: None)
     calls = []
 
-    def find_matching(runner_id, project_v2_id, op, branch=None):
-        calls.append((project_v2_id, op, branch))
+    def find_matching(runner_id, project_v2_id, op, branch=None, *, skip_stale_queued=False):
+        calls.append((project_v2_id, op, branch, skip_stale_queued))
         return find_matching.row
 
     find_matching.row = None
@@ -145,22 +146,52 @@ def test_queued_ensure_worktree_answers_checkout_preparing(no_checkout):
     assert exc.value.status_code == 409
     assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_PREPARING
     assert isinstance(exc.value.detail["error"], str)
-    assert calls == [("pv2", "ensure_worktree", "feature/x")]
+    # A queued op past its age limit is stuck, not coming.
+    assert calls == [("pv2", "ensure_worktree", "feature/x", True)]
 
 
-def test_no_pending_op_keeps_the_plain_409(no_checkout):
+def test_no_pending_op_answers_checkout_absent(no_checkout):
     with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
         git_helpers._resolve_working_dir("p", session_id="s1")
     assert exc.value.status_code == 409
-    assert isinstance(exc.value.detail, str)
-    assert "not available on this device" in exc.value.detail
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
+    assert "next time the chat runs" in exc.value.detail["error"]
 
 
-def test_a_failed_lookup_keeps_the_plain_409(no_checkout, monkeypatch):
+def test_a_failed_new_branch_op_answers_the_turn_refusal_not_a_state(no_checkout, monkeypatch):
+    """#2045: every turn of a chat whose own new-branch checkout failed is
+    refused, so the panel must not say the next turn will prepare it."""
+    failed = {"id": "op1", "status": "error", "params": {"branch": "feature/x", "session_id": "s1"},
+              "result": {"error": "fatal: invalid reference: main"}}
+    monkeypatch.setattr(git_ops_db, "latest_session_op", lambda runner, op, sid: failed if sid == "s1" else None)
+    with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
+        git_helpers._resolve_working_dir("p", session_id="s1")
+    assert exc.value.status_code == 409
+    # A real refusal, typed so a viewer stops polling; the text is the turn's.
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_REFUSED
+    assert "could not be created" in exc.value.detail["error"]
+    assert "Start a new chat" in exc.value.detail["error"]
+
+
+@pytest.mark.parametrize("stale", [
+    {"status": "running", "updated_at": "2020-01-01T00:00:00+00:00", "created_at": "2020-01-01T00:00:00+00:00"},
+    {"status": "queued", "created_at": "2020-01-01T00:00:00+00:00"},
+], ids=["crashed-claim", "queued-past-age-limit"])
+def test_a_stale_own_new_branch_op_answers_absent_not_preparing(no_checkout, monkeypatch, stale):
+    """Nothing is preparing a crashed or long-queued op, so the panel must not
+    say "being set up"; it still never resolves to another chat's checkout."""
+    op = {"id": "op1", "params": {"branch": "feature/x", "session_id": "s1"}, **stale}
+    monkeypatch.setattr(git_ops_db, "latest_session_op", lambda runner, kind, sid: op if sid == "s1" else None)
+    with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
+        git_helpers._resolve_working_dir("p", session_id="s1")
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
+
+
+def test_a_failed_lookup_answers_checkout_absent(no_checkout, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(git_ops_db, "find_matching", broken)
     with pytest.raises(git_helpers.SessionCheckoutUnavailable) as exc:
         git_helpers._resolve_working_dir("p", session_id="s1")
-    assert isinstance(exc.value.detail, str)
+    assert exc.value.detail["error_code"] == git_helpers.CHECKOUT_ABSENT
