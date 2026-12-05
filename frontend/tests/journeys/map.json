@@ -43,6 +43,7 @@
 				"frontend/src/lib/components/chat/BoundedTranscriptRows.svelte",
 				"frontend/src/lib/services/session-navigation.ts",
 				"frontend/src/lib/services/live-sync.ts",
+				"frontend/src/lib/services/preference-sync.ts",
 				"frontend/src/lib/api/client.ts",
 				"frontend/src/lib/api/sessions.ts",
 				"frontend/src/routes/+page.svelte",
@@ -658,6 +659,17 @@
 			]
 		},
 		{
+			"why": "the approval prompt: it says in plain words what will run, shows the exact input, and Approve and Deny work",
+			"journeys": ["approval-prompt"],
+			"globs": [
+				"frontend/src/lib/components/PermissionRequest.svelte",
+				"frontend/src/lib/components/PermissionQueue.svelte",
+				"frontend/src/lib/components/permission-summary.ts",
+				"mobile/src/shell/MobilePromptDock.svelte",
+				"frontend/tests/journeys/approval-prompt.journey.mjs"
+			]
+		},
+		{
 			"why": "what waits on you: the Needs you lane and the tab title stay real prompts only, whatever an older worker still sends about suggested tasks",
 			"journeys": ["retired-task-chips"],
 			"globs": [
@@ -997,6 +1009,11 @@
 			"why": "the sidebar-truth cases, which two journey files run in halves",
 			"journeys": ["sidebar-truth", "sidebar-truth-2"],
 			"globs": ["frontend/tests/journeys/sidebar-truth*"]
+		},
+		{
+			"why": "how a preference choice is kept and synced: sidebar-truth's project-choice-survives reads the composer's remembered project (#2130 changed this and its pull request never ran sidebar-truth)",
+			"journeys": ["sidebar-truth", "sidebar-truth-2"],
+			"globs": ["frontend/src/lib/services/preference-sync.ts", "frontend/src/lib/services/live-sync.ts"]
 		},
 		{
 			"why": "the stop-with-queued-messages cases, which two journey files run in halves",

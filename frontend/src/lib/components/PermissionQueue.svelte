@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
+	import { approvalSummary, appToolName, inputHasHidden, revealHidden } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -168,11 +169,18 @@
 		answerAll('allow', e);
 	}
 
-	// Get a short summary for queued items
+	// Get a short summary for queued items. Hidden characters are written out,
+	// as on the prompt, since Allow All can answer a chip without opening it.
 	function getShortSummary(req: PermissionRequestData): string {
+		return revealHidden(rawShortSummary(req));
+	}
+
+	function rawShortSummary(req: PermissionRequestData): string {
 		const input = req.tool_input;
 		if (isGuardrailRequest(req)) return guardrailSummary(req);
-		switch (req.tool_name) {
+		// Same classification as the prompt, so `mcp__builtins__Task` is a Task
+		// and a foreign server's `Bash` gets no snippet.
+		switch (appToolName(req.tool_name)) {
 			case 'Bash':
 				return String(input.command || '').split(' ')[0];
 			case 'Read':
@@ -190,7 +198,8 @@
 				}
 			case 'Task':
 			case 'Agent':
-				return String(input.description || '').substring(0, 20);
+				// The agent it starts, not the model's own description of the task.
+				return String(input.agent || input.subagent_type || '').substring(0, 20);
 			default:
 				return '';
 		}
@@ -294,11 +303,16 @@
 							{#each requests.slice(1) as req, idx}
 								<div class="queue-item inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs border {getToolColor(req.tool_name)}">
 									<span class="font-mono text-[10px] opacity-60">{idx + 2}</span>
-									<span class="font-medium">{isGuardrailRequest(req) ? 'Safety check' : req.tool_name}</span>
+									<span class="font-medium" title={req.tool_name}>{isGuardrailRequest(req) ? 'Safety check' : approvalSummary(req).toolLabel}</span>
 									{#if getShortSummary(req)}
 										<span class="truncate max-w-[80px] sm:max-w-[120px] opacity-75" title={getShortSummary(req)}>
 											{getShortSummary(req)}
 										</span>
+									{/if}
+									<!-- Never truncated and readable without hovering: Allow All can
+									     answer this request without its prompt being opened. -->
+									{#if inputHasHidden(req.tool_input)}
+										<span class="queue-hidden font-medium">Hidden characters</span>
 									{/if}
 								</div>
 							{/each}
@@ -350,6 +364,12 @@
 	.queue-item:nth-child(4) { animation-delay: 90ms; }
 	.queue-item:nth-child(5) { animation-delay: 120ms; }
 	.queue-item:nth-child(n+6) { animation-delay: 150ms; }
+
+	/* Readable text, like the prompt's caution line (warning on light falls below 4.5:1). */
+	.queue-hidden {
+		color: var(--foreground);
+		white-space: nowrap;
+	}
 
 	@keyframes item-enter {
 		from {
