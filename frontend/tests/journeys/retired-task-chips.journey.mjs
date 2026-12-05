@@ -8,8 +8,11 @@
 // Cases:
 //   old-signals    no tray, no row words, nothing in Needs you or the tab title,
 //                  no call to the old endpoints, across a chat switch and a reload
-//   real-question  a real AskUser still lifts its row and counts once in the title
-//                  with old counts arriving beside it; answering moves it back
+//   real-question  a real AskUser counts once in the title with old counts
+//                  arriving beside it and still lifts its row once the chat is
+//                  not open
+//   answered       back in that chat from Needs you, answering clears the title
+//                  count and moves the row back to Active once the user leaves
 //   stream         a tool turn with old frames arriving mid-turn streams and folds
 //                  as usual and never lands in Needs you
 import { runJourney } from './runner.mjs';
@@ -102,6 +105,13 @@ async function expectNoChips(page, called, { title = TITLE } = {}) {
 	expect(called.length === 0, `no call to the old endpoints: ${called.join(', ')}`);
 }
 
+/** Leave the open chat for a new one, from the sidebar's New chat. */
+async function leaveChat(page) {
+	await showSidebar(page);
+	await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+	await waitChat(page, { surface: 'new' });
+}
+
 async function expectLaneEmpty(page) {
 	const { needs } = await lanes(page);
 	expect(needs === '', `nothing waits in Needs you (got "${needs.slice(0, 120)}")`);
@@ -157,35 +167,82 @@ const OLD_SIGNALS = {
 	}
 };
 
+/** A chat on the old worker whose agent has asked a real AskUser question. */
+async function askQuestion(ctx) {
+	const { page, variant } = ctx;
+	ctx.called = await oldWorker(page);
+	await openNewChat(ctx, { project: PROJECT });
+	// Bypass: the AskUser call runs from a code-mode cell, which prompts under
+	// Ask on some hosts (see pickAccess); this journey judges the attention.
+	await pickAccess(page, 'Bypass');
+	ctx.token = `ask-${uniq()}`;
+	await typeAndSend(page, `decide ${ctx.token} ${scriptTag(variant, 'ask-question')}`);
+	await page.getByText("I've asked in the question tray.", { exact: false }).last().waitFor({ timeout: 90_000 });
+	await waitChat(page, { streaming: 'false' }, { timeout: 60_000 });
+	ctx.chatId = await chatIdByToken(page, ctx.token);
+}
+
+/** Leave the open chat and load the page again, so the question lifts its row. */
+async function leaveAndReload(page) {
+	await leaveChat(page);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	// A new step once the recorder has seen the old page go: the reload itself
+	// is not the app going backwards; what boots next is judged.
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
+const answerForm = (page) => page.getByRole('form', { name: 'Answer questions' });
+
 const REAL_QUESTION = {
 	name: 'real-question',
-	setup: async (ctx) => {
-		const { page, variant } = ctx;
-		ctx.called = await oldWorker(page);
-		await openNewChat(ctx, { project: PROJECT });
-		// Bypass: the AskUser call runs from a code-mode cell, which prompts under
-		// Ask on some hosts (see pickAccess); this journey judges the attention.
-		await pickAccess(page, 'Bypass');
-		ctx.token = `ask-${uniq()}`;
-		await typeAndSend(page, `decide ${ctx.token} ${scriptTag(variant, 'ask-question')}`);
-		await page.getByText("I've asked in the question tray.", { exact: false }).last().waitFor({ timeout: 90_000 });
-		await waitChat(page, { streaming: 'false' }, { timeout: 60_000 });
-		ctx.chatId = await chatIdByToken(page, ctx.token);
-	},
+	setup: askQuestion,
 	async act({ page, mark, called, token, chatId }) {
-		const form = page.getByRole('form', { name: 'Answer questions' });
-
 		await mark('the question waits while old counts arrive');
 		await deliver(page, oldFrames(chatId));
 		await page.waitForTimeout(1200);
-		expect((await lanes(page)).needs.includes(token), 'the question lifts its row to Needs you');
 		await expectNoChips(page, called, { title: `(1) ${TITLE}` });
 
+		// The open chat's row keeps its section while the user is on it. The
+		// server's list of waiting chats, sent when the page connects, is what
+		// lifts a row that is not open, so leave the chat and load the page.
+		await mark('leave the chat and reload');
+		await leaveAndReload(page);
+		await mark('page reloaded: the question lifts its row to Needs you');
+		await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
+		await showSidebar(page);
+		const lifted = await page.waitForFunction(
+			(text) => (document.querySelector('[data-group="needs-you"]')?.textContent ?? '').includes(text),
+			token,
+			{ timeout: 15_000 }
+		).then(() => true, () => false);
+		expect(lifted, 'the question lifts its row to Needs you');
+	}
+};
+
+const ANSWERED = {
+	name: 'answered',
+	// Back in the chat from its lifted row, unrecorded: how a reloaded chat paints
+	// its waiting question is not what this journey judges.
+	setup: async (ctx) => {
+		const { page } = ctx;
+		await askQuestion(ctx);
+		await leaveAndReload(page);
+		await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
+		await showSidebar(page);
+		await page.locator(`[data-group="needs-you"] [data-session-card="${ctx.chatId}"] > .scard`).click({ timeout: 15_000 });
+		await waitChatOpen(page);
+		await answerForm(page).getByRole('radio', { name: /^Amber/ }).waitFor({ timeout: 15_000 });
+	},
+	async act({ page, mark, called, token }) {
+		const form = answerForm(page);
 		await mark('answer');
 		await form.getByRole('radio', { name: /^Amber/ }).check();
 		await form.getByRole('button', { name: 'Send answer', exact: true }).click();
 		await waitTurnSettled(page, { text: 'Thanks. I received:' });
 		await page.waitForFunction((title) => document.title === title, TITLE, { timeout: 15_000 });
+
+		await mark('leave the chat again');
+		await leaveChat(page);
 		const after = await lanes(page);
 		expect(!after.needs.includes(token), 'answering moves the row out of Needs you');
 		expect(after.active.includes(token), 'the row is back in Active');
@@ -217,5 +274,5 @@ const STREAM = {
 await runJourney({
 	name: 'retired-task-chips',
 	allow: [...DEV_INSTANCE_NOISE],
-	cases: [OLD_SIGNALS, REAL_QUESTION, STREAM]
+	cases: [OLD_SIGNALS, REAL_QUESTION, ANSWERED, STREAM]
 });

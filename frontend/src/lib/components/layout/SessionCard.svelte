@@ -37,8 +37,10 @@
 	 * moves to Snoozed only once a time is picked. A press-and-hold starts
 	 * selection, where a tap toggles the row's checkmark. A mouse never
 	 * swipes: on a pointer that hovers, the same actions sit at the row's right
-	 * edge on hover. Settle has no Undo, since a settled session is one tap from
-	 * Active. Snooze sits beside Settle on an active row and beside Move to
+	 * edge on hover, as 32px targets inside the row. From the keyboard, Right
+	 * and Left move from the row into those actions (the sidebar's list is one
+	 * Tab stop), and they show while one holds focus. Settle has no Undo, since
+	 * a settled session is one tap from Active. Snooze sits beside Settle on an active row and beside Move to
 	 * Active on a settled one; a snoozed row offers Unsnooze, Snooze (a new wake
 	 * time) and Settle, and its line two says when it wakes. Rename, Fork, Copy
 	 * session ID and Delete live on the header session-title menu; on a desktop
@@ -146,6 +148,11 @@
 		 *  actions menu at this viewport point. A touch long press keeps
 		 *  starting selection instead. */
 		onContextMenu?: (sessionId: string, x: number, y: number) => void;
+		/** Set by a list that gives its rows one Tab stop (a roving tab stop):
+		 *  true on the row that holds it. The row's own controls then leave the
+		 *  Tab order too; the list moves focus to them with the arrow keys.
+		 *  Unset, the row and each of its controls are Tab stops. */
+		tabStop?: boolean;
 	}
 
 	let {
@@ -166,8 +173,25 @@
 		onOpen,
 		onSettled,
 		onSnooze,
-		onContextMenu
+		onContextMenu,
+		tabStop
 	}: Props = $props();
+
+	const roving = $derived(tabStop !== undefined);
+	/** The row's inner control holding focus in a roving list ('pr' or an
+	 *  action). While it does, it is the list's one Tab stop, so Shift+Tab
+	 *  leaves the list instead of stopping on this row first. */
+	let focusedControl = $state<string | null>(null);
+	/** The row's inner controls: out of the Tab order in a roving list,
+	 *  except the one holding focus. */
+	const controlTabIndex = (key: string) => (roving ? (focusedControl === key ? 0 : -1) : undefined);
+	const innerTabIndex = $derived(controlTabIndex('pr'));
+	const controlFocus = (key: string) => ({
+		onfocus: () => (focusedControl = key),
+		onblur: () => {
+			if (focusedControl === key) focusedControl = null;
+		}
+	});
 
 	const live = $derived(isLiveStatus(status));
 	// Seconds tick only while the agent is working right now. A row waiting on
@@ -390,10 +414,10 @@
 	const leftAction = $derived<CardAction>(swipe.left);
 
 	const ACTION_META: Record<CardAction, { title: string; aria: string; label: string }> = {
-		settle: { title: 'Settle session', aria: 'Settle session', label: 'Settle' },
-		activate: { title: 'Move to Active', aria: 'Move session to Active', label: 'Move to Active' },
-		snooze: { title: 'Snooze session', aria: 'Snooze session', label: 'Snooze' },
-		unsnooze: { title: 'Unsnooze: move to Active', aria: 'Unsnooze session and move it to Active', label: 'Move to Active' }
+		settle: { title: 'Settle chat', aria: 'Settle chat', label: 'Settle' },
+		activate: { title: 'Move to Active', aria: 'Move chat to Active', label: 'Move to Active' },
+		snooze: { title: 'Snooze chat', aria: 'Snooze chat', label: 'Snooze' },
+		unsnooze: { title: 'Unsnooze: move to Active', aria: 'Unsnooze chat and move it to Active', label: 'Move to Active' }
 	};
 
 	function reportFailure(err: unknown) {
@@ -748,7 +772,7 @@
 		class:emphasized
 		class:compact
 		role="button"
-		tabindex="0"
+		tabindex={tabStop === false || (roving && focusedControl) ? -1 : 0}
 		aria-current={active ? 'true' : undefined}
 		aria-pressed={selecting ? selected : undefined}
 		onclick={openCard}
@@ -767,6 +791,8 @@
 				aria-label={prListLabel}
 				aria-haspopup="dialog"
 				aria-expanded={prListOpen}
+				tabindex={innerTabIndex}
+				{...controlFocus('pr')}
 				onclick={togglePrList}
 			>{#each prSummary?.parts ?? [] as part, i (part.state)}{#if i > 0}<span class="sep">{' · '}</span>{/if}<span class:green={part.state === 'open'} class:purple={part.state === 'merged'} class:muted={part.state === 'closed'}>{part.text}</span>{/each}</button>
 		{/snippet}
@@ -861,6 +887,8 @@
 				<button
 					type="button"
 					class="row-action"
+					tabindex={controlTabIndex(action)}
+					{...controlFocus(action)}
 					title={ACTION_META[action].title}
 					aria-label={ACTION_META[action].aria}
 					onclick={(e) => handleActionClick(e, action)}
@@ -1244,8 +1272,8 @@
 		z-index: 2;
 		display: flex;
 		align-items: center;
-		gap: 2px;
-		padding: 0 6px 0 18px;
+		gap: 0;
+		padding: 0 4px 0 18px;
 		background: linear-gradient(90deg, transparent, var(--row-hover) 18px);
 		opacity: 0;
 		transition: opacity 120ms ease;
@@ -1255,11 +1283,13 @@
 	.scard-frame.active .hover-acts {
 		background: linear-gradient(90deg, transparent, var(--row-selected) 18px);
 	}
+	/* A 32px target that never gives way to the row's width. */
 	.row-action {
 		display: grid;
+		flex: none;
 		place-items: center;
-		width: 24px;
-		height: 24px;
+		width: 32px;
+		height: 32px;
 		padding: 0;
 		border: 0;
 		border-radius: 6px;
@@ -1272,8 +1302,9 @@
 	.row-action:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 	/* Touch: the swipe is the gesture, so the buttons leave the screen but
-	   stay for screen readers. */
-	.scard-frame.phone .hover-acts,
+	   stay for screen readers — and come back while one holds keyboard focus,
+	   so focus is never on something unseen. */
+	.scard-frame.phone .hover-acts:not(:focus-within),
 	.scard-frame.dragging .hover-acts,
 	.scard-frame.sliding .hover-acts {
 		position: absolute;
@@ -1287,7 +1318,7 @@
 		border: 0;
 	}
 	@media (hover: none) {
-		.hover-acts {
+		.hover-acts:not(:focus-within) {
 			position: absolute;
 			width: 1px;
 			height: 1px;

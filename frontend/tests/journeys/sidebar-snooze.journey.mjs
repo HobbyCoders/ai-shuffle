@@ -400,6 +400,16 @@ await runJourney({
 			// user to a new chat anyway, deciding from the row's stale "open"
 			// state (its row had already moved to Settled). Desktop only: a phone
 			// never leaves the chat on a settle.
+			//
+			// First, on the same two chats, Settle and Snooze from the keyboard and
+			// the mouse. The list is one Tab stop: arrows move between rows and
+			// Right steps into a row's actions. "Skip to main content" is the
+			// page's first Tab stop. On a pointer that hovers, the actions are 32px
+			// targets inside the row. Guards: a row and each of its actions are Tab
+			// stops again (the composer hundreds of Tabs away), an action takes
+			// focus while unseen, or the actions shrink and sit past the sidebar's
+			// edge. (One case, not two: the file's recorded runtime holds only for
+			// its recorded case count.)
 			name: 'settle-then-pick-another',
 			viewports: ['desktop'],
 			async setup({ page, status, log }) {
@@ -423,6 +433,81 @@ await runJourney({
 			},
 			async act({ page, mark }) {
 				const [first, second] = page.__pair;
+				const chats = await showSidebar(page);
+
+				await mark('the first Tab stop is Skip to main content, and it lands in the message box');
+				// Start Tab from the top of the page, as a fresh load does. A blur
+				// alone keeps the open chat's message box as the starting point.
+				await page.evaluate(() => {
+					window.scrollTo(0, 0);
+					const start = document.createElement('span');
+					start.tabIndex = -1;
+					start.setAttribute('data-tab-start', '');
+					document.body.prepend(start);
+					start.focus();
+				});
+				await page.keyboard.press('Tab');
+				await page.evaluate(() => document.querySelector('[data-tab-start]')?.remove());
+				const skip = await page.evaluate(() => {
+					const el = document.activeElement;
+					const box = el?.getBoundingClientRect();
+					return { text: el?.textContent?.trim(), width: box?.width ?? 0 };
+				});
+				expect(skip.text === 'Skip to main content', `the first Tab stop is Skip to main content (got ${JSON.stringify(skip.text)})`);
+				expect(skip.width > 40, `the focused skip link is visible (${skip.width}px wide)`);
+				await page.keyboard.press('Enter');
+				await page.waitForFunction(() => !!document.activeElement?.closest('[data-message-editor]'), null, { timeout: 5000 });
+
+				await mark('the chat list is one Tab stop');
+				const stops = await chats.evaluate((aside) =>
+					[...aside.querySelectorAll('.list [data-session-card] *')].filter((el) => el.tabIndex >= 0 && !el.disabled).length);
+				expect(stops === 1, `one Tab stop for every row and action in the list (got ${stops})`);
+
+				await mark('arrows move to the second row and into its actions');
+				await chats.locator(`${CARD(first)} > .scard`).focus();
+				await page.keyboard.press('ArrowDown');
+				const onSecond = await page.evaluate((id) => document.activeElement?.closest('[data-session-card]')?.getAttribute('data-session-card') === id, second);
+				expect(onSecond, 'Down moves focus to the next row');
+				await page.keyboard.press('ArrowRight');
+				const settleLabel = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+				expect(settleLabel === 'Settle chat', `Right reaches Settle (got ${settleLabel})`);
+				// The actions fade in over 120 ms once one holds focus.
+				const shown = await page.waitForFunction(() => {
+					const el = document.activeElement;
+					return getComputedStyle(el.closest('.hover-acts')).opacity === '1' && el.getBoundingClientRect().width >= 24;
+				}, null, { timeout: 3000 }).then(() => true, () => false);
+				const settle = await page.evaluate(() => ({
+					opacity: getComputedStyle(document.activeElement.closest('.hover-acts')).opacity,
+					width: document.activeElement.getBoundingClientRect().width,
+				}));
+				expect(shown, `the focused action is shown (${JSON.stringify(settle)})`);
+				await page.keyboard.press('ArrowRight');
+				await page.keyboard.press('Enter');
+				await snoozePicker(page).getByRole('heading', { name: 'Snooze until' }).waitFor();
+				await page.keyboard.press('Escape');
+				await snoozePicker(page).waitFor({ state: 'hidden' });
+				await waitLane(page, second, 'active');
+
+				await mark('on a hovering mouse the actions are 32px targets inside the row');
+				await page.mouse.move(0, 0);
+				await chats.locator(`${CARD(first)} > .scard`).hover();
+				const geometry = await page.evaluate((selector) => {
+					const frame = document.querySelector(selector);
+					const aside = frame.closest('aside');
+					const edge = Math.min(frame.getBoundingClientRect().right, aside.querySelector('.list').getBoundingClientRect().right);
+					return [...frame.querySelectorAll('.row-action')].map((el) => {
+						const box = el.getBoundingClientRect();
+						return { w: box.width, h: box.height, right: box.right, edge, opacity: getComputedStyle(el.closest('.hover-acts')).opacity };
+					});
+				}, CARD(first));
+				expect(geometry.length >= 2, `Settle and Snooze are on the row (${geometry.length})`);
+				for (const g of geometry) {
+					expect(g.w >= 32 && g.h >= 32, `an action is at least 32x32 (${g.w}x${g.h})`);
+					expect(g.right <= g.edge + 0.5, `an action sits inside the row (${g.right} > ${g.edge})`);
+				}
+				// The hover fade is 120ms.
+				await page.waitForFunction((selector) => getComputedStyle(document.querySelector(`${selector} .hover-acts`)).opacity === '1', CARD(first), { timeout: 2000 });
+
 				const openTag = async () => (await chatState(page))?.session ?? null;
 				const open = async (id) => {
 					await (await showSidebar(page)).locator(`${CARD(id)} .scard`).click();
@@ -450,7 +535,7 @@ await runJourney({
 					page.on('requestfailed', ended);
 					try {
 						const patched = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(`/sessions/${first}/active`), { timeout: 30_000 });
-						await rowAction(page, first, 'Settle session');
+						await rowAction(page, first, 'Settle chat');
 						await waitLane(page, first, 'settled');
 						await open(second);
 						await patched;
@@ -491,7 +576,7 @@ await runJourney({
 				await waitLane(page, id, 'active');
 
 				await mark('snooze with a quick choice');
-				await rowAction(page, id, 'Snooze session');
+				await rowAction(page, id, 'Snooze chat');
 				const picker = page.getByRole('dialog', { name: 'Snooze chat' });
 				await picker.waitFor({ timeout: 10_000 });
 				await picker.getByRole('heading', { name: 'Snooze until' }).waitFor();
@@ -507,7 +592,7 @@ await runJourney({
 				await waitSaved(page, id, (row) => !row.is_active && !!row.snoozed_until, 'the snooze never reached the server');
 
 				await mark('snooze the snoozed row again: the picker opens beside it, then dismiss');
-				await rowAction(page, id, 'Snooze session');
+				await rowAction(page, id, 'Snooze chat');
 				await picker.waitFor({ timeout: 10_000 });
 				// Its scale-in transition ends before the box is measured.
 				await page.waitForFunction(() => {
@@ -520,7 +605,7 @@ await runJourney({
 				await waitLane(page, id, 'snoozed');
 
 				await mark('unsnooze');
-				await rowAction(page, id, 'Unsnooze session and move it to Active');
+				await rowAction(page, id, 'Unsnooze chat and move it to Active');
 				await waitLane(page, id, 'active');
 				expect((await page.locator(`${CARD(id)} .snooze-until`).count()) === 0, 'an active row shows no wake time');
 				await waitSaved(page, id, (row) => row.is_active && !row.snoozed_until, 'unsnooze never cleared the wake time');

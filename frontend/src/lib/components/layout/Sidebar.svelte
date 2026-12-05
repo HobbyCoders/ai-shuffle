@@ -1,3 +1,40 @@
+<script module lang="ts">
+	import type { Lane } from './sidebar/lanes';
+	import { activeSession as openSession } from '$lib/stores/active-session';
+	import { activeView as shownView, viewOwnsPanel } from '$lib/stores/layout.svelte';
+
+	/** The section each row was last shown in. While the list is mounted it
+	 *  covers every row on screen. When a narrow window's drawer (or the
+	 *  phone's) unmounts the list, only the open chat's entry is kept, so the
+	 *  chat the user stayed on is where they left it when the drawer opens
+	 *  again; every other row was out of sight and goes where it belongs. */
+	let lastShownLanes = new Map<string, Lane>();
+	/** The open chat whose lane outlives an unmounted list, if any. */
+	let keptFor: string | null = null;
+
+	function keepOnly(id: string | null): void {
+		const lane = id ? lastShownLanes.get(id) : undefined;
+		lastShownLanes = id && lane ? new Map([[id, lane]]) : new Map();
+		keptFor = id && lane ? id : null;
+	}
+
+	// Leaving that chat while the list is unmounted ends its hold: the user
+	// is no longer on it, even if they come back before the drawer opens.
+	// A full page (Settings, Notes…) leaves the chat's id in place, so
+	// opening one counts as leaving too.
+	openSession.subscribe((s) => {
+		if (keptFor !== null && s?.sessionId !== keptFor) keepOnly(null);
+	});
+	shownView.subscribe((v) => {
+		if (keptFor !== null && viewOwnsPanel(v?.type)) keepOnly(null);
+	});
+
+	/** Tests only: start from a list that has shown nothing. */
+	export function forgetShownLanes(): void {
+		keepOnly(null);
+	}
+</script>
+
 <script lang="ts">
 	import { sidebarGroups } from '$lib/stores/expansion-preferences';
 	/**
@@ -62,7 +99,7 @@
 	import { vaultPending } from '$lib/stores/vault';
 	import { isTranscriptProseDismissed, proseQuestionDismissals, proseQuestionSessions, withoutSession } from '$lib/stores/session/prose-questions';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
-	import { activeView, layout, viewOwnsPanel, viewPanelTitles } from '$lib/stores/layout.svelte';
+	import { activeView, layout, viewPanelTitles } from '$lib/stores/layout.svelte';
 	import { viewPanel } from '$lib/stores/view-panel.svelte';
 	import ViewPanel from './view/ViewPanel.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
@@ -87,6 +124,8 @@
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
+	import { byStart, placeRows } from './sidebar/lanes';
+	import { rowKeyTarget } from './sidebar/row-keys';
 	import type { WorkspaceNavItem } from './sidebar/workspace-items';
 	import {
 		branchLabel,
@@ -176,6 +215,8 @@
 	const SHELF_SETTLE_MS = 500;
 
 	const collapsedGroups: Record<string, boolean> = $derived({ settled: true, ...$sidebarGroups });
+	/** A project's fold key inside a lane. */
+	const projectFold = (lane: string, key: string) => `project:${lane}:${key}`;
 	function toggleGroup(name: string) {
 		sidebarGroups.set({ ...collapsedGroups, [name]: !collapsedGroups[name] });
 	}
@@ -216,6 +257,7 @@
 	onDestroy(() => {
 		if (tickTimer) clearInterval(tickTimer);
 		if (prRefreshTimer) clearTimeout(prRefreshTimer);
+		keepOnly(openChatId);
 	});
 
 	// ---------------------------------------------------------------- data
@@ -240,9 +282,13 @@
 		rowMenu = { id, x, y };
 	}
 	// The menu floats in <body>: it goes with the list when the list is hidden
-	// (Ctrl+B collapses it, or another page takes the panel).
+	// (Ctrl+B collapses it, or another page takes the panel). So does the row
+	// held under the mouse: a hidden list gets no pointerleave.
 	$effect(() => {
-		if (layout.current.sidebarCollapsed || ownsPanel) rowMenu = null;
+		if (layout.current.sidebarCollapsed || ownsPanel) {
+			rowMenu = null;
+			hoveredRowId = null;
+		}
 	});
 
 	// User-wide run and task updates own sidebar state, not transcript replay.
@@ -528,17 +574,10 @@
 	// comparator used to call sessionTimestamp() — a `Date` parse — on every
 	// comparison, i.e. O(n log n) date parses per recompute.
 	// `started` is when the chat was started, resolved once the same way. It is
-	// the row's place in Needs you and Active; `ts` stays the card's timer and
-	// the order of Settled, which is history paged by last activity.
+	// the row's place in Needs you and Active (see sidebar/lanes.ts); `ts` stays
+	// the card's timer and the order of Settled, which is history paged by last
+	// activity.
 	interface CardRow { session: Session; status: SessionCardStatus; openPr: boolean; ts: number; started: number }
-
-	// Needs you and Active list chats in the order they were started, oldest on
-	// top, so a new chat joins the bottom of its project and nothing above it
-	// moves. A row keeps that place: a reply, a finished turn or a tool call
-	// never moves it. Ties fall to the id, so the store handing over the same
-	// rows in another order cannot swap two of them either.
-	const byStart = (a: CardRow, b: CardRow) =>
-		a.started - b.started || (a.session.id < b.session.id ? -1 : a.session.id > b.session.id ? 1 : 0);
 
 	// Snoozes whose time has passed count as Active at once: the server's wake
 	// lands a moment later and changes nothing on screen. Keyed by a string so
@@ -613,16 +652,136 @@
 	// if the server still reports a wait.
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
 	// Changing lane is the only way a row in Needs you or Active moves: inside
-	// the lane it sits by when it was started.
+	// the lane it sits by when it was started. Between those two it waits while
+	// the user is on it — the open chat, the row under the mouse or holding
+	// focus, the row whose menu is open — and moves once they leave it.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
-	const needsYouRows = $derived(rows.filter((r) => laneOf(r) === 'needs').sort(byStart));
-	const activeRows = $derived(rows.filter((r) => laneOf(r) === 'active').sort(byStart));
-	const snoozedRows = $derived(
-		rows
-			.filter((r) => laneOf(r) === 'snoozed')
-			.sort((a, b) => (snoozeUntilMs(a.session) ?? 0) - (snoozeUntilMs(b.session) ?? 0))
+	// A lane with no project headers still needs its rows to say where they
+	// belong, unless the whole list is one project and it goes without saying.
+	const spansProjects = $derived(new Set(rows.map((r) => groupKey(r.session))).size > 1);
+	/** Whether a project's fold hides its rows in a lane. A fold only bites
+	 *  under a header (see byProject): one shows whenever the list spans
+	 *  projects, and a lone named project keeps its header while folded. A
+	 *  lone "No project" group has none, so its saved fold is ignored. */
+	const projectFolded = (lane: string, key: string) =>
+		(spansProjects || key !== UNGROUPED_PROJECT) && !!collapsedGroups[projectFold(lane, key)];
+	let hoveredRowId = $state<string | null>(null);
+	let focusedRowId = $state<string | null>(null);
+	/** Whether the focus that entered a row came from the keyboard. */
+	let rowFocusVisible = false;
+	/** Which overlay is up: the More menu, the filter, the snooze picker, or none. */
+	let sheet = $state<'more' | 'filter' | 'snooze' | null>(null);
+	/** The row whose own Snooze button opened the picker: held while the
+	 *  picker is open, so Escape hands focus back to a button still there. */
+	let snoozePickerRow = $state<string | null>(null);
+	// Dismissing the picker (Escape, the scrim, Close) hands focus back in the
+	// same update that closes it; the hold lasts one tick longer so the button
+	// is still in place, and from then on focus in the row holds it. Picking a
+	// time releases it at once (applySnooze), since that row moves anyway.
+	$effect(() => {
+		const id = snoozePickerRow;
+		if (!id || sheet === 'snooze') return;
+		void tick().then(() => {
+			if (snoozePickerRow === id && sheet !== 'snooze') snoozePickerRow = null;
+		});
+	});
+	// The open chat holds its row only while the chat is what the user sees:
+	// another page keeps the chat's id but the user has left it.
+	const openChatId = $derived(viewOwnsPanel($activeView?.type) ? null : activeId);
+	const heldRowIds = $derived(
+		new Set(
+			[openChatId, hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow].filter(
+				(id): id is string => !!id
+			)
+		)
 	);
-	const settledRows = $derived(rows.filter((r) => laneOf(r) === 'settled'));
+	// `lastShownLanes` (module scope, plain, not $state) is the derived value's
+	// own memory, read and written only inside it (and narrowed on unmount).
+	// Mounted, the list tracks every row itself.
+	keptFor = null;
+	// The list is mounted but out of sight while the desktop sidebar is
+	// collapsed to its rail or another page owns the panel. (The phone's
+	// drawer and a narrow window's drawer unmount it instead.)
+	const listHidden = $derived(!platform.isMobile && (layout.current.sidebarCollapsed || ownsPanel));
+	const placed = $derived.by(() => {
+		const sessionOf = new Map(rows.map((r) => [r.session.id, r.session]));
+		const out = placeRows(rows, {
+			laneOf,
+			snoozeUntil: (r) => snoozeUntilMs(r.session),
+			held: heldRowIds,
+			shown: lastShownLanes,
+			// A hidden list, folded lane or folded project shows nothing to hold.
+			visible: (id, lane) => {
+				if (listHidden || collapsedGroups[lane]) return false;
+				const session = sessionOf.get(id);
+				return !(session && projectFolded(lane, groupKey(session)));
+			}
+		});
+		lastShownLanes = out.shown;
+		return out;
+	});
+	const needsYouRows = $derived(placed.needs);
+	const activeRows = $derived(placed.active);
+	const snoozedRows = $derived(placed.snoozed);
+	const settledRows = $derived(placed.settled);
+
+	/** The row an event happened in, if any. */
+	const rowIdOf = (target: EventTarget | null) =>
+		(target instanceof Element ? target.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard : undefined) ?? null;
+	function trackHover(event: PointerEvent) {
+		// Touch and pen have no hover; their tap is a press, not a stay.
+		if (event.pointerType !== 'mouse') return;
+		hoveredRowId = rowIdOf(event.target);
+	}
+	function trackFocus(event: FocusEvent) {
+		focusedRowId = rowIdOf(event.target);
+		rowFocusVisible = event.target instanceof Element && event.target.matches(':focus-visible');
+		if (focusedRowId) rovingRowId = focusedRowId;
+	}
+	function dropFocus(event: FocusEvent) {
+		// Focus moving to another row (or another control of the same row)
+		// arrives as its own focusin; only leaving the list clears it.
+		const next = event.relatedTarget;
+		if (next instanceof Node && listRef?.contains(next)) return;
+		const left = event.target;
+		if (next === null && left instanceof Node) {
+			// Going nowhere may be the focused control being removed (Settle
+			// moved its row): wait for the list to settle and decide then.
+			setTimeout(() => {
+				if (left.isConnected || !refocusRow(focusedRowId)) {
+					if (!listRef?.contains(document.activeElement)) focusedRowId = null;
+				}
+			});
+			return;
+		}
+		focusedRowId = null;
+	}
+	/** The row's own button. */
+	const rowFrame = (id: string) =>
+		[...(listRef?.querySelectorAll<HTMLElement>('[data-session-card]') ?? [])]
+			.find((el) => el.dataset.sessionCard === id)
+			?.querySelector<HTMLElement>(':scope > .scard') ?? null;
+	/**
+	 * Put focus back in the list when the control holding it went away (a row
+	 * action moved its row): on that row if it is still listed, else on the
+	 * list's tab stop, else (no row left in sight) the first lane header. Does
+	 * nothing once the user has put focus somewhere.
+	 */
+	function refocusRow(preferId: string | null): boolean {
+		const current = document.activeElement;
+		if (current && current !== document.body && current.isConnected) return false;
+		const id = preferId && listedRowIds.has(preferId) ? preferId : tabStopId;
+		const target = (id ? rowFrame(id) : null) ?? listRef?.querySelector<HTMLElement>('button.sect') ?? null;
+		target?.focus();
+		return !!target;
+	}
+	// Browsers that drop focus silently when the focused control is removed
+	// send no focusout: catch it when the rows change.
+	$effect(() => {
+		void listedRowIds;
+		const id = focusedRowId;
+		if (id) untrack(() => refocusRow(id));
+	});
 
 	// "Message all active chats": every chat in Needs you and Active, parked
 	// ones included, on every worker, whatever the filters show. Needs you first,
@@ -735,8 +894,6 @@
 	// One kind of session; the project is picked (or not) on the new screen.
 	const newLabel = 'New chat';
 
-	/** Which overlay is up: the More menu, the filter, the snooze picker, or none. */
-	let sheet = $state<'more' | 'filter' | 'snooze' | null>(null);
 	let customizeOpen = $state(false);
 
 	function openCustomize() {
@@ -814,7 +971,6 @@
 	}
 	// A project header folds its rows away. Each lane keeps its own choice, so
 	// folding a project in Active never hides one of its chats waiting in Needs you.
-	const projectFold = (lane: string, key: string) => `project:${lane}:${key}`;
 	// A project joining a lane, or a new chat growing one, moves the groups below
 	// it. That is rows changing place with nothing the user touched, so they
 	// glide there. Position only: a group growing by a row must not stretch.
@@ -845,9 +1001,6 @@
 			css: (t) => `transform: translateY(${(t ** curve - 1) * travel}px);${over}`
 		};
 	}
-	// A lane with no project headers still needs its rows to say where they
-	// belong, unless the whole list is one project and it goes without saying.
-	const spansProjects = $derived(new Set(rows.map((r) => groupKey(r.session))).size > 1);
 	const needsYouGroups = $derived(byProject('needs', needsYouRows));
 	const activeGroups = $derived(byProject('active', activeRows));
 
@@ -871,13 +1024,48 @@
 		];
 		for (const [lane, groups] of lanes) {
 			for (const group of groups) {
-				if (group.label && collapsedGroups[projectFold(lane, group.key)]) {
+				if (projectFolded(lane, group.key)) {
 					for (const row of group.rows) hidden.add(row.session.id);
 				}
 			}
 		}
 		return hidden;
 	});
+
+	// --- keyboard --------------------------------------------------------------
+	// The rows are one Tab stop (see sidebar/row-keys.ts): the row last focused
+	// while it is still listed, else the open chat's, else the first row.
+	let rovingRowId = $state<string | null>(null);
+	const listedRowIds = $derived.by(() => {
+		const ids = new Set<string>();
+		const add = (groups: ProjectGroup[]) => {
+			for (const group of groups) for (const row of group.rows) if (!foldedIds.has(row.session.id)) ids.add(row.session.id);
+		};
+		if (!collapsedGroups.needs) add(needsYouGroups);
+		if (!collapsedGroups.active) add(activeGroups);
+		if (!collapsedGroups.snoozed) for (const row of snoozedRows) ids.add(row.session.id);
+		if (settledLaneShown && !collapsedGroups.settled) for (const day of settledDays) add(day.groups);
+		return ids;
+	});
+	const firstListedRowId = $derived.by(() => {
+		for (const id of listedRowIds) return id;
+		return null;
+	});
+	const tabStopId = $derived(
+		rovingRowId && listedRowIds.has(rovingRowId) ? rovingRowId
+			: activeId && listedRowIds.has(activeId) ? activeId
+			: firstListedRowId
+	);
+
+	function handleListKeydown(event: KeyboardEvent) {
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (!listRef || !(event.target instanceof HTMLElement)) return;
+		const next = rowKeyTarget(listRef, event.target, event.key);
+		if (!next) return;
+		event.preventDefault();
+		next.focus();
+		next.scrollIntoView?.({ block: 'nearest' });
+	}
 
 	// --- multi-select --------------------------------------------------------
 	// A long press on a row starts selecting; tapping rows adds or removes
@@ -962,7 +1150,40 @@
 	/** A row's settle finished. Move on only if that chat is still the open one:
 	 *  the user may have picked another chat while the settle was in flight. */
 	function leaveSettledRow(id: string) {
-		if (id === activeId) onSettledOpenSession();
+		if (id === activeId) void leaveOpenChat();
+	}
+
+	/**
+	 * The open chat left Active from this list, so the shell opens a new chat.
+	 * A sidebar laid over the chat (the drawer, or the rail's panel overlay)
+	 * closes with it, taking the keyboard focus it held to the page body. Carry
+	 * that focus to the new chat's message box instead, as the skip link does.
+	 * Only keyboard focus moves: a tap or click leaves the page as it was.
+	 */
+	async function leaveOpenChat() {
+		const held = document.activeElement;
+		const overlaid = !!listRef?.closest('.sidebar-slot.floating, .sidebar-slot.panel-overlay');
+		// Focus is still in the list, or its control just went away with the
+		// row and the list has not put it back yet.
+		const keyboard = held instanceof HTMLElement && listRef?.contains(held)
+			? held.matches(':focus-visible')
+			: (!held || held === document.body) && focusedRowId !== null && rowFocusVisible;
+		onSettledOpenSession();		if (!overlaid || !keyboard) return;
+		const lost = () => {
+			const now = document.activeElement;
+			return !now || now === document.body || (!!listRef?.contains(now) && now.getClientRects().length === 0);
+		};
+		// The new chat's box can mount a frame or two after the overlay closes.
+		for (let frame = 0; frame < 30; frame++) {
+			await new Promise((resolve) => requestAnimationFrame(resolve));
+			const current = document.activeElement;
+			if (current !== held && !lost()) return; // the user, or the shell, put focus somewhere
+			const box = document.querySelector<HTMLElement>('[data-message-editor] [contenteditable="true"]');
+			if (lost() && box && box.getClientRects().length > 0) {
+				box.focus();
+				return;
+			}
+		}
 	}
 
 	// --- snooze --------------------------------------------------------------
@@ -970,6 +1191,9 @@
 	let snoozeTargets = $state<string[]>([]);
 	let snoozeOpenedAt = $state(Date.now());
 	let snoozeAnchor = $state<SheetAnchor | null>(null);
+	/** The row whose own Snooze button opened the picker while focused. The
+	 *  picker hands focus back to that button, which a snooze removes. */
+	let snoozeFromRow: string | null = null;
 	let colRef = $state<HTMLDivElement | null>(null);
 
 	/** A row's edges in the column, so its picker opens beside it, not at the top. */
@@ -986,6 +1210,8 @@
 		snoozeTargets = ids;
 		snoozeOpenedAt = Date.now();
 		snoozeAnchor = fromRow && ids.length === 1 ? rowAnchor(ids[0]) : null;
+		snoozeFromRow = fromRow && ids.length === 1 && !!listRef?.contains(document.activeElement) ? ids[0] : null;
+		snoozePickerRow = fromRow && ids.length === 1 ? ids[0] : null;
 		sheet = 'snooze';
 	}
 
@@ -995,11 +1221,22 @@
 
 	async function applySnooze(at: Date) {
 		const ids = snoozeTargets;
+		const fromRow = snoozeFromRow;
+		snoozeFromRow = null;
+		snoozePickerRow = null;
 		sheet = null;
 		snoozeTargets = [];
 		cancelSelection();
 		const until = at.toISOString();
-		const results = await Promise.allSettled(ids.map((id) => appData.setSessionActive(id, false, until)));
+		const pending = Promise.allSettled(ids.map((id) => appData.setSessionActive(id, false, until)));
+		// The row moves as soon as the picker closes; its Snooze button goes
+		// with it, so the picker's hand-back finds nothing to focus.
+		if (fromRow) void tick().then(() => refocusRow(fromRow));
+		const results = await pending;
+		if (fromRow) {
+			await tick();
+			refocusRow(fromRow);
+		}
 		const done = ids.filter((_, i) => results[i].status === 'fulfilled');
 		const failed = ids.length - done.length;
 		if (failed) {
@@ -1009,7 +1246,7 @@
 			else reportBulkFailure(failed, ids.length);
 		}
 		// Like Settle, the open chat leaves Active; on desktop the shell moves on.
-		if (activeId && done.includes(activeId) && !phone) onSettledOpenSession();
+		if (activeId && done.includes(activeId) && !phone) void leaveOpenChat();
 	}
 
 	// --- keyboard ------------------------------------------------------------
@@ -1081,6 +1318,7 @@
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
 		onContextMenu={openRowMenu}
+		tabStop={row.session.id === tabStopId}
 	/>
 {/snippet}
 
@@ -1258,7 +1496,20 @@
 
 		</div>
 
-		<div class="list" class:edge-guard={phone} bind:this={listRef} onclickcapture={dropStrayClick}>
+		<!-- Delegated from the rows, which carry their own roles: arrows move
+		     between rows, and focus or a hovering mouse holds a row's section. -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="list"
+			class:edge-guard={phone}
+			bind:this={listRef}
+			onclickcapture={dropStrayClick}
+			onkeydown={handleListKeydown}
+			onfocusin={trackFocus}
+			onfocusout={dropFocus}
+			onpointerover={trackHover}
+			onpointerleave={() => (hoveredRowId = null)}
+		>
 			{#if needsYouRows.length > 0}
 				{@render sect('needs', 'Needs you', needsYouRows.length)}
 				{#if !collapsedGroups.needs}
@@ -1587,6 +1838,9 @@
 		flex-direction: column;
 		overflow-x: hidden;
 		overflow-y: auto;
+		/* A row brought into view (arrow keys, the open chat) clears the sticky
+		   lane header instead of sliding under it. */
+		scroll-padding-top: 40px;
 		padding: 0 8px 12px;
 		scrollbar-width: thin;
 		scrollbar-color: var(--border-strong) transparent;
