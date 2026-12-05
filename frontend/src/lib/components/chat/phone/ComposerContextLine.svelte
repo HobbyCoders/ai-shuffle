@@ -30,9 +30,11 @@
 		onToggleControls?: () => void;
 		/** The panel's DOM id, for the Controls item's `aria-controls`. */
 		panelId?: string;
+		/** Why Send waits for an agent (agentRequirement), or null. */
+		agentNeeded?: string | null;
 	}
 
-	let { newChat, sheetOpen, onOpen, onToggleControls, panelId }: Props = $props();
+	let { newChat, sheetOpen, onOpen, onToggleControls, panelId, agentNeeded = null }: Props = $props();
 
 	/** What each name is, for its button's accessible name. */
 	const ROW_LABELS: Record<ComposerSetupRow, string> = {
@@ -68,6 +70,7 @@
 				$activeSession.worktreeBranch ||
 				($activeSession.project ? ($gitStatus?.current_branch ?? null) : null),
 			agentName: $profiles.find((p) => p.id === $activeSession.profile)?.name ?? null,
+			agentNeeded,
 			workerName: $activeSession.sessionId ? (!ownerName ? selfName : workerDisplayName(ownerName, ownerIsSelf ? 'Local' : 'Worker')) : intentName ?? selfName,
 			pickedWorkerName: !$activeSession.sessionId && intentName !== selfName ? intentName : null
 		})
@@ -82,14 +85,16 @@
 </script>
 
 <section class="composer-context-line" aria-label={newChat && !sheetOpen ? 'New chat' : undefined}>
-	<div class="ccl-row" role="group" aria-label={`Chat context: ${label}`}>
+	<div class="ccl-row" class:ccl-has-needed={!!agentNeeded && parts.some((part) => part.row === 'agent')} role="group" aria-label={`Chat context: ${label}`}>
 		{#each parts as part, index (part.row)}
 			{#if index > 0}<span class="ccl-sep" aria-hidden="true">·</span>{/if}
 			<button
 				type="button"
 				class="ccl-btn"
 				class:ccl-last={index === parts.length - 1}
+				class:ccl-needed={part.row === 'agent' && !!agentNeeded}
 				data-row={part.row}
+				data-agent-requirement={part.row === 'agent' && agentNeeded ? '' : undefined}
 				aria-haspopup="dialog"
 				aria-label={`${ROW_LABELS[part.row]}: ${part.text}`}
 				onclick={() => onOpen(part.row)}
@@ -189,6 +194,14 @@
 		.ccl-btn:hover { color: var(--foreground); }
 	}
 	.ccl-btn:active { color: var(--foreground); }
+	/* Send waits for this choice: the same warning tone as the desktop row's
+	   reason, and never cut to an ellipsis. The other names give way first (a
+	   far larger shrink factor); once they reach their minimum, the reason
+	   wraps inside its 44px target. Its own factor stays 1: flexbox lets items
+	   whose factors sum below 1 take only that fraction of what is left. */
+	.ccl-row.ccl-has-needed .ccl-btn:not(.ccl-needed) { flex-shrink: 1000; }
+	.ccl-btn.ccl-needed { flex: 0 1 auto; min-width: min-content; color: var(--warning); }
+	.ccl-btn.ccl-needed .ccl-part { white-space: normal; overflow: visible; text-overflow: clip; text-align: start; }
 	.ccl-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.ccl-part { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.ccl-sep { flex: none; opacity: 0.7; color: var(--muted-foreground); font-size: 13px; }

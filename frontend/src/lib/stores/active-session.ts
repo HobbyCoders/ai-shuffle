@@ -1258,35 +1258,26 @@ export const activeSession = {
 	},
 
 	/**
-	 * Validate that the currently-selected profile still exists in the given
-	 * profiles list. If it's missing (e.g. deleted on this device or another),
-	 * fall back to a known profile so new sessions never load a null profile.
-	 *
-	 * Preference order for the replacement:
-	 *   1. First built-in profile (most stable default)
-	 *   2. First available profile
-	 *   3. Empty string if the list is empty (UI will show "Profile" fallback)
-	 *
-	 * Catalog validation is local presentation, not a new account-wide choice.
-	 * Existing sessions retain their own binding even if a catalog is unavailable.
+	 * A new chat's agent against the live agent list: with no agent chosen and
+	 * exactly one to choose, choose it. A fresh install has one (setup's first
+	 * run makes "Assistant"), and refusing the first message with "Select an
+	 * agent first" left nothing to decide (product review 2026-12-02). A pick
+	 * the list no longer holds (deleted here, in another tab or on another
+	 * device) is cleared, and replaced only when one agent remains: with
+	 * several, the user chooses. Every catalog reconciliation uses this rule:
+	 * boot (AppPage), a deletion in this tab (appData.deleteProfile) and the
+	 * composer's live refresh. Catalog reconciliation is local presentation: it
+	 * writes no preference, so a second agent made later is not outvoted, and
+	 * an existing chat keeps its own binding. Returns whether the pick changed.
 	 */
-	validateSelectedProfile(profilesList: Profile[]): boolean {
-		const current = _state.profile;
-		if (!current) return false;
-		if (profilesList.some(p => p.id === current)) return false;
+	reconcileDraftAgent(profilesList: Profile[]): boolean {
 		if (_state.sessionId) return false;
-
-		const fallback =
-			profilesList.find(p => p.is_builtin)?.id ??
-			profilesList[0]?.id ??
-			'';
-
-		console.warn(
-			`[ActiveSession] Selected profile "${current}" no longer exists. ` +
-			`Falling back to "${fallback || '(none)'}".`
-		);
-		_update(s => ({...s, profile:fallback}));
-		return true;
+		const current = _state.profile;
+		if (current && profilesList.some(p => p.id === current)) return false;
+		const next = profilesList.length === 1 ? profilesList[0].id : '';
+		if (next === current) return false;
+		_update(s => (s.sessionId || s.profile !== current ? s : { ...s, profile: next }));
+		return _state.profile === next;
 	},
 
 	/**
@@ -1298,7 +1289,7 @@ export const activeSession = {
 	 * usually right, but it can be stale (it may come from the device-wide
 	 * server key written by a different tab), and the row is the stated
 	 * authority for a session's lane. So the caller reconciles once, right
-	 * after loadSessions() resolves, exactly like validateSelectedProfile above.
+	 * after loadSessions() resolves, exactly like reconcileDraftAgent above.
 	 *
 	 * Returns the settled mode for an open session so the caller can align the
 	 * sidepanel lane with it (a restored session the switcher is not showing is

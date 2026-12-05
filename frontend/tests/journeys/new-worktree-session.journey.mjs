@@ -25,15 +25,16 @@
 //   main-checkout   control: the plain new-chat send in the main checkout
 //                   → WebSocket query path
 //   narrow-chips-*  Auto with long names in a 480/600px desktop chat column:
-//                   the staged chip row stays usable and inside the composer,
-//                   with the same geometry for Auto and the generated name
+//                   the staged chip row stays usable and inside the composer;
+//                   its branch chip shows one placeholder, at one geometry,
+//                   before and after the name is generated, until the bind
 //   chip-sweep-*    the staged row at every width from a 480px composer to
-//                   the widest desktop, held after Send: Auto and a short or
-//                   long generated name give the same geometry at each width
+//                   the widest desktop, held after Send: the same geometry at
+//                   each width before and after a long name is generated
 //   chip-wide-ordinary  ordinary names at the widest and a ~640px composer,
-//                   held after Send: one line, the same geometry for Auto and
-//                   the generated name, and a ~25-character generated name is
-//                   shown whole whenever the row has room for it
+//                   held after Send: one line, the same geometry before and
+//                   after the name; the bound chat then shows a ~22-character
+//                   generated name whole
 import { fakeAiTag, runJourney } from './runner.mjs';
 import { api, pick, projectPickerItem, withChatSetup } from './lib/app.mjs';
 import { readFile, access, rename } from 'node:fs/promises';
@@ -271,26 +272,28 @@ const ORDINARY = { agent: AGENT, worker: 'Unraid', repo: PROJECT };
  * generated branch name, and a check of the staged chip row (Send until the
  * session binds).
  *
- * `window.__chipGeometry()` reads the row once: which branch label it shows
- * (`auto` before the name is generated, `generated` after), a signature of
- * every chip's box (x from the composer's left, width, line from the row's
- * top) and the row's height, and the rules each chip must meet: a usable
- * width, inside the composer, the element at its own centre (nothing covers
- * it), a few characters of its name showing, and no overlap with another chip.
- * It also reports how much of the branch label is cut off (`branchLabel`) and
- * the unused room at the end of the branch chip's line (`free`).
- * The branch label is the only thing Send changes in this row, so the two
- * signatures at one width must be the same.
+ * `window.__chipGeometry()` reads the row once: what its branch chip shows
+ * (`pending`, the one fixed-width placeholder that holds the place from Send
+ * until the worktree exists; or a label: `auto`, `generated` with the name,
+ * `other`), a signature of every chip's box (x from the composer's left,
+ * width, line from the row's top) and the row's height, and the rules each
+ * chip must meet: a usable width, inside the composer, the element at its own
+ * centre (nothing covers it), a few characters of its name showing, and no
+ * overlap with another chip.
  *
- * Once armed (`armed = true`, right before Send), every frame is checked and
- * its signature kept per label state. Generation waits until `autoFrames`
- * frames showed Auto, and the worktree POST until `generatedFrames` frames
- * showed the generated name, so neither state can be skipped. With
- * `manual: true` both wait for `release.generate` / `release.create` instead.
+ * Once armed (`armed = true`, right before Send), every frame is checked. A
+ * placeholder frame keeps its signature under `before` until the branch name
+ * is generated and under `after` once it is; a frame showing a label counts
+ * in `labels`, since the staged row must not relabel while the worktree is
+ * created (product review 2026-12-02). Generation waits until `beforeFrames`
+ * frames were checked, and the worktree POST until `afterFrames` more were,
+ * so the row is seen on both sides of the provisional name, and is checked
+ * on through the create until the chat binds. With `manual: true` both wait for `release.generate` /
+ * `release.create` instead; `named` turns true once the name is generated.
  */
-async function chipProbe(page, branch, { names = LONG, autoFrames = 5, generatedFrames = 5, manual = false } = {}) {
+async function chipProbe(page, branch, { names = LONG, beforeFrames = 5, afterFrames = 5, manual = false } = {}) {
 	await page.addInitScript(([long, branch, opts]) => {
-		const probe = { armed: false, sampling: true, counts: { auto: 0, generated: 0, other: 0 }, sigs: { auto: {}, generated: {}, other: {} }, problems: [], release: {} };
+		const probe = { armed: false, sampling: true, named: false, counts: { before: 0, after: 0 }, sigs: { before: {}, after: {} }, labels: {}, problems: [], release: {} };
 		window.__chipProbe = probe;
 		const r = (v) => Math.round(v * 10) / 10;
 		const geometry = () => {
@@ -300,7 +303,8 @@ async function chipProbe(page, branch, { names = LONG, autoFrames = 5, generated
 			const trigger = bar?.querySelector('.branch-trigger');
 			if (!bar || !island || !row || !trigger) return null;
 			const text = trigger.textContent;
-			const state = text.includes(branch) ? 'generated' : /Auto from|New branch from/.test(text) ? 'auto' : 'other';
+			const state = trigger.hasAttribute('data-pending') ? 'pending'
+				: text.includes(branch) ? 'generated' : /Auto from|New branch from/.test(text) ? 'auto' : 'other';
 			const clip = island.getBoundingClientRect();
 			const rowBox = row.getBoundingClientRect();
 			const chips = [
@@ -332,21 +336,19 @@ async function chipProbe(page, branch, { names = LONG, autoFrames = 5, generated
 			}
 			const inRow = chips.filter((c) => c.name !== 'agent' && c.name !== 'branch-slot');
 			const lines = new Set(inRow.map((c) => Math.round(c.r.top - rowBox.top))).size;
-			const branchBox = trigger.getBoundingClientRect();
-			const onBranchLine = inRow.filter((c) => Math.abs(c.r.top - branchBox.top) < 1);
-			const free = r(rowBox.right - Math.max(...onBranchLine.map((c) => c.r.right)));
-			const labelEl = trigger.querySelector('.branch-name');
-			const branchLabel = labelEl ? { scroll: labelEl.scrollWidth, client: labelEl.clientWidth, text: labelEl.textContent.trim() } : null;
-			return { state, composer: r(clip.width), height: r(rowBox.height), lines, sig, problems, free, branchLabel };
+			return { state, composer: r(clip.width), height: r(rowBox.height), lines, sig, problems };
 		};
 		window.__chipGeometry = geometry;
 		const check = () => {
 			const g = probe.armed && probe.sampling ? geometry() : null;
-			if (g) {
-				probe.counts[g.state]++;
-				probe.sigs[g.state][g.sig] = (probe.sigs[g.state][g.sig] || 0) + 1;
-				for (const p of g.problems) if (!probe.problems.includes(p)) probe.problems.push(p);
+			if (g?.state === 'pending') {
+				const side = probe.named ? 'after' : 'before';
+				probe.counts[side]++;
+				probe.sigs[side][g.sig] = (probe.sigs[side][g.sig] || 0) + 1;
+			} else if (g) {
+				probe.labels[g.state] = (probe.labels[g.state] || 0) + 1;
 			}
+			if (g) for (const p of g.problems) if (!probe.problems.includes(p)) probe.problems.push(p);
 			requestAnimationFrame(check);
 		};
 		requestAnimationFrame(check);
@@ -364,11 +366,14 @@ async function chipProbe(page, branch, { names = LONG, autoFrames = 5, generated
 			const method = (init?.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
 			const url = new URL(typeof input === 'string' ? input : input.url, location.href);
 			if (method === 'POST' && url.pathname.endsWith('/git/generate-branch-name')) {
-				await until(() => probe.release.generate || (!opts.manual && probe.counts.auto >= opts.autoFrames));
+				await until(() => probe.release.generate || (!opts.manual && probe.counts.before >= opts.beforeFrames));
+				probe.named = true;
 				return json({ branch_name: branch });
 			}
 			if (method === 'POST' && url.pathname === '/api/v1/sessions/with-worktree') {
-				await until(() => probe.release.create || (!opts.manual && probe.counts.generated >= opts.generatedFrames));
+				// Sampling goes on while the create runs: the staged row stays until
+				// the chat binds, and its own row then no longer matches the probe.
+				await until(() => probe.release.create || (!opts.manual && probe.counts.after >= opts.afterFrames));
 			}
 			const response = await original(input, init);
 			if (method !== 'GET' || !response.ok || !(response.headers.get('content-type') || '').includes('application/json')) return response;
@@ -378,7 +383,7 @@ async function chipProbe(page, branch, { names = LONG, autoFrames = 5, generated
 			for (const row of body?.installs || []) if (row.is_self) row.device_name = long.worker;
 			return json(body, response);
 		};
-	}, [names, branch, { autoFrames, generatedFrames, manual }]);
+	}, [names, branch, { beforeFrames, afterFrames, manual }]);
 }
 
 /** Stage a new Auto worktree chat with `names`; the window is `width` wide. */
@@ -440,13 +445,14 @@ function narrowChips(chat) {
 		},
 		verify: async ({ page }) => {
 			const probe = await page.evaluate(() => window.__chipProbe);
-			if (probe.counts.auto < 5) throw new Error(`the staged row showing Auto was checked in ${probe.counts.auto} frames`);
-			if (probe.counts.generated < 5) throw new Error(`the staged row with the generated branch was checked in ${probe.counts.generated} frames`);
+			if (probe.counts.before < 5) throw new Error(`the staged row's placeholder was checked in ${probe.counts.before} frames before the branch was named`);
+			if (probe.counts.after < 5) throw new Error(`the staged row's placeholder was checked in ${probe.counts.after} frames after the branch was named`);
+			if (Object.keys(probe.labels).length) throw new Error(`the staged row relabelled while the worktree was created: ${JSON.stringify(probe.labels)}`);
 			if (probe.problems.length) throw new Error(`staged chip row: ${probe.problems.join('; ')}`);
-			const auto = Object.keys(probe.sigs.auto);
-			const generated = Object.keys(probe.sigs.generated);
-			if (auto.length !== 1 || generated.length !== 1 || auto[0] !== generated[0]) {
-				throw new Error(`staged chip row geometry changed across Send:\n  Auto: ${auto.join('\n        ')}\n  generated: ${generated.join('\n             ')}`);
+			const before = Object.keys(probe.sigs.before);
+			const after = Object.keys(probe.sigs.after);
+			if (before.length !== 1 || after.length !== 1 || before[0] !== after[0]) {
+				throw new Error(`staged chip row geometry changed while the worktree was created:\n  before the name: ${before.join('\n                   ')}\n  after the name: ${after.join('\n                  ')}`);
 			}
 			// Once bound, the same long names sit in the session's own chip row (#1228).
 			await page.locator('.context-pill-bar:not(.sheet-mode) .ctx-chip.runner').waitFor({ timeout: 30000 });
@@ -492,12 +498,35 @@ async function chipGeometryAt(page, width) {
 }
 
 /**
+ * Read the held staged row at each of `windows` and fail unless its branch
+ * chip still shows the placeholder (`pending`) at every one.
+ */
+async function pendingRowAt(page, windows) {
+	await page.waitForFunction(() => window.__chipGeometry()?.state === 'pending', null, { timeout: 30_000 });
+	const out = [];
+	for (const width of windows) {
+		const g = await chipGeometryAt(page, width);
+		if (g.state !== 'pending') throw new Error(`at a ${width}px window the branch chip showed ${g.state}, wanted the placeholder`);
+		out.push({ width, ...g });
+	}
+	return out;
+}
+
+/** Let the held branch name generate, and wait until the app has it. */
+async function releaseName(page) {
+	await page.evaluate(() => { window.__chipProbe.release.generate = true; });
+	await page.waitForFunction(() => window.__chipProbe.named, null, { timeout: 30_000 });
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
+/**
  * Boundary sweep: one staged row, held after Send, measured at every width in
- * SWEEP_WINDOWS showing Auto, then again showing the generated `branch`. At
- * each width both must give the same geometry for every chip and meet the
- * chip rules; the widest composer keeps one line. Setup sends and holds the
- * session (resizing is not a user journey and stays out of the recording);
- * `act` lets the worktree POST go and records the bind and the reply.
+ * SWEEP_WINDOWS before the long generated `branch` arrives, then again after.
+ * The branch chip shows its placeholder in both, and at each width both must
+ * give the same geometry for every chip and meet the chip rules; the widest
+ * composer keeps one line. Setup sends and holds the session (resizing is not
+ * a user journey and stays out of the recording); `act` lets the worktree
+ * POST go and records the bind and the reply.
  */
 function chipSweep(name, branch) {
 	const label = `chip-sweep-${name}`;
@@ -512,25 +541,15 @@ function chipSweep(name, branch) {
 			await page.waitForTimeout(1000);
 			await page.evaluate(() => { window.__chipProbe.armed = true; window.__chipProbe.sampling = false; });
 			await typeAndSend(ctx, label);
-			const sweep = async (state) => {
-				await page.waitForFunction((s) => window.__chipGeometry()?.state === s, state, { timeout: 30_000 });
-				const out = [];
-				for (const width of SWEEP_WINDOWS) {
-					const g = await chipGeometryAt(page, width);
-					if (g.state !== state) throw new Error(`at a ${width}px window the branch label was ${g.state}, wanted ${state}`);
-					out.push({ width, ...g });
-				}
-				return out;
-			};
-			const auto = await sweep('auto');
-			await page.evaluate(() => { window.__chipProbe.release.generate = true; });
-			const generated = await sweep('generated');
+			const auto = await pendingRowAt(page, SWEEP_WINDOWS);
+			await releaseName(page);
+			const generated = await pendingRowAt(page, SWEEP_WINDOWS);
 			const failures = [];
 			for (let i = 0; i < SWEEP_WINDOWS.length; i++) {
 				const a = auto[i], g = generated[i];
 				const where = `${a.width}px window (${a.composer}px composer)`;
-				if (a.sig !== g.sig) failures.push(`${where}: geometry changed across Send\n    Auto:      ${a.sig}\n    generated: ${g.sig}`);
-				for (const [state, s] of [['Auto', a], ['generated', g]]) if (s.problems.length) failures.push(`${where}, ${state}: ${s.problems.join('; ')}`);
+				if (a.sig !== g.sig) failures.push(`${where}: geometry changed when the name was generated\n    before: ${a.sig}\n    after:  ${g.sig}`);
+				for (const [state, s] of [['before the name', a], ['after the name', g]]) if (s.problems.length) failures.push(`${where}, ${state}: ${s.problems.join('; ')}`);
 			}
 			const composers = auto.map((a) => a.composer);
 			const narrowest = Math.min(...composers), widest = Math.max(...composers);
@@ -558,13 +577,13 @@ function chipSweep(name, branch) {
 
 /**
  * Ordinary names at wide composers: the widest desktop and one about 640px
- * wide. The long-name sweeps squeeze the branch chip below its cap, so they
- * cannot tell whether the cap itself leaves an ordinary generated name room.
- * The row is held after Send (the staged row; before Send the composer shows
- * the sentence row instead) and read at each width showing Auto, then the
- * generated `branch`: one line, identical geometry in both, the chip rules
- * met, and the generated name shown whole whenever its line has unused room
- * (always, at the widest composer).
+ * wide. The long-name sweeps squeeze the row, so they cannot tell whether a
+ * wide one keeps to one line. The row is held after Send (the staged row;
+ * before Send the composer shows the sentence row instead) and read at each
+ * width before the generated `branch` arrives, then after: the branch chip's
+ * placeholder both times, one line, identical geometry, the chip rules met.
+ * Once the chat binds, its own row shows the generated name: a typical one
+ * (~22 characters) is shown whole, not cut off by the chip's cap.
  */
 function chipWideOrdinary(branch) {
 	const label = 'chip-wide-ordinary';
@@ -579,7 +598,7 @@ function chipWideOrdinary(branch) {
 			await page.waitForTimeout(1000);
 			await page.evaluate(() => { window.__chipProbe.armed = true; window.__chipProbe.sampling = false; });
 			await typeAndSend(ctx, label);
-			await page.waitForFunction(() => window.__chipGeometry()?.state === 'auto', null, { timeout: 30_000 });
+			await page.waitForFunction(() => window.__chipGeometry()?.state === 'pending', null, { timeout: 30_000 });
 			// The window whose composer is closest to 640px; the composer only
 			// widens with the window, so halve the 760-1440px range.
 			let lo = 760, hi = 1440;
@@ -591,40 +610,23 @@ function chipWideOrdinary(branch) {
 			for (const w of [lo, hi]) near.push({ w, composer: (await chipGeometryAt(page, w)).composer });
 			near.sort((a, b) => Math.abs(a.composer - 640) - Math.abs(b.composer - 640));
 			const windows = [1440, 1920, near[0].w];
-			const read = async (state) => {
-				await page.waitForFunction((s) => window.__chipGeometry()?.state === s, state, { timeout: 30_000 });
-				const out = [];
-				for (const width of windows) {
-					const g = await chipGeometryAt(page, width);
-					if (g.state !== state) throw new Error(`at a ${width}px window the branch label was ${g.state}, wanted ${state}`);
-					out.push({ width, ...g });
-				}
-				return out;
-			};
-			const auto = await read('auto');
-			await page.evaluate(() => { window.__chipProbe.release.generate = true; });
-			const generated = await read('generated');
-			const widest = Math.max(...auto.map((a) => a.composer));
+			const before = await pendingRowAt(page, windows);
+			await releaseName(page);
+			const after = await pendingRowAt(page, windows);
+			const widest = Math.max(...before.map((a) => a.composer));
 			const failures = [];
 			if (widest < 735) failures.push(`the widest composer measured was ${widest}px`);
-			if (Math.abs(auto[2].composer - 640) > 8) failures.push(`the mid width reached a ${auto[2].composer}px composer, wanted about 640px`);
+			if (Math.abs(before[2].composer - 640) > 8) failures.push(`the mid width reached a ${before[2].composer}px composer, wanted about 640px`);
 			for (let i = 0; i < windows.length; i++) {
-				const a = auto[i], g = generated[i];
+				const a = before[i], g = after[i];
 				const where = `${a.width}px window (${a.composer}px composer)`;
-				if (a.sig !== g.sig) failures.push(`${where}: geometry changed across Send\n    Auto:      ${a.sig}\n    generated: ${g.sig}`);
-				for (const [state, s] of [['Auto', a], ['generated', g]]) {
+				if (a.sig !== g.sig) failures.push(`${where}: geometry changed when the name was generated\n    before: ${a.sig}\n    after:  ${g.sig}`);
+				for (const [state, s] of [['before the name', a], ['after the name', g]]) {
 					if (s.problems.length) failures.push(`${where}, ${state}: ${s.problems.join('; ')}`);
 					if (s.lines !== 1) failures.push(`${where}, ${state}: the row takes ${s.lines} lines: ${s.sig}`);
 				}
-				const lbl = g.branchLabel;
-				if (!lbl || !lbl.text.includes(branch)) failures.push(`${where}: the branch label reads ${JSON.stringify(lbl?.text)}, wanted ${branch}`);
-				else if (lbl.scroll > lbl.client) {
-					const cut = `the branch label shows ${lbl.client}px of its ${lbl.scroll}px name`;
-					if (g.composer === widest) failures.push(`${where}, the widest: ${cut}`);
-					else if (g.free > 1) failures.push(`${where}: ${cut} with ${g.free}px unused on its line`);
-				}
 			}
-			const summary = `${label}: ${windows.map((w, i) => `${w}px window → ${generated[i].composer}px composer, label ${generated[i].branchLabel?.client}/${generated[i].branchLabel?.scroll}px, ${generated[i].free}px free`).join('; ')}; ${failures.length} failures`;
+			const summary = `${label}: ${windows.map((w, i) => `${w}px window → ${before[i].composer}px composer, ${before[i].lines} line(s)`).join('; ')}; ${failures.length} failures`;
 			ctx.log(summary);
 			console.log(summary);
 			if (failures.length) throw new Error(`${label} (${failures.length} failures):\n  ${failures.join('\n  ')}`);
@@ -634,6 +636,13 @@ function chipWideOrdinary(branch) {
 		act: async (ctx) => {
 			await ctx.page.evaluate(() => { window.__chipProbe.release.create = true; });
 			await awaitReply(ctx, label, Date.now());
+		},
+		verify: async ({ page }) => {
+			const name = page.locator('.context-pill-bar:not(.sheet-mode) .checkout-lock .branch-name');
+			await name.waitFor({ timeout: 30_000 });
+			const lbl = await name.evaluate((el) => ({ text: el.textContent.trim(), scroll: el.scrollWidth, client: el.clientWidth }));
+			if (!lbl.text.includes(branch)) throw new Error(`the chat's branch chip reads ${JSON.stringify(lbl.text)}, wanted ${branch}`);
+			if (lbl.scroll > lbl.client) throw new Error(`the chat's branch chip shows ${lbl.client}px of its ${lbl.scroll}px name ${JSON.stringify(lbl.text)} at a 1440px window`);
 		}
 	};
 }
@@ -1022,16 +1031,17 @@ await runJourney({
 		},
 		// The staged chip row in a narrow desktop composer, with long names: it
 		// may wrap, but no chip collapses, overlaps another or leaves the box,
-		// and Auto and the generated name give the same geometry.
+		// and its branch placeholder holds one geometry until the chat binds.
 		narrowChips(480),
 		narrowChips(600),
-		// Every width from a 480px composer to the widest desktop, with a short
-		// and a long generated name: the row's lines never follow the name.
-		chipSweep('short', 'fix/a'),
+		// Every width from a 480px composer to the widest desktop: the row's
+		// lines never follow the generated name. The staged row shows only the
+		// placeholder, so one long name covers what a short one would.
 		chipSweep('long', 'fix/long-staged-branch-generated-from-message-abcdef'),
-		// Ordinary names with room to spare: a typical generated name must not
-		// be cut off by the branch chip's cap.
-		chipWideOrdinary('fix/composer-layout-shift')
+		// Ordinary names with room to spare: one line, and the bound chat shows
+		// a typical generated name whole. Unique per run: a name the instance
+		// already has comes back suffixed, longer than a typical one.
+		chipWideOrdinary(`fix/composer-${uniq()}`)
 	],
 	allow: [
 		{
