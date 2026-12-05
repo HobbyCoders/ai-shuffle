@@ -260,8 +260,7 @@ def _start_propagation(session_id: str, fast: bool, speed: Optional[str] = None)
 
 
 async def apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inherited: bool = False,
-                             propagate: bool = True, announce: bool = False,
-                             stamp: bool = False) -> dict:
+                             propagate: bool = True, announce: bool = False) -> dict:
     """Change a session's live run settings.
 
     A speed change is then handed down to the session's subagents in the
@@ -280,11 +279,9 @@ async def apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inheri
     ``HarnessAdapter.set_run_settings``). ``GET /live`` reports the same, so a
     reload or another device can say so too. ``announce`` tells this worker's
     clients of the chat what was saved (:func:`_announce_run_settings`) before
-    the chat's lock is let go. ``stamp`` adds a speed save's ``speed_rev``
-    (``control.speed_save_rev``) for the worker that relays the answer.
+    the chat's lock is let go.
     """
-    result = await _apply_run_settings(session_id, body, inherited=inherited, announce=announce,
-                                       stamp=stamp)
+    result = await _apply_run_settings(session_id, body, inherited=inherited, announce=announce)
     if propagate and ({"fast", "speed"} & body.model_fields_set) and "skipped" not in result:
         _start_propagation(session_id, bool(result["fast"]), result.get("speed"))
     return result
@@ -300,7 +297,7 @@ def _checked_changes(body: RunSettingsUpdate) -> dict:
 
 
 async def _apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inherited: bool,
-                              announce: bool = False, stamp: bool = False) -> dict:
+                              announce: bool = False) -> dict:
     from app.core.session_pool import get_session_pool
     from app.core.session_runtime import get_live_runtime
     from app.core.model_effort import normalize_effort
@@ -404,10 +401,6 @@ async def _apply_run_settings(session_id: str, body: RunSettingsUpdate, *, inher
         if announce:
             # Under the lock, so a send admitted meanwhile announces after this.
             await _announce_run_settings(session_id, selected, **asked)
-        if picks_speed and stamp:
-            # Its place among the chat's speed saves, so a worker relaying
-            # this answer never lets an older save's answer undo it.
-            selected = {**selected, "speed_rev": control.speed_save_rev()}
         return {**selected, "fast_applies_turn": waiting} if waiting else selected
 
 
@@ -502,7 +495,7 @@ async def handle_run_settings(body: dict, from_device: str) -> dict:
         raise ValueError("session_id is required")
     result = await apply_run_settings(session_id, RunSettingsUpdate.model_validate(
         {key: value for key, value in body.items() if key not in ("session_id", "inherited")}),
-        inherited=body.get("inherited") is True, announce=True, stamp=True)
+        inherited=body.get("inherited") is True, announce=True)
     return result
 
 
@@ -553,16 +546,9 @@ async def update_run_settings(
     except Exception as exc:
         logger.exception("Could not change run settings for %s", session_id)
         raise HTTPException(503, "Could not confirm the setting change. Retry when the session is connected.") from exc
-    # Another worker runs the chat and announced it there; tell this one's
-    # clients. A speed pair goes out only when no newer save (a send's or
-    # another pick's) reached this worker first; an owner that predates the
-    # stamp is relayed as before.
-    speed_asked = bool({"fast", "speed"} & body.model_fields_set)
-    async with settings_lock(session_id):
-        if speed_asked and isinstance(result, dict) and "speed_rev" in result:
-            speed_asked = control.newer_speed_save(owner, session_id, result["speed_rev"])
-        await _announce_run_settings(session_id, result, effort_asked="effort" in body.model_fields_set,
-                                     speed_asked=speed_asked)
+    # Another worker runs the chat and announced it there; tell this one's clients.
+    await _announce_run_settings(session_id, result, effort_asked="effort" in body.model_fields_set,
+                                 speed_asked=bool({"fast", "speed"} & body.model_fields_set))
     return result
 
 

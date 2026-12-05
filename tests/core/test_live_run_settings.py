@@ -349,53 +349,6 @@ async def test_context_pick_is_announced_to_open_clients(mock_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_relayed_speed_picks_follow_the_owners_save_order(mock_db, monkeypatch):
-    """The owner stamps each speed save; the worker relaying a pick's answer
-    pushes the pair only when no newer save (a send's included) reached it."""
-    from collections import OrderedDict
-    from app.core.sync_engine import sync_engine
-
-    monkeypatch.setattr(api.control, "_heard_speed_revs", OrderedDict())
-    monkeypatch.setattr(api, "require_session", AsyncMock(return_value={"id": "order"}))
-    monkeypatch.setattr(api.control, "owner_of", lambda row: "remote")
-    broadcast = AsyncMock()
-    monkeypatch.setattr(sync_engine, "broadcast_session_updated", broadcast)
-
-    # A forwarded send's reply already brought a newer save (stamp 50).
-    await api.control.announce_owner_settings(
-        "remote", "order", {"session_updates": {"fast": True, "speed": "fast", "speed_rev": 50}})
-    broadcast.reset_mock()
-    monkeypatch.setattr(api.control, "call", AsyncMock(
-        return_value={"effort": "low", "fast": False, "speed": "standard", "speed_rev": 40}))
-    await api.update_run_settings(None, "order", api.RunSettingsUpdate(speed="standard", effort="low"))
-    # The older pair is dropped; the effort the request set still goes out.
-    broadcast.assert_awaited_once_with(session_id="order", updates={"effort": "low"}, source_device_id=None)
-
-    broadcast.reset_mock()
-    monkeypatch.setattr(api.control, "call", AsyncMock(
-        return_value={"effort": "low", "fast": False, "speed": "standard", "speed_rev": 60}))
-    await api.update_run_settings(None, "order", api.RunSettingsUpdate(speed="standard"))
-    broadcast.assert_awaited_once_with(
-        session_id="order", updates={"speed": "standard", "fast": False}, source_device_id=None)
-
-
-@pytest.mark.asyncio
-async def test_owner_stamps_a_live_speed_save(mock_db, monkeypatch):
-    db.create_profile("role", "Role", None, {"model": "fable"})
-    db.create_session(session_id="stamp", profile_id="role", model="fable")
-    monkeypatch.setattr(api.control, "_require_owned", db.get_session)
-    monkeypatch.setattr("app.core.session_pool.get_session_pool",
-                        lambda: SimpleNamespace(peek=lambda _: None))
-    monkeypatch.setattr("app.core.session_runtime.get_live_runtime", lambda _: None)
-    monkeypatch.setattr("app.core.sync_engine.sync_engine.broadcast_session_updated", AsyncMock())
-    first = await api.handle_run_settings({"session_id": "stamp", "fast": True}, "peer")
-    second = await api.handle_run_settings({"session_id": "stamp", "fast": False}, "peer")
-    assert second["speed_rev"] > first["speed_rev"]
-    effort_only = await api.handle_run_settings({"session_id": "stamp", "effort": "low"}, "peer")
-    assert "speed_rev" not in effort_only
-
-
-@pytest.mark.asyncio
 async def test_effort_pick_and_auto_are_announced_to_open_clients(mock_db, monkeypatch):
     """#1579: device A picks Auto on a chat device B shows at Medium. B must
     learn the cleared effort, or its next send carries Medium and pins it again.
@@ -549,10 +502,10 @@ async def test_handed_down_change_skips_a_pinned_or_unsupported_subagent(tree):
 async def test_a_failing_subagent_does_not_stop_the_others(tree, monkeypatch):
     real = api._apply_run_settings
 
-    async def flaky(session_id, body, *, inherited, **kwargs):
+    async def flaky(session_id, body, *, inherited, announce=False):
         if session_id == "w1":
             raise ValueError("The session is still connecting. Try again in a moment.")
-        return await real(session_id, body, inherited=inherited, **kwargs)
+        return await real(session_id, body, inherited=inherited, announce=announce)
 
     monkeypatch.setattr(api, "_apply_run_settings", flaky)
     db.create_session("w3", parent_session_id="p", model="opus", profile_id="agent", hidden=True, is_worker=True)

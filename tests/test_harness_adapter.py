@@ -1326,11 +1326,9 @@ async def test_real_native_answer_reaches_the_running_turn_after_a_fast_mode_swi
             await asyncio.sleep(0.01)
         question, = handler.get_pending_questions(sid)
         assert question["nonblocking"] is True
-        answer = await control.handle("run-settings", {"session_id": sid, "fast": True},
-                                      from_device="dev_desktopworker")
-        # Stamped with its place in the chat's speed saves, for the relaying worker.
-        assert isinstance(answer.pop("speed_rev"), int)
-        assert answer == {"effort": "high", "fast": True, "speed": "fast"}
+        assert await control.handle("run-settings", {"session_id": sid, "fast": True},
+                                    from_device="dev_desktopworker") == {"effort": "high", "fast": True,
+                                                                             "speed": "fast"}
         assert (await control.handle("question", {
             "session_id": sid, "request_id": question["request_id"],
             "answers": {"Route?": "Deploy from ServerWorker"},
