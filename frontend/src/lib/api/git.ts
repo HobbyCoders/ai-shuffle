@@ -638,16 +638,29 @@ function isPrivateWord(word: string): boolean {
     if ((word.match(/[A-Za-z0-9]+/g) ?? []).some(run => run.length >= 16 && /\d/.test(run))) return true;
     // IPv6: a run of hex digits with two or more colons, not touching other
     // ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
+    // After a label ("ip:fd12::42") the label's colon is not part of the address.
     for (const m of word.matchAll(/[0-9a-f:]+/gi)) {
-        const start = m.index ?? 0;
+        let start = m.index ?? 0;
         const end = start + m[0].length;
-        if (m[0].split(':').length > 2 && /[0-9a-f]/i.test(m[0])
+        if (word[start] === ':' && ASCII_LETTER.test(word[start - 1] ?? '')) start += 1;
+        const run = word.slice(start, end);
+        if (run.split(':').length > 2 && /[0-9a-f]/i.test(run)
             && !ASCII_ALNUM.test(word[start - 1] ?? '') && !ASCII_ALNUM.test(word[end] ?? '')) return true;
     }
     return false;
 }
 
+/** A file name ("Severance.xlsx"): private when quoted, where it can hold spaces. */
+const FILE_NAME = /[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])/;
+
 const QUOTES = new Set(["'", '"', '`', '“', '”', '‘', '’']);
+
+function isQuote(message: string, i: number): boolean {
+    const ch = message[i];
+    const apostrophe = (ch === "'" || ch === '’')
+        && ASCII_LETTER.test(message[i - 1] ?? '') && ASCII_LETTER.test(message[i + 1] ?? '');
+    return QUOTES.has(ch) && !apostrophe;
+}
 
 /**
  * The message before anything private. Branch names are public, so when the
@@ -655,17 +668,15 @@ const QUOTES = new Set(["'", '"', '`', '“', '”', '‘', '’']);
  * and before any quote mark earlier still: a quoted path can hold spaces
  * ('C:\Users\me\Secret Plans.txt'), and where such a quote closes cannot be
  * told reliably. An apostrophe between two letters ("Don't") is not a quote.
+ * After a quote mark, a file name is private too ("Project Aurora Severance.xlsx").
  */
 function beforePrivateText(message: string): string {
-    const first = [...message.matchAll(/\S+/g)].find(m => isPrivateWord(m[0]))?.index;
+    let quote = -1;
+    for (let i = 0; i < message.length && quote < 0; i++) if (isQuote(message, i)) quote = i;
+    const first = [...message.matchAll(/\S+/g)].find(m => isPrivateWord(m[0])
+        || (quote >= 0 && (m.index ?? 0) + m[0].length > quote && FILE_NAME.test(m[0])))?.index;
     if (first === undefined) return message;
-    for (let i = 0; i < first; i++) {
-        const ch = message[i];
-        const apostrophe = (ch === "'" || ch === '’')
-            && ASCII_LETTER.test(message[i - 1] ?? '') && ASCII_LETTER.test(message[i + 1] ?? '');
-        if (QUOTES.has(ch) && !apostrophe) return message.slice(0, i);
-    }
-    return message.slice(0, first);
+    return message.slice(0, quote >= 0 && quote < first ? quote : first);
 }
 
 export function generateBranchNameLocal(message: string, prefix?: string): string {

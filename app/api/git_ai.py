@@ -89,6 +89,8 @@ _ALNUM_RUN_RE = re.compile(r'[A-Za-z0-9]+', re.ASCII)
 _HEX_COLON_RUN_RE = re.compile(r'[0-9a-f:]+', re.ASCII | re.IGNORECASE)
 _WORD_RE = re.compile(r'\S+')
 _QUOTES = set("'\"`“”‘’")
+# A file name ("Severance.xlsx"): private when quoted, where it can hold spaces.
+_FILE_NAME_RE = re.compile(r'[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9])', re.ASCII)
 
 
 def _is_ascii_char(text: str, i: int, letters_only: bool = False) -> bool:
@@ -107,11 +109,23 @@ def _is_private_word(word: str) -> bool:
         return True
     # IPv6: a run of hex digits with two or more colons, not touching other
     # ASCII letters or digits: "[fd12::42]:22" and "fe80::1%eth0", not "std::path".
-    return any(
-        m.group().count(':') >= 2 and any(c != ':' for c in m.group())
-        and not _is_ascii_char(word, m.start() - 1) and not _is_ascii_char(word, m.end())
-        for m in _HEX_COLON_RUN_RE.finditer(word)
-    )
+    # After a label ("ip:fd12::42") the label's colon is not part of the address.
+    for m in _HEX_COLON_RUN_RE.finditer(word):
+        start, end = m.start(), m.end()
+        if word[start] == ':' and _is_ascii_char(word, start - 1, letters_only=True):
+            start += 1
+        run = word[start:end]
+        if (run.count(':') >= 2 and any(c != ':' for c in run)
+                and not _is_ascii_char(word, start - 1) and not _is_ascii_char(word, end)):
+            return True
+    return False
+
+
+def _is_quote(msg: str, i: int) -> bool:
+    """A quote mark; an apostrophe between two letters ("Don't") is not one."""
+    apostrophe = (msg[i] in "'’" and _is_ascii_char(msg, i - 1, letters_only=True)
+                  and _is_ascii_char(msg, i + 1, letters_only=True))
+    return msg[i] in _QUOTES and not apostrophe
 
 
 def _before_private_text(msg: str) -> str:
@@ -119,16 +133,14 @@ def _before_private_text(msg: str) -> str:
     the message holds a private word, the name comes only from the words before
     it, and before any quote mark earlier still: a quoted path can hold spaces
     ('C:\\Users\\me\\Secret Plans.txt'), and where such a quote closes cannot be
-    told reliably. An apostrophe between two letters ("Don't") is not a quote."""
-    first = next((m.start() for m in _WORD_RE.finditer(msg) if _is_private_word(m.group())), None)
+    told reliably. After a quote mark, a file name is private too
+    ("Project Aurora Severance.xlsx")."""
+    quote = next((i for i in range(len(msg)) if _is_quote(msg, i)), -1)
+    first = next((m.start() for m in _WORD_RE.finditer(msg) if _is_private_word(m.group())
+                  or (quote >= 0 and m.end() > quote and _FILE_NAME_RE.search(m.group()))), None)
     if first is None:
         return msg
-    for i in range(first):
-        apostrophe = (msg[i] in "'’" and _is_ascii_char(msg, i - 1, letters_only=True)
-                      and _is_ascii_char(msg, i + 1, letters_only=True))
-        if msg[i] in _QUOTES and not apostrophe:
-            return msg[:i]
-    return msg[:first]
+    return msg[:quote if 0 <= quote < first else first]
 
 
 def slugify_branch(msg: str, prefix: str) -> str:
