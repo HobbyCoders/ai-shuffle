@@ -809,10 +809,11 @@ def _tools_section(p: PromptProfile) -> str | None:
         "- Use Task to delegate self-contained, context-heavy work when "
         "agent types are listed. Do not duplicate work you delegated."
     )
-    if "Monitor" in t and not p.attended:
+    if "Monitor" in t and "Bash" in t and not p.attended:
         # Nobody needs the turn back early, and a parked build is a turn ended
         # on work whose result the next step needs. Monitor's description
-        # says the same (mark_unattended), on either engine leg.
+        # says the same (mark_unattended), on either engine leg. Without Bash
+        # there is no foreground to run in, so the Monitor advice below stays.
         bullets.append(
             "- Run builds, downloads, installs and test suites as foreground "
             "Bash with a generous timeout: the next step needs their result. "

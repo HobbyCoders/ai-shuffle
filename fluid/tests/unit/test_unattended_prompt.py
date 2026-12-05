@@ -129,6 +129,35 @@ def test_delegated_unattended_prompt_and_monitor_description_agree() -> None:
     assert monitor.USE_FOR_ATTENDED not in description
 
 
+def test_without_bash_the_unattended_run_keeps_the_monitor_advice() -> None:
+    """`[tools] disallowed = ["Bash"]`: there is no foreground to run a build
+    in, so neither the prompt nor Monitor's description points at Bash."""
+    from types import SimpleNamespace
+
+    from fluid.cli.config import mark_unattended
+    from fluid.cli.prompt import delegated_builtin_tools, effective_builtin_tools
+    from fluid.tools.builtins import refine_builtin_descriptions, register_builtins
+    from fluid.tools.registry import ToolRegistry
+
+    tools = delegated_builtin_tools(effective_builtin_tools(None, ["Bash"]))
+    assert "Monitor" in tools and "Bash" not in tools
+    text = compose_base_prompt(PromptProfile(
+        tools=tools, delegated=True, model="claude", attended=False))
+    assert FOREGROUND not in text
+    assert "Use Monitor for slow shell work" in text
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    refine_builtin_descriptions(registry, allowed=None, disallowed=["Bash"])
+    mark_unattended(SimpleNamespace(
+        ctx=SimpleNamespace(extra={}), registry=registry,
+        allowed_tools=None, disallowed_tools=["Bash"],
+    ))
+    description = registry.get("Monitor").description
+    assert monitor.USE_FOR_ATTENDED in description
+    assert monitor.USE_FOR_UNATTENDED not in description
+
+
 def _monitor_description(request) -> str:
     return next(t["description"] for t in request.tools if t["name"] == "Monitor")
 

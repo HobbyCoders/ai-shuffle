@@ -292,9 +292,16 @@ def mark_unattended(engine: Any) -> None:
     if registry is not None:
         registry.amend_spec("AskUser", description=ask_user.describe(attended=False))
         # Builds and installs run in the foreground (see the prompt's Tools
-        # section); Monitor's description says the same.
+        # section); Monitor's description says the same, on the same
+        # condition: only a session that has Bash has a foreground.
+        from fluid.cli.prompt import effective_builtin_tools
+
+        has_bash = "Bash" in effective_builtin_tools(
+            getattr(engine, "allowed_tools", None),
+            getattr(engine, "disallowed_tools", None) or (),
+        )
         spec = registry.get("Monitor")
-        if spec is not None:
+        if spec is not None and has_bash:
             registry.amend_spec(
                 "Monitor", description=monitor.unattended_description(spec.description),
             )
