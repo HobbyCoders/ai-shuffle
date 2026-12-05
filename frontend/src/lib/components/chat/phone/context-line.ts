@@ -7,6 +7,8 @@ export interface ComposerContextFacts {
 	projectName: string | null;
 	branch: string | null;
 	agentName: string | null;
+	/** Why Send waits for an agent (agentRequirement): said in the agent's place. */
+	agentNeeded?: string | null;
 	workerName: string | null;
 	/** A new chat sent to a worker other than the one the header names. */
 	pickedWorkerName?: string | null;
@@ -24,7 +26,9 @@ export interface ComposerContextPart {
  * a project and "Agent · worker" without. Empty parts drop out.
  */
 export function composerContextLine(facts: ComposerContextFacts): ComposerContextPart[] {
-	const agent = { row: 'agent', text: facts.agentName ?? 'Choose an agent' } as const;
+	// No agent while Send waits for one: the agent word says why, so the
+	// disabled Send never stands alone (its title is hover-only).
+	const agent = { row: 'agent', text: facts.agentName ?? facts.agentNeeded ?? 'Choose an agent' } as const;
 	const parts: { row: ComposerSetupRow; text: string | null | undefined }[] = facts.newChat
 		? [agent, { row: 'project', text: facts.projectName ?? 'No project' }, { row: 'worker', text: facts.pickedWorkerName }]
 		: facts.projectName

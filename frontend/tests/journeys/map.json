@@ -370,6 +370,7 @@
 				"frontend/src/lib/components/layout/SessionCard*",
 				"frontend/src/lib/components/layout/session-card-data*",
 				"frontend/src/lib/components/layout/workspace-catalog*",
+				"frontend/src/lib/components/chat/BranchSelector*",
 				"app/db/turns.py",
 				"app/core/lifecycle_events.py",
 				"app/core/session_runtime.py",
@@ -612,6 +613,16 @@
 			]
 		},
 		{
+			"why": "the new-chat row holds still: the Worktree switch stays under the pointer and the branch word settles once",
+			"journeys": ["new-chat-row"],
+			"globs": [
+				"frontend/tests/journeys/new-chat-row.journey.mjs",
+				"frontend/src/lib/components/layout/NewSessionSentence.svelte",
+				"frontend/src/lib/components/layout/ExecutionModeBar.svelte",
+				"frontend/src/lib/components/chat/BranchSelector.svelte"
+			]
+		},
+		{
 			"why": "a cold reload paints the composer where the chat will settle",
 			"journeys": ["composer-reload"],
 			"globs": [
@@ -806,7 +817,9 @@
 				"frontend/src/lib/components/chat/composer-*",
 				"frontend/src/lib/components/layout/RunsOnPicker*",
 				"frontend/src/lib/components/GroupedSelector*",
-				"frontend/src/lib/components/ui/**"
+				"frontend/src/lib/components/ui/**",
+				"frontend/src/lib/components/chat/phone/ComposerContextLine*",
+				"frontend/src/lib/components/chat/phone/context-line*"
 			]
 		},
 		{
