@@ -665,8 +665,8 @@ def test_small_dependency_handoffs_are_unchanged():
     }
 
 
-async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path):
-    import io, json
+async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path, monkeypatch):
+    import io, json, sys
     from fluid.cli.__main__ import run_once
     from fluid.events.model import SessionWoken, SwarmUpdated
     from fluid.store.base import MemoryStore
@@ -687,6 +687,7 @@ async def test_cli_eight_reports_feed_review_without_parent_handoffs(tmp_path):
         child=[_text(f"finding-{i}: " + "x" * 5000) for i in range(8)]
               + [_text("review report")], child_marker="SWARM-HELPER")
     store, out = MemoryStore(), io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # piped: nobody attached
     rc = await run_once(_config(tmp_path), store, "go", provider=provider,
                         out=out, on_permission=_allow)
     assert rc == 0
