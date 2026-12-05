@@ -250,6 +250,7 @@ async def test_owner_refuses_subagent_over_session_git_route(remote, monkeypatch
     result = await git_owner.handle_session_git({
         "action": action, "session_id": row["id"], "params": {"project_id": "pv2-shared", **params},
     }, "viewer")
+    assert isinstance(result.pop("owner_ms"), float)  # The owner reports its own time.
     assert result == {"status": 403, "detail": git_owner.SUBAGENT_GIT_REFUSED}
     execute.assert_not_called()
 
@@ -590,17 +591,23 @@ def test_forwarded_fetch_real_success(forwarded_fetch):
     assert response.json()["success"] is True
 
 
-def test_forwarded_fetch_missing_checkout(forwarded_fetch, monkeypatch):
+def test_forwarded_fetch_missing_checkout(forwarded_fetch, monkeypatch, caplog):
     from app.db import checkouts
     from app.core.config import settings
     client, url, row, owner, git_at, inner = forwarded_fetch
     checkouts.upsert_checkout(row["project_v2_id"], settings.effective_instance_id,
                               str(owner / "not-created"), branch="feature/missing")
     row["branch"] = "feature/missing"
-    response = client.post(url)
+    with caplog.at_level("DEBUG", logger=git_owner.__name__):
+        response = client.post(url)
     assert response.status_code == inner[-1]["status"] == 409
-    assert "checkout is not available" in response.json()["detail"]
+    assert response.json()["detail"]["error_code"] == "checkout_absent"
+    assert inner[-1]["detail"]["error_code"] == "checkout_absent"
     assert not (owner / "not-created").exists()  # A read/guard never materializes.
+    # An expected state: the viewer logs it at DEBUG, never as a forward failure.
+    assert not [r for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
+    assert any("checkout_absent" in r.message for r in caplog.records
+               if r.name == git_owner.__name__ and r.levelname == "DEBUG")
 
 
 @pytest.mark.parametrize("unknown", [False, True])
@@ -662,20 +669,23 @@ def test_forwarded_fetch_probe_failure(forwarded_fetch, monkeypatch, caplog, fai
                    if r.name == git_owner.__name__ and r.levelname == "DEBUG")
 
 
-def test_forwarded_fetch_warns_once_per_distinct_inner_reason(forwarded_fetch, monkeypatch, caplog):
+def test_forwarded_fetch_warns_once_per_action_and_status(forwarded_fetch, monkeypatch, caplog):
+    """The demotion keys on the action and status, not the free-text reason,
+    so a reason that varies cannot warn on every poll. Each reason still logs."""
     import subprocess
     client, url, row, owner, git_at, inner = forwarded_fetch
     monkeypatch.setattr(git_owner, "_forward_failures", OrderedDict())
-    for failure in [PermissionError("denied"), subprocess.TimeoutExpired("git", 5)]:
-        with monkeypatch.context() as probe:
-            probe.setattr(git_owner, "_enclosing_repository", lambda *a, _failure=failure, **kw: (_ for _ in ()).throw(_failure))
-            for _ in range(2):
-                assert client.post(url).status_code == 503
-    warnings = [r.message for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
-    assert len(warnings) == 2
-    assert all("inner status=503" in message for message in warnings)
-    assert any("Permission denied" in message for message in warnings)
-    assert any("timed out" in message for message in warnings)
+    with caplog.at_level("DEBUG", logger=git_owner.__name__):
+        for failure in [PermissionError("denied"), subprocess.TimeoutExpired("git", 5)]:
+            with monkeypatch.context() as probe:
+                probe.setattr(git_owner, "_enclosing_repository", lambda *a, _failure=failure, **kw: (_ for _ in ()).throw(_failure))
+                for _ in range(2):
+                    assert client.post(url).status_code == 503
+    records = [r for r in caplog.records if r.name == git_owner.__name__ and "inner status=503" in r.message]
+    warnings = [r.message for r in records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "Permission denied" in warnings[0]
+    assert len(records) == 4
+    assert any("timed out" in r.message for r in records if r.levelname == "DEBUG")
 
 
 def test_forwarded_fetch_unreachable_is_not_an_inner_probe_failure(remote, monkeypatch, caplog):
@@ -695,13 +705,75 @@ def test_forward_failure_lru_keeps_logging_new_causes_at_capacity(monkeypatch, c
     monkeypatch.setattr(git_owner, "_forward_failures", failures)
     monkeypatch.setattr(git_owner, "_FORWARD_FAILURE_LIMIT", 2)
     values = {"project_id": "project", "session_id": "chat"}
-    for reason in ["first", "second", "first", "third"]:
-        git_owner._warn_forward_failure("worker-b", "fetch_from_remote", values, 503, reason)
-    assert [key[-1] for key in failures] == ["first", "third"]
+    for action in ["first", "second", "first", "third"]:
+        git_owner._warn_forward_failure("worker-b", action, values, 503, "reason")
+    assert [key[1] for key in failures] == ["first", "third"]
     # A recently used cause stays suppressed, but an evicted cause warns again.
-    for reason in ["first", "second", "fourth"]:
-        git_owner._warn_forward_failure("worker-b", "fetch_from_remote", values, 503, reason)
+    for action in ["first", "second", "fourth"]:
+        git_owner._warn_forward_failure("worker-b", action, values, 503, "reason")
     warnings = [r.message for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
     assert len(warnings) == 5
-    assert "reason=fourth" in warnings[-1]
+    assert "action fourth" in warnings[-1]
     assert len(failures) == 2
+
+
+def test_forward_failure_ignores_chat_and_reason_text(monkeypatch, caplog):
+    """One warning per worker, action and status, whatever chat or reason text."""
+    monkeypatch.setattr(git_owner, "_forward_failures", OrderedDict())
+    for chat, reason in [("one", "took 3.1 s"), ("two", "took 4.7 s")]:
+        git_owner._warn_forward_failure("worker-b", "get_git_status", {"session_id": chat}, 503, reason)
+    git_owner._warn_forward_failure("worker-b", "get_git_status", {"session_id": "one"}, 500, "boom")
+    warnings = [r.message for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert "inner status=500" in warnings[-1]
+
+
+@pytest.mark.parametrize("detail", [
+    "This session's checkout is not available on this device. Resume it here to prepare its local "
+    "checkout, or restore the missing checkout before retrying.",
+    {"error_code": "checkout_absent", "error": "lives elsewhere", "worker_name": None},
+    {"error_code": "checkout_preparing", "error": "This session's checkout is still being set up on this device."},
+])
+def test_viewer_turns_owner_checkout_states_into_a_typed_debug_answer(remote, monkeypatch, caplog, detail):
+    """Older owners answer an absent checkout as text and preparing without a
+    name; the viewer answers both typed, with the owner's name, at DEBUG."""
+    _, client = remote
+    monkeypatch.setattr(git_owner, "_forward_failures", OrderedDict())
+    monkeypatch.setattr(git_owner, "_worker_name", lambda device: "Owner box" if device == "worker-b" else None)
+    monkeypatch.setattr(control, "call", AsyncMock(return_value={"status": 409, "detail": detail}))
+    with caplog.at_level("DEBUG", logger=git_owner.__name__):
+        response = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    assert response.status_code == 409
+    answer = response.json()["detail"]
+    code = detail["error_code"] if isinstance(detail, dict) else "checkout_absent"
+    assert answer["error_code"] == code and answer["worker_name"] == "Owner box"
+    assert "Owner box" in answer["error"] and "Resume it here" not in answer["error"]
+    assert not [r for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "WARNING"]
+
+
+def test_older_owners_refusal_names_the_owner_in_badge_and_reason(remote, monkeypatch):
+    """An older owner's typed refusal has no name and says "on this device";
+    the viewer names the owner in both, so the tap text matches the badge."""
+    _, client = remote
+    monkeypatch.setattr(git_owner, "_forward_failures", OrderedDict())
+    monkeypatch.setattr(git_owner, "_worker_name", lambda device: "Owner box" if device == "worker-b" else None)
+    text = "This chat's new branch could not be created on this device: name taken. Nothing ran."
+    monkeypatch.setattr(control, "call", AsyncMock(return_value={
+        "status": 409, "detail": {"error_code": "checkout_refused", "error": text}}))
+    response = client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    assert response.status_code == 409
+    answer = response.json()["detail"]
+    assert answer["error_code"] == "checkout_refused" and answer["worker_name"] == "Owner box"
+    assert "could not be created on Owner box: name taken" in answer["error"]
+    assert "this device" not in answer["error"]
+
+
+def test_forwarded_call_logs_the_inner_action_and_owner_time(remote, monkeypatch, caplog):
+    """The access log names only the control URL; a slow forward names its action."""
+    _, client = remote
+    monkeypatch.setattr(git_owner, "_SLOW_GIT_MS", 0.0)
+    monkeypatch.setattr(control, "call", AsyncMock(return_value={"status": 200, "result": {"is_git_repo": False}, "owner_ms": 1234.5}))
+    with caplog.at_level("DEBUG", logger=git_owner.__name__):
+        client.get("/api/v1/projects/pv2-shared/git/status?session_id=session-b")
+    slow = [r.message for r in caplog.records if r.name == git_owner.__name__ and r.levelname == "INFO"]
+    assert any("get_git_status to worker-b" in m and "owner side 1234 ms" in m for m in slow)
