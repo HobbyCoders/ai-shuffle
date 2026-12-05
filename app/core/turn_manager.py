@@ -720,6 +720,12 @@ async def submit_async(
             await _announce_window_pin(session_id, window_pin)
             if announced is not None:
                 announced.update(window_pin)
+                if "fast" in window_pin or "speed" in window_pin:
+                    # Under the settings lock with the save: the sender pushes
+                    # the pair only when no newer save reached it first.
+                    from app.network.control import speed_save_rev
+
+                    announced["speed_rev"] = speed_save_rev()
     if held is not None:
         # The message is durably queued now, so the waiting call's release
         # can hand it to the engine before answering the call "not run yet".

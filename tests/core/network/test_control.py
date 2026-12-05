@@ -664,6 +664,17 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
     with a.active():
         assert database.get_session("s-window")["effort"] == "high"
     assert "session_updates" not in fresh
+    with b.active():
+        # A send that saves a new speed: B's other open tabs must learn it, so
+        # the reply carries the pair with its place in A's save order.
+        sped = await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                         overrides={"model": "opus", "fast": True, "speed": "fast"})
+        again = await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                          overrides={"model": "opus", "fast": False, "speed": "standard"})
+    updates, later = sped["session_updates"], again["session_updates"]
+    assert (updates["fast"], updates["speed"]) == (True, "fast")
+    assert (later["fast"], later["speed"]) == (False, "standard")
+    assert later["speed_rev"] > updates["speed_rev"]
 
 
 @pytest.mark.parametrize("submitted, pushed", [
@@ -672,7 +683,11 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
      {"effort": None, "context_window": 200_000}),
     # Only run settings are pushed, never another field an owner might add.
     ({"turn_id": "t", "session_updates": {"effort": "high", "title": "x"}}, {"effort": "high"}),
-    # A sent speed pick is never relayed: a late reply would undo a newer pick here.
+    # A sent speed pick the owner stamped with its save order is relayed.
+    ({"turn_id": "t", "session_updates": {"fast": True, "speed": "fast", "speed_rev": 5}},
+     {"fast": True, "speed": "fast"}),
+    # An unstamped pair (an owner that predates the stamp) is never relayed:
+    # a late reply would undo a newer pick here.
     ({"turn_id": "t", "session_updates": {"effort": None, "fast": True, "speed": "fast"}}, {"effort": None}),
     ({"turn_id": "t", "session_updates": {"fast": True, "speed": "fast"}}, None),
     # An owner too old to report them, or nothing to correct.
@@ -680,17 +695,56 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
     ({"turn_id": "t", "session_updates": {"title": "x"}}, None),
     (None, None),
 ])
-async def test_sender_pushes_the_owners_run_settings_to_its_clients(submitted, pushed):
+async def test_sender_pushes_the_owners_run_settings_to_its_clients(submitted, pushed, monkeypatch):
     """#1609: the sending worker's open composers adopt what the owner saved."""
+    from collections import OrderedDict
     from unittest.mock import AsyncMock, patch
     from app.core.sync_engine import sync_engine
 
+    monkeypatch.setattr(control, "_heard_speed_revs", OrderedDict())
     with patch.object(sync_engine, "broadcast_session_updated", new=AsyncMock()) as broadcast:
-        await control.announce_owner_settings("s-1", submitted)
+        await control.announce_owner_settings("dev-a", "s-1", submitted)
     if pushed is None:
         broadcast.assert_not_awaited()
     else:
         broadcast.assert_awaited_once_with(session_id="s-1", updates=pushed, source_device_id=None)
+
+
+async def test_sender_pushes_speed_pairs_only_in_the_owners_save_order(monkeypatch):
+    """A second tab here learns a speed saved by a send; a late reply never
+    undoes a newer save (a send's or a live pick's) it already heard."""
+    from collections import OrderedDict
+    from unittest.mock import AsyncMock, patch
+    from app.core.sync_engine import sync_engine
+
+    monkeypatch.setattr(control, "_heard_speed_revs", OrderedDict())
+
+    def reply(speed, rev):
+        return {"turn_id": "t", "session_updates": {"fast": speed != "standard", "speed": speed,
+                                                    "speed_rev": rev}}
+
+    with patch.object(sync_engine, "broadcast_session_updated", new=AsyncMock()) as broadcast:
+        await control.announce_owner_settings("dev-a", "s-1", reply("fast", 20))
+        # An older save's reply arriving late changes nothing.
+        await control.announce_owner_settings("dev-a", "s-1", reply("standard", 10))
+        # A live pick relayed here (stamp 30) outranks a send's older reply.
+        assert control.newer_speed_save("dev-a", "s-1", 30) is True
+        await control.announce_owner_settings("dev-a", "s-1", reply("standard", 25))
+        # Another owner's clock is not compared with this one's.
+        await control.announce_owner_settings("dev-b", "s-1", reply("standard", 1))
+    pushed = [call.kwargs["updates"] for call in broadcast.await_args_list]
+    assert pushed == [{"fast": True, "speed": "fast"}, {"fast": False, "speed": "standard"}]
+    assert control.newer_speed_save("dev-a", "s-1", True) is False  # a bool is no stamp
+
+
+def test_owner_speed_stamps_keep_rising(monkeypatch):
+    import time
+
+    monkeypatch.setattr(control, "_last_speed_rev", 0)
+    first = control.speed_save_rev()
+    # A wall clock that stepped back never reorders the saves.
+    monkeypatch.setattr(time, "time_ns", lambda: 1)
+    assert control.speed_save_rev() == first + 1
 
 
 async def test_control_turns_steers_a_message_into_the_owners_live_turn(workers, monkeypatch):

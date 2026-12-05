@@ -1978,9 +1978,9 @@ class ChatWebSocketHandler:
             except control.ControlRefused as exc:
                 await self.send_json({"type": "error", "session_id": session_id, "message": str(exc)})
                 return
-            # An outdated effort or window the owner dropped: this worker's
-            # open composers show the saved one, as the owner's do (#1609).
-            await control.announce_owner_settings(session_id, submitted)
+            # An outdated effort or window the owner dropped, or the speed it
+            # saved: this worker's open composers show it, as the owner's do (#1609).
+            await control.announce_owner_settings(owner_device, session_id, submitted)
             if not client_message_id:
                 await self.send_json({"type": "query_queued", "session_id": session_id})
             return submitted

@@ -22,6 +22,7 @@ import contextvars
 import json
 import logging
 import re
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -410,37 +411,92 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
         raise
 
 
-# Speed is not relayed: the owner saves a sent speed pick and announces it to
-# its own sockets in save order, but this reply can arrive after a newer pick
-# made here, and pushing the older pair would undo it (and the next send would
-# save it back over the newer one).
 _OWNER_SETTING_KEYS = ("effort", "context_window")
+_SPEED_KEYS = ("fast", "speed")
+
+# Owner side: the order a chat's speed pairs were saved in (sends and live
+# picks alike), stamped under the chat's settings lock. Wall-clock based, so it
+# keeps rising across an owner restart; strictly rising within one process.
+_last_speed_rev = 0
 
 
-async def announce_owner_settings(session_id: str, submitted: Any) -> None:
+def speed_save_rev() -> int:
+    """The save-order stamp for a speed pair being saved now (owner side).
+
+    Call it under ``sessions_permissions.settings_lock`` of the chat, where the
+    pair is saved, so stamps follow the saves.
+    """
+    import time
+
+    global _last_speed_rev
+    _last_speed_rev = max(_last_speed_rev + 1, time.time_ns())
+    return _last_speed_rev
+
+
+# Sender side: the newest speed save heard per (owner, chat). Keyed by owner
+# too, because another owner's clock is not comparable. Bounded: a forgotten
+# chat only loses ordering against replies still in flight.
+_heard_speed_revs: "OrderedDict[tuple[str, str], int]" = OrderedDict()
+_HEARD_SPEED_REVS_CAP = 4096
+
+
+def newer_speed_save(owner: Any, session_id: str, rev: Any) -> bool:
+    """Is ``rev`` the newest speed save heard from ``owner`` for this chat?
+
+    Records it when it is. A missing stamp (an owner that predates it) is never
+    newer. Call it and push the pair under the chat's settings lock here, so
+    this worker's clients hear pairs in the owner's save order.
+    """
+    if isinstance(rev, bool) or not isinstance(rev, int):
+        return False
+    key = (str(owner), session_id)
+    if rev <= _heard_speed_revs.get(key, -1):
+        return False
+    _heard_speed_revs[key] = rev
+    _heard_speed_revs.move_to_end(key)
+    while len(_heard_speed_revs) > _HEARD_SPEED_REVS_CAP:
+        _heard_speed_revs.popitem(last=False)
+    return True
+
+
+async def announce_owner_settings(owner: Any, session_id: str, submitted: Any) -> None:
     """Push the run settings the owner announced for a forwarded send to THIS
     worker's open clients.
 
     The owner tells only its own sockets when it drops an outdated effort or
-    context window (``turn_manager.submit_async``'s ``announced``). Without
-    this, a composer open here kept showing the older level after the owner
-    ran the turn on the saved one (#1609). The same ``session_updated`` push a
-    picker change sends, so the composer adopts it as its pin. An owner too
-    old to report them sends none, which changes nothing.
-    """
-    updates = submitted.get("session_updates") if isinstance(submitted, dict) else None
-    if not isinstance(updates, dict):
-        return
-    updates = {k: updates[k] for k in _OWNER_SETTING_KEYS if k in updates}
-    if not updates:
-        return
-    try:
-        from app.core.sync_engine import sync_engine
+    context window, or saves a sent speed pick (``turn_manager.submit_async``'s
+    ``announced``). Without this, a composer open here kept showing the older
+    level after the owner ran the turn on the saved one (#1609), and its next
+    send wrote the older speed back. The same ``session_updated`` push a picker
+    change sends, so the composer adopts it as its pin. An owner too old to
+    report them sends none, which changes nothing.
 
-        await sync_engine.broadcast_session_updated(
-            session_id=session_id, updates=updates, source_device_id=None)
-    except Exception:  # noqa: BLE001 — the turn is admitted either way.
-        logger.warning("Could not announce the owner's run settings for %s", session_id, exc_info=True)
+    A speed pair is pushed only when its save stamp is the newest heard from
+    the owner (live picks relayed here record theirs too): this reply can
+    arrive after a newer pick, and pushing the older pair would undo it. An
+    owner that sends no stamp has its pair dropped.
+    """
+    raw = submitted.get("session_updates") if isinstance(submitted, dict) else None
+    if not isinstance(raw, dict):
+        return
+    updates = {k: raw[k] for k in _OWNER_SETTING_KEYS if k in raw}
+    picks_speed = any(k in raw for k in _SPEED_KEYS)
+    if not updates and not picks_speed:
+        return
+    from app.api.sessions_permissions import settings_lock
+
+    async with settings_lock(session_id):
+        if picks_speed and newer_speed_save(owner, session_id, raw.get("speed_rev")):
+            updates.update({k: raw[k] for k in _SPEED_KEYS if k in raw})
+        if not updates:
+            return
+        try:
+            from app.core.sync_engine import sync_engine
+
+            await sync_engine.broadcast_session_updated(
+                session_id=session_id, updates=updates, source_device_id=None)
+        except Exception:  # noqa: BLE001 — the turn is admitted either way.
+            logger.warning("Could not announce the owner's run settings for %s", session_id, exc_info=True)
 
 
 async def create_session(device_id: str, session: Dict[str, Any], turn: Optional[Dict[str, Any]]) -> Dict[str, Any]:
