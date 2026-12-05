@@ -27,7 +27,7 @@ CREDIT_NUMBERS = frozenset({
     "balance", "period_start", "period_end", "input_tokens", "output_tokens", "num_model_requests",
     "credit_usage_percent", "on_demand_used", "on_demand_cap",
 })
-PLANS = frozenset({"free", "plus", "pro", "team", "business", "enterprise", "edu",
+PLANS = frozenset({"free", "plus", "pro", "prolite", "team", "business", "enterprise", "edu",
                    "SuperGrok", "SuperGrok Heavy"})
 WINDOW_TYPES = frozenset({"five_hour", "seven_day", "primary", "secondary", "credit_limit",
                           "requests", "tokens", "input_tokens", "output_tokens", "grok", "supergrok",
