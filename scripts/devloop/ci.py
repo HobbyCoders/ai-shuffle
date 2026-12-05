@@ -97,6 +97,20 @@ SUMMARY_TOTAL_CHARS = 400_000
 PART_SECONDS = 150
 # Matched only with fullmatch: no trailing newline or other alias of a part key.
 PART = re.compile(r"(?P<name>[^#]+\.journey\.mjs)#(?P<index>[1-9][0-9]*)/(?P<parts>[1-9][0-9]*)")
+# The phone app (mobile/, built into /mobile/): a journey whose own code, or a
+# module it imports, reads this flag opens its phone- and fold-width cases
+# there. The phone-app shards run exactly those cases with the flag, as their
+# own jobs beside the desktop shards. They are split by case, not by file, into
+# shards of about PHONE_SHARD_SECONDS (at most PHONE_MAX_SHARDS), so a pull
+# request that runs them all still finishes about when its other checks do.
+# Any change under mobile/ runs every one of them; otherwise they follow the
+# desktop selection.
+MOBILE_SHELL = "--mobile-shell"
+READS_MOBILE_SHELL = "process.argv.includes('--mobile-shell')"
+PHONE_VARIANTS = ("@phone-", "@fold-")
+PHONE_UI = "mobile/"
+PHONE_SHARD_SECONDS = 450
+PHONE_MAX_SHARDS = 8
 
 
 # ─── plan ──────────────────────────────────────────────────────────────────
@@ -106,10 +120,10 @@ def journey_files(directory: Path = JOURNEYS) -> list[Path]:
     return sorted(directory.glob("*.journey.mjs"))
 
 
-def case_ids(path: Path) -> list[str]:
-    """Every case id the journey lists, in run order; unreadable lists raise ValueError."""
+def case_ids(path: Path, *flags: str) -> list[str]:
+    """Every case id the journey lists (given ``flags``), in run order; unreadable lists raise ValueError."""
     try:
-        listed = subprocess.run(["node", str(path), "--list", "--only="], cwd=FRONTEND,
+        listed = subprocess.run(["node", str(path), "--list", "--only=", *flags], cwd=FRONTEND,
                                 capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"Cannot read case count for {path.name}: --list failed") from error
@@ -532,7 +546,13 @@ def select_journeys(files: list[str], selector: Path = SELECTOR, directory: Path
 
 
 def selection_for_event(event: str | None, root: Path = ROOT) -> tuple[list[str] | None, str]:
-    """(journey files or None for all, why) for a workflow event.
+    """(journey files or None for all, why) for a workflow event (see event_selection)."""
+    only, why, _ = event_selection(event, root)
+    return only, why
+
+
+def event_selection(event: str | None, root: Path = ROOT) -> tuple[list[str] | None, str, list[str] | None]:
+    """(journey files or None for all, why, the changed files or None when not read) for a workflow event.
 
     A pull request runs the journeys a map rule names for the files its merge
     changes. A push to main runs what changed since the last commit CI passed
@@ -547,28 +567,98 @@ def selection_for_event(event: str | None, root: Path = ROOT) -> tuple[list[str]
     elif event == "push":
         base = last_green_main(root)
         if base is None:
-            return None, "every journey: no earlier commit that CI passed on was found"
+            return None, "every journey: no earlier commit that CI passed on was found", None
         files, what = files_since(base, root), f"the changes since {base[:12]}, which CI passed on"
     else:
-        return None, f"every journey: a {event or 'local'} run is not narrowed"
+        return None, f"every journey: a {event or 'local'} run is not narrowed", None
     if files is None:
-        return None, f"every journey: {what} could not be read"
+        return None, f"every journey: {what} could not be read", None
     pull_request = event == "pull_request"
     only = select_journeys(files, previous_map=base_journey_map(root, base) if JOURNEY_MAP in files else None,
                            named_only=pull_request)
     if only is None:
-        return None, f"every journey: {len(files)} changed files need the whole suite, or selection failed"
+        return None, f"every journey: {len(files)} changed files need the whole suite, or selection failed", files
     if pull_request:
         return only, (f"{len(only)} of the journeys are named for the {len(files)} files in {what}; "
-                      "the run on main after the merge adds what the `all` rules and unmapped UI files select")
-    return only, f"{len(only)} of the journeys cover the {len(files)} files in {what}"
+                      "the run on main after the merge adds what the `all` rules and unmapped UI files select"), files
+    return only, f"{len(only)} of the journeys cover the {len(files)} files in {what}", files
 
 
-def selection_key(only: list[str] | None) -> str:
-    """Names a selection in a pass record: which journeys a run proved."""
+def phone_journeys(directory: Path = JOURNEYS) -> list[str]:
+    """The journey files whose own code, or a module it imports, reads MOBILE_SHELL."""
+    return sorted(name for name, modules in journey_modules(directory).items()
+                  if any(READS_MOBILE_SHELL in (ROOT / module).read_text(encoding="utf-8") for module in modules))
+
+
+def phone_selection(only: list[str] | None, files: list[str] | None, directory: Path = JOURNEYS) -> list[str]:
+    """The journeys whose phone-app cases a run needs: every one when the run
+    runs every journey, its changed files are unknown or one is under mobile/;
+    else the selected journeys that have such cases."""
+    every = phone_journeys(directory)
+    if only is None or files is None or any(name.startswith(PHONE_UI) for name in files):
+        return every
+    return [name for name in every if name in set(only)]
+
+
+def phone_case_ids(path: Path) -> list[str]:
+    """The cases a journey runs at phone and fold widths in the built phone app, in run order."""
+    return [id for id in case_ids(path, MOBILE_SHELL) if any(variant in id for variant in PHONE_VARIANTS)]
+
+
+def phone_plan(names: list[str], directory: Path = JOURNEYS,
+               weights_path: Path = WEIGHTS) -> list[dict[str, list[str]]]:
+    """Those journeys' phone-app cases in shards: per shard, journey file -> its exact case ids.
+
+    A case is estimated at its file's measured seconds per case (the global
+    per-case median for an unmeasured file). Cases keep their file and run
+    order and are cut into equal-time runs, so a heavy file spans neighbouring
+    shards and a shard holds each file once.
+    """
+    data = json.loads(weights_path.read_text(encoding="utf-8"))
+    measured, per_case, counts = data["seconds"], data["seconds_per_case"], data.get("case_counts", {})
+    cases = []
+    for name in names:
+        ids = phone_case_ids(directory / name)
+        seconds = measured[name] / counts[name] if name in measured and counts.get(name) else per_case
+        cases += [(name, id, seconds) for id in ids]
+    total = sum(seconds for _, _, seconds in cases)
+    if not cases:
+        return []
+    shards = min(PHONE_MAX_SHARDS, max(1, math.ceil(total / PHONE_SHARD_SECONDS)))
+    buckets: list[dict[str, list[str]]] = [{} for _ in range(shards)]
+    spent = 0.0
+    for name, id, seconds in cases:
+        # The shard whose time slot this case starts in.
+        buckets[min(shards - 1, int(spent * shards / total))].setdefault(name, []).append(id)
+        spent += seconds
+    return [bucket for bucket in buckets if bucket]
+
+
+def parse_phone(value: str | None, directory: Path = JOURNEYS) -> list[dict[str, list[str]]]:
+    """A ``phone`` plan from ``matrix``; anything but a list of shards of known files'
+    unique phone-width case ids raises ValueError."""
+    try:
+        plan = json.loads(value or "[]")
+    except ValueError as error:
+        raise ValueError("--phone must be the JSON plan `matrix` printed") from error
+    known = {path.name for path in journey_files(directory)}
+    if not isinstance(plan, list) or not all(isinstance(shard, dict) and shard for shard in plan):
+        raise ValueError("--phone must be a list of non-empty shards")
+    for shard in plan:
+        for name, ids in shard.items():
+            if (name not in known or not isinstance(ids, list) or not ids
+                    or not all(isinstance(id, str) and any(v in id for v in PHONE_VARIANTS) for id in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError(f"--phone names an unknown journey or a case that is not phone-width: {name}")
+    return plan
+
+
+def selection_key(only: list[str] | None, phone: list[str] | tuple = ()) -> str:
+    """Names a selection in a pass record: which journeys (and phone-app journeys) a run proved."""
     if only is None:
         return "all"
-    return hashlib.sha256("\n".join(sorted(only)).encode()).hexdigest()[:16]
+    names = sorted(only) + [PHONE_UI + name for name in sorted(phone)]
+    return hashlib.sha256("\n".join(names).encode()).hexdigest()[:16]
 
 
 def already_proven(key: str, root: Path = ROOT) -> str | None:
@@ -593,23 +683,30 @@ def already_proven(key: str, root: Path = ROOT) -> str | None:
 
 def matrix(shards: int) -> int:
     event = os.environ.get("GITHUB_EVENT_NAME")
-    only, why = selection_for_event(event)
-    key = selection_key(only)
+    only, why, files = event_selection(event)
+    phone = phone_selection(only, files)
+    key = selection_key(only, phone)
     # Only a pull request's selection is split (PART_SECONDS); main keeps whole files.
     parts = (split_heavy(estimated_seconds(JOURNEYS, WEIGHTS, only), shards)
              if event == "pull_request" and only else {})
     buckets = plan(shards) if only is None else plan(shards, only=only, parts=parts)
     numbers = [index for index, bucket in enumerate(buckets, 1) if bucket]
-    proven_by = already_proven(key) if numbers else None
+    phone_buckets = phone_plan(phone)
+    proven_by = already_proven(key) if numbers or phone_buckets else None
     if proven_by:
-        numbers, why = [], f"none: {proven_by} ({why})"
-    print(f"[ci] UI journeys: {why}", file=sys.stderr, flush=True)
-    _write_summary(f"\n**UI journeys for this run:** {why}.\n")
-    # stdout is the step's output file: exactly these four lines.
+        numbers, phone_buckets, why = [], [], f"none: {proven_by} ({why})"
+    phone_why = (f"{sum(len(ids) for bucket in phone_buckets for ids in bucket.values())} phone-width cases of "
+                 f"{len({name for bucket in phone_buckets for name in bucket})} journeys in "
+                 f"{len(phone_buckets)} shards") if phone_buckets else "none"
+    print(f"[ci] UI journeys: {why}; phone app: {phone_why}", file=sys.stderr, flush=True)
+    _write_summary(f"\n**UI journeys for this run:** {why}.\n\n**Phone app journeys:** {phone_why}.\n")
+    # stdout is the step's output file: exactly these six lines.
     print(f"only={EVERY_JOURNEY if only is None else ','.join(name.removesuffix(SUFFIX) for name in only)}")
     print(f"shards={json.dumps(numbers, separators=(',', ':'))}")
     print(f"key={key}")
     print(f"parts={json.dumps(parts if numbers else {}, separators=(',', ':'))}")
+    print(f"phone_shards={json.dumps(list(range(1, len(phone_buckets) + 1)), separators=(',', ':'))}")
+    print(f"phone={json.dumps(phone_buckets, separators=(',', ':'))}")
     return 0
 
 
@@ -1037,15 +1134,30 @@ def journeys(args: argparse.Namespace) -> int:
             raise ValueError("retry output already exists; use a fresh --out directory")
     (attempt_out / "logs").mkdir(parents=True, exist_ok=True)
     (attempt_out / "journeys").mkdir(parents=True, exist_ok=True)
-    label = f"shard {index}/{shards}"
-    only, parts = parse_only(args.only), parse_parts(args.parts)
-    mine = (plan(shards, only=only, parts=parts) if parts
-            else plan(shards) if only is None else plan(shards, only=only))[index - 1]
-    commands = commands_for(mine, shards, per_file=args.only is not None or args.retry_failures, parts=parts)
-    # A part's share of its file's cases scales the whole-file retry estimate.
     totals: dict[str, int] = defaultdict(int)
-    for entry, ids in parts.items():
-        totals[entry_file(entry)] += len(ids)
+    flags: tuple[str, ...] = ()
+    if args.phone is not None:
+        # A phone-app shard: the exact phone-width cases `matrix` gave it, in /mobile/.
+        label, flags = f"phone app shard {index}/{shards}", (MOBILE_SHELL,)
+        assigned = parse_phone(args.phone)
+        if len(assigned) != shards:
+            raise ValueError(f"the phone plan has {len(assigned)} shards, not {shards}")
+        mine = list(assigned[index - 1])
+        commands = [["node", str(JOURNEYS / name), MOBILE_SHELL, *[f"--case={id}" for id in ids]]
+                    for name, ids in assigned[index - 1].items()]
+        # A retry of a crashed file is judged by these cases' share of its measured runtime.
+        counts = json.loads(WEIGHTS.read_text(encoding="utf-8")).get("case_counts", {})
+        for name, ids in assigned[index - 1].items():
+            totals[name] = max(len(ids), counts.get(name, 0))
+    else:
+        label = f"shard {index}/{shards}"
+        only, parts = parse_only(args.only), parse_parts(args.parts)
+        mine = (plan(shards, only=only, parts=parts) if parts
+                else plan(shards) if only is None else plan(shards, only=only))[index - 1]
+        commands = commands_for(mine, shards, per_file=args.only is not None or args.retry_failures, parts=parts)
+        # A part's share of its file's cases scales the whole-file retry estimate.
+        for entry, ids in parts.items():
+            totals[entry_file(entry)] += len(ids)
     shown = [Path(c[1]).name + (f" ({len(cases)} cases)" if (cases := selected_cases(c)) else "")
              for c in commands]
     print(f"[ci] {label}: {', '.join(shown) or 'nothing'}", flush=True)
@@ -1053,7 +1165,7 @@ def journeys(args: argparse.Namespace) -> int:
         _write_summary(f"### UI journeys ({label})\n\nNo journey files in this shard.\n")
         return 0
     if args.build:
-        build_frontend()
+        build_frontend(phone=args.phone is not None)
     instance = None
     results: list[dict] = []
     attempts: list[dict] = []
@@ -1095,7 +1207,7 @@ def journeys(args: argparse.Namespace) -> int:
             receipt = retry.retry_failed(attempts, out, env, run_command, directory=JOURNEYS,
                                          timeout=args.journey_timeout, started=started,
                                          alive=lambda: problem is None and instance.alive(),
-                                         weights_path=WEIGHTS)
+                                         weights_path=WEIGHTS, args=flags)
             retry.write_receipt(out, receipt)
     finally:
         if instance is not None:
@@ -1119,13 +1231,18 @@ def journeys(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def build_frontend() -> None:
-    """Build and stamp the desktop UI when the stamp is missing or stale."""
+def build_frontend(*, phone: bool = False) -> None:
+    """Build and stamp the desktop UI (and the phone app, for phone shards) when
+    the stamp is missing or stale or the phone app is missing."""
     from scripts.devloop.__main__ import stamped_build_problem
 
-    if stamped_build_problem() is None:
+    if stamped_build_problem() is None and (not phone or (FRONTEND / "build" / "mobile" / "index.html").is_file()):
         return
-    env = {**os.environ, "SHUFFLE_SKIP_MOBILE_UI": "1"}
+    env = dict(os.environ)
+    if phone:
+        env.pop("SHUFFLE_SKIP_MOBILE_UI", None)
+    else:
+        env["SHUFFLE_SKIP_MOBILE_UI"] = "1"
     subprocess.run(["npm", "run", "build"], cwd=FRONTEND, env=env, check=True)
     subprocess.run([sys.executable, "-m", "app.preview", "stamp"], cwd=ROOT, check=True)
 
@@ -1175,6 +1292,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--ttl-seconds", type=int, default=3600)
     run.add_argument("--ready-timeout", type=float, default=READY_SECONDS)
     run.add_argument("--journey-timeout", type=float, default=JOURNEY_SECONDS)
+    run.add_argument("--phone", default=None,
+                     help="JSON phone plan from `matrix`: run shard I's phone-width cases in the built /mobile/ app")
     run.add_argument("--retry-failures", action="store_true",
                      help="CI only: retry up to three failed cases/crashed files once, in the same instance")
     args = parser.parse_args(argv)
