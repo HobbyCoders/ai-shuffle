@@ -926,7 +926,7 @@ async def cancel_setup(op_id: str, token: str = Depends(require_admin)) -> Dict[
                            timeout=setup.PEER_TIMEOUT_SECONDS)
     except control.ControlRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: cancel by op id repeats safely
         raise HTTPException(status_code=409, detail=f"Can't reach that worker to cancel: {exc}") from exc
     setup.emit_changed()
     return {"status": "cancelled"}
@@ -964,7 +964,7 @@ async def _worker_folder_action(request: Request, install_id: str, project_id: O
             if "Unknown setup action" in str(exc) or setup._UNKNOWN_ACTION in str(exc):
                 raise HTTPException(409, setup.unsupported_message(target.get("device_name"))) from exc
             raise HTTPException(409, "That worker refused the folder request. Reload and try again.") from exc
-        except control.RunnerUnreachable as exc:
+        except control.RunnerUnreachable as exc:  # maybe-applied: the text says to check first
             raise HTTPException(409, "That worker did not answer. Check its current folder before trying again.") from exc
     if "error" in result:
         code = result.get("status", 409)
@@ -1102,6 +1102,21 @@ async def remove_from_worker(
                     "error_code": setup.UNSUPPORTED,
                     "error": setup.unsupported_message(target.get("device_name"))}) from exc
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except control.MaybeApplied as exc:
+            # The removal may have run there. A repeat is then refused ("no
+            # record") and would never reach the cleanup below, so drop this
+            # worker's failed setup rows now: if the record is still there, the
+            # peer's next status answer shows it again. A setup still waiting
+            # to be sent stays, and so does the offline catalog (left to that
+            # answer), since nothing confirmed the removal.
+            setup.invalidate_peer_status(target_id)
+            await run_sync(lambda: setup_db.delete_requests_for(pv2["id"], target_id,
+                                                                status=setup_db.REQUEST_ERROR))
+            setup.emit_changed()
+            name = target.get("device_name") or "That worker"
+            raise HTTPException(status_code=409, detail=(
+                f"{name} did not confirm the removal. It may have finished there; "
+                "reload to check before trying again.")) from exc
         except control.RunnerUnreachable as exc:
             raise HTTPException(status_code=409, detail={"error_code": setup.OFFLINE, "error": str(exc)}) from exc
         # First, so a status read of that peer still out cannot write its

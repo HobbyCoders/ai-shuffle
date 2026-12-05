@@ -21,12 +21,8 @@ announced, and while a resume handle's write hangs no turn end may be saved.
 
 Every case also checks that its fault fired and that the turn finished, so a
 case cannot pass by not exercising the fault. Every pair is evaluated before
-the case is judged. A case a path fails today declares exactly which pairs it
-breaks and the defect behind them, and is marked ``xfail(strict=True,
-raises=KnownDefect)``: a known defect, not intended behaviour. ``KnownDefect``
-is raised only when the broken pairs are exactly the declared ones, so a
-timeout, a fault that never fired, or one pair more or fewer stays red, and the
-strict mark makes the fix remove the declaration.
+the case is judged, so a failure names every pair it broke. The engines hold
+these pairs by saving through :class:`fluid.engine.recorder.SessionRecorder`.
 """
 
 from __future__ import annotations
@@ -106,22 +102,6 @@ ANNOUNCED_UNSAVED = "announced unsaved"  # out on the bus while its write still 
 END_BEFORE_HANDLE = "end before handle"  # a turn end saved while its handle's write hangs
 
 
-class KnownDefect(AssertionError):
-    """Exactly the pairs a case declares broken are broken: what its xfail expects."""
-
-
-@dataclass(frozen=True)
-class Defect:
-    """A known defect: the pairs it breaks on one path, and why."""
-
-    reason: str
-    pairs: frozenset[str]
-
-    def __init__(self, reason: str, *pairs: str) -> None:
-        object.__setattr__(self, "reason", reason)
-        object.__setattr__(self, "pairs", frozenset(pairs))
-
-
 @dataclass
 class Leg:
     name: str
@@ -137,14 +117,9 @@ class Leg:
         if not ok:
             self.broken.setdefault(pair, message)
 
-    def verdict(self, expect: frozenset[str]) -> None:
-        found = frozenset(self.broken)
+    def verdict(self) -> None:
         detail = "; ".join(f"{pair}: {message}" for pair, message in self.broken.items())
-        if found != expect:
-            raise AssertionError(
-                f"broken pairs {sorted(found)}, declared {sorted(expect)}: {detail or 'none'}")
-        if found:
-            raise KnownDefect(detail)
+        assert not self.broken, f"broken pairs {sorted(self.broken)}: {detail}"
 
     async def submit(self) -> None:
         await self.loop.submit(UserTurn(content=PROMPT[self.name]))
@@ -253,15 +228,14 @@ async def _leg(name: str, tmp_path: Path):
         store.close()
 
 
-async def _run(name: str, tmp_path: Path, expect: frozenset[str],
-               arm: Callable[[FaultyStore], Any]) -> None:
+async def _run(name: str, tmp_path: Path, arm: Callable[[FaultyStore], Any]) -> None:
     async with _leg(name, tmp_path) as leg:
         arm(leg.store)
         await leg.submit()
         await leg.settle()
         leg.assert_faults_fired()
         await leg.assert_pairs()
-        leg.verdict(expect)
+        leg.verdict()
 
 
 def _is(*kinds: type) -> Callable[[Any], bool]:
@@ -272,168 +246,103 @@ def _role(role: str) -> Callable[[Any], bool]:
     return lambda node: node.message.role == role
 
 
-def _cases(table: dict[str, Defect | None]) -> list[Any]:
-    """``{leg: None | Defect}`` as ``(leg, expect)`` params, keeping legs in LEGS order.
-
-    ``expect`` is the set of pairs the leg breaks today: empty for a leg that
-    holds the contract, else the defect's pairs under a strict xfail that only
-    :class:`KnownDefect` (exactly those pairs broken) satisfies.
-    """
-    params = []
-    for name in (name for name in LEGS if name in table):
-        defect = table[name]
-        if defect is None:
-            params.append(pytest.param(name, frozenset(), id=name))
-        else:
-            params.append(pytest.param(name, defect.pairs, id=name, marks=pytest.mark.xfail(
-                strict=True, raises=KnownDefect, reason=defect.reason)))
-    return params
-
-
-CASE = ("leg", "expect")
+HANDLE_LEGS = ("delegated", "acp")  # the paths that resume a CLI conversation
 
 
 # ─── Healthy store: the baseline every fault case is measured against ────────
 
 
-@pytest.mark.parametrize(CASE, _cases(dict.fromkeys(LEGS)))
-async def test_a_healthy_store_holds_every_pair(tmp_path, leg, expect) -> None:
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_healthy_store_holds_every_pair(tmp_path, leg) -> None:
     async with _leg(leg, tmp_path) as run:
         await run.submit()
         await run.settle()
         await run.assert_pairs()
-        run.verdict(expect)
+        run.verdict()
         stored = [kind for kind, _ in await run.stored()]
         assert stored == ["TurnStarted", "TurnComplete"]
 
 
 # ─── Lifecycle writes (#1769) ────────────────────────────────────────────────
-
-ANNOUNCED_FIRST = (
-    "#1769: {kind} is announced on the bus before it is saved, so a refused save "
-    "leaves the live chat with an event a reopened session never replays")
-# The delegated loop adopts the conversation the CLI reported only after a turn
-# that returns normally, and saves it after that.
-HANDLE_SKIPPED = (
-    "; #1776: the turn's error path also skips saving the conversation the live "
-    "CLI reported, so a restart cannot resume the one the CLI carries on")
-NO_TERMINAL = "; the native turn then ends with no terminal event at all"
+# A lifecycle event is saved before it is announced: one the store refuses is
+# never shown, and the turn still ends once, on an ErrorEvent both sides hold.
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "native": Defect(ANNOUNCED_FIRST.format(kind="TurnStarted") + NO_TERMINAL,
-                     LIFECYCLE, ONE_END),
-    "delegated": Defect(ANNOUNCED_FIRST.format(kind="TurnStarted"), LIFECYCLE),
-    "acp": Defect(ANNOUNCED_FIRST.format(kind="TurnStarted"), LIFECYCLE),
-}))
-async def test_a_refused_turn_start(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect, lambda store: store.arm("append_event", "refuse",
-                                                              match=_is(TurnStarted)))
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_refused_turn_start(tmp_path, leg) -> None:
+    await _run(leg, tmp_path, lambda store: store.arm("append_event", "refuse",
+                                                      match=_is(TurnStarted)))
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "native": Defect(ANNOUNCED_FIRST.format(kind="TurnComplete"), LIFECYCLE),
-    "delegated": Defect(ANNOUNCED_FIRST.format(kind="TurnComplete") + HANDLE_SKIPPED,
-                        HANDLE, LIFECYCLE),
-    "acp": Defect(ANNOUNCED_FIRST.format(kind="TurnComplete"), LIFECYCLE),
-}))
-async def test_a_refused_turn_end(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect, lambda store: store.arm("append_event", "refuse",
-                                                              match=_is(TurnComplete)))
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_refused_turn_end(tmp_path, leg) -> None:
+    await _run(leg, tmp_path, lambda store: store.arm("append_event", "refuse",
+                                                      match=_is(TurnComplete)))
 
 
-ENDED_TWICE = ("#1769: a TurnComplete the store saved but whose call then failed is "
-               "followed by an ErrorEvent, so the turn ends twice, live and on replay")
+# A write that raised is read back before it is judged: a TurnComplete the
+# store holds ends the turn, with no ErrorEvent after it.
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_turn_end_saved_then_failed(tmp_path, leg) -> None:
+    await _run(leg, tmp_path, lambda store: store.arm("append_event", "commit_then_raise",
+                                                      match=_is(TurnComplete)))
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "native": Defect(ENDED_TWICE, ONE_END),
-    "delegated": Defect(ENDED_TWICE + HANDLE_SKIPPED, HANDLE, ONE_END),
-    "acp": Defect(ENDED_TWICE, ONE_END),
-}))
-async def test_a_turn_end_saved_then_failed(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect, lambda store: store.arm("append_event", "commit_then_raise",
-                                                              match=_is(TurnComplete)))
-
-
-@pytest.mark.parametrize(CASE, _cases(dict.fromkeys(LEGS, Defect(
-    "#1769: TurnComplete reaches the bus while its save is still pending; a crash "
-    "then loses an end the live chat already showed", ANNOUNCED_UNSAVED))))
-async def test_a_hung_turn_end_is_not_announced_before_it_is_saved(tmp_path, leg, expect) -> None:
-    await _hang(leg, tmp_path, expect, "append_event", _is(TurnComplete))
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_hung_turn_end_is_not_announced_before_it_is_saved(tmp_path, leg) -> None:
+    await _hang(leg, tmp_path, "append_event", _is(TurnComplete))
 
 
 # ─── Message writes ──────────────────────────────────────────────────────────
 
-CLI_CONVERSATION_UNSAVED = (
-    "#1776: the CLI reported its conversation and goes on running it, but the delegated "
-    "loop saves that handle only after a turn that returns normally; a store failure "
-    "mid-turn skips it, so a restart cannot resume the conversation the live CLI carries on")
+
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_refused_user_message(tmp_path, leg) -> None:
+    await _run(leg, tmp_path, lambda store: store.arm("append", "refuse", match=_role("user")))
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "native": Defect("a refused user message ends the native turn with no terminal event, "
-                     "live or saved: the failure escapes the turn task", ONE_END),
-    "delegated": None, "acp": None,
-}))
-async def test_a_refused_user_message(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect,
-               lambda store: store.arm("append", "refuse", match=_role("user")))
-
-
-@pytest.mark.parametrize(CASE, _cases({
-    "native": None, "delegated": Defect(CLI_CONVERSATION_UNSAVED, HANDLE), "acp": None,
-}))
-async def test_a_refused_reply(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect,
+# The delegated CLI's conversation is saved as it reports it, so a turn that
+# fails afterwards still leaves a restart on the conversation the CLI carried.
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_refused_reply(tmp_path, leg) -> None:
+    await _run(leg, tmp_path,
                lambda store: store.arm("append", "refuse", match=_role("assistant")))
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "native": None, "delegated": Defect(CLI_CONVERSATION_UNSAVED, HANDLE), "acp": None,
-}))
-async def test_a_reply_saved_then_failed(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect,
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_reply_saved_then_failed(tmp_path, leg) -> None:
+    await _run(leg, tmp_path,
                lambda store: store.arm("append", "commit_then_raise", match=_role("assistant")))
 
 
-@pytest.mark.parametrize(CASE, _cases(dict.fromkeys(LEGS)))
-async def test_a_hung_reply_announces_nothing_unsaved(tmp_path, leg, expect) -> None:
-    await _hang(leg, tmp_path, expect, "append", _role("assistant"))
+@pytest.mark.parametrize("leg", LEGS)
+async def test_a_hung_reply_announces_nothing_unsaved(tmp_path, leg) -> None:
+    await _hang(leg, tmp_path, "append", _role("assistant"))
 
 
 # ─── Resume handle writes (#1776) ────────────────────────────────────────────
-
-HANDLE_LEGS = ("delegated", "acp")
-
-
-@pytest.mark.parametrize(CASE, _cases({
-    "delegated": Defect("#1776: the delegated loop resumes a handle the store refused; the "
-                        "background save logs the refusal at debug level only", HANDLE),
-    "acp": Defect("#1776: the ACP loop adopts the new handle first and hides the refused "
-                  "save behind suppress(Exception)", HANDLE),
-}))
-async def test_a_refused_resume_handle(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect, lambda store: store.arm("set_cli_session_id", "refuse"))
+# A handle the store does not hold is never the one continued: the delegated
+# CLI finishes its turn and is then replaced by one that resumes the saved
+# handle; the ACP loop fails the setup and adopts nothing.
 
 
-@pytest.mark.parametrize(CASE, _cases(dict.fromkeys(HANDLE_LEGS)))
-async def test_a_resume_handle_saved_then_failed(tmp_path, leg, expect) -> None:
-    await _run(leg, tmp_path, expect,
+@pytest.mark.parametrize("leg", HANDLE_LEGS)
+async def test_a_refused_resume_handle(tmp_path, leg) -> None:
+    await _run(leg, tmp_path, lambda store: store.arm("set_cli_session_id", "refuse"))
+
+
+@pytest.mark.parametrize("leg", HANDLE_LEGS)
+async def test_a_resume_handle_saved_then_failed(tmp_path, leg) -> None:
+    await _run(leg, tmp_path,
                lambda store: store.arm("set_cli_session_id", "commit_then_raise"))
 
 
-@pytest.mark.parametrize(CASE, _cases({
-    "delegated": Defect("#1776: the delegated loop saves the turn's end first and its new "
-                        "resume handle afterwards, in the background; a crash between them "
-                        "resumes the conversation from before the turn", END_BEFORE_HANDLE),
-    "acp": None,
-}))
-async def test_a_turn_end_is_not_saved_ahead_of_its_resume_handle(tmp_path, leg, expect) -> None:
-    await _hang(leg, tmp_path, expect, "set_cli_session_id", None)
+@pytest.mark.parametrize("leg", HANDLE_LEGS)
+async def test_a_turn_end_is_not_saved_ahead_of_its_resume_handle(tmp_path, leg) -> None:
+    await _hang(leg, tmp_path, "set_cli_session_id", None)
 
 
-async def _hang(name: str, tmp_path: Path, expect: frozenset[str], method: str,
+async def _hang(name: str, tmp_path: Path, method: str,
                 match: Callable[..., bool] | None) -> None:
     """Hang one write; while it hangs, record what is already out, then let it land.
 
@@ -465,4 +374,4 @@ async def _hang(name: str, tmp_path: Path, expect: frozenset[str], method: str,
         await run.settle()
         run.assert_faults_fired()
         await run.assert_pairs()
-        run.verdict(expect)
+        run.verdict()

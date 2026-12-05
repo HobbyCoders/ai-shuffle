@@ -1744,8 +1744,8 @@ def _deleted_parent(cursor, ctx: NetworkContext, env: Envelope, *, waited: bool 
         return None
     from app.network.keyring import open_envelope
     row, _key = open_envelope(ctx, env)
-    for field, parent in dependencies:
-        rid = row.get(field)
+    for column, parent in dependencies:
+        rid = row.get(column)
         if not isinstance(rid, str) or not rid:
             continue
         version = store.get_record(cursor, parent, rid)

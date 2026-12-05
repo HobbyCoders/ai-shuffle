@@ -240,4 +240,13 @@ async def desktop_stop_sessions(request: Request, token: str | None = None):
 
         _shutdown_task = asyncio.create_task(stop_all())
     await asyncio.shield(_shutdown_task)
+    # The caller ends this process next; on Windows with taskkill /F, which
+    # skips the watchdog's clean-exit write. Record the end now so the next
+    # boot does not report an ordinary quit as an unclean exit. Only after a
+    # clean stop: a refused or failed stop stays reported as unclean.
+    from app.core import loop_watchdog
+    try:
+        await asyncio.wait_for(asyncio.to_thread(loop_watchdog.note_exit_expected), 2.0)
+    except Exception:  # noqa: BLE001 - never fail a finished stop over a diagnostic file
+        logger.info("Could not record the expected exit in the loop heartbeat", exc_info=True)
     return {"stopped": True}

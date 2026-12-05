@@ -555,7 +555,7 @@ jobs:
   # runners, each with its own PostgreSQL: these tests share one database
   # serially and watch cluster-wide locks and backends, so they never run side
   # by side on one cluster. `indexing` runs the three slowest files (about
-  # 135 s), `safety` the rest (about 105 s); one runner took five minutes.
+  # 135 s), `safety` the rest (about 145 s); one runner took five minutes.
   backend-postgres:
     name: backend-postgres (${{ matrix.part }})
     if: always()
@@ -651,7 +651,7 @@ jobs:
             tests/db/test_stop_receipt_authority_postgres.py tests/db/test_scoped_remote_stop_postgres.py
             tests/db/test_stop_recovery_and_notice_postgres.py
             tests/db/test_session_delete_lock_order_postgres.py tests/db/test_pool_shutdown_postgres.py
-            tests/db/test_agent_memory_postgres.py)
+            tests/db/test_agent_memory_postgres.py tests/db/test_recall_index_retirement_postgres.py)
           slow=(tests/db/test_history_indexing_postgres.py tests/db/test_event_write_lock_timeout_postgres.py
             tests/db/test_handoff_bulk_postgres.py)
           rest=()

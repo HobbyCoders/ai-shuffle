@@ -83,8 +83,8 @@ describe('dark transcript projection protocol', () => {
 		ingest(store, Array.from({ length: 120 }, () => event('system.note', { subtype: 'info', content: 'notice' })));
 		store.append([event('turn.started', { turn_id: 'wake', source: 'agent_message' })]);
 		store.append([event('turn.aborted', { turn_id: 'wake', reason: 'interrupt' })]);
-		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text')?.content)
-			.toBe('Answer\n\n[Stopped]');
+		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text'))
+			.toMatchObject({ content: 'Answer', metadata: { stopped: true } });
 		store.append([event('message.user', { content: 'No output yet' })]);
 		ingest(store, Array.from({ length: 120 }, () => event('system.note', { subtype: 'info', content: 'notice' })));
 		store.append([event('turn.started', { turn_id: 'next', source: 'agent_message' }),
@@ -92,8 +92,8 @@ describe('dark transcript projection protocol', () => {
 		// No reply text after the barrier: the stop leaves its own record (#1340).
 		const stopped = store.assertFullParity().messages.filter(message => message.content === STOPPED_BEFORE_REPLY);
 		expect(stopped).toHaveLength(1);
-		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text')?.content)
-			.toBe('Answer\n\n[Stopped]');
+		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text'))
+			.toMatchObject({ content: 'Answer', metadata: { stopped: true } });
 	});
 
 	it('finds implicit interrupt prose past a not-sent row beyond the visible margin', () => {
@@ -103,8 +103,8 @@ describe('dark transcript projection protocol', () => {
 		store.append([event('message.user', { content: 'Queued', not_sent: true })]);
 		ingest(store, Array.from({ length: 120 }, () => event('system.note', { subtype: 'info', content: 'notice' })));
 		store.append([event('turn.aborted', { reason: 'interrupt' })]);
-		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text')?.content)
-			.toBe('Answer\n\n[Stopped]');
+		expect(store.assertFullParity().messages.find(message => message.role === 'assistant' && message.type === 'text'))
+			.toMatchObject({ content: 'Answer', metadata: { stopped: true } });
 	});
 
 	it('fails closed before later implicit work when a deep rewind loses the known suffix', () => {

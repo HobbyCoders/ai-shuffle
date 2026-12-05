@@ -155,6 +155,16 @@ _DROP_MARKER = "…[-{n} chars]"
 # A truncated print keeps head AND tail (40/60) once its share is at least
 # this many chars; below it, head only, as a split would leave two stubs.
 _SPLIT_MIN = 400
+# The fewest chars of its own text a cut print must keep for the fair share
+# to be worth showing. Below it (a cell with hundreds of prints) a piece of
+# every print is a column of stubs and ellipses, so the cell shows its first
+# and last lines whole instead, with one counted marker between them.
+_FAIR_MIN_ROOM = 40
+# Share of the head/tail budget the head gets; the tail, where a cell prints
+# its summary or verdict, gets the rest.
+_HEAD_SHARE = 2 / 5
+# The most chars a head or tail gives up to start or end on a line boundary.
+_SNAP_MAX = 200
 # Chars of a truncated cell's raw stdout the kernel hands the host for the
 # spill file (head and tail kept past this, a runaway print loop bounded).
 FULL_STDOUT_MAX = 2 * 1024 * 1024
@@ -305,6 +315,12 @@ def fair_share_stdout(
     ``refs`` is this cell's ``(registry id, size[, tool name])`` tuples, in the
     order the calls happened.
 
+    When the shares are too thin for that (a loop printing hundreds of lines
+    leaves each print a few chars), a piece of every print would be a column
+    of ellipses with no readable text. The cell then shows its first and last
+    lines verbatim with a single counted marker for the lines between; see
+    :func:`_head_and_tail`.
+
     Markers are paid for out of their own segment's share, so the returned
     payload never exceeds ``cap`` (the closing notice is metadata on top).
     """
@@ -323,6 +339,26 @@ def fair_share_stdout(
         keep[index] = min(len(segments[index]), share)
         remaining -= keep[index]
 
+    plural = "print" if len(segments) == 1 else "prints"
+    # Each cut print pays for its marker (and the newline that closes the
+    # line) out of its own share, so the payload stays inside the cap even
+    # when every print is cut.
+    reserves = {
+        index: len(_drop_marker(len(segment) - keep[index])) + 1
+        for index, segment in enumerate(segments)
+        if keep[index] < len(segment)
+    }
+    if any(keep[i] - r < _FAIR_MIN_ROOM for i, r in reserves.items()):
+        payload, kept_chars, cut_lines = _head_and_tail("".join(segments), cap)
+        notice = (
+            f"…[stdout truncated: kept {kept_chars} of {total} chars across "
+            f"{len(segments)} {plural} — one cell's stdout budget is {cap:,} "
+            f"chars, too few to show a piece of every print, so the first and "
+            f"last lines are shown and the {cut_lines:,} between them cut."
+            f"{_recovery_clause(refs)}]"
+        )
+        return payload.rstrip("\n") + "\n" + notice
+
     parts: list[str] = []
     drops: list[tuple[int, int]] = []  # (1-based print number, chars dropped)
     kept_chars = 0
@@ -332,22 +368,7 @@ def fair_share_stdout(
             parts.append(segment)
             kept_chars += len(segment)
             continue
-        # Reserve the marker (and the newline that closes the line) out of
-        # this segment's own share, so the payload stays inside the cap even
-        # when every print is truncated.
-        reserve = len(_drop_marker(len(segment) - budget)) + 1
-        if budget <= reserve:
-            # Shares too thin to carry a counted marker (a cell with hundreds
-            # of prints): a bare ellipsis still shows the print happened,
-            # paid for out of the segment's own share. A share too thin even
-            # for that (thousands of prints) joins one ellipsis for the whole
-            # run, so the payload cannot grow past the cap two characters at
-            # a time.
-            drops.append((index + 1, len(segment)))
-            if budget >= 2 or not parts or parts[-1] != "…\n":
-                parts.append("…\n")
-            continue
-        room = budget - reserve
+        room = budget - reserves[index]
         # A share big enough to split keeps the print's tail too: a printed
         # command result or log ends with its error or summary.
         tail_n = (room * 3) // 5 if room >= _SPLIT_MIN else 0
@@ -363,10 +384,68 @@ def fair_share_stdout(
 
     heaviest = sorted(drops, key=lambda d: -d[1])[:_NAMED_DROPS]
     named = ", ".join(f"print {n} (-{d})" for n, d in heaviest)
-    plural = "print" if len(segments) == 1 else "prints"
     notice = (
         f"…[stdout truncated: kept {kept_chars} of {total} chars across "
         f"{len(segments)} {plural} — one cell's stdout budget is {cap:,} "
         f"chars; heaviest drops: {named}.{_recovery_clause(refs)}]"
     )
     return "".join(parts).rstrip("\n") + "\n" + notice
+
+
+def _lines_cut_marker(lines: int, chars: int) -> str:
+    return f"…[{lines:,} lines cut, {chars:,} chars]…\n"
+
+
+def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
+    """``text``'s first and last lines verbatim inside ``cap`` chars, with one
+    counted marker for the lines between them.
+
+    Returns ``(payload, chars of text kept, lines not shown in full)``. The
+    tail is the last ``1 - _HEAD_SHARE`` of the room and the head is the rest,
+    so the whole budget is spent and the final chars (a verdict, a summary)
+    always arrive. Each side is trimmed back to a line boundary when that
+    costs at most ``_SNAP_MAX`` chars; otherwise it keeps a clipped piece of a
+    long line rather than giving the room away.
+    """
+    total_lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+    # One char for the newline that closes a head cut mid-line.
+    room = cap - len(_lines_cut_marker(total_lines, len(text))) - 1
+    if room <= 0:
+        return _lines_cut_marker(total_lines, len(text))[:cap], 0, total_lines
+
+    head_share = int(room * _HEAD_SHARE)
+    tail_start = len(text) - (room - head_share)
+    # The last line (and any blank lines after it) arrives whole whenever it
+    # fits beside the first line, or beside the head's share when the first
+    # line is longer than that: a verdict line must not lose its start.
+    first_len = (text.find("\n") + 1) or len(text)
+    last_start = text.rfind("\n", 0, len(text.rstrip())) + 1
+    last_len = len(text) - last_start
+    if last_len <= room - min(first_len, head_share):
+        tail_start = min(tail_start, last_start)
+    # When both lines fit, the first one arrives whole too: the tail's extra
+    # context gives way to it (and stays at or before the last line).
+    if first_len + last_len <= room:
+        tail_start = max(tail_start, len(text) - (room - first_len))
+    # The first line that starts inside the tail window; earlier when the
+    # window already starts on a line. Never onto blank lines alone.
+    newline = text.find("\n", tail_start - 1, len(text) - 1)
+    if (newline != -1 and newline + 1 - tail_start <= _SNAP_MAX
+            and text[newline + 1:].strip()):
+        tail_start = newline + 1
+    # The head takes whatever the tail left, snapping happens there too.
+    head_end = room - (len(text) - tail_start)
+    newline = text.rfind("\n", 0, head_end)
+    if newline != -1 and head_end - (newline + 1) <= _SNAP_MAX:
+        head_end = newline + 1
+
+    head, tail = text[:head_end], text[tail_start:]
+    # Lines wholly inside the head end with a newline before head_end; lines
+    # wholly inside the tail start just after a newline at tail_start - 1 or
+    # later (a final newline starts no line).
+    shown = text.count("\n", 0, head_end) + text.count("\n", tail_start - 1, len(text) - 1)
+    cut_lines = total_lines - shown
+    kept = len(head) + len(tail)
+    close = "\n" if head and not head.endswith("\n") else ""
+    marker = _lines_cut_marker(cut_lines, len(text) - kept)
+    return head + close + marker + tail, kept, cut_lines

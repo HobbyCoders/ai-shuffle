@@ -91,9 +91,34 @@ await runJourney({
 				await lightbox.waitFor({ timeout: 10_000 });
 				expect((await opens()) === 1, 'a plain data: image opens the lightbox once');
 
+				// The shared focus trap: focus lands on Close, Tab and Shift+Tab stay
+				// inside, and Escape gives focus back to the preview it was opened from.
+				const focus = () => page.evaluate(() => {
+					const dialog = document.querySelector('[role="dialog"][aria-label="Media preview"]');
+					const el = document.activeElement;
+					return { inside: !!dialog?.contains(el), name: el?.getAttribute('aria-label') || el?.getAttribute('title') || el?.tagName };
+				});
+				await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Close', null, { timeout: 5_000 });
+				await mark('Tab around the lightbox');
+				const seen = new Set();
+				for (let i = 0; i < 6; i++) {
+					await page.keyboard.press('Tab');
+					const now = await focus();
+					expect(now.inside, `Tab ${i + 1} keeps focus in the lightbox (on ${now.name})`);
+					seen.add(now.name);
+				}
+				expect(seen.has('Close') && seen.has('Download'), `Tab cycles back round the controls (${[...seen].join(', ')})`);
+				for (let i = 0; i < 4; i++) {
+					await page.keyboard.press('Shift+Tab');
+					const now = await focus();
+					expect(now.inside, `Shift+Tab ${i + 1} keeps focus in the lightbox (on ${now.name})`);
+				}
+
 				await mark('close the lightbox');
 				await page.keyboard.press('Escape');
 				await lightbox.waitFor({ state: 'detached', timeout: 10_000 });
+				const back = await page.evaluate(() => document.activeElement?.getAttribute('title'));
+				expect(back === ctx.frameTitle, `focus returns to the preview the image was in (on ${back})`);
 				await page.waitForTimeout(800);
 
 				// Changes the page makes in later tasks are not a reply to the click.

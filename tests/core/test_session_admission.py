@@ -9,7 +9,9 @@ the lease is in ``test_busy_write_guard_engine``.
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
+import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -66,6 +68,35 @@ async def test_a_route_stuck_after_its_end_refuses_the_next_message_after_a_whil
     with pytest.raises(SessionBusyError):
         await admission.acquire(SID)
     admission.close(lease)
+
+
+async def test_a_long_task_started_in_a_turn_does_not_keep_its_engine_after_the_turn():
+    # Every task started during a turn copies the context binding its lease. A
+    # shell, delegation or transport can outlive the chat's pool entry, so a
+    # closed lease must not keep the abandon closure's adapter and engine.
+    class Engine:
+        pass
+
+    engine = Engine()
+    engine_ref = weakref.ref(engine)
+    lease = await admission.acquire(SID)
+
+    async def abandon(captured=engine):
+        del captured
+
+    lease.abandon = abandon
+    stop = asyncio.Event()
+    long_lived = asyncio.create_task(stop.wait())  # copies the turn's context
+    admission.close(lease)
+    del engine, abandon
+    try:
+        assert lease.exited.is_set() and lease.abandon is None
+        del lease
+        gc.collect()
+        assert engine_ref() is None, "a task outliving the turn retained its engine"
+    finally:
+        stop.set()
+        await long_lived
 
 
 async def test_closing_twice_cannot_free_a_later_holder():

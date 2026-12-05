@@ -32,6 +32,8 @@
 	import { recoveringOpening, keepOpening, finishOpening, pendingOpening } from '$lib/stores/session/worktree-opening';
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
+	import { followOverlays } from '$lib/navigation/app-history.svelte';
+	import { installOverlayHistory } from '$lib/navigation/overlay-history.svelte';
 	import { appData, profiles, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
@@ -108,8 +110,12 @@
 		if (!bootReconciled && !hasBootSendClaim(getInitGeneration())) return;
 		if (follow) layout.openChat(follow);
 	});
-	// Back/Forward onto a chat link's history entry (breadcrumb, transcript
-	// link) reopens that chat. The first run is the page's initial state, not a step.
+	// Settings and the web sidebar drawer are history entries of their own, in
+	// both shells (navigation/overlay-history).
+	onDestroy(installOverlayHistory());
+	// Back/Forward off an overlay's entry closes it; onto a chat link's entry
+	// (sidebar pick, breadcrumb, transcript link) reopens that chat. The first
+	// run is the page's initial state, not a step.
 	let firstChatHistory = true;
 	$effect(() => {
 		const state = page.state;
@@ -118,7 +124,10 @@
 			firstChatHistory = false;
 			return;
 		}
-		untrack(() => followChatHistory(state));
+		untrack(() => {
+			followOverlays(state as Record<string, unknown>);
+			followChatHistory(state);
+		});
 	});
 	function handleNewSession() {
 		navigationClaimed = true;

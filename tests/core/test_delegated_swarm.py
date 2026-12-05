@@ -75,8 +75,10 @@ def test_builtins_server_serves_swarm_with_the_native_spec(agents):  # noqa: F81
     bridged = tools["Swarm"]
     task = tools["Task"]
     # The native leg's text: fluid's description plus the scope rules its
-    # prompt leaves to Swarm's docs, and Task's ``worker`` on every item.
-    assert bridged.description == f"{fluid_swarm.describe()} {SWARM_SCOPE_RULES}"
+    # prompt leaves to Swarm's docs, and Task's ``worker`` on every item. With
+    # workflow guidance the prompt's "# Background work" block carries the
+    # park sentence, so Swarm leaves it out on both legs.
+    assert bridged.description == f"{fluid_swarm.describe(park_in_prompt=True)} {SWARM_SCOPE_RULES}"
     worker = (task.input_schema.get("properties") or {}).get("worker")
     assert bridged.input_schema == fluid_swarm.input_schema(worker)
 

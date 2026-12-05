@@ -177,7 +177,7 @@ def refusal(command: str, tools: Iterable[str], user_text: str = "") -> str | No
     found = classify(command)
     if not found or found.tool not in tools or explicitly_requested(command, user_text):
         return None
-    return f"Use {found.tool} (or a pipeline if {found.tool} can't do this)."
+    return f"Use {found.tool} (or another command if {found.tool} can't do this)."
 
 
 def guard_input(name, arguments, registry, ctx, tool_filter=None, permissions=None):

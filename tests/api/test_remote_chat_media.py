@@ -86,9 +86,12 @@ def test_authorization_precedes_forwarding_and_scope_is_trusted(media, monkeypat
     forward = AsyncMock(return_value=Response(b"remote"))
     monkeypatch.setattr(media_serve, "forward_download", forward)
     monkeypatch.setattr(media_serve, "get_api_user_from_request", lambda _: {"project_id": "allowed"})
+    monkeypatch.setattr(files, "_shared_project_id", lambda project_id: "pv2-" + project_id)
     params = {"session_id": "chat", "path": str(path), "project_id": "untrusted"}
     assert client.get(f"{prefix}/by-path", params=params).content == b"remote"
-    assert forward.await_args.args[-1] == {"path": str(path), "project_id": "allowed"}
+    # The slug for older owners, the shared id a current owner checks (#1702).
+    assert forward.await_args.args[-1] == {"path": str(path), "project_id": "allowed",
+                                           "project_v2_id": "pv2-allowed"}
     forward.reset_mock()
     monkeypatch.setattr(media_serve, "require_session", AsyncMock(side_effect=HTTPException(403)))
     assert client.get(f"{prefix}/by-path", params=params).status_code == 403
@@ -110,6 +113,19 @@ def test_peer_rechecks_device_ownership_and_file_scope(media, monkeypatch):
     monkeypatch.setattr(media_serve, "require_file_access", access)
     assert client.get(url, params={"path": str(path), "project_id": "allowed"}).status_code == 403
     assert access.call_args.args[2].state.api_user == {"project_id": "allowed"}
+    # #1702: the viewer's slug names this project differently; the shared id
+    # matches, so the owner scopes the guard to its own project id.
+    from app.core import project_resolver
+    monkeypatch.setattr(project_resolver, "resolve_project_v2", lambda row: {"id": "pv2-shared"})
+    access.reset_mock()
+    assert client.get(url, params={"path": str(path), "project_id": "mine",
+                                   "project_v2_id": "pv2-shared"}).status_code == 403
+    access.assert_called_once()
+    assert access.call_args.args[2].state.api_user == {"project_id": "allowed"}
+    access.reset_mock()
+    assert client.get(url, params={"path": str(path), "project_id": "mine",
+                                   "project_v2_id": "pv2-other"}).status_code == 403
+    access.assert_not_called()
 
 
 def test_owner_offline_does_not_serve_viewer_file(media, monkeypatch):

@@ -16,6 +16,10 @@ async def forward_rewind(session: dict, operation: str, params: Optional[dict] =
             "session_id": session["id"], "operation": operation, "params": params or {},
         }, timeout=120.0 if operation == "execute" else 20.0)
     except control.RunnerUnreachable as exc:
+        if operation == "execute" and control.may_have_applied(exc):
+            # The owner may have rewound its transcript; the mirror catches up by sync.
+            raise HTTPException(503, "The device that owns this session did not confirm the rewind, "
+                                "so it may have happened there. Reload the chat before rewinding again.") from exc
         raise HTTPException(503, "The device that owns this session is unreachable. "
                             "Reconnect it to rewind; the mirrored history has not been changed.") from exc
     except control.ControlRefused as exc:

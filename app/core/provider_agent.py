@@ -1427,6 +1427,23 @@ async def _worker_showed_progress(feed: Any) -> bool:
 PARK_RECHECK_SECONDS = 5.0
 
 
+async def _drained_work_left_a_wake(worker_session_id: str) -> bool:
+    """True when a queued or running turn exists after a drain emptied.
+
+    The drain's idle read can land just before the finishing work queues its
+    wake; that wake, not the turn read earlier, is the worker's report. An
+    unreadable state answers False (settle as before). Never raises.
+    """
+    try:
+        from app.db import turns as turns_db
+
+        return bool(await asyncio.to_thread(turns_db.session_has_unsettled_turns, worker_session_id))
+    except Exception:  # noqa: BLE001
+        logger.debug("ProviderAgent: post-drain wake check failed for %s",
+                     worker_session_id, exc_info=True)
+        return False
+
+
 def _worker_still_working(worker_session_id: str) -> bool:
     """True when a worker that LOOKS idle has not actually finished.
 
@@ -1845,14 +1862,50 @@ def _active_worker_background_work(worker_session_id: str) -> List[Dict[str, Any
     try:
         from app.core.task_registry import task_registry
 
-        return [record for record in task_registry.get_active(worker_session_id) or []
-                if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
+        active = [record for record in task_registry.get_active(worker_session_id) or []
+                  if not task_registry.is_serving_monitor(worker_session_id, _work_task_id(record))]
     except Exception:  # noqa: BLE001
         logger.debug(
             "ProviderAgent: background-work probe failed for worker %s",
             worker_session_id, exc_info=True,
         )
-        return []
+        active = []
+    # Read from worker threads too (the park probe): copy in one C-level step.
+    pending = list(_PENDING_RETRIES.get(worker_session_id, {}).values())
+    return active + [dict(record) for record in pending]
+
+
+#: ``{owner session: {failed attempt id: record}}`` for child Task dispatches
+#: waiting out a re-dispatch (start failure or short rate limit). In that gap
+#: the failed attempt's row is terminal and the retry's row does not exist
+#: yet, so without this a dispatching WORKER that parked on the child reads as
+#: stranded and is booked ``completed`` on its parking remark, and the retry
+#: then finds its checkout gone. In-memory like the registry rows it stands in
+#: for: a restart ends the retry loop too.
+_PENDING_RETRIES: Dict[str, Dict[str, Dict[str, Any]]] = {}
+
+
+def hold_pending_retry(owner_session_id: str, worker_session_id: str, label: Optional[str]) -> None:
+    """Count a child's pending re-dispatch as the owner's live background work."""
+    if not owner_session_id or not worker_session_id:
+        return
+    _PENDING_RETRIES.setdefault(owner_session_id, {})[worker_session_id] = {
+        "id": worker_session_id,
+        "kind": "agent",
+        "status": "running",
+        "subject": f"{label or 'Task worker'} (re-dispatch pending)",
+        "pending_retry": True,
+    }
+
+
+def release_pending_retry(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop :func:`hold_pending_retry`'s record. Never raises."""
+    held = _PENDING_RETRIES.get(owner_session_id)
+    if held is None:
+        return
+    held.pop(worker_session_id, None)
+    if not held:
+        _PENDING_RETRIES.pop(owner_session_id, None)
 
 
 def _work_task_id(record: Mapping[str, Any]) -> Optional[str]:
@@ -1968,6 +2021,7 @@ def _settle_owner_row(
     report_path: Optional[str] = None,
     report_chars: Optional[int] = None,
     notify: bool = True,
+    wake_owner: bool = True,
 ) -> None:
     """Terminate the OWNER's copy of a nested worker's registry row.
 
@@ -1975,6 +2029,21 @@ def _settle_owner_row(
     "running" would park the dispatching worker forever on a child that is
     already gone. Never raises: this is bookkeeping beside an outcome that is
     already decided.
+
+    The owner's launch id is what lets the failure WAKE the owner: both
+    terminal lanes (the registry chip and ``turn_scheduler.on_task_terminal``)
+    admit a task only through ``is_own_background_task``, and the scheduler
+    lane runs later, off this call. So a failed worker keeps its launch id
+    whenever its owner row exists, exactly like a completed one: that row is
+    now terminal and carries the same key, which already resolves the launch
+    for the park gate. Discarding it here (as this used to on every failure)
+    turned each failed nested worker's wake into "not the parent's background
+    work" and left its owner parked with no news.
+
+    The id is still dropped when no owner row exists (registry cleared
+    mid-flight: nothing would ever resolve it) and when ``wake_owner`` is
+    False, the deliberate teardowns (stop-all, parent turn end) whose wakes
+    stay suppressed.
     """
     from app.core.task_registry import task_registry
 
@@ -1993,19 +2062,19 @@ def _settle_owner_row(
             "ProviderAgent: owner registry completion failed for worker %s",
             worker_session_id,
         )
-    if status in _REGISTRY_FAILURE_STATUSES:
-        # A failed/killed worker must not keep the owner's park gate armed. The
-        # gate counts UNRESOLVED launches and ``complete_task`` above resolves
-        # this one, but a row that never existed (registry cleared mid-flight)
-        # would leave the launch id behind — so discard it outright, exactly as
-        # the supervisor does for the routing parent.
-        try:
-            task_registry.discard_background_launch(owner_session_id, launch_key)
-        except Exception:  # noqa: BLE001
-            logger.debug(
-                "ProviderAgent: owner park-gate purge failed for worker %s",
-                worker_session_id, exc_info=True,
-            )
+    if status not in _REGISTRY_FAILURE_STATUSES:
+        return
+    if wake_owner and task_registry.get_task_tool_use_id(
+        owner_session_id, worker_session_id
+    ) == launch_key:
+        return  # terminal row resolves the launch; the wake still needs it
+    try:
+        task_registry.discard_background_launch(owner_session_id, launch_key)
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "ProviderAgent: owner park-gate purge failed for worker %s",
+            worker_session_id, exc_info=True,
+        )
 
 
 def _torn_down_error(reason: Optional[str], worker_session_id: str) -> str:
@@ -2493,7 +2562,9 @@ async def _notify_caller_terminal(
     BACKGROUND dispatch, and only on the non-teardown path — a synchronous
     dispatch has no detached caller to wake (its report is the tool result of a
     turn that is still running), and supervisor teardown coalesces its kills
-    into one system note and must not also spawn N wakes.
+    into one system note and must not also spawn N wakes. The one teardown
+    exception is a circuit-breaker kill of a NESTED worker: the coalesced note
+    goes to the root, so the dispatching worker is woken here with the failure.
 
     ``task_id`` is MANDATORY on the frame (the contentless-frame choke drops a
     frame carrying nothing renderable) and is the worker's session id — the same
@@ -2568,6 +2639,28 @@ async def _pause_for_usage_limit(
             worker_session_id, exc_info=True,
         )
         return None
+
+
+def retire_superseded_attempt(owner_session_id: str, worker_session_id: str) -> None:
+    """Drop a failed nested attempt's launch id once its retry is admitted.
+
+    :func:`_settle_owner_row` keeps a failed child's launch id so the owner's
+    wake passes its ownership gate. An attempt that is being retried sends no
+    wake, and once the retry is admitted its own launch is what the owner
+    waits on; the old id would otherwise count as finished work still owing a
+    report. Never raises.
+    """
+    from app.core.task_registry import task_registry
+
+    try:
+        key = task_registry.get_task_tool_use_id(owner_session_id, worker_session_id)
+        if key:
+            task_registry.discard_background_launch(owner_session_id, key)
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "ProviderAgent: superseded attempt purge failed for %s",
+            worker_session_id, exc_info=True,
+        )
 
 
 async def announce_abandoned_retry(
@@ -3311,9 +3404,22 @@ async def _dispatch_worker(
             else:
                 outstanding = _active_worker_background_work(worker_session_id)
                 if not outstanding:
+                    if announced_drain and await _drained_work_left_a_wake(worker_session_id):
+                        # The drained work's wake was queued after the idle
+                        # read above: wait that turn out and read it instead.
+                        wait_verdict = await _await_worker_idle(
+                            worker_session_id, provider_id, feed=feed,
+                            first_frame_deadline=None, wall_cap=wall_cap,
+                        )
+                        continue
                     break
                 now = asyncio.get_event_loop().time()
-                if settle_deadline is None:
+                if all(record.get("pending_retry") for record in outstanding):
+                    # Only a child between re-dispatch attempts: its retry loop
+                    # bounds the wait (rate-limit backoffs can outlast the
+                    # drain budget), and the wall cap still applies.
+                    settle_deadline = None
+                elif settle_deadline is None:
                     settle_deadline = now + settle_budget
                 if not announced_drain:
                     announced_drain = True
@@ -3323,7 +3429,7 @@ async def _dispatch_worker(
                         "%.0fs before writing its report",
                         worker_session_id, len(outstanding), settle_budget,
                     )
-                if now >= settle_deadline:
+                if settle_deadline is not None and now >= settle_deadline:
                     break
             pause = PARK_RECHECK_SECONDS
             if hard_deadline is not None:
@@ -3628,12 +3734,26 @@ async def _dispatch_worker(
                 # park-gate residue; it knows nothing about the owner's copy.
                 # Settle it here or the dispatching worker keeps an unresolved
                 # launch and a "running" row for a worker that is already dead.
+                # A provider circuit breaker is a failure the owner must hear
+                # about; stop-all and turn-end teardowns stay quiet.
+                breaker = (
+                    supervised.torn_down_reason
+                    == provider_agent_supervisor.RATE_LIMITED_REASON
+                )
+                torn_down_summary = _torn_down_error(
+                    supervised.torn_down_reason, worker_session_id
+                )
                 _settle_owner_row(
                     owner_session_id, worker_session_id, launch_key, "killed",
-                    _torn_down_error(
-                        supervised.torn_down_reason, worker_session_id
-                    ),
+                    torn_down_summary, wake_owner=breaker,
                 )
+                if breaker and background:
+                    # The direct wake a normal terminal sends, rather than
+                    # waiting on the chip callback's transcript write.
+                    await emit_shielded(_notify_caller_terminal(
+                        owner_session_id, worker_session_id, launch_key,
+                        "killed", torn_down_summary,
+                    ))
             if provider_agent_supervisor.get_worker(parent_session_id, worker_session_id) is supervised:
                 provider_agent_supervisor.unregister_worker(
                     parent_session_id, worker_session_id

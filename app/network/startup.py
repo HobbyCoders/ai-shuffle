@@ -486,6 +486,23 @@ def _sessions_changed_by_events() -> None:
         _emit_trailing_sessions()
 
 
+def _dismiss_settled(touched):
+    """A settle that arrived by replication dismisses the owner's waits, on the app loop.
+
+    Returns the scheduled future, or None when nothing was settled or no app
+    loop runs (the two-worker test harness awaits it).
+    """
+    from app.core.global_events import global_events
+    settled_ids = [r for c, r, op in touched if c == "session_active" and op == "upsert"]
+    if not settled_ids:
+        return None
+    loop = getattr(global_events, "_loop", None)
+    if not loop or loop.is_closed():
+        return None
+    from app.network.session_active import dismiss_replicated
+    return asyncio.run_coroutine_threadsafe(dismiss_replicated(settled_ids), loop)
+
+
 def _on_applied(touched) -> None:
     """Remote records landed: tell connected UIs so they refresh, and materialize side effects."""
     from app.core.global_events import global_events
@@ -528,12 +545,7 @@ def _on_applied(touched) -> None:
         # another worker (``start_connector`` replaces a client whose row's
         # config differs from the one it started with).
         request_connector_reconcile(connector_ids)
-    settled_ids = [r for c, r, op in touched if c == "session_active" and op == "upsert"]
-    if settled_ids:
-        loop = getattr(global_events, "_loop", None)
-        if loop and not loop.is_closed():
-            from app.network.session_active import dismiss_replicated
-            asyncio.run_coroutine_threadsafe(dismiss_replicated(settled_ids), loop)
+    _dismiss_settled(touched)
     from app.core import vault_store
     vault_keys = [r for c, r, _ in touched if c == "system_settings" and r.startswith(vault_store.SYNCED_PREFIXES)]
     if vault_keys:

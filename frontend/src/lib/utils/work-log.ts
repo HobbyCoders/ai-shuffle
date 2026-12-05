@@ -530,11 +530,10 @@ export function turnDurationMs(turn: ChatMessage[]): number | null {
 	return last - first;
 }
 
-/** Interrupt marker that survives transcript reloads. */
+/** The fold marks a reply the user stopped (`metadata.stopped`), so the mark
+ *  survives transcript reloads. */
 export function turnWasInterrupted(turn: ChatMessage[]): boolean {
-	return turn.some((message) =>
-		isAssistantText(message) && message.content.trimEnd().endsWith('[Stopped]')
-	);
+	return turn.some((message) => isAssistantText(message) && message.metadata?.stopped === true);
 }
 
 function turnFoldLabel(turn: ChatMessage[], interrupted: boolean): string {

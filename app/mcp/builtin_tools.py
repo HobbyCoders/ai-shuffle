@@ -109,14 +109,15 @@ def _park_doctrine() -> str:
         )
 
 
-def _monitor_description() -> str:
+def _monitor_description(*, park_in_prompt: bool = False) -> str:
     """Monitor's description on the DELEGATED (Claude Code CLI) leg.
 
-    The native leg splices fluid's park doctrine into Monitor's description;
-    this copy states it too, because a description that reads as a tool for
-    dev servers leaves models sleep-polling in blocking Bash calls instead. So
-    the trigger is stated outright — anything expected to outlast a Bash call —
-    and the doctrine comes from fluid's own fragment.
+    A description that reads as a tool for dev servers leaves models
+    sleep-polling in blocking Bash calls instead. So the trigger is stated
+    outright — anything expected to outlast a Bash call — and the park
+    doctrine comes from fluid's own fragment. ``park_in_prompt`` (the host
+    prompt's "# Background work" block already states that doctrine) leaves
+    the sentence out instead of repeating it, as on the native leg.
     """
     from fluid.tools.fragments import CI_WAIT_GUIDANCE
 
@@ -132,8 +133,8 @@ def _monitor_description() -> str:
         "suite, a build or type-check, an install, a CI wait, a deploy — not "
         "just for servers. Waiting happens inside the Monitor command, never "
         "in a foreground Bash call: no sleep loops, no polling with `wait`, no "
-        "re-running the check to see if it is done yet. "
-        f"{_park_doctrine()}\n"
+        "re-running the check to see if it is done yet."
+        + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
         "The command must exit for a completion to fire, so give a watch its "
         "own end condition and time budget. "
@@ -547,7 +548,7 @@ async def _app_read_on_worker(kind: str, args: Dict[str, Any], session_id: Optio
             return _err(f"{name} runs an older release that cannot share its logs; "
                         "nothing was read. Ask the owner to update it.", worker=name)
         return _err(f"{name} refused the read: {exc}", worker=name)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: a read
         return _err(f"{name} could not be reached: {exc}; nothing was read.", worker=name)
     except Exception as exc:  # noqa: BLE001
         logger.exception("%s on %s failed", tool_name, name)
@@ -1557,7 +1558,9 @@ def _fluid_outcome_result(outcome: Any) -> Dict[str, Any]:
     return result
 
 
-def swarm_bridge_spec(task_contract: Any, *, workflow_guidance: bool) -> tuple:
+def swarm_bridge_spec(
+    task_contract: Any, *, workflow_guidance: bool, park_in_prompt: bool | None = None,
+) -> tuple:
     """``(description, input_schema)`` of the bridged Swarm.
 
     The same text and schema the native leg installs on fluid's Swarm
@@ -1569,7 +1572,11 @@ def swarm_bridge_spec(task_contract: Any, *, workflow_guidance: bool) -> tuple:
     from fluid.tools.builtins import swarm as swarm_mod
     from fluid.tools.fragments import SWARM_SCOPE_RULES
 
-    description = swarm_mod.describe()
+    # The bridge withholds Swarm without Task, so with workflow guidance the
+    # prompt's "# Background work" block states the park sentence (unless the
+    # host cannot guarantee that block reaches the model: park_in_prompt).
+    park = workflow_guidance if park_in_prompt is None else park_in_prompt
+    description = swarm_mod.describe(park_in_prompt=park)
     if workflow_guidance:
         description = f"{description} {SWARM_SCOPE_RULES}"
     worker = ((task_contract.input_schema or {}).get("properties") or {}).get("worker")
@@ -1587,6 +1594,7 @@ def _swarm_bridge_tool(
     agent_registry: Optional[Dict[str, Any]],
     workflow_guidance: bool,
     filter_slot: Optional[Dict[str, Any]] = None,
+    park_in_prompt: bool | None = None,
 ) -> Any:
     """``mcp__builtins__Swarm``: fluid's Swarm handler on a per-call ctx.
 
@@ -1602,7 +1610,9 @@ def _swarm_bridge_tool(
     from fluid.tools.builtins import swarm as swarm_mod
     from fluid.tools.registry import ToolCtx, current_tool_use_id
 
-    description, schema = swarm_bridge_spec(task_contract, workflow_guidance=workflow_guidance)
+    description, schema = swarm_bridge_spec(
+        task_contract, workflow_guidance=workflow_guidance, park_in_prompt=park_in_prompt,
+    )
 
     async def swarm_tool(args: dict) -> dict:
         if not session_id:
@@ -1724,9 +1734,15 @@ def _build_memory_bridge_tools(
             session_search_mod.SPEC.input_schema,
         )
         async def session_search_tool(args: dict) -> dict:
+            from app.core.provider.fluid_pg_store import SessionSearchTimedOut
+
             try:
                 outcome = await session_search_mod.handler(args, await _session_ctx())
                 return _fluid_outcome_result(outcome)
+            except SessionSearchTimedOut as e:
+                # An expected, retryable condition with its own advice, not a crash.
+                logger.warning("SessionSearch cut off: %s", e)
+                return {"content": [{"type": "text", "text": str(e)}]}
             except Exception as e:  # noqa: BLE001
                 logger.exception("SessionSearch bridge failed")
                 return _err(f"session search failed: {e}")
@@ -1765,6 +1781,7 @@ def create_builtin_tools_server(
     cwd: Optional[str] = None,
     workflow_guidance: bool = False,
     runtime_model_supplier: Callable[[], tuple[str | None, str | None]] | None = None,
+    park_in_prompt: bool | None = None,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
@@ -1791,6 +1808,10 @@ def create_builtin_tools_server(
             omit those duplicates from Task. False keeps standalone callers safe.
         runtime_model_supplier: Current applied host model/provider, including
             successful hot-swaps when this server survives pooled-client reuse.
+        park_in_prompt: Every system prompt the model sees carries the
+            "# Background work" block, so Monitor and Swarm omit its park
+            sentence. ``None`` follows ``workflow_guidance``; pass False where a
+            resumed session can gain Monitor without a new system prompt.
 
     Returns:
         In-process MCP server config, or ``None`` if the tool helpers are
@@ -2020,7 +2041,7 @@ def create_builtin_tools_server(
         tool, task_contract,
         session_id=session_id, profile_id=profile_id, provider_id=provider_id,
         cwd=cwd, agent_registry=agent_registry, workflow_guidance=workflow_guidance,
-        filter_slot=bridge_filter,
+        filter_slot=bridge_filter, park_in_prompt=park_in_prompt,
     ))
 
     # Same host-owned top-level coordination on delegated CLI legs.
@@ -2312,7 +2333,9 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "Monitor",
-        _monitor_description(),
+        _monitor_description(
+            park_in_prompt=workflow_guidance if park_in_prompt is None else park_in_prompt,
+        ),
         {
             "type": "object",
             "properties": {
