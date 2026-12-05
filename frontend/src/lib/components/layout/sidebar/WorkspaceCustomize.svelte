@@ -112,7 +112,7 @@
 		void tick().then(() => {
 			if (!handle.isConnected) return;
 			if (document.activeElement !== handle) handle.focus({ preventScroll: true });
-			handle.scrollIntoView({ block: 'nearest' });
+			handle.scrollIntoView?.({ block: 'nearest' });
 		});
 	}
 </script>
