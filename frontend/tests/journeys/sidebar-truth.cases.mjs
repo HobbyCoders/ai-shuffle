@@ -551,6 +551,9 @@ const FAILED_CLEARED = {
 		await mark('page reloaded: the failed chat is placed in Needs you');
 		await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 90_000 });
 		await waitLane(page, chat.id, 'needs-you');
+		// The row can reach Needs you before the reloaded transcript lands; a
+		// clear sent in that gap shows the old messages for a frame, then none.
+		await waitChat(page, { surface: 'active', loading: 'false', messagesAtLeast: 1 }, { timeout: 60_000 });
 		await mark('clear it: the error it showed is gone with the conversation');
 		await api(page, 'POST', `/sessions/${encodeURIComponent(chat.id)}/clear`);
 		await page.waitForFunction((selector) => {
