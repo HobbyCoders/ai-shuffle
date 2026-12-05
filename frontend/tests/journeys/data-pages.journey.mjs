@@ -339,7 +339,8 @@ await runJourney({
    await gotoApp(page,status,native && phone ? '/mobile/' : '/');
    const workspace=page.getByRole('navigation',{name:'Workspace',exact:true});
    if(!await workspace.isVisible())await page.getByRole('button',{name:native&&phone?/^Open menu/:/^Chats(?: \(|$)|Show sidebar/}).first().click();
-   await workspace.getByRole('button',{name:'Projects',exact:true}).click();
+   // The phone app's tab row seats Projects under More.
+   await openRailPlace(page,'Projects');
    await page.getByRole('button',{name:'Open Dev sandbox',exact:true}).click();
    await page.getByRole('tab',{name:'Workers',exact:true}).click();
    await page.locator('.pw-item[data-worker-state="ready"]').first().waitFor();
