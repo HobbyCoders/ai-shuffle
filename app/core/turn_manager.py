@@ -648,8 +648,14 @@ async def submit_async(
     no_kick: bool = False,
     caller: Optional[str] = None,
     person_entered: Any = False,
+    announced: Optional[Dict[str, Any]] = None,
 ) -> str:
     """:func:`submit` for async callers — identical semantics, off the loop.
+
+    ``announced``, when given, receives the saved run settings this send
+    pushed to the chat's open clients here (an outdated effort or context
+    window it dropped, a speed pick). A forwarded send returns them to the
+    sending worker, whose open clients this worker cannot reach (#1609).
 
     ``person_entered`` (both forms): only the host's admission points of the
     owner's own input pass True (the chat socket's composer send, a worktree
@@ -712,6 +718,8 @@ async def submit_async(
                 await _announce_reactivated(session_id, reactivated["user_id"])
         if window_pin:
             await _announce_window_pin(session_id, window_pin)
+            if announced is not None:
+                announced.update(window_pin)
     if held is not None:
         # The message is durably queued now, so the waiting call's release
         # can hand it to the engine before answering the call "not run yet".

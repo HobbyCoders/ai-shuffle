@@ -886,6 +886,19 @@ describe('message-sender context-window override', () => {
 		}
 	});
 
+	it('saves the moved pin to the restore snapshot', async () => {
+		// Else a reload restores Low against Medium, reads Low as an unsent pick
+		// and keeps it over a newer effort `/live` reports.
+		const { deps, getState } = makeDeps(baseState({
+			sessionId: 'ses-1', worktreeIntent: 'local', effortLevelOverride: 'low', effortPin: 'medium',
+		}));
+		const savedPins: Array<string | null | undefined> = [];
+		(deps.persistSession as ReturnType<typeof vi.fn>).mockImplementation(() => { savedPins.push(getState().effortPin); });
+		await createMessageSender(deps).sendMessage('follow-up');
+		expect(getState().effortPin).toBe('low');
+		expect(savedPins).toContain('low');
+	});
+
 	it('sends no effort_base on Auto or when the send creates the chat', async () => {
 		for (const state of [
 			{ sessionId: 'ses-1', effortLevelOverride: null, effortPin: 'high' },

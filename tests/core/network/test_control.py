@@ -646,20 +646,48 @@ async def test_control_turns_carry_the_context_window_to_the_owner(workers, monk
         # it with that base. The owner keeps Auto and the turn runs on it.
         database.set_session_run_binding("s-window", clear_effort=True)
     with b.active():
-        await control.submit_turn(a.device_id, "s-window", prompt="go",
-                                  overrides={"model": "opus", "effort": "medium",
-                                             "effort_base": "medium"})
+        stale = await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                          overrides={"model": "opus", "effort": "medium",
+                                                     "effort_base": "medium"})
     with a.active():
         assert database.get_session("s-window")["effort"] is None
         latest = turns_db.get_latest_turn("s-window")["overrides"]
         assert "effort" not in latest and "effort_base" not in latest
+    # The reply names the saved effort, so B can tell its own open composers:
+    # A's announcement reaches only A's sockets.
+    assert stale["session_updates"] == {"effort": None}
     with b.active():
-        # A client that saw Auto picks High: saved.
-        await control.submit_turn(a.device_id, "s-window", prompt="go",
-                                  overrides={"model": "opus", "effort": "high",
-                                             "effort_base": None})
+        # A client that saw Auto picks High: saved, and nothing to correct.
+        fresh = await control.submit_turn(a.device_id, "s-window", prompt="go",
+                                          overrides={"model": "opus", "effort": "high",
+                                                     "effort_base": None})
     with a.active():
         assert database.get_session("s-window")["effort"] == "high"
+    assert "session_updates" not in fresh
+
+
+@pytest.mark.parametrize("submitted, pushed", [
+    # The owner dropped an outdated effort (Auto) and context window.
+    ({"turn_id": "t", "session_updates": {"effort": None, "context_window": 200_000}},
+     {"effort": None, "context_window": 200_000}),
+    # Only run settings are pushed, never another field an owner might add.
+    ({"turn_id": "t", "session_updates": {"effort": "high", "title": "x"}}, {"effort": "high"}),
+    # An owner too old to report them, or nothing to correct.
+    ({"turn_id": "t"}, None),
+    ({"turn_id": "t", "session_updates": {"title": "x"}}, None),
+    (None, None),
+])
+async def test_sender_pushes_the_owners_run_settings_to_its_clients(submitted, pushed):
+    """#1609: the sending worker's open composers adopt what the owner saved."""
+    from unittest.mock import AsyncMock, patch
+    from app.core.sync_engine import sync_engine
+
+    with patch.object(sync_engine, "broadcast_session_updated", new=AsyncMock()) as broadcast:
+        await control.announce_owner_settings("s-1", submitted)
+    if pushed is None:
+        broadcast.assert_not_awaited()
+    else:
+        broadcast.assert_awaited_once_with(session_id="s-1", updates=pushed, source_device_id=None)
 
 
 async def test_control_turns_steers_a_message_into_the_owners_live_turn(workers, monkeypatch):

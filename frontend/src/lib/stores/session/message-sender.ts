@@ -395,7 +395,13 @@ export function createMessageSender(deps: MessageSenderDeps) {
 			moved = true;
 			return { ...s, effortPin: effort };
 		});
-		if (moved && sessionId && commandId) noteSentEffortPin(commandId, { sessionId, before: pinAtBuild, after: effort });
+		if (!moved || !sessionId) return;
+		if (commandId) noteSentEffortPin(commandId, { sessionId, before: pinAtBuild, after: effort });
+		// The tab's restore snapshot holds the moved pin too, or a reload would
+		// restore the sent level against the old pin, read it as an unsent pick
+		// and keep it over a newer one `/live` reports. Shown equal to the pin,
+		// `/live` replaces it. A refusal puts the pin back and saves again.
+		persistSession();
 	}
 
 	// ─── Wait for WS connection ─────────────────────────────────────
