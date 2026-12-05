@@ -259,6 +259,104 @@ async def test_real_begin_admission_refusal_logs_only_once(pair, monkeypatch, ca
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("named", [True, False], ids=["updated-peer", "older-peer"])
+async def test_background_refusal_names_the_task_but_keeps_it_out_of_both_logs(pair, monkeypatch, caplog,
+                                                                              named):
+    """A task subject can be a command line with a credential the redactor does
+    not recognise. The refusal crosses workers as text: the chat sees the task,
+    no log on either worker sees its command. A receiver on an older release
+    logs what it gets verbatim, so it gets the refusal without task names.
+
+    The request decides (``named_refusal``, which control.call adds), not the
+    peer's cached capabilities: an older receiver is modelled as one that still
+    looks updated in the directory, as after a rollback."""
+    import asyncio
+    import logging
+    from fastapi import HTTPException
+    from app.api.network import peer_control
+    from app.core.task_registry import task_registry
+    from app.network import runners
+
+    a, b, source, target = pair
+    find = runners.find
+
+    def stale(device_id):
+        row = dict(find(device_id) or {})
+        row["capabilities"] = {**(row.get("capabilities") or {}), "handoff_named_refusal": 1}
+        return row
+
+    monkeypatch.setattr(runners, "find", stale)
+    opt_in = {"named_refusal": 1} if named else {}
+    secret = "sample-private-value"
+    monkeypatch.setattr(handoff, "_operations", {})
+    monkeypatch.setattr(handoff, "_wake_queued", lambda: None)
+    monkeypatch.setattr(task_registry, "get_active_background_work", lambda sid: [
+        {"id": "bg_1", "subject": f"./preview --auth-code {secret}", "kind": "shell"}])
+    payload = {"session_id": "handoff-test", "phase": "begin", "deferred": True,
+               "remote": checkout_transfer.remote_identity(target), **opt_in}
+    with caplog.at_level(logging.INFO):
+        with a.active():
+            # The owner refuses the receiver's deferred begin; the receipt carries the text.
+            receipt = await handoff.handle(payload, b.device_id)
+            reply = await asyncio.wait_for(handoff.handle(
+                {"session_id": "handoff-test", "phase": "status", **receipt, **opt_in}, b.device_id), 2)
+            # The synchronous peer endpoint logs its refusals too.
+            from types import SimpleNamespace
+            from unittest.mock import AsyncMock
+            request = SimpleNamespace(json=AsyncMock(return_value={**payload, "deferred": False}),
+                                      url=SimpleNamespace(scheme="https"), scope={})
+            monkeypatch.setattr(transport, "note_contact", lambda peer: None)
+            with pytest.raises(HTTPException) as raised:
+                await peer_control("handoff", request, b.device_id)
+        with b.active():
+            # The receiver gets only the text back and logs it where it surfaces;
+            # an older receiver logs it verbatim, without log_reason.
+            from app.core import session_handoff
+            for sent in (reply["error"], raised.value.detail):
+                session_handoff.logger.warning("Move of %s raised (%s) but it now runs on %s", "handoff-test",
+                                               handoff.log_reason(sent) if named else sent, "elsewhere")
+    if named:
+        assert '"./preview --auth-code sample-private-value" (task bg_1)' in reply["error"]
+        assert "(task bg_1)" in raised.value.detail
+    else:
+        for sent in (reply["error"], raised.value.detail):
+            assert sent == handoff.UNNAMED_REFUSAL
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    if named:
+        assert "background work is still running (task names left out of the log)" in logged
+    assert secret not in logged and "--auth-code" not in logged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,named", [("handoff", True), ("session-move", True), ("session-active", False)])
+async def test_control_calls_that_can_be_refused_with_task_names_opt_in_on_every_request(pair, monkeypatch,
+                                                                                         action, named):
+    """Every hand-off request, status polls included, says this build keeps
+    task names out of its logs; other actions do not carry the flag."""
+    a, b, source, target = pair
+    sent = []
+
+    async def post(link, client, ctx, route, action, payload, timeout, on_dispatch):
+        sent.append(payload)
+        return {"ok": True}
+
+    monkeypatch.setattr(control, "_post", post)
+    monkeypatch.setitem(transport._links, b.device_id, transport.PeerLink(b.device_id, ["https://peer.invalid"]))
+    with a.active():
+        await control.call(b.device_id, action, {"session_id": "handoff-test", "phase": "status"})
+    assert sent and all(body.get("named_refusal") == (1 if named else None) for body in sent)
+
+
+@pytest.mark.parametrize("error", [
+    "This chat's background work is still running: \"npm run dev\" (task bg_1). Nothing was moved.",
+    "Owner refused: This chat's background work is still running: \"npm run dev\" (task bg_1).",
+])
+def test_log_reason_drops_task_names_from_a_refusal_text(error):
+    assert "npm run dev" not in handoff.log_reason(error)
+    assert handoff.log_reason("admission refused") == "admission refused"
+
+
+@pytest.mark.asyncio
 async def test_deferred_client_retries_only_status_and_surfaces_terminal_failure(monkeypatch):
     from unittest.mock import AsyncMock
     from app.network import runners

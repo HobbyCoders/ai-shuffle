@@ -99,6 +99,38 @@ async def test_viewer_toggle_lands_on_the_owner_and_comes_back(workers, monkeypa
     assert await _served_away(viewer) is False
 
 
+async def test_a_lost_answer_says_away_mode_may_be_on(workers, monkeypatch):
+    """The owner turned Away on, but its answer never came back."""
+    from fastapi import HTTPException
+    from app.network import control
+
+    viewer, owner = _network(workers)
+    served = _serve(monkeypatch, owner, "http://unraid.local:8000")
+    real_call = control.call
+
+    async def answer_lost(*args, **kwargs):
+        await real_call(*args, **kwargs)
+        raise control.MaybeApplied("runner did not answer in time")
+
+    monkeypatch.setattr(control, "call", answer_lost)
+    with viewer.active():
+        store.touch_member(owner.device_id, endpoints=[served.base_url])
+        with pytest.raises(HTTPException) as lost:
+            await update_away_mode(fake_request(), SESSION, AwayModeUpdate(away=True), token="t")
+    assert lost.value.status_code == 503
+    assert "may have been applied" in lost.value.detail and "was not changed" not in lost.value.detail
+    with owner.active():
+        assert database.get_session(SESSION)["away_mode"]
+
+    async def unreachable(*args, **kwargs):
+        raise control.RunnerUnreachable("no route")
+
+    monkeypatch.setattr(control, "call", unreachable)
+    with viewer.active(), pytest.raises(HTTPException) as offline:
+        await update_away_mode(fake_request(), SESSION, AwayModeUpdate(away=False), token="t")
+    assert "Away mode was not changed" in offline.value.detail
+
+
 async def test_owner_on_an_older_build_reads_as_off(workers):
     """A record without the field (an older owner) leaves the mirror unknown."""
     viewer, _owner = _network(workers)
