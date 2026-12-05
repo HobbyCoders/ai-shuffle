@@ -15,6 +15,7 @@ import type { InternalMutableState } from './ws-message-handlers';
 import type { SessionEphemeral } from '../session-cache';
 import type { ExecutionMode, Task } from '../types';
 import { api } from '$lib/api/client';
+import { auth } from '../auth.svelte';
 import { composerPreferences, composerSpeed, resolveComposerProject } from '../composer-preferences';
 import { STREAM_DEBUG } from '$lib/utils/debug-log';
 import { hasComposerDraft } from './composer-suggestion';
@@ -594,6 +595,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 	async function doPersist() {
 		const value = writeTabSlot();
+		// The server refuses preference writes from an agent preview (HTTP 403);
+		// the tab slot above still restores this tab.
+		if (auth.current.status?.preview_access === true) return;
 		// (b) Server device key: unchanged behavior (debounce/keepalive intact).
 		try {
 			const prefKey = serverPrefKey();

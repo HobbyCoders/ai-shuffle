@@ -286,7 +286,7 @@
 		{
 			"why": "rail-owned More and Customize stay reachable while a feature owns the Chats panel, including the real phone drawer",
 			"journeys": ["rail-more"],
-			"globs": ["frontend/src/lib/components/layout/Sidebar.svelte", "frontend/src/lib/components/layout/sidebar/SidebarRail.svelte", "frontend/src/lib/components/layout/sidebar/SidebarSheet.svelte"]
+			"globs": ["frontend/src/lib/components/layout/Sidebar.svelte", "frontend/src/lib/components/layout/sidebar/SidebarRail.svelte", "frontend/src/lib/components/layout/sidebar/SidebarSheet.svelte", "frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte"]
 		},
 		{
 			"why": "the drawer rail, Settings > Providers' Add account and Replace, and the Context and usage hide button answer a finger's 44px on a phone and keep their desktop size (#1528)",
@@ -664,6 +664,17 @@
 				"mobile/src/shell/MobilePromptDock.svelte",
 				"app/core/user_question_handler.py",
 				"frontend/tests/journeys/question-tray.journey.mjs"
+			]
+		},
+		{
+			"why": "the approval prompt: it says in plain words what will run, shows the exact input, and Approve and Deny work",
+			"journeys": ["approval-prompt"],
+			"globs": [
+				"frontend/src/lib/components/PermissionRequest.svelte",
+				"frontend/src/lib/components/PermissionQueue.svelte",
+				"frontend/src/lib/components/permission-summary.ts",
+				"mobile/src/shell/MobilePromptDock.svelte",
+				"frontend/tests/journeys/approval-prompt.journey.mjs"
 			]
 		},
 		{

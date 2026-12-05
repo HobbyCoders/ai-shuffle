@@ -98,6 +98,10 @@ describe('plain-word summaries', () => {
 		expect(passSummary(pass())).toBe('Read 12 entries · 1 rule · 1 memory');
 		expect(passSummary(pass({ rules: [], memories: 0 }))).toContain('nothing new');
 		expect(passSummary(pass({ outcome: 'budget' }))).toContain('daily call limit');
+		expect(passSummary(pass({ merged: 2 }))).toBe('Read 12 entries · 1 rule · 2 duplicate rules merged · 1 memory');
+		expect(passSummary(pass({ kind: 'rule-merge', merged: 5, memories: 0, rules: [{ id: 'm1', text: 'a' }, { id: 'm2', text: 'b' }] })))
+			.toBe('5 duplicate rules merged into 2 rules');
+		expect(passSummary(pass({ kind: 'rule-merge', merged: 0, rules: [] }))).toBe('Checked rules for duplicates · none found');
 		expect(setupSummary(overview.setup)).toBe('On · 3 of 48 calls today');
 		expect(setupSummary({ ...overview.setup, enabled: false })).toContain('no learning calls');
 	});
