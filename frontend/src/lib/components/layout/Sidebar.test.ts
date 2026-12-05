@@ -172,7 +172,7 @@ import { appMode } from '$lib/stores/sessionMode.svelte';
 import { sidebarWorkspace } from '$lib/stores/sidebar-prefs.svelte';
 import { terminals } from '$lib/stores/terminals.svelte';
 import { TerminalApiError } from '$lib/api/terminals';
-import Sidebar from './Sidebar.svelte';
+import Sidebar, { forgetShownLanes } from './Sidebar.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 import { viewPanel } from '$lib/stores/view-panel.svelte';
 import { platform } from '$lib/stores/platform.svelte';
@@ -574,6 +574,7 @@ function cardFrame(title: string): HTMLElement {
 }
 
 beforeEach(() => {
+	forgetShownLanes();
 	layout.setSidebarOverlay(false);
 	mocks.activeView.set(null);
 	localStorage.clear();
@@ -1184,7 +1185,9 @@ describe('Sidebar Needs you lane', () => {
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [], isStreaming: false, optimisticStreaming: false });
 		await tick();
-		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
+		// The open chat says it is waiting, but does not change section under
+		// the user: it moves to Needs you once they leave it.
+		expect(labels()).toEqual(['Active 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Awaiting input');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [{ request_id: 'q1' }] });
@@ -1550,6 +1553,468 @@ describe('Sidebar rows keep their place', () => {
 	});
 });
 
+// A failed chat used to jump from its project in Active to Needs you and back
+// on every send. A row the user is on — the open chat, the row under the mouse
+// or holding focus — keeps its section; it moves once they leave it.
+describe('A row the user is on keeps its section', () => {
+	const chat = (id: string, minute: number, extra: Record<string, unknown> = {}) =>
+		session(id, `Chat ${id}`, null, true, false, { created_at: `2026-08-20T12:${String(minute).padStart(2, '0')}:00Z`, ...extra });
+	const ids = (group: string) => {
+		const lane = document.querySelector(`[data-group="${group}"]`);
+		return lane ? cardIds(lane) : [];
+	};
+	const open = (sessionId: string | null) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
+
+	it('keeps the open chat in Active when its turn fails, and moves it once the user leaves', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		expect(ids('needs-you')).toEqual([]);
+
+		open('two');
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+		expect(ids('active')).toEqual(['two']);
+	});
+
+	it('keeps the open failed chat in Needs you while it is sent again, and back to Active once left', async () => {
+		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+
+		// Sent again: the failure clears while the turn runs.
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+
+		open(null);
+		await tick();
+		expect(ids('needs-you')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('keeps the open chat in its section when a narrow drawer closes and opens again', async () => {
+		// A narrow window's drawer unmounts the list while it is shut.
+		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+		first.unmount();
+
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+
+		open('two');
+		await tick();
+		expect(ids('needs-you')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('keeps only the open chat across a closed drawer; a row nobody was on goes where it belongs', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		first.unmount();
+
+		// While the drawer is shut, chat two fails in the background and the
+		// user opens it from search.
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		open('two');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('drops the kept lane once the user leaves that chat while the drawer is shut', async () => {
+		const rows = [chat('one', 1, { last_turn_failed: true }), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+		first.unmount();
+
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: false }, rows[1]]);
+		open('two');
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('drops the kept lane when a full page opens while the drawer is shut, though the chat id stays', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		first.unmount();
+
+		// Settings keeps chat one's id; chat one fails meanwhile; the user
+		// comes back to it and opens the drawer.
+		mocks.activeView.set({ type: 'settings' });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.activeView.set({ type: 'session' });
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
+	it('holds the row whose Snooze picker is open, and lets it move once the picker closes', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.click(cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!);
+		await tick();
+		// Nothing else holds the row: no hover, no focus in the list.
+		(document.activeElement as HTMLElement | null)?.blur();
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await tick();
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('hands keyboard focus back to the Snooze button on Escape even if the chat changed section behind the picker', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		const snooze = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!;
+		snooze.focus();
+		await fireEvent.click(snooze);
+		await tick();
+		await tick();
+		// Focus is in the picker, out of the list.
+		expect(document.querySelector('.list')!.contains(document.activeElement)).toBe(false);
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await tick();
+		await tick();
+		const back = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]');
+		expect(document.activeElement).toBe(back);
+		// Focus now holds the row; it moves once focus leaves the list.
+		expect(ids('active')).toEqual(['one', 'two']);
+		back!.blur();
+		await fireEvent.focusOut(back!, { relatedTarget: document.body });
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('holds the row under the mouse, and lets it go when the mouse leaves the list', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		const list = document.querySelector('.list') as HTMLElement;
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'mouse' });
+
+		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+
+		await fireEvent.pointerLeave(list, { pointerType: 'mouse' });
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('does not hold a row a touch passed over', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		await fireEvent.pointerOver(cardFrame('Chat two').querySelector('.scard')!, { pointerType: 'touch' });
+		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('holds the focused row until focus leaves the list', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		const row = cardFrame('Chat two').querySelector<HTMLElement>('.scard')!;
+		row.focus();
+		await fireEvent.focusIn(row);
+
+		mocks.backgroundPermissions.set(new Map([['two', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+
+		await fireEvent.focusOut(row, { relatedTarget: document.body });
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('lets the open chat go once the user is on another page', async () => {
+		// A page like Notes keeps the chat's id, but the user has left the chat.
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+
+		mocks.activeView.set({ type: 'notes' });
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
+	it('does not hold the open chat in a folded lane it was never shown in', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, active: true });
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
+	it('does not hold the open chat while the sidebar is collapsed to its rail', async () => {
+		layout.setSidebarCollapsed(true);
+		try {
+			const rows = [chat('one', 1), chat('two', 2)];
+			mocks.sessions.set(rows);
+			open('one');
+			render(Sidebar, { props: sidebarProps });
+			mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+			await tick();
+			layout.setSidebarCollapsed(false);
+			await tick();
+			// First time on screen: where it belongs, not where the hidden list had it.
+			expect(ids('needs-you')).toEqual(['one']);
+		} finally {
+			layout.setSidebarCollapsed(false);
+		}
+	});
+
+	it('holds the open chat under a saved No project fold that has no header to fold', async () => {
+		// Only No project chats: the lane shows no project header, so the saved
+		// fold hides nothing and the open chat is on screen in Active.
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false, 'project:active:__ungrouped__': true });
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['one', 'two']);
+		expect(ids('needs-you')).toEqual([]);
+	});
+
+	it('moves the open chat to Settled at once when it is settled', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...rows[0], is_active: false }, rows[1]]);
+		await tick();
+		expect(ids('active')).toEqual(['two']);
+		expect(ids('settled')).toContain('one');
+	});
+});
+
+// The chat list is one Tab stop: arrows move between rows and into a row's
+// own actions, so the composer is not a Tab per row (and three per row) away.
+describe('Sidebar chat list keyboard', () => {
+	const chat = (id: string, minute: number) =>
+		session(id, `Chat ${id}`, null, true, false, { created_at: `2026-08-20T12:${String(minute).padStart(2, '0')}:00Z` });
+	const tabbable = () =>
+		[...document.querySelectorAll<HTMLElement>('.list [data-session-card] button, .list [data-session-card] [tabindex]')]
+			.filter((el) => el.tabIndex >= 0);
+
+	beforeEach(() => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2), chat('three', 3)]);
+		mocks.activeSession.set({ sessionId: null, isStreaming: false, activeTasks: [] });
+	});
+
+	it('puts exactly one row in the Tab order: the open chat, else the first', async () => {
+		render(Sidebar, { props: sidebarProps });
+		expect(tabbable().map((el) => el.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard)).toEqual(['one']);
+
+		mocks.activeSession.set({ sessionId: 'two', isStreaming: false, activeTasks: [] });
+		await tick();
+		expect(tabbable().map((el) => el.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard)).toEqual(['two']);
+	});
+
+	it('moves between rows with the arrows, Home and End, and the Tab stop follows', async () => {
+		render(Sidebar, { props: sidebarProps });
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-card="${id}"] > .scard`)!;
+		row('one').focus();
+		await fireEvent.focusIn(row('one'));
+		await fireEvent.keyDown(row('one'), { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(row('two'));
+		await fireEvent.focusIn(row('two'));
+		await tick();
+		expect(row('two').tabIndex).toBe(0);
+		expect(row('one').tabIndex).toBe(-1);
+		await fireEvent.keyDown(row('two'), { key: 'End' });
+		expect(document.activeElement).toBe(row('three'));
+		await fireEvent.keyDown(row('three'), { key: 'Home' });
+		expect(document.activeElement).toBe(row('one'));
+		await fireEvent.keyDown(row('one'), { key: 'ArrowUp' });
+		expect(document.activeElement).toBe(row('one'));
+	});
+
+	it("reaches a row's Settle and Snooze with Right, and back with Left", async () => {
+		render(Sidebar, { props: sidebarProps });
+		const frame = document.querySelector<HTMLElement>('[data-session-card="one"]')!;
+		const row = frame.querySelector<HTMLElement>(':scope > .scard')!;
+		row.focus();
+		await fireEvent.keyDown(row, { key: 'ArrowRight' });
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Settle chat');
+		// The focused action is the list's one Tab stop while it holds focus,
+		// so Shift+Tab leaves the list instead of stopping on the row.
+		const tabStops = () => [...document.querySelectorAll<HTMLElement>('.list [tabindex]')].filter((el) => el.tabIndex >= 0);
+		expect(tabStops()).toEqual([document.activeElement]);
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+		expect(document.activeElement).toBe(row);
+		expect(tabStops()).toEqual([row]);
+	});
+
+	it('keeps focus in the list when Settle from the keyboard moves the row out of sight', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1), chat('two', 2), chat('three', 3)];
+		mocks.sessions.set(rows);
+		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-session-card="${id}"] > .scard`);
+		row('two')!.focus();
+		await fireEvent.focusIn(row('two')!);
+		await fireEvent.keyDown(row('two')!, { key: 'ArrowRight' });
+		const settle = document.activeElement as HTMLElement;
+		expect(settle.getAttribute('aria-label')).toBe('Settle chat');
+		await fireEvent.click(settle);
+		await vi.waitFor(() => expect(row('two')).toBeNull());
+		// Two is in the folded Settled lane: focus goes to the list's tab stop,
+		// the open chat, and the arrows still work from there.
+		await vi.waitFor(() => expect(document.activeElement).toBe(row('one')));
+		await fireEvent.keyDown(row('one')!, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(row('three'));
+	});
+
+	it('focuses a lane header when a keyboard Settle takes the last row out of sight', async () => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1)];
+		mocks.sessions.set(rows);
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
+		row.focus();
+		await fireEvent.focusIn(row);
+		await fireEvent.keyDown(row, { key: 'ArrowRight' });
+		await fireEvent.click(document.activeElement!);
+		await vi.waitFor(() => expect(document.querySelector('[data-session-card="one"]')).toBeNull());
+		await vi.waitFor(() => expect(document.activeElement?.matches('.list button.sect')).toBe(true));
+	});
+
+	it.each([
+		['keyboard', true],
+		['pointer', false]
+	])('settling the open chat as the overlay closes: %s focus goes to the new chat only from the keyboard', async (_how, fromKeyboard) => {
+		mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: true });
+		const rows = [chat('one', 1)];
+		mocks.sessions.set(rows);
+		mocks.activeSession.set({ sessionId: 'one', isStreaming: false, activeTasks: [] });
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive } : r)));
+		});
+		// The rail's panel overlay; the shell hides it when it opens the new chat.
+		const slot = document.createElement('div');
+		slot.className = 'sidebar-slot panel-overlay';
+		document.body.append(slot);
+		const shell = document.createElement('div');
+		shell.setAttribute('data-message-editor', '');
+		shell.innerHTML = '<div contenteditable="true" tabindex="0"></div>';
+		document.body.append(shell);
+		// jsdom lays nothing out: an element shows unless the overlay is hidden.
+		const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+			return (slot.hidden && slot.contains(this) ? [] : [{}]) as unknown as DOMRectList;
+		});
+		// Nor does it know how focus arrived: say whether it came from the keyboard.
+		const matches = Element.prototype.matches;
+		const modality = vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
+			return selector === ':focus-visible' ? fromKeyboard && this === document.activeElement : matches.call(this, selector);
+		});
+		const onSettledOpenSession = vi.fn(() => {
+			slot.hidden = true;
+			(document.activeElement as HTMLElement | null)?.blur();
+		});
+		try {
+			render(Sidebar, { props: { ...sidebarProps, onSettledOpenSession }, target: slot });
+			const row = slot.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
+			row.focus();
+			await fireEvent.focusIn(row);
+			await fireEvent.keyDown(row, { key: 'ArrowRight' });
+			await fireEvent.click(document.activeElement!);
+			await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
+			if (fromKeyboard) {
+				await vi.waitFor(() => expect(document.activeElement).toBe(shell.firstElementChild));
+			} else {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				expect(document.activeElement).toBe(document.body);
+			}
+		} finally {
+			modality.mockRestore();
+			rects.mockRestore();
+			shell.remove();
+			slot.remove();
+		}
+	});
+
+	it('puts focus back on the row a keyboard Snooze moved', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		mocks.setSessionActive.mockImplementation(async (id: string, isActive: boolean, until?: string) => {
+			mocks.sessions.set(rows.map((r) => (r.id === id ? { ...r, is_active: isActive, snoozed_until: until ?? null } : r)));
+		});
+		render(Sidebar, { props: sidebarProps });
+		const frame = () => document.querySelector<HTMLElement>('[data-session-card="two"]');
+		const row = frame()!.querySelector<HTMLElement>(':scope > .scard')!;
+		row.focus();
+		await fireEvent.focusIn(row);
+		await fireEvent.keyDown(row, { key: 'ArrowRight' });
+		await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Snooze chat');
+		await fireEvent.click(document.activeElement!);
+		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
+		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
+		await vi.waitFor(() => expect(frame()?.closest('[data-group]')?.getAttribute('data-group')).toBe('snoozed'));
+		await vi.waitFor(() => expect(document.activeElement).toBe(frame()!.querySelector(':scope > .scard')));
+	});
+
+	it('leaves modified arrows alone', async () => {
+		render(Sidebar, { props: sidebarProps });
+		const row = document.querySelector<HTMLElement>('[data-session-card="one"] > .scard')!;
+		row.focus();
+		await fireEvent.keyDown(row, { key: 'ArrowDown', shiftKey: true });
+		expect(document.activeElement).toBe(row);
+	});
+
+});
+
 describe('Settling the open chat, then picking another before the settle finishes', () => {
 	/** Like the real store: the row moves to Settled at once, the call resolves later. */
 	function deferredSettle() {
@@ -1575,7 +2040,7 @@ describe('Settling the open chat, then picking another before the settle finishe
 		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
 		const finish = deferredSettle();
 
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle session'));
+		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
 		await tick();
 		await fireEvent.click(screen.getByText('Chat B'));
 		finish();
@@ -1592,7 +2057,7 @@ describe('Settling the open chat, then picking another before the settle finishe
 		render(Sidebar, { props: { ...sidebarProps, onOpenSession: open, onSettledOpenSession } });
 		const finish = deferredSettle();
 
-		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle session'));
+		await fireEvent.click(within(cardFrame('Chat A')).getByTitle('Settle chat'));
 		finish();
 
 		await vi.waitFor(() => expect(onSettledOpenSession).toHaveBeenCalledOnce());
@@ -2032,7 +2497,7 @@ describe('Sidebar Snoozed lane', () => {
 	it('snoozes a row from its Snooze button through the picker', async () => {
 		vi.useFakeTimers({ toFake: ['Date'], now: NOW });
 		render(Sidebar, sidebarProps);
-		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze session'));
+		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze chat'));
 		const picker = screen.getByRole('dialog', { name: 'Snooze chat' });
 		await fireEvent.click(within(picker).getByRole('button', { name: /^Tomorrow, / }));
 		const tomorrow = new Date(NOW);
@@ -2044,7 +2509,7 @@ describe('Sidebar Snoozed lane', () => {
 
 	it('closes the picker on Escape without snoozing', async () => {
 		render(Sidebar, sidebarProps);
-		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze session'));
+		await fireEvent.click(within(cardFrame('Active chat')).getByTitle('Snooze chat'));
 		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(screen.queryByRole('dialog', { name: 'Snooze chat' })).toBeNull();

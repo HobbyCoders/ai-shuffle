@@ -115,7 +115,7 @@ async function desktop() {
 	// Hover action settles a row. Settling offers no Undo banner; only Archive does.
 	const card = page.getByRole('group', { name: 'Fix the update check on desktop session' });
 	await card.hover();
-	await card.getByRole('button', { name: 'Settle session' }).click();
+	await card.getByRole('button', { name: 'Settle chat' }).click();
 	await page.waitForTimeout(800);
 	assert.deepEqual(
 		await page.evaluate(() => window.fixture.patches.at(-1)),

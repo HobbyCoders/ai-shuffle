@@ -27,7 +27,6 @@ vi.mock('$lib/api/client', () => ({
 }));
 vi.mock('$lib/api/git', () => ({
 	reopenWorktree: vi.fn(async () => {}),
-	generateBranchName: vi.fn(async () => ({ branch_name: 'feat/auto-name' })),
 	generateBranchNameLocal: vi.fn(() => 'local/auto-name'),
 }));
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false), sendVoiceText: vi.fn() }));

@@ -13,7 +13,6 @@ import { composerPreferences } from '../composer-preferences';
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false), sendVoiceText: vi.fn() }));
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(async () => {}), voiceContextFor: vi.fn(() => ({})) }));
 vi.mock('$lib/api/git', () => ({
-	generateBranchName: vi.fn(async () => ({ branch_name: 'feat/from-prompt' })),
 	generateBranchNameLocal: vi.fn((message: string, prefix?: string) => `${prefix ?? 'feature'}/auto-x1`),
 }));
 const post = vi.hoisted(() => vi.fn());

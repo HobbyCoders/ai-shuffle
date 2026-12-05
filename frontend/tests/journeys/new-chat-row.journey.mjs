@@ -102,7 +102,10 @@ function branchWordCase(name, send) {
 				};
 				sample();
 			}, BRANCH_WORD);
-			const token = `tok-${uniq()}`;
+			// Letters only: the branch is named from the words before the first
+			// one holding a digit, so this word keeps each run's branch distinct
+			// (a taken name would come back 409 and be renamed).
+			const token = `tok${uniq().replace(/\d/g, (d) => 'ghijklmnop'[d])}`;
 			if (send === 'attachment') {
 				await mark('send only an attachment in a worktree');
 				await page.locator('input[type="file"]').first().setInputFiles({ name: `${token}.txt`, mimeType: 'text/plain', buffer: Buffer.from('row\n') });
