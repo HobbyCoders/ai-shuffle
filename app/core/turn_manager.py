@@ -221,6 +221,37 @@ def _split_window_base(
     return rest, raw or None, True
 
 
+# Override key a composer sends beside ``effort``: the chat's saved effort as
+# that client last saw it acknowledged (null for Auto). Same rule as
+# ``CONTEXT_WINDOW_BASE``: an effort picked on another tab, device or worker is
+# not pushed to every open client, so a client can still show and send an
+# older level. When the base differs from the effort saved now, the send's
+# effort is outdated: it is not saved and the turn runs on the saved effort
+# (#1609). A send without the key keeps the earlier behaviour. Never stored on
+# the turn.
+EFFORT_BASE = "effort_base"
+
+
+def _split_effort_base(
+    overrides: Optional[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool]:
+    """``(overrides without the base, base, whether a base was sent)``.
+
+    A base that is neither null nor a known effort is treated as not sent.
+    """
+    if not overrides or EFFORT_BASE not in overrides:
+        return overrides, None, False
+    from app.core.generation_options import VALID_EFFORTS
+
+    raw = overrides[EFFORT_BASE]
+    rest = {k: v for k, v in overrides.items() if k != EFFORT_BASE} or None
+    if raw is None:
+        return rest, None, True
+    if not isinstance(raw, str) or raw not in VALID_EFFORTS:
+        return rest, None, False
+    return rest, raw, True
+
+
 # Payload flag on a person's message that was given a live Task worker's own
 # binding (see ``_active_worker_turn``). A turn carrying it is still the worker's
 # work, so a later message in the same chat joins it the same way.
@@ -320,8 +351,9 @@ def _submit_blocking(
 
     ``window_pin``, when given, receives ``{"context_window": pin}`` if the
     send carried a ``context_window_base`` that is not the pin saved after it,
-    and the saved ``fast``/``speed`` pair when the send carried a speed pick,
-    so :func:`submit_async` can push them to the chat's open clients.
+    the saved ``fast``/``speed`` pair when the send carried a speed pick, and
+    ``{"effort": saved}`` when an outdated ``effort_base`` dropped the send's
+    effort, so :func:`submit_async` can push them to the chat's open clients.
 
     Returns the new turn's id. The turn is durably ``queued`` before the kick
     fires, so even if the kick is a no-op (nothing registered yet) or fails, the
@@ -387,6 +419,7 @@ def _submit_blocking(
             _supersede_wakeups(session_id)
         return held_id
     overrides, window_base, has_window_base = _split_window_base(overrides)
+    overrides, effort_base, has_effort_base = _split_effort_base(overrides)
     if source == "connector":
         # Connector turns always go through their API user's approval policy.
         overrides = {**(overrides or {}), "_permission_ceiling": "default"}
@@ -421,6 +454,21 @@ def _submit_blocking(
             picks_speed = window_pin is not None and (overrides.get("fast") is not None
                                                       or bool(overrides.get("speed")))
             pair_before = stored_pair(prior=database.get_session(session_id) or {}) if picks_speed else None
+            if has_effort_base and overrides.get("effort"):
+                saved_effort = (database.get_session(session_id) or {}).get("effort") or None
+                if effort_base != saved_effort:
+                    # The client's view of the effort is outdated (another tab,
+                    # device or worker picked since): its level must not
+                    # replace the newer one, which this turn runs on instead.
+                    logger.info(
+                        "Ignoring outdated effort %s for session %s "
+                        "(client base %s, saved effort %s)",
+                        overrides["effort"], session_id, effort_base, saved_effort,
+                    )
+                    overrides = {k: v for k, v in overrides.items() if k != "effort"}
+                    if window_pin is not None:
+                        # The caller tells open clients, so they show it.
+                        window_pin["effort"] = saved_effort
             database.set_session_run_binding(
                 session_id,
                 model=overrides.get("model"),
@@ -600,8 +648,14 @@ async def submit_async(
     no_kick: bool = False,
     caller: Optional[str] = None,
     person_entered: Any = False,
+    announced: Optional[Dict[str, Any]] = None,
 ) -> str:
     """:func:`submit` for async callers — identical semantics, off the loop.
+
+    ``announced``, when given, receives the saved run settings this send
+    pushed to the chat's open clients here (an outdated effort or context
+    window it dropped, a speed pick). A forwarded send returns them to the
+    sending worker, whose open clients this worker cannot reach (#1609).
 
     ``person_entered`` (both forms): only the host's admission points of the
     owner's own input pass True (the chat socket's composer send, a worktree
@@ -664,6 +718,8 @@ async def submit_async(
                 await _announce_reactivated(session_id, reactivated["user_id"])
         if window_pin:
             await _announce_window_pin(session_id, window_pin)
+            if announced is not None:
+                announced.update(window_pin)
     if held is not None:
         # The message is durably queued now, so the waiting call's release
         # can hand it to the engine before answering the call "not run yet".

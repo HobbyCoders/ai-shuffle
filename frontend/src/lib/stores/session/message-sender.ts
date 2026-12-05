@@ -31,6 +31,7 @@ import { registerReloadBlocker } from '$lib/services/app-update';
 import { keepOpening, finishOpening, pendingOpening, recoveringOpening } from './worktree-opening';
 import { claimBootSend, releaseBootSend, getInitGeneration } from './session-init';
 import { retireSends, runWithSend, sendRunIn, stillPressedOn } from './send-run';
+import { noteSentEffortPin } from './sent-effort-pin';
 import { ANY_CHAT, createSendOrder, type SendLane, type SendReservation, type SendTurn } from './send-order';
 
 // ─── Sends in flight ─────────────────────────────────────────────────────────
@@ -325,8 +326,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 	/** `_state` is the snapshot the send's session and agent came from, so a
 	 *  switch while it waited for the socket cannot mix two sessions' settings. */
-	function buildOverrides(_state: ActiveSessionState = getState()): Record<string, string | string[] | number | boolean> | undefined {
-		const overrides: Record<string, string | string[] | number | boolean> = {};
+	function buildOverrides(_state: ActiveSessionState = getState()): Record<string, string | string[] | number | boolean | null> | undefined {
+		const overrides: Record<string, string | string[] | number | boolean | null> = {};
 		if (_state.mode !== 'chat') overrides.workspace_project_ids = [...(_state.workspaceProjectIds ?? [])];
 		if (_state.modelOverride) overrides.model = _state.modelOverride;
 		else if (!_state.sessionId) {
@@ -340,7 +341,14 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		// are left out: the backend then keeps the row's value (#418).
 		const binding = sendableComposerBinding(_state);
 		if (binding.permissionMode) overrides.permission_mode = binding.permissionMode;
-		if (_state.effortLevelOverride) overrides.effort = _state.effortLevelOverride;
+		// The saved effort this tab last saw (null: Auto). If another tab, device
+		// or worker has picked since, the worker keeps that (#1609). An open chat
+		// whose saved level is not known yet sends none: the turn runs on the
+		// saved one, and a real pick is saved (and pinned) when it is made.
+		if (_state.effortLevelOverride && (!_state.sessionId || _state.effortPin !== undefined)) {
+			overrides.effort = _state.effortLevelOverride;
+			if (_state.sessionId) overrides.effort_base = _state.effortPin ?? null;
+		}
 		// Always an explicit boolean. Omitting the key when fast mode is OFF made
 		// the backend fall back to the session row, which still held the earlier
 		// `true` — so turning fast mode off never reached the CLI. `false` is a
@@ -365,6 +373,35 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		if (!sessionId) return;
 		update(s => s.sessionId === sessionId && Object.keys(s.bindingPicks ?? {}).length > 0
 			? { ...s, bindingPicks: {} } : s);
+	}
+
+	/** The effort a new chat was created with (none sent: Auto). */
+	function createdEffort(overrides: Record<string, unknown> | undefined): string | null {
+		return typeof overrides?.effort === 'string' ? overrides.effort : null;
+	}
+
+	/** A dispatched effort is what this tab now expects saved (#1609): taken,
+	 *  it is; dropped as outdated, the next `/live` (shown level = pin)
+	 *  replaces it with the newer one. A pin set meanwhile (an acknowledged
+	 *  pick, an announcement) is newer and stays. A new chat is created with
+	 *  what it sent and adopts its id in place, so it keeps that pin. A send
+	 *  the worker refuses saved nothing: its move is undone (`commandId`). */
+	function pinSentEffort(sessionId: string | null, overrides: Record<string, unknown> | undefined, pinAtBuild: string | null | undefined, commandId?: string) {
+		const effort = sessionId ? overrides?.effort : createdEffort(overrides);
+		if (effort !== null && typeof effort !== 'string') return;
+		let moved = false;
+		update(s => {
+			if (s.sessionId !== sessionId || s.effortPin !== pinAtBuild || s.effortPin === effort) return s;
+			moved = true;
+			return { ...s, effortPin: effort };
+		});
+		if (!moved || !sessionId) return;
+		if (commandId) noteSentEffortPin(commandId, { sessionId, before: pinAtBuild, after: effort });
+		// The tab's restore snapshot holds the moved pin too, or a reload would
+		// restore the sent level against the old pin, read it as an unsent pick
+		// and keep it over a newer one `/live` reports. Shown equal to the pin,
+		// `/live` replaces it. A refusal puts the pin back and saves again.
+		persistSession();
 	}
 
 	// ─── Wait for WS connection ─────────────────────────────────────
@@ -451,6 +488,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 		}
 
 		const remoteOnly = !_state.project && !!_state.projectV2Id;
+		const callOverrides = buildOverrides();
 		try {
 			const response = await api.post<{ session_id: string }>('/sessions', {
 				...(remoteOnly
@@ -459,11 +497,14 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				profile_id: _state.profile || undefined,
 				mode: _state.mode,
 				worktree_id: _state.worktreeIntent === 'worktree' ? _state.worktreeId || undefined : undefined,
-				overrides: buildOverrides(),
+				overrides: callOverrides,
 				target_instance_id: _state.deviceIntent?.id || undefined,
 			});
 			// The pick is spent once the row carries the ownership (see sendMessage).
-			return adopt(response.session_id, _state.deviceIntent ? { deviceIntent: null } : {});
+			return adopt(response.session_id, {
+				effortPin: createdEffort(callOverrides),
+				...(_state.deviceIntent ? { deviceIntent: null } : {}),
+			});
 		} catch (error) {
 			if (creationGen !== internal.worktreeCreationGeneration) return null;
 			const err = error as { detail?: string; message?: string };
@@ -730,6 +771,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				// The worker can acknowledge a newer pin before a lost reply is retried.
 				// Its revision precondition is not a new owner instruction.
 				delete retryOverrides.context_window_base;
+				delete retryOverrides.effort_base;
 				const clientMessageId = options?.compactFirst
 					? compactRetryId(_state.sessionId!, JSON.stringify({ prompt, profile: queryProfileId,
 						project: _state.project, uploadPaths: options.pendingUploadPaths, uploadReferences: options.pendingUploadReferences, overrides: retryOverrides }), newLocalPendingId)
@@ -864,6 +906,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 						pendingQueue.acknowledgeSend(_state.sessionId, clientMessageId);
 						clearCompactRetry(_state.sessionId!);
 						spendBindingPicks(_state.sessionId);
+						pinSentEffort(_state.sessionId, overrides, _state.effortPin);
 					} catch (error) {
 						// Only a refusal proves the worker did not take it. A lost or
 						// unreadable reply, a timeout or a 5xx (504: the owner may have it)
@@ -925,6 +968,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				options?.onDispatched?.();
 				clearCompactRetry(_state.sessionId!);
 				spendBindingPicks(_state.sessionId);
+				pinSentEffort(_state.sessionId, overrides, _state.effortPin, clientMessageId);
 				// The pick is spent: the session now exists and its row carries the
 				// ownership, so follow-up sends must not re-assert a target. (Left
 				// intact on a failed send so a retry still goes to the chosen device.)
@@ -1155,6 +1199,7 @@ export function createMessageSender(deps: MessageSenderDeps) {
 				update(s => ({
 					...s,
 					sessionId: response.session_id,
+					effortPin: createdEffort(overridesSnapshot),
 					isCreatingWorktree: false,
 					// Reset on session commit (PR #448): this fresh worktree session has
 					// no running tasks yet — clear any strip inherited from the previous
@@ -1436,6 +1481,11 @@ export function createMessageSender(deps: MessageSenderDeps) {
 					title: derivedTitle,
 					selectedWorktreeBranch: response.branch_name,
 					isCreatingWorktree: false,
+					// The saved effort (#1609): a started first turn saved what it
+					// carried. Unstarted, nothing may be saved yet: the turn sent
+					// below states Auto as its base, so it is saved or, if the
+					// create saved it already, dropped for that same level.
+					effortPin: response.query_started ? createdEffort(overridesPayload) : null,
 					// Reset on session commit (PR #448): the freshly auto-created
 					// worktree session starts with no tasks — clear any inherited strip
 					// so a prior session's running tasks can't flash on it.
@@ -1515,6 +1565,8 @@ export function createMessageSender(deps: MessageSenderDeps) {
 							if (creationGen !== internal.worktreeCreationGeneration) return;
 							creation?.made(id);
 							update(s => ({ ...s, sessionId: id, selectedWorktreeBranch: s.worktreeBranch,
+								// Its first turn went out with the create: it saved that effort (#1609).
+								effortPin: createdEffort(overridesPayload),
 								title: deriveSessionTitle(prompt, pendingUploadPaths), deviceIntent: null,
 								activeTasks: [], isCreatingWorktree: false, ...OPTIMISTIC_STREAMING_ON, error: null }));
 							persistSession();
