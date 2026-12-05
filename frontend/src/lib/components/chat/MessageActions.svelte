@@ -26,6 +26,8 @@
 
 	interface Props {
 		sessionId?: string | null;
+		/** The transcript row's own id: Forward reopens the Rewind dialog only on the row it was open on. */
+		rowId?: string | null;
 		messageContent: string;
 		messageRole: 'user' | 'assistant';
 		/** 'plain' strips Markdown syntax (user prompts); 'markdown' copies the
@@ -49,6 +51,7 @@
 
 	let {
 		sessionId,
+		rowId = null,
 		messageContent,
 		messageRole,
 		copyAs = 'plain',
@@ -285,8 +288,6 @@
 				: useContent
 				? await executeRewind(requestedSessionId, '', includeResponse, 'user', userPromptOccurrence, messageContent)
 				: await executeRewind(requestedSessionId, messageUuid!, includeResponse, messageRole);
-			// This message is gone: a resent copy is another message to Forward.
-			if (result.success || result.chat_rewound || result.unsent_restored) rewindHistory.forget();
 
 			if (notSentRequest && result.unsent_restored) {
 				showRewindDialog = false;
@@ -328,7 +329,6 @@
 				rewindError = result.error || 'Rewind failed';
 			}
 		} catch (e) {
-			if (outcomeUnknown(e)) rewindHistory.forget();
 			// No answer means the server may have dropped the row all the same, so
 			// the copy on screen is handed over. If the server did drop it, the row
 			// and this note leave together; if not, the note explains why it stayed.
@@ -376,8 +376,8 @@
 	}
 	// Browser Back cancels the dialog and stays in the chat, like the other
 	// overlays; Forward shows it again while this row can still rewind.
-	const rewindHistory = closeOnBack('rewindDialog', {
-		key: () => `${sessionId}|${notSentMessageId ?? messageUuid ?? `${messageRole}#${userPromptOccurrence}#${messageContent}`}`,
+	closeOnBack('rewindDialog', {
+		key: () => (rowId ? `${sessionId}|${rowId}` : null),
 		isOpen: () => showRewindDialog && $actionsAllowed,
 		close: handleRewindCancel,
 		reopen: openRewindDialog

@@ -54,13 +54,11 @@ let close: Mock<() => void>;
 let reopen: Mock<() => boolean>;
 let teardown: (() => void) | null = null;
 
-function mountDialog(key = 'row-1') {
-	let handle!: ReturnType<typeof closeOnBack>;
+function mountDialog(key: string | null = 'row-1') {
 	teardown = $effect.root(() => {
-		handle = closeOnBack('testDialog', { key: () => key, isOpen: () => open.value, close, reopen });
+		closeOnBack('testDialog', { key: () => key, isOpen: () => open.value, close, reopen });
 	});
 	flushSync();
-	return handle;
 }
 
 beforeEach(() => {
@@ -244,33 +242,37 @@ describe('closeOnBack', () => {
 		expect(h.index).toBe(1);
 	});
 
-	it('closed in the app, Forward shows it again; once forgotten (its message gone), not even on a row with the same key', async () => {
-		const handle = mountDialog('row-1');
+	it('closed in the app, Forward shows it again', async () => {
+		mountDialog('row-1');
 		open.value = true;
 		flushSync();
 		await settled();
 		open.value = false; // Cancel
 		flushSync();
 		await settled();
+		expect(h.index).toBe(0);
 		browserForward();
 		flushSync();
 		await settled();
 		expect(reopen).toHaveBeenCalledOnce();
 		expect(open.value).toBe(true);
-		// A rewind that went through: the message is gone, its dialog closes.
-		handle.forget();
-		open.value = false;
+	});
+
+	it('an owner with no key is never shown by Forward, nor is another keyless owner', async () => {
+		mountDialog(null);
+		open.value = true;
 		flushSync();
 		await settled();
-		expect(h.index).toBe(0);
-		// The same words sent again make a row with the same key.
+		browserBack();
+		flushSync();
+		await settled();
 		teardown?.();
 		await settled();
-		mountDialog('row-1');
+		mountDialog(null);
 		browserForward();
 		flushSync();
 		await settled();
-		expect(reopen).toHaveBeenCalledOnce();
+		expect(reopen).not.toHaveBeenCalled();
 		expect(open.value).toBe(false);
 	});
 
