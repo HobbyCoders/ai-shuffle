@@ -136,8 +136,41 @@ class _Timing:
 
 
 def _has_live_tasks(cursor, sid):
-    """Whether ``sid`` has background work that is still running on this worker.
+    """Whether ``sid`` has background work that is still running on this worker."""
+    return bool(_live_tasks(cursor, sid))
 
+
+LABEL_MAX = 80
+
+
+def task_subject(subject):
+    """A task's subject as the chat shows it: recognized credentials redacted, shortened.
+
+    A subject can be a command line, so it is never written to a log (see
+    ``BackgroundBusy``); redaction here only narrows what the chat repeats.
+    """
+    from app.core.export_redaction import redact_export_text
+
+    if not subject:
+        return ""
+    subject = " ".join(redact_export_text(str(subject)).split())
+    return subject if len(subject) <= LABEL_MAX else subject[:LABEL_MAX - 3] + "..."
+
+
+def _task_label(subject, task_id, remote=False):
+    """``"npm run dev" (task bg_1)``: what blocks, by the id its stop uses."""
+    subject = task_subject(subject)
+    label = f'"{subject}"' if subject else "Background task"
+    where = ", running on another worker" if remote else ""
+    return f"{label} (task {task_id}{where})" if task_id else label
+
+
+def _live_work(cursor, sid):
+    """``sid``'s background work still running on this worker, as ``(label, shell)``.
+
+    ``shell`` marks a command the agent ran in the background itself (not an
+    app-managed Monitor shell): the chat's task Stop only settles its record,
+    so it is not offered as a way out.
     A durable running row is live while something still runs it: a Task child
     on another worker reports back to it, and local work is in this process's
     task registry. A local row the registry does not know was stranded by a
@@ -145,17 +178,108 @@ def _has_live_tasks(cursor, sid):
     """
     from app.core.task_registry import task_registry
 
-    if task_registry.has_active_background_work(sid):
-        return True
-    cursor.execute("SELECT task_id, remote_device_id FROM background_tasks "
+    work, seen = [], set()
+    for task in task_registry.get_active_background_work(sid):
+        seen.add(task.get("id"))
+        work.append((_task_label(task.get("subject") or task.get("agent"), task.get("id")),
+                     _no_stop(task_registry, sid, task)))
+    cursor.execute("SELECT task_id, title, agent, remote_device_id FROM background_tasks "
                    "WHERE session_id=%s AND status IN ('running','pending')", (sid,))
     for row in cursor.fetchall():
+        if row["task_id"] in seen:
+            continue
+        subject = row.get("title") or row.get("agent")
         if row["remote_device_id"]:
-            return True
+            work.append((_task_label(subject, row["task_id"], remote=True), False))
+            continue
         record = task_registry.get_task(sid, row["task_id"])
         if record is not None and record.get("status") in ("running", "pending"):
-            return True
-    return False
+            work.append((_task_label(record.get("subject") or subject, row["task_id"]),
+                         _no_stop(task_registry, sid, record)))
+    return work
+
+
+def _no_stop(registry, sid, task):
+    """A command the agent ran in the background (not a Monitor shell): Stop only settles its record."""
+    return task.get("kind") == "shell" and registry.is_sdk_background_task(sid, task.get("id"))
+
+
+def _live_tasks(cursor, sid):
+    """Labels of ``sid``'s background work still running on this worker (``_live_work``)."""
+    return [label for label, _shell in _live_work(cursor, sid)]
+
+
+def _join(parts):
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+STOP_TASK = ("Wait for it to finish, stop it from the chat's background tasks, or choose Stop them "
+             "and move now in the move menu.")
+STOP_SHELL = "A background command stops only when it ends: wait for it, or ask the agent to stop it."
+# Stop them and move now would mark a background command stopped while it
+# still runs, so with one among the blockers only the per-task Stop is offered.
+STOP_OTHERS = "Wait for the others to finish, or stop them from the chat's background tasks."
+
+
+BACKGROUND_REFUSAL = "This chat's background work is still running:"
+
+
+class BackgroundBusy(ValueError):
+    """The background-work refusal. ``log_text`` leaves out the task subjects:
+    a subject can be a command line with a credential in it."""
+
+    def __init__(self, message, count):
+        super().__init__(message)
+        self.log_text = f"background work is still running ({count} {'task' if count == 1 else 'tasks'})"
+
+
+def log_reason(error):
+    """``error`` as safe to log: a background-work refusal without its task names.
+
+    The refusal reaches the chat with each task's subject, which can be a
+    command line with a credential in it. Across workers only its text
+    survives (a status receipt, an HTTP detail), so it is recognised by text.
+    """
+    text = getattr(error, "log_text", None) or str(error)
+    at = text.find(BACKGROUND_REFUSAL)
+    if at < 0:
+        return text
+    return text[:at] + "background work is still running (task names left out of the log)"
+
+
+UNNAMED_REFUSAL = ("This chat's background work is still running on its current worker. Wait for it "
+                   "to finish, or stop it from the chat's background tasks there. Nothing was moved.")
+
+
+def peer_reason(error, request):
+    """``error`` as the reply to ``request``: task names only when that request
+    says its sender keeps them out of its logs (``named_refusal``, added by
+    ``control.call``).
+
+    An older worker logs a refusal it receives verbatim, so it gets the refusal
+    without the task subjects. The request decides, not the peer's advertised
+    capabilities: a worker rolled back to an older release can still look
+    updated in the cached directory.
+    """
+    text = str(error)
+    at = text.find(BACKGROUND_REFUSAL)
+    if at < 0:
+        return text
+    if isinstance(request, dict) and request.get("named_refusal") == 1:
+        return text
+    return text[:at] + UNNAMED_REFUSAL
+
+
+def background_refusal(work):
+    """The refusal for background work (``_live_work``): what blocks and the ways forward."""
+    labels = [label for label, _shell in work]
+    named = (_join(labels) if len(labels) <= 5
+             else ", ".join(labels[:5]) + f" and {len(labels) - 5} more")
+    shells = sum(shell for _label, shell in work)
+    ways = ([STOP_TASK] if not shells else [STOP_SHELL] if shells == len(work)
+            else [STOP_SHELL, STOP_OTHERS])
+    return (f"{BACKGROUND_REFUSAL} {named}. Moving now would orphan it. "
+            + " ".join(ways) + " Nothing was moved.")
 
 
 OPEN_PROMPT = "Answer or dismiss the open prompt first."
@@ -212,8 +336,9 @@ def _check_open_turns(cursor, sid):
 
 def _idle(cursor, sid):
     _check_unfinished_wakes(cursor, sid)
-    if _has_live_tasks(cursor, sid):
-        raise ValueError("Wait for this session's background work to finish before resuming here.")
+    work = _live_work(cursor, sid)
+    if work:
+        raise BackgroundBusy(background_refusal(work), len(work))
     _check_open_turns(cursor, sid)
     if open_prompt(cursor, sid):
         raise ValueError(OPEN_PROMPT)
@@ -1181,7 +1306,7 @@ async def handle(payload, peer_device_id):
         if task.cancelled():
             return {"error": "Hand-off was interrupted. Check ownership before retrying."}
         error = task.exception()
-        return {"error": str(error)} if error is not None else task.result()
+        return {"error": peer_reason(error, payload)} if error is not None else task.result()
     if payload.get("deferred") is True and payload.get("phase") in ("receive", "begin"):
         if len(_operations) >= _OPERATION_LIMIT:
             raise ValueError("Too many hand-offs are pending. Try again later.")
@@ -1216,7 +1341,7 @@ async def _handle(payload, peer_device_id):
     except (ValueError, PermissionError, LookupError) as exc:
         if payload.get("deferred") is True or payload.get("phase") == "commit":
             logger.warning("Refused hand-off %s for session %s: %s",
-                           payload.get("phase"), payload.get("session_id"), exc)
+                           payload.get("phase"), payload.get("session_id"), log_reason(exc))
         raise
     except Exception:
         if payload.get("deferred") is True:
@@ -2126,7 +2251,8 @@ async def _owner_commit(owner, payload):
         except (control.ControlRefused, ValueError) as exc:
             reason = str(exc).lower()
             if not attempt or not ("reservation expired" in reason or "already transferred" in reason):
-                logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"], exc)
+                logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"],
+                               log_reason(exc))
                 if not attempt and payload.get("token"):
                     # An explicit first refusal proves no commit was applied.
                     # A refused cancel after lease expiry cannot make it uncertain.
@@ -2145,7 +2271,8 @@ async def _owner_commit(owner, payload):
         await asyncio.sleep(1.5)
     if not result.get("committed"):
         reason = result.get("error") or result.get("reason") or "The owning worker did not confirm the transfer."
-        logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"], reason)
+        logger.warning("Owner refused hand-off commit for session %s: %s", payload["session_id"],
+                       log_reason(reason))
         if attempt:
             raise control.MaybeApplied(reason)
         if payload.get("token"):
