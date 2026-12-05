@@ -204,7 +204,9 @@ export function startLiveSync() {
   const next = !state.status?.authenticated ? null : identity
    ? `${identity.user_type}:${identity.user_id}`
    : state.status.is_admin && state.status.username ? `admin:${state.status.username}` : null;
-  if (next === owner) return;
+  // The server refuses preference writes from an agent preview (HTTP 403).
+  const writable = state.status?.preview_access !== true;
+  if (next === owner) { preferenceSync.setWritable(writable); return; }
   let cachedOwner: string | null = null;
   try { cachedOwner = localStorage.getItem('ai-shuffle-preferences-owner'); } catch { /* no cache */ }
   // Retire old editors and restores before resetting adapters can notify them.
@@ -218,7 +220,7 @@ export function startLiveSync() {
   // Cached transcripts belong to the account that loaded them.
   feedController.invalidate();
   if (!owner) return;
-  preferenceSync.start(!!cachedOwner && cachedOwner !== owner, owner);
+  preferenceSync.start(!!cachedOwner && cachedOwner !== owner, owner, writable);
   try { localStorage.setItem('ai-shuffle-preferences-owner', owner); } catch { /* no cache */ }
   void preferenceSync.reconnect();
   connect();
