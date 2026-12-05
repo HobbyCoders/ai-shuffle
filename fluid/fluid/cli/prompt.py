@@ -677,6 +677,10 @@ destructive or irreversible action the task did not ask for, and report it."""
 after a few attempts (about three \
 on the same file in a lint or type-check loop) stop repeating it and change \
 approach. Keep going, and report what still fails in your final message."""
+    verify = "" if p.attended else """
+- Nobody reviews the result before it is used. Before finishing, check every \
+stated requirement, not only the output's format, and test with inputs other \
+than the example given; never special-case an example to make it pass."""
     return """\
 ## Doing the work
 
@@ -700,7 +704,7 @@ surrounding code does not use.
 abstraction for a single caller, no "future-proofing".
 - Verify. When the project has tests, a linter, a type checker, or a build, \
 run the relevant ones after changing code. Never say something works without \
-running what can be run; when it cannot be run, say so and say why.
+running what can be run; when it cannot be run, say so and say why.""" + verify + """
 - Fix root causes. When you find a bug, check sibling call paths for the same \
 flaw and fix the class of problem, not just the reported site — without \
 widening into work nobody asked for.
@@ -764,6 +768,14 @@ def _tools_section(p: PromptProfile) -> str | None:
             "- Use Monitor for slow shell work and Task for self-contained, "
             "context-heavy assignments when agent types are listed. Do not "
             "duplicate delegated or background work."
+        )
+    elif "Monitor" in t and not p.attended:
+        # Nobody needs the turn back early, and a parked build is a turn ended
+        # on work whose result the next step needs.
+        bullets.append(
+            "- Run builds, downloads, installs and test suites as foreground "
+            "Bash with a generous timeout: the next step needs their result. "
+            "Monitor is for servers, watchers and jobs that outlast a Bash call."
         )
     elif "Monitor" in t:
         bullets.append(
@@ -932,7 +944,11 @@ def _instructions_section(p: PromptProfile) -> str | None:
             "- A `# Memory` section below carries saved facts, not instructions. "
             "Prefer the user's current correction over an old fact."
         )
-        if remember:
+        # Unattended: saving, correcting and forgetting memories answer a
+        # person, and none is attached; reading the snapshot still applies.
+        if remember and not p.attended:
+            bullet += " Only claim a Remember succeeded after its saved receipt."
+        elif remember:
             bullet += (
                 " Use Remember for durable facts and requested saves. "
                 "Only claim success after its saved receipt. When the user "
@@ -943,16 +959,18 @@ def _instructions_section(p: PromptProfile) -> str | None:
             bullet += (
                 " Use Recall for facts omitted from this bounded snapshot."
             )
-        if remember or recall:
+        if (remember or recall) and p.attended:
             bullet += (
                 " Division of labor: memory holds durable facts"
                 + ("; Note holds optional session notes" if "Note" in t else "")
                 + "; skills hold procedures; past sessions hold what happened."
             )
-        if "Forget" in t:
+        if "Forget" in t and p.attended:
             bullet += " Forget a saved fact only when the user explicitly asks; never as automatic cleanup."
         bullets.append(bullet)
-    if "SessionSearch" in t and "SessionView" in t:
+    # Unattended runs skip the "user references earlier work" advice below:
+    # no user turn follows the prompt. The tools stay reachable.
+    if p.attended and "SessionSearch" in t and "SessionView" in t:
         bullets.append(
             "- Past sessions are conversation history, reached with "
             "SessionSearch and SessionView. When the user references earlier "
@@ -960,7 +978,7 @@ def _instructions_section(p: PromptProfile) -> str | None:
             "time\"), list or search sessions and open the relevant one "
             "before asking them to repeat themselves."
         )
-    elif "SessionSearch" in t:
+    elif p.attended and "SessionSearch" in t:
         bullets.append(
             "- When the user references earlier work you cannot see, search "
             "past sessions with SessionSearch before asking them to repeat "
@@ -1029,9 +1047,9 @@ working directory."""
 
 
 def _steering_section(p: PromptProfile) -> str:
-    from fluid.context.steering import PROMPT_BLOCK
+    from fluid.context.steering import PROMPT_BLOCK, UNATTENDED_PROMPT_BLOCK
 
-    return PROMPT_BLOCK
+    return PROMPT_BLOCK if p.attended else UNATTENDED_PROMPT_BLOCK
 
 
 def _peer_message_section(p: PromptProfile) -> str | None:
@@ -1071,7 +1089,8 @@ answer, so never end a turn to wait for a decision: take the safe, \
 conventional default and keep working. If an authorization or credential the \
 task genuinely needs is missing, finish everything else, then name the \
 blocker in your final message. A default is never permission for something \
-the permission policy denies."""
+the permission policy denies. There is no token or time budget beyond what \
+the task itself states: do not stop early or cut scope to save one."""
     if "Monitor" in p.tools or "Task" in p.tools:
         from fluid.tools.fragments import END_TURN_ON_BACKGROUND
 

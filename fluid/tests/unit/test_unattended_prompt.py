@@ -1,0 +1,102 @@
+"""The prompt text an unattended one-shot run gets, and what an attended
+session keeps exactly as before."""
+import io
+import sys
+
+import pytest
+
+from fluid.cli import __main__ as cli_main
+from fluid.cli.__main__ import run_once
+from fluid.cli.prompt import (
+    _FULL_TOOLSET,
+    DEFAULT_BASE_PROMPT,
+    UNATTENDED_DEFERRED_TOOLS,
+    PromptProfile,
+    compose_base_prompt,
+)
+from fluid.context.steering import NOTICE_OPEN, STEER_OPEN
+from fluid.store.base import MemoryStore
+from fluid.tools.builtins import monitor
+from tests.unit.test_tool_loop import ScriptedProvider, _text
+from tests.unit.test_unattended_surface import _config
+
+VERIFY = "test with inputs other than the example given"
+BUDGET = "There is no token or time budget beyond what the task itself states"
+FOREGROUND = "Run builds, downloads, installs and test suites as foreground Bash"
+RUN_SURFACE = _FULL_TOOLSET - UNATTENDED_DEFERRED_TOOLS
+
+
+def _unattended(model: str, tools=RUN_SURFACE) -> str:
+    return compose_base_prompt(PromptProfile(tools=tools, model=model, attended=False))
+
+
+def test_attended_prompt_carries_none_of_the_unattended_text() -> None:
+    assert compose_base_prompt(PromptProfile(model="claude")) == DEFAULT_BASE_PROMPT
+    for line in (VERIFY, BUDGET, FOREGROUND):
+        assert line not in DEFAULT_BASE_PROMPT
+    assert STEER_OPEN in DEFAULT_BASE_PROMPT
+    assert "## Mid-turn interjections" in DEFAULT_BASE_PROMPT
+
+
+# Claude-family models get no ACT/DISCIPLINE guidance blocks; the verification
+# rule sits in a section every family gets.
+@pytest.mark.parametrize("model", ["claude-haiku-4-5", "gpt-6-luna"])
+def test_unattended_prompt_verifies_keeps_going_and_runs_builds_in_the_foreground(model) -> None:
+    text = _unattended(model)
+    for line in (VERIFY, BUDGET, FOREGROUND):
+        assert text.count(line) == 1
+    assert "use Monitor and keep working while it runs" not in text
+    # Nobody can interject; background completions still arrive as notices.
+    assert STEER_OPEN not in text
+    assert NOTICE_OPEN in text
+    # Parking stays possible for work that does outlast a Bash call.
+    from fluid.tools.fragments import END_TURN_ON_BACKGROUND
+
+    assert END_TURN_ON_BACKGROUND in text
+    # The four existing unattended sentences survive.
+    for kept in ("take the more reversible one", "never ask in prose instead",
+                 "install it inside the checkout or a temporary directory first",
+                 "never end a turn to wait for a decision"):
+        assert kept in text
+
+
+def test_unattended_prompt_drops_text_that_answers_a_person() -> None:
+    text = _unattended("claude", tools=_FULL_TOOLSET)
+    for gone in ("Division of labor", "Forget a saved fact only when the user",
+                 "before asking them to repeat themselves"):
+        assert gone in DEFAULT_BASE_PROMPT
+        assert gone not in text
+
+
+def test_unattended_prompt_is_no_larger_than_attended() -> None:
+    assert len(_unattended("claude", tools=_FULL_TOOLSET)) <= len(DEFAULT_BASE_PROMPT)
+    assert len(_unattended("claude")) < len(DEFAULT_BASE_PROMPT)
+
+
+def _monitor_description(request) -> str:
+    return next(t["description"] for t in request.tools if t["name"] == "Monitor")
+
+
+async def _first_request(tmp_path):
+    provider = ScriptedProvider([_text("done")])
+    rc = await run_once(_config(tmp_path), MemoryStore(), "fix the build",
+                        provider=provider, out=io.StringIO())
+    assert rc == 0
+    return provider.requests[0]
+
+
+async def test_monitor_description_keeps_attended_advice_on_a_terminal(tmp_path, monkeypatch):
+    async def answer(event):
+        return "yes"
+
+    monkeypatch.setattr(cli_main, "tty_question_responder", lambda: answer)
+    description = _monitor_description(await _first_request(tmp_path))
+    assert monitor.USE_FOR_ATTENDED in description
+    assert monitor.USE_FOR_UNATTENDED not in description
+
+
+async def test_monitor_description_follows_the_prompt_when_unattended(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # piped: nobody attached
+    description = _monitor_description(await _first_request(tmp_path))
+    assert monitor.USE_FOR_UNATTENDED in description
+    assert monitor.USE_FOR_ATTENDED not in description
