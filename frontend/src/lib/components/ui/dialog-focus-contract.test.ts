@@ -4,11 +4,19 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'svelte/compiler';
 
-// Every dialog moves focus in, keeps Tab inside and gives focus back on close.
-// The shared primitives in components/ui/ (ConfirmDialog, UniversalModal's
-// focus trap) already do that; any other component that declares
-// role="dialog" or role="alertdialog" must use the shared trap: `use:focusTrap`
-// or `wrapTabWithin(...)` from components/ui/focus-trap.
+// Every modal dialog moves focus in, keeps Tab inside and gives focus back on
+// close. The shared primitives in components/ui/ (ConfirmDialog, UniversalModal's
+// focus trap) already do that; any other component with an element that has
+// role="dialog" or role="alertdialog" and aria-modal (any value but a literal
+// false) must use the shared trap: `use:focusTrap` or `wrapTabWithin(...)` from
+// components/ui/focus-trap.
+//
+// Non-modal dialogs (popovers anchored to a button, notification-dock cards)
+// are left out on purpose: ARIA asks them to move focus in, close on Escape
+// and give focus back, not to hold Tab, and a trap on a notice card would take
+// focus from whatever the user was doing. A modal dialog written without
+// aria-modal is therefore not seen; screen readers do not treat it as modal
+// either, so add aria-modal="true" to it.
 //
 // Components are read with the Svelte parser, so comments, strings and nested
 // braces cannot fool the check. Only .svelte files declare dialogs; the .ts
@@ -20,25 +28,12 @@ import { parse } from 'svelte/compiler';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 
-const MAX_ALLOWLISTED = 18;
+const MAX_ALLOWLISTED = 5;
 const ALLOWLIST = new Set([
-	'frontend/src/lib/components/InstallPrompt.svelte',
-	'frontend/src/lib/components/NotificationCenter.svelte',
-	'frontend/src/lib/components/PermissionRequest.svelte',
-	'frontend/src/lib/components/browser/BrowserPicker.svelte',
-	'frontend/src/lib/components/chat/ContextUsageBar.svelte',
-	'frontend/src/lib/components/chat/ControlsDock.svelte',
 	'frontend/src/lib/components/chat/RunningTasksList.svelte',
 	'frontend/src/lib/components/chat/VaultPanel.svelte',
-	'frontend/src/lib/components/chat/WorkspaceFolderSelector.svelte',
 	'frontend/src/lib/components/git/ChangedFilesPanel.svelte',
-	'frontend/src/lib/components/git/GitHeaderActions.svelte',
-	'frontend/src/lib/components/layout/ExecutionModeBar.svelte',
-	'frontend/src/lib/components/layout/SessionPrList.svelte',
-	'frontend/src/lib/components/layout/WorkspaceSelector.svelte',
-	'frontend/src/lib/components/layout/sidebar/DesktopUpdateButton.svelte',
 	'frontend/src/lib/components/layout/sidebar/WorkspaceCustomize.svelte',
-	'frontend/src/lib/components/terminal/TerminalPanel.svelte',
 	'mobile/src/shell/ConnectedWorkerBar.svelte'
 ]);
 
@@ -83,7 +78,7 @@ function isSharedTrapModule(specifier: string, importer: string): boolean {
 	return resolved?.replace(/\.(ts|js)$/, '') === SHARED_TRAP_MODULE;
 }
 
-/** Whether a component declares a dialog without applying the shared focus trap. */
+/** Whether a component declares a modal dialog without applying the shared focus trap. */
 function lacksTrap(path: string, source: string): boolean {
 	const ast = parse(source, { modern: true });
 	const scripts = [ast.instance?.content, ast.module?.content].filter(Boolean);
@@ -92,16 +87,32 @@ function lacksTrap(path: string, source: string): boolean {
 	// literal inside the role expression. A role read from a script name
 	// ({role}, role={kind}) is not followed into the script.
 	const hasDialogLiteral = (node: unknown) => [...nodesIn(node)].some(isDialogLiteral);
+	const partsOf = (attribute: AstNode) => (Array.isArray(attribute.value) ? attribute.value : [attribute.value]) as AstNode[];
+	const isDialogRole = (attribute: AstNode) =>
+		attribute.value !== true &&
+		partsOf(attribute).some((part) =>
+			part.type === 'Text' ? namesDialogRole(String(part.data)) : part.type === 'ExpressionTag' && hasDialogLiteral(part.expression)
+		);
+	// Modal unless the value is literally false: a bare attribute or any
+	// expression may be true.
+	const isModal = (attribute: AstNode) => {
+		if (attribute.value === true) return true;
+		const parts = partsOf(attribute);
+		const only = parts.length === 1 ? parts[0] : null;
+		if (only?.type === 'Text') return String(only.data).trim().toLowerCase() !== 'false';
+		const literal = only?.type === 'ExpressionTag' ? (only.expression as AstNode) : null;
+		return !(literal?.type === 'Literal' && String(literal.value).toLowerCase() === 'false');
+	};
+	// The role and aria-modal must sit on the same element.
 	let dialog = false;
 	let directive = false;
 	for (const node of nodesIn(ast.fragment)) {
 		if (node.type === 'UseDirective' && node.name === 'focusTrap') directive = true;
-		if (node.type !== 'Attribute' || node.name !== 'role' || node.value === true) continue;
-		const parts = (Array.isArray(node.value) ? node.value : [node.value]) as AstNode[];
-		for (const part of parts) {
-			if (part.type === 'Text' && namesDialogRole(String(part.data))) dialog = true;
-			if (part.type === 'ExpressionTag' && hasDialogLiteral(part.expression)) dialog = true;
-		}
+		if (!Array.isArray(node.attributes)) continue;
+		const attributes = (node.attributes as AstNode[]).filter((attribute) => attribute.type === 'Attribute');
+		const role = attributes.find((attribute) => attribute.name === 'role');
+		const modal = attributes.find((attribute) => attribute.name === 'aria-modal');
+		if (role && modal && isDialogRole(role) && isModal(modal)) dialog = true;
 	}
 	if (!dialog) return false;
 
@@ -162,47 +173,57 @@ describe('dialog detection', () => {
 
 	it.each([
 		'<div role="dialog" aria-modal="true"></div>',
-		"<div role='alertdialog'></div>",
-		'<div\n\trole="dialog"\n></div>',
-		"<div role={open ? 'dialog' : undefined}></div>",
-		'<section role={"alertdialog"}></section>',
-		'<section role={`dialog`}></section>',
-		"<div role=\"{danger ? 'alertdialog' : 'dialog'}\"></div>",
-		"<div role={items.some(({ selected }) => selected) ? 'dialog' : 'region'}></div>",
-		"<div role=\"{items.some(({ selected }) => selected) ? 'dialog' : 'region'}\"></div>",
-		"<div role={previewOpen && text.trimEnd().endsWith('}') ? 'dialog' : 'region'}></div>",
-		"{#if open}<Sheet role=\"dialog\" />{/if}"
-	])('flags an untrapped dialog: %s', (source) => {
+		"<div role='alertdialog' aria-modal='true'></div>",
+		'<div\n\trole="dialog"\n\taria-modal="true"\n></div>',
+		"<div role={open ? 'dialog' : undefined} aria-modal={open}></div>",
+		'<section aria-modal="true" role={"alertdialog"}></section>',
+		'<section role={`dialog`} aria-modal="true"></section>',
+		"<div role=\"{danger ? 'alertdialog' : 'dialog'}\" aria-modal=\"true\"></div>",
+		"<div role={items.some(({ selected }) => selected) ? 'dialog' : 'region'} aria-modal=\"true\"></div>",
+		"<div role=\"{items.some(({ selected }) => selected) ? 'dialog' : 'region'}\" aria-modal=\"true\"></div>",
+		"<div role={previewOpen && text.trimEnd().endsWith('}') ? 'dialog' : 'region'} aria-modal=\"true\"></div>",
+		script('let { modal = true } = $props();') + "<div role=\"dialog\" aria-modal={modal ? 'true' : undefined}></div>",
+		'<div role="dialog" aria-modal></div>',
+		'<div role="dialog" aria-modal="{modal}"></div>',
+		"{#if open}<Sheet role=\"dialog\" aria-modal=\"true\" />{/if}"
+	])('flags an untrapped modal dialog: %s', (source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
 	});
 
 	it.each([
-		`<div role="dialog" use:focusTrap></div>`,
-		`<div role="dialog" use:focusTrap={{ initial: '[data-x]' }}></div>`,
-		`<div bind:this={panel} role="dialog" onkeydown={(e) => wrapTabWithin(panel, e)}></div>`
-	])('accepts a dialog that uses the shared trap: %s', (source) => {
+		`<div role="dialog" aria-modal="true" use:focusTrap></div>`,
+		`<div role="dialog" aria-modal="true" use:focusTrap={{ initial: '[data-x]' }}></div>`,
+		`<div bind:this={panel} role="dialog" aria-modal="true" onkeydown={(e) => wrapTabWithin(panel, e)}></div>`
+	])('accepts a modal dialog that uses the shared trap: %s', (source) => {
 		expect(untrapped([[path, importTrap + source]])).toEqual([]);
 	});
 
 	it.each([
-		['a comment about the trap', importTrap + '<div role="dialog"><!-- TODO: add use:focusTrap --></div>'],
-		['a script comment about the trap', script("import { wrapTabWithin } from '$lib/components/ui/focus-trap';\n// wrapTabWithin(panel, e) later") + '<div role="dialog"></div>'],
-		['a local function of the same name', script('function wrapTabWithin(node: HTMLElement, e: KeyboardEvent) {}') + '<div role="dialog"></div>'],
-		['the directive without the shared import', '<div role="dialog" use:focusTrap></div>'],
+		['a comment about the trap', importTrap + '<div role="dialog" aria-modal="true"><!-- TODO: add use:focusTrap --></div>'],
+		[
+			'a script comment about the trap',
+			script("import { wrapTabWithin } from '$lib/components/ui/focus-trap';\n// wrapTabWithin(panel, e) later") + '<div role="dialog" aria-modal="true"></div>'
+		],
+		['a local function of the same name', script('function wrapTabWithin(node: HTMLElement, e: KeyboardEvent) {}') + '<div role="dialog" aria-modal="true"></div>'],
+		['the directive without the shared import', '<div role="dialog" aria-modal="true" use:focusTrap></div>'],
 		[
 			'a local wrapTabWithin beside an import of something else',
 			script("import { focusableWithin } from '$lib/components/ui/focus-trap';\nconst wrapTabWithin = (n: unknown, e: unknown) => console.log(e);") +
-				'<div role="dialog" onkeydown={(e) => wrapTabWithin(panel, e)}></div>'
+				'<div role="dialog" aria-modal="true" onkeydown={(e) => wrapTabWithin(panel, e)}></div>'
 		],
-		['the directive with only wrapTabWithin imported', script("import { wrapTabWithin } from '$lib/components/ui/focus-trap';") + '<div role="dialog" use:focusTrap></div>'],
+		[
+			'the directive with only wrapTabWithin imported',
+			script("import { wrapTabWithin } from '$lib/components/ui/focus-trap';") + '<div role="dialog" aria-modal="true" use:focusTrap></div>'
+		],
 		[
 			'a type-only import beside a call on something else',
-			script("import { type wrapTabWithin } from '$lib/components/ui/focus-trap';") + '<div role="dialog" onkeydown={(e) => keyboard.wrapTabWithin(panel, e)}></div>'
+			script("import { type wrapTabWithin } from '$lib/components/ui/focus-trap';") +
+				'<div role="dialog" aria-modal="true" onkeydown={(e) => keyboard.wrapTabWithin(panel, e)}></div>'
 		],
-		['an import type declaration', script("import type { focusTrap } from '$lib/components/ui/focus-trap';") + '<div role="dialog" use:focusTrap></div>'],
-		['an aliased import used under its alias', script("import { focusTrap as trap } from '$lib/components/ui/focus-trap';") + '<div role="dialog" use:trap></div>'],
-		["the same directory's own focus-trap", script("import { focusTrap } from './focus-trap';") + '<div role="dialog" use:focusTrap></div>'],
-		['a package of the same name', script("import { focusTrap } from 'some-package/focus-trap';") + '<div role="dialog" use:focusTrap></div>']
+		['an import type declaration', script("import type { focusTrap } from '$lib/components/ui/focus-trap';") + '<div role="dialog" aria-modal="true" use:focusTrap></div>'],
+		['an aliased import used under its alias', script("import { focusTrap as trap } from '$lib/components/ui/focus-trap';") + '<div role="dialog" aria-modal="true" use:trap></div>'],
+		["the same directory's own focus-trap", script("import { focusTrap } from './focus-trap';") + '<div role="dialog" aria-modal="true" use:focusTrap></div>'],
+		['a package of the same name', script("import { focusTrap } from 'some-package/focus-trap';") + '<div role="dialog" aria-modal="true" use:focusTrap></div>']
 	])('does not count %s as the shared trap', (_, source) => {
 		expect(untrapped([[path, source]])).toEqual([path]);
 	});
@@ -213,7 +234,7 @@ describe('dialog detection', () => {
 		['mobile/src/shell/Example.svelte', '../../../frontend/src/lib/components/ui/focus-trap'],
 		['mobile/src/shell/Example.svelte', '$lib/components/ui/focus-trap']
 	])('credits the shared trap imported by %s as %s', (importer, specifier) => {
-		const source = script(`import { focusTrap } from '${specifier}';`) + '<div role="dialog" use:focusTrap></div>';
+		const source = script(`import { focusTrap } from '${specifier}';`) + '<div role="dialog" aria-modal="true" use:focusTrap></div>';
 		expect(untrapped([[importer, source]])).toEqual([]);
 	});
 
@@ -221,27 +242,36 @@ describe('dialog detection', () => {
 		['accept="*/*"', '<input type="file" accept="*/*" />'],
 		['a MIME wildcard in an expression', "<input type=\"file\" accept={imagesOnly ? 'image/*' : 'video/*'} />"]
 	])('still sees a trap after %s and a CSS comment', (_, input) => {
-		const source = `${importTrap}${input}\n<div role="dialog" use:focusTrap></div>\n<style>/* panel */</style>`;
+		const source = `${importTrap}${input}\n<div role="dialog" aria-modal="true" use:focusTrap></div>\n<style>/* panel */</style>`;
 		expect(untrapped([[path, source]])).toEqual([]);
 	});
 
 	it.each([
-		['a selector in the script', script("panel.closest('[role=\"dialog\"]');") + '<div></div>'],
-		['a menu', '<div role="menu"></div>'],
-		['a near miss', '<div role="dialogue"></div>'],
-		['a data attribute', '<button data-role="dialog"></button>'],
-		['a role expression without a dialog', "<div role={items.some(({ selected }) => selected) ? 'menu' : 'region'}></div>"],
+		['a selector in the script', script("panel.closest('[role=\"dialog\"]');") + '<div aria-modal="true"></div>'],
+		['a menu', '<div role="menu" aria-modal="true"></div>'],
+		['a near miss', '<div role="dialogue" aria-modal="true"></div>'],
+		['a data attribute', '<button data-role="dialog" aria-modal="true"></button>'],
+		['a role expression without a dialog', "<div role={items.some(({ selected }) => selected) ? 'menu' : 'region'} aria-modal=\"true\"></div>"],
 		[
 			'an unrelated script string beside a dynamic non-dialog role',
 			script("let { title = 'Could not open the dialog', urgent = false } = $props();\nconst kind = urgent ? 'alert' : 'status';") +
-				'<div role={kind}>{title}</div>'
+				'<div role={kind} aria-modal="true">{title}</div>'
 		],
-		['a role prop typed with dialog but defaulting to another role', script("let { role = 'menu' }: { role?: 'dialog' | 'menu' } = $props();") + '<div {role}></div>'],
+		[
+			'a role prop typed with dialog but defaulting to another role',
+			script("let { role = 'menu' }: { role?: 'dialog' | 'menu' } = $props();") + '<div {role} aria-modal="true"></div>'
+		],
 		[
 			'a dialog constant used only in a condition',
-			script("const DIALOG_MODE = 'dialog';\nconst role = $derived(mode === DIALOG_MODE ? 'group' : 'region');") + '<div {role}></div>'
+			script("const DIALOG_MODE = 'dialog';\nconst role = $derived(mode === DIALOG_MODE ? 'group' : 'region');") + '<div {role} aria-modal="true"></div>'
 		],
-		['a dialog role in a markup comment', '<!-- <div role="dialog"> --><div></div>'],
+		['a dialog role in a markup comment', '<!-- <div role="dialog" aria-modal="true"> --><div></div>'],
+		['a non-modal popover', '<div role="dialog" aria-label="Model"></div>'],
+		['aria-modal="false"', '<div role="dialog" aria-modal="false"></div>'],
+		['aria-modal={false}', '<div role="dialog" aria-modal={false}></div>'],
+		["aria-modal={'false'}", "<div role=\"alertdialog\" aria-modal={'false'}></div>"],
+		['aria-modal on another element', '<div aria-modal="true"><div role="dialog"></div></div>'],
+		['a modal non-dialog', '<div role="region" aria-modal="true"></div>'],
 		['a CSS selector', '<div class="panel"></div>\n<style>.panel[role="dialog"] { inset: 0; }</style>'],
 		['an import of something else', script("import { focusableWithin } from '$lib/components/ui/focus-trap';") + '<div role="group"></div>']
 	])('ignores what is not a dialog: %s', (_, source) => {
@@ -249,22 +279,22 @@ describe('dialog detection', () => {
 	});
 
 	it('does not follow a role read from a script name (a known gap)', () => {
-		const source = script("let { role = 'dialog' } = $props();") + '<div {role}></div>';
+		const source = script("let { role = 'dialog' } = $props();") + '<div {role} aria-modal="true"></div>';
 		expect(untrapped([[path, source]])).toEqual([]);
 	});
 
 	it('does not accept a bare import of the trap as using it', () => {
-		const source = script("import { focusTrap } from '$lib/components/ui/focus-trap';") + '<div role="dialog"></div>';
+		const source = script("import { focusTrap } from '$lib/components/ui/focus-trap';") + '<div role="dialog" aria-modal="true"></div>';
 		expect(untrapped([[path, source]])).toEqual([path]);
 	});
 
 	it('leaves the shared primitives in components/ui/ to their own tests', () => {
 		const primitive = 'frontend/src/lib/components/ui/Example.svelte';
-		expect(untrapped([[primitive, '<div role="dialog"></div>']])).toEqual([]);
+		expect(untrapped([[primitive, '<div role="dialog" aria-modal="true"></div>']])).toEqual([]);
 	});
 
 	it('reads only components', () => {
-		expect(untrapped([['frontend/src/lib/Example.test.ts', '<div role="dialog"></div>']])).toEqual([]);
+		expect(untrapped([['frontend/src/lib/Example.test.ts', '<div role="dialog" aria-modal="true"></div>']])).toEqual([]);
 		expect(untrapped([['frontend/src/lib/example.ts', "el.setAttribute('role', 'dialog');"]])).toEqual([]);
 	});
 });
