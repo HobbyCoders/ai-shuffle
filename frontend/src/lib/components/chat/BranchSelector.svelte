@@ -18,6 +18,7 @@
 	import { checkoutBranchWithToast } from '$lib/stores/gitCheckoutAction';
 	import { openHeaderDropdown, openDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
 	import { floatingMenu } from '$lib/components/ui/floating-menu';
+	import { remoteRefParts } from '$lib/api/git';
 
 	interface Props {
 		/** Project name shown before the branch (combined pill). */
@@ -82,7 +83,7 @@
 		const localNames = new Set(localBranches.map((b) => b.name));
 		return $branchStore
 			.filter((b) => b.remote)
-			.map((b) => ({ ...b, shortName: b.name.replace(/^[^/]+\//, '') }))
+			.map((b) => ({ ...b, ...remoteRefParts(b) }))
 			.filter((b) => !localNames.has(b.shortName));
 	});
 
@@ -268,7 +269,7 @@
 					>
 						<GitBranch size={13} strokeWidth={1.5} />
 						<span class="dropdown-item-name">{branch.shortName}</span>
-						<span class="remote-tag">origin</span>
+						<span class="remote-tag">{branch.remote}</span>
 					</button>
 				{/each}
 			{/if}
@@ -494,6 +495,10 @@
 		padding: 1px 5px;
 		border-radius: calc(var(--radius, 0.75rem) * 0.33);
 		flex-shrink: 0;
+		max-width: 8rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	:global(.spin) {
