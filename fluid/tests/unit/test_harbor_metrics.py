@@ -1,13 +1,17 @@
 """Benchmark contracts without installing Harbor or making provider calls."""
 import asyncio
+import base64
+from datetime import UTC, datetime, timedelta
 from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 from pathlib import Path
 import json
+import os
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from fluid.cli import __main__ as cli
@@ -20,9 +24,30 @@ from fluid.events import TurnComplete, Usage
 from fluid.providers._chat_completions import ChatCompletionsNormalizer
 from fluid.providers._transport import truncated_stream_payload
 from fluid.providers.base import ProviderCaps, StreamChunk
+from fluid.providers.openai_responses import codex_oauth
+from fluid.providers.openai_responses.client import CODEX_RESPONSES_URL, OpenAIResponsesClient
+from fluid.providers.openai_responses.codex_oauth import (
+    CodexAuth,
+    StoredBundle,
+    TokenBundle,
+    _now_iso,
+    load_bundle,
+    save_bundle,
+)
 from fluid.store.base import MemoryStore
 
 from tests.unit.test_delegated_cost_usage import FAKE, Scripted, _turn
+
+
+def _resolve_auth_file(get_env, *, path_env, force_env, default):
+    # Harbor's resolver, reduced to the two switches (the real one is
+    # exercised by the installed-Harbor test below).
+    explicit = get_env(path_env)
+    if explicit:
+        return Path(explicit)
+    if (get_env(force_env) or "").lower() in {"1", "true", "yes"}:
+        return default
+    return None
 
 
 @pytest.fixture
@@ -34,9 +59,15 @@ def adapter(monkeypatch):
             "BaseInstalledAgent": object, "CliFlag": Mock(),
             "with_prompt_template": lambda func: func,
         },
-        "harbor.agents.agent_auth_resolution": {"ModelConnectionSpec": Mock()},
+        "harbor.agents.agent_auth_resolution": {
+            "ModelConnectionSpec": Mock(), "resolve_auth_file": _resolve_auth_file,
+        },
         "harbor.environments.base": {"BaseEnvironment": object},
         "harbor.models.agent.context": {"AgentContext": object},
+        "harbor.utils.env": {
+            "parse_bool_env_value": lambda value, *, name, default: (
+                default if value is None else value.lower() in {"1", "true", "yes"}),
+        },
     }.items():
         module = ModuleType(module_name)
         vars(module).update(attrs)
@@ -70,6 +101,123 @@ def test_adapter_resolves_the_provider_key_on_installed_harbor(tmp_path, monkeyp
     assert access.provider == "openrouter"
     assert access.api_key == "placeholder"
     assert dict(access.env) == {"OPENROUTER_API_KEY": "placeholder"}
+
+
+def test_subscription_leg_on_installed_harbor(tmp_path, monkeypatch, caplog):
+    """The subscription leg through Harbor's own resolver, credential check
+    and exec/log path: no key needed, and the token reaches nothing Harbor
+    records (commands, env, debug logs)."""
+    pytest.importorskip("harbor")
+    from harbor.agents.agent_auth_resolution import MissingModelCredentialError
+
+    path = Path(__file__).resolve().parents[2] / "benchmarks/harbor/fluid_agent.py"
+    spec = spec_from_file_location("fluid_harbor_adapter_real_sub", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    login, token = _host_login(tmp_path)
+    monkeypatch.setenv("FLUID_CODEX_AUTH_JSON_PATH", str(login))
+
+    agent = module.FluidAgent(logs_dir=tmp_path, model_name="openai/gpt-6-luna")
+    assert agent._subscription_login() == login
+    access = agent.model_connection
+    assert not access.api_key
+    module.FluidAgent.check_model_credentials(access, kwargs={}, env=dict(os.environ))
+    with pytest.raises(ValueError, match="openai/<model>"):
+        module.FluidAgent.check_model_credentials(
+            SimpleNamespace(provider="anthropic"), kwargs={}, env=dict(os.environ))
+    with pytest.raises(MissingModelCredentialError):
+        module.FluidAgent.check_model_credentials(
+            access, kwargs={}, env={"FLUID_CODEX_AUTH_JSON_PATH": str(tmp_path / "none.json")})
+
+    execs, uploads = [], []
+
+    class Environment:
+        async def exec(self, command, user=None, env=None, cwd=None, timeout_sec=None):
+            execs.append({"command": command, "user": user, "env": dict(env or {})})
+            return SimpleNamespace(return_code=0, stderr="",
+                                   stdout="FLUID_RUNTIME_ID 1001 1001 /home/agent\n")
+
+        async def upload_file(self, source_path, target_path):
+            uploads.append((target_path, json.loads(Path(source_path).read_text(encoding="utf-8"))))
+
+    caplog.set_level("DEBUG")
+    asyncio.run(agent.run("solve the task", Environment(), SimpleNamespace()))
+    assert "--provider chatgpt" in execs[-1]["command"]
+    assert execs[-1]["env"].get("OPENAI_API_KEY", "") == ""
+    assert [target for target, _ in uploads] == ["/home/agent/.config/fluid/codex_auth.json"]
+    assert uploads[0][1]["refresh_token"] == ""
+    recorded = json.dumps(execs) + caplog.text + repr([vars(r) for r in caplog.records])
+    assert token not in recorded and "rt_host_secret" not in recorded
+
+
+def test_subscription_leg_keeps_a_job_key_out_of_the_container(tmp_path, monkeypatch):
+    """A job whose agent env carries OPENAI_API_KEY (say, reused from an
+    API-key run) must not deliver it on the subscription leg. Harbor applies
+    that env as a scoped overlay over each exec's own env, so blanking it per
+    exec is not enough. The execs go through Harbor's own merge."""
+    pytest.importorskip("harbor")
+    from harbor.environments.base import BaseEnvironment
+
+    path = Path(__file__).resolve().parents[2] / "benchmarks/harbor/fluid_agent.py"
+    spec = spec_from_file_location("fluid_harbor_adapter_real_scoped", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    wheel = tmp_path / "fluid-0-py3-none-any.whl"
+    wheel.write_bytes(b"")
+    monkeypatch.setenv("FLUID_WHEEL", str(wheel))
+    login, _token = _host_login(tmp_path)
+    job_env = {"OPENAI_API_KEY": "sk-job-key", "FLUID_MARKER": "kept"}
+
+    delivered = []
+
+    class Environment:
+        # Harbor's scoped overlay and merge, on a fake container.
+        _merge_env = BaseEnvironment._merge_env
+        scoped_exec_env = BaseEnvironment.scoped_exec_env
+
+        def __init__(self):
+            import contextvars
+
+            self._persistent_env = {"OPENAI_API_KEY": "sk-image-key"}
+            self._exec_env_overlays = contextvars.ContextVar("overlays", default=())
+            self.default_user = None
+
+        async def exec(self, command, user=None, env=None, cwd=None, timeout_sec=None):
+            delivered.append(self._merge_env(env) or {})
+            identity = "FLUID_RUNTIME_ID" in command
+            return SimpleNamespace(
+                return_code=0, stderr="",
+                stdout="FLUID_RUNTIME_ID 1001 1001 /home/agent\n" if identity else "apt-get\n")
+
+        async def upload_file(self, source_path, target_path):
+            return None
+
+    async def trial(agent, environment):
+        # What Harbor's Trial does around agent setup and run.
+        with environment.scoped_exec_env(agent.extra_env):
+            await agent.install(environment)
+        with environment.scoped_exec_env(agent.extra_env):
+            await agent.run("solve the task", environment, SimpleNamespace())
+
+    sub = module.FluidAgent(logs_dir=tmp_path, model_name="openai/gpt-6-luna",
+                            extra_env={**job_env, "FLUID_CODEX_AUTH_JSON_PATH": str(login)})
+    asyncio.run(trial(sub, Environment()))
+    assert delivered and all("sk-job-key" not in json.dumps(e) for e in delivered)
+    assert all(e.get("FLUID_MARKER") == "kept" for e in delivered)
+    # A key in the task image's own env is blanked for the fluid run itself.
+    assert delivered[-1]["OPENAI_API_KEY"] == ""
+    assert sub._extra_env["OPENAI_API_KEY"] == "sk-job-key"  # the agent's own state is untouched
+    assert sub.model_connection.api_key == "sk-job-key"  # so Harbor still scrubs it from output
+
+    # The API-key leg still delivers the job's key.
+    delivered.clear()
+    api = module.FluidAgent(logs_dir=tmp_path, model_name="openai/gpt-6-luna", extra_env=job_env)
+    asyncio.run(trial(api, Environment()))
+    assert delivered[-1]["OPENAI_API_KEY"] == "sk-job-key"
 
 
 def test_transcript_alone_cannot_report_metrics(adapter, tmp_path):
@@ -145,7 +293,7 @@ def test_run_writes_separate_metrics_that_harbor_reads(adapter, tmp_path, monkey
     }
 
 
-def _run_metrics(adapter, tmp_path, monkeypatch, provider, *, configure=None):
+def _run_metrics(adapter, tmp_path, monkeypatch, provider, *, configure=None, args=()):
     make_engine = cli.make_engine
 
     def build(*args, **kw):
@@ -161,7 +309,7 @@ def _run_metrics(adapter, tmp_path, monkeypatch, provider, *, configure=None):
     metrics = log_dir / "fluid-usage.jsonl"
     rc = cli.main([
         "run", "--cwd", str(tmp_path), "--store", str(tmp_path / "sessions"),
-        "--usage-jsonl", str(metrics), "answer",
+        "--usage-jsonl", str(metrics), *args, "answer",
     ])
     context = SimpleNamespace(n_input_tokens=None, n_cache_tokens=None, n_output_tokens=None)
     adapter.populate_context_post_run(context)
@@ -417,3 +565,173 @@ def test_multiple_terminal_records_and_truncated_tail(adapter, tmp_path):
         "cache_hit_rate": None, "num_model_calls": 3, "stop_reason": "interrupted",
     }
     adapter.logger.warning.assert_called_once()
+
+
+# ─── ChatGPT-subscription leg ────────────────────────────────────────────────
+
+
+def _access_token(minutes: float) -> str:
+    exp = int((datetime.now(UTC) + timedelta(minutes=minutes)).timestamp())
+    claims = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).rstrip(b"=").decode()
+    return f"eyJhbGciOiJub25lIn0.{claims}.sig"
+
+
+def _host_login(tmp_path, *, minutes=55.0, refresh_token="rt_host_secret"):
+    login = tmp_path / "benchmark-login.json"
+    token = _access_token(minutes)
+    save_bundle(StoredBundle(access_token=token, refresh_token=refresh_token,
+                             account_id="acct_bench", last_refresh=_now_iso()), login)
+    return login, token
+
+
+def _subscription_run(adapter, tmp_path, login, *, model="openai/gpt-6-luna"):
+    """Drive the adapter's run() with Harbor's container calls recorded."""
+    env = {"FLUID_CODEX_AUTH_JSON_PATH": str(login)}
+    adapter._get_env = env.get
+    adapter.model_name = model
+    # No OPENAI_API_KEY anywhere: Harbor resolves no key for openai/.
+    adapter.model_connection = SimpleNamespace(provider=None, api_key=None, env={})
+    adapter.build_cli_flags = lambda: ""
+    calls, uploads = [], []
+
+    async def exec_as_agent(environment, command, env=None, **_):
+        calls.append(("agent", command, dict(env or {})))
+        return SimpleNamespace(stdout="setup noise\nFLUID_RUNTIME_ID 1001 1002 /home/agent\n")
+
+    async def exec_as_root(environment, command, env=None, **_):
+        calls.append(("root", command, dict(env or {})))
+
+    class Environment:
+        async def upload_file(self, source_path, target_path):
+            source = Path(source_path)
+            uploads.append({"source": source, "target": target_path,
+                            "mode": source.stat().st_mode & 0o777,
+                            "bundle": json.loads(source.read_text(encoding="utf-8"))})
+
+    adapter.exec_as_agent = exec_as_agent
+    adapter.exec_as_root = exec_as_root
+    asyncio.run(adapter.run("solve the task", Environment(), SimpleNamespace()))
+    return calls, uploads
+
+
+def test_subscription_leg_runs_the_chatgpt_provider_without_any_key(adapter, tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    login, token = _host_login(tmp_path)
+    calls, uploads = _subscription_run(adapter, tmp_path, login)
+
+    run = calls[-1]
+    assert run[0] == "agent"
+    assert "--provider chatgpt " in run[1] and "--model gpt-6-luna " in run[1]
+    # No key is required or forwarded; a key baked into the image is blanked.
+    assert run[2] == {"OPENAI_API_KEY": ""}
+
+    remote = "/home/agent/.config/fluid/codex_auth.json"
+    [upload] = uploads
+    assert upload["target"] == remote
+    assert upload["mode"] == 0o600
+    assert not upload["source"].exists()  # the local staging copy is gone
+    # The container copy can never refresh, so can never rotate the login.
+    assert upload["bundle"]["refresh_token"] == ""
+    assert upload["bundle"]["access_token"] == token
+    assert upload["bundle"]["account_id"] == "acct_bench"
+    assert ("root", f"chown 1001:1002 {remote} && chmod 600 {remote}", {}) in calls
+
+    # The token never travels in a command line, an env value or a log.
+    recorded = json.dumps(calls) + repr(adapter.logger.mock_calls)
+    assert token not in recorded and "rt_host_secret" not in recorded
+    # The host login itself is untouched (no refresh was due).
+    assert load_bundle(login).refresh_token == "rt_host_secret"
+
+
+def test_subscription_leg_needs_an_openai_model(adapter, tmp_path):
+    login, _ = _host_login(tmp_path)
+    with pytest.raises(ValueError, match="openai/<model>"):
+        _subscription_run(adapter, tmp_path, login, model="anthropic/claude-haiku-4.5")
+    env = {"FLUID_CODEX_AUTH_JSON_PATH": str(login)}
+    with pytest.raises(ValueError, match="openai/<model>"):
+        type(adapter).check_model_credentials(
+            SimpleNamespace(provider="anthropic"), kwargs={}, env=env)
+    type(adapter).check_model_credentials(SimpleNamespace(provider="openai"), kwargs={}, env=env)
+    type(adapter).check_model_credentials(SimpleNamespace(provider="anthropic"), kwargs={}, env={})
+
+
+def test_subscription_leg_refuses_a_login_too_short_for_a_trial(adapter, tmp_path, monkeypatch):
+    """A host login whose refreshed token still cannot cover a trial fails
+    before anything is uploaded, without echoing a token."""
+    login, _ = _host_login(tmp_path, minutes=10)
+    short = _access_token(30)
+
+    async def refresh(refresh_token, **_):
+        assert refresh_token == "rt_host_secret"
+        return TokenBundle(access_token=short, refresh_token="rt_rotated", account_id="acct_bench")
+
+    monkeypatch.setattr(codex_oauth, "refresh_tokens", refresh)
+    with pytest.raises(RuntimeError, match="access_token_expiring") as error:
+        _subscription_run(adapter, tmp_path, login)
+    assert short not in str(error.value) and "rt_rotated" not in str(error.value)
+    # The rotation itself is kept on the host, under the file lock.
+    assert load_bundle(login).refresh_token == "rt_rotated"
+
+    # With a lower bar the refreshed token is enough and the trial runs.
+    monkeypatch.setenv("FLUID_CODEX_MIN_TOKEN_MINUTES", "20")
+    _, uploads = _subscription_run(adapter, tmp_path, login)
+    assert uploads[0]["bundle"]["access_token"] == short
+
+
+def test_subscription_leg_refuses_an_access_only_host_file(adapter, tmp_path):
+    login, token = _host_login(tmp_path, refresh_token="")
+    with pytest.raises(RuntimeError, match="refresh_unavailable") as error:
+        _subscription_run(adapter, tmp_path, login)
+    assert token not in str(error.value)
+
+
+@pytest.mark.parametrize("model, priced", [("gpt-6-luna", True), ("unpriced-test-model", False)])
+def test_subscription_leg_reports_tokens_and_cost_or_none(adapter, tmp_path, monkeypatch, model, priced):
+    """The real Responses client on an access-only login (what a container
+    runs): the request goes to the Codex backend with the login's headers and
+    the usage file carries the token counts. A priced model gets fluid's
+    API-price estimate, flagged as from the table (never 0 for a
+    subscription); a model no table prices has its cost absent, not zero."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    login = tmp_path / "container-login.json"
+    token = _access_token(50)
+    save_bundle(StoredBundle(access_token=token, refresh_token="", account_id="acct_bench"), login)
+    seen = []
+    completed = {"type": "response.completed", "response": {
+        "id": "resp_1", "status": "completed", "output": [],
+        "usage": {"input_tokens": 120, "output_tokens": 7,
+                  "input_tokens_details": {"cached_tokens": 100}},
+    }}
+    text = {"type": "response.output_item.done", "item": {
+        "id": "msg_1", "type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "done"}],
+    }}
+
+    def handler(request):
+        seen.append(request)
+        body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in (text, completed))
+        return httpx.Response(200, content=body.encode(),
+                              headers={"content-type": "text/event-stream"})
+
+    provider = OpenAIResponsesClient(
+        auth=CodexAuth(token_path=login), base_url=CODEX_RESPONSES_URL,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    rc, context, records = _run_metrics(
+        adapter, tmp_path, monkeypatch, provider,
+        args=("--provider", "chatgpt", "--model", model),
+    )
+    assert rc == 0
+    [request] = seen
+    assert str(request.url) == CODEX_RESPONSES_URL
+    assert request.headers["authorization"] == f"Bearer {token}"
+    assert request.headers["chatgpt-account-id"] == "acct_bench"
+    assert context.n_input_tokens and context.n_output_tokens == 7
+    assert context.n_cache_tokens == 100
+    if priced:
+        assert context.cost_usd > 0
+        assert records[0]["cost_from_table"] is True
+    else:
+        assert context.cost_usd is None
+        assert records[-1]["cost_usd"] is None
+    assert token not in json.dumps(records)

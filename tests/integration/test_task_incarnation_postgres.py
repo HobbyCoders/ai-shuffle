@@ -36,6 +36,8 @@ def test_task_incarnation_lookup_is_index_backed():
     class ObservedConnection:
         def __init__(self, conn):
             self.conn = conn
+            # after_commit finds the owning transaction through this name.
+            self._connection = conn
 
         def cursor(self):
             return ObservedCursor(self.conn.cursor())
@@ -50,6 +52,8 @@ def test_task_incarnation_lookup_is_index_backed():
         for child in plan.get("Plans", []):
             yield from nodes(child)
 
+    # append_events refuses a session that has no row.
+    database.create_session(sid, None)
     with base.get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT indexname FROM pg_indexes WHERE indexname=%s", (index,))
@@ -83,7 +87,9 @@ def test_task_incarnation_lookup_is_index_backed():
         after = explain(cursor)
         scans = [node for node in nodes(after["Plan"]) if node.get("Index Name") == index]
         assert scans, after
-        assert all(node["Actual Rows"] <= 1 for node in scans), after
+        # MAX reads one row backwards or aggregates task-1's three updates
+        # (the stale one above is skipped); never the session's 1,340.
+        assert all(node["Actual Rows"] <= 3 for node in scans), after
         assert not any(node.get("Relation Name") == "session_events"
                        and node["Node Type"] in ("Seq Scan", "Bitmap Heap Scan")
                        for node in nodes(after["Plan"])), after

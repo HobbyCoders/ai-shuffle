@@ -139,6 +139,7 @@ def _non_default_config_dict() -> dict:
                 "api_key_env": "K",
                 "compatible_provider": "kimi",
                 "auth_mode": "plan_key",
+                "token_file": "/t/login.json",
                 "user_agent": "ai-shuffle/test",
                 "tool_style": "text",
                 "stream_deadline": 12.5,
