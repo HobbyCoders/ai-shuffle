@@ -1695,21 +1695,23 @@ class ProviderUsageMonitor:
 
 
 async def note_banked_reset(provider_id: str, result: Any) -> None:
-    """Drop the exhausted windows a consumed banked reset refilled.
+    """Show the windows a consumed banked reset refilled as refilled.
 
     The consume response says how many windows were reset but not which, so
-    only windows already at 100% used are cleared; the next reading (Codex
-    headers on the next inference, the next budgeted SuperGrok poll) restores
-    the full set. Best-effort: never fails the consume request.
+    the windows that count singles out (``reset_targets``) are marked 0%
+    used, and for a while a late reading that still shows one of them
+    full cannot put it back (see ``refill_exhausted_provider_windows``).
+    The next real reading brings the new window's reset time. Best-effort:
+    never fails the consume request.
     """
     if not isinstance(result, Mapping) or result.get("outcome") != "reset":
         return
-    from app.db.provider_usage_snapshots import clear_exhausted_provider_windows
+    from app.db.provider_usage_snapshots import refill_exhausted_provider_windows
 
     try:
-        await run_sync(clear_exhausted_provider_windows, provider_id)
+        await run_sync(refill_exhausted_provider_windows, provider_id, result.get("windows_reset"))
     except Exception:  # noqa: BLE001 — the reset itself already succeeded
-        logger.debug("Could not clear reset usage windows for %s", provider_id)
+        logger.warning("Could not mark reset usage windows refilled for %s", provider_id, exc_info=True)
 
 
 provider_usage_monitor = ProviderUsageMonitor()

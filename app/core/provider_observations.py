@@ -16,6 +16,7 @@ from datetime import datetime
 from app.core import encryption
 from app.core.config import settings
 from app.db import database as db, provider_balances
+from app.db.provider_usage_snapshots import RESET_REFILL
 from app.db.async_database import run_sync
 
 PREFIX = "provider_observation:"
@@ -214,6 +215,8 @@ def _publish(source, row, before):
         return
     if local.get("last_error_kind") or (local.get("raw") or {}).get("usage_error"):
         return
+    if (local.get("raw") or {}).get(RESET_REFILL):
+        return  # A banked reset's refill, not a reading: peers have no guard for it.
     credits, windows = _credits(local.get("credits")), _windows(local.get("windows"))
     if not credits and not windows:
         return

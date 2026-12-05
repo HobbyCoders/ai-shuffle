@@ -188,6 +188,56 @@ def test_other_polled_snapshots_share_without_additional_requests(workers, monke
         assert len(calls) == count
 
 
+def test_reading_answered_by_the_reset_guard_is_not_shared(workers, monkeypatch):
+    """A banked reset's refill stays on the worker that has the guard: a later
+    poll still reporting the old full window is stored as the refill there, but
+    is not shared; the provider's reading of the new window is."""
+    from app.db import provider_usage_snapshots
+
+    monkeypatch.setattr(provider_usage_snapshots, "_reset_guards", {})
+    a, b = pair(workers, "openai", configured=False)
+    with a.active():
+        db.update_model_provider(PROVIDER, provider_type="chatgpt", auth_mode="chatgpt")
+        db.set_codex_token_bundle(PROVIDER, access_token=encryption.encrypt_value("subscription-test"),
+                                  refresh_token=encryption.encrypt_value("refresh-test"),
+                                  account_id=None, auth_mode="chatgpt")
+        scan()
+        engine.scan_all(include_catalog=False, collections=["system_settings"])
+    exchange(a, b)
+    shared_authority(monkeypatch, a)
+    old_reset = int(usage_polling.time.time()) + 3 * 86400
+    weekly = {"used_percent": 100, "limit_window_seconds": 604800, "reset_at": old_reset}
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(**{**kw, "transport": httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"plan_type": "prolite", "rate_limit": {"primary_window": weekly}}))}))
+    real_time, offset = usage_polling.time.time, [0]
+    monkeypatch.setattr(usage_polling.time, "time", lambda: real_time() + offset[0])
+
+    def weekly_used(worker, shared=False):
+        with worker.active():
+            if shared:
+                key = provider_observations._binding(SOURCES["codex_usage"], row())[0]
+                value = json.loads(db.get_system_setting(key) or "{}")
+                return [w["utilization"] for w in value.get("windows") or []]
+            return [w["utilization"] for w in db.get_all_provider_usage_snapshots()[0]["windows"]]
+
+    poll(a, "codex_usage")
+    assert weekly_used(a) == weekly_used(a, shared=True) == [100.0]
+    with a.active():
+        asyncio.run(provider_usage.note_banked_reset(PROVIDER, {"outcome": "reset", "windows_reset": 1}))
+    assert weekly_used(a) == [0]
+    offset[0] = 400  # The next budgeted poll: the provider still reports the old window.
+    poll(a, "codex_usage")
+    assert weekly_used(a) == [0]
+    exchange(a, b)
+    assert weekly_used(b, shared=True) == [100.0]  # Not the guard's 0%.
+    weekly.update(used_percent=3, reset_at=old_reset + 3 * 86400)
+    offset[0] = 800
+    poll(a, "codex_usage")
+    exchange(a, b)
+    assert weekly_used(a) == weekly_used(b, shared=True) == [3.0]
+
+
 @pytest.mark.parametrize("bootstrap", [False, True])
 def test_sync_arrival_schedules_refresh_after_commit(workers, monkeypatch, bootstrap):
     from app.core.global_events import global_events
