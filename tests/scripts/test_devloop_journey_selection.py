@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -416,7 +417,7 @@ def test_a_journey_whose_phone_cases_cannot_be_listed_still_runs_whole(monkeypat
     names = ci.phone_journeys()[:3]
     listed = ci.phone_case_ids
 
-    def listing(path):
+    def listing(path, timeout=60):
         if path.name == names[1]:
             raise subprocess.TimeoutExpired(["node", str(path)], 60)
         return listed(path)
@@ -427,3 +428,20 @@ def test_a_journey_whose_phone_cases_cannot_be_listed_still_runs_whole(monkeypat
     assert ci.parse_phone(json.dumps(plan)) == plan
     planned = {name for shard in plan for name in shard}
     assert planned == set(names)
+
+
+def test_hung_phone_listings_share_one_deadline(monkeypatch):
+    names = ci.phone_journeys()
+    now, asked = [0.0], []
+
+    def hangs(path, timeout=60):
+        asked.append(timeout)
+        now[0] += timeout
+        raise ValueError(f"Cannot read case count for {path.name}: --list failed")
+    monkeypatch.setattr(ci, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(ci, "phone_case_ids", hangs)
+    plan = ci.phone_plan(names)
+    # The first hang spends the whole budget; the rest are left to their shards.
+    assert asked == [ci.PHONE_LIST_SECONDS] and now[0] == ci.PHONE_LIST_SECONDS
+    assert sorted(name for shard in plan for name, ids in shard.items() if ids == ci.LIST_WHEN_RUN) == sorted(names)
+    assert ci.parse_phone(json.dumps(plan)) == plan

@@ -113,6 +113,8 @@ PHONE_SHARD_SECONDS = 450
 PHONE_MAX_SHARDS = 8
 # A phone plan entry whose cases the plan could not list: its shard lists them.
 LIST_WHEN_RUN: list[str] = []
+# All of the plan's phone-app case listing (about 2s when healthy) shares this.
+PHONE_LIST_SECONDS = 60
 
 
 # ─── plan ──────────────────────────────────────────────────────────────────
@@ -122,11 +124,11 @@ def journey_files(directory: Path = JOURNEYS) -> list[Path]:
     return sorted(directory.glob("*.journey.mjs"))
 
 
-def case_ids(path: Path, *flags: str) -> list[str]:
+def case_ids(path: Path, *flags: str, timeout: float = 60) -> list[str]:
     """Every case id the journey lists (given ``flags``), in run order; unreadable lists raise ValueError."""
     try:
         listed = subprocess.run(["node", str(path), "--list", "--only=", *flags], cwd=FRONTEND,
-                                capture_output=True, text=True, timeout=60, check=False)
+                                capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"Cannot read case count for {path.name}: --list failed") from error
     lines = [line for line in listed.stdout.splitlines() if line.strip()]
@@ -602,9 +604,10 @@ def phone_selection(only: list[str] | None, files: list[str] | None, directory: 
     return [name for name in every if name in set(only)]
 
 
-def phone_case_ids(path: Path) -> list[str]:
+def phone_case_ids(path: Path, timeout: float = 60) -> list[str]:
     """The cases a journey runs at phone and fold widths in the built phone app, in run order."""
-    return [id for id in case_ids(path, MOBILE_SHELL) if any(variant in id for variant in PHONE_VARIANTS)]
+    return [id for id in case_ids(path, MOBILE_SHELL, timeout=timeout)
+            if any(variant in id for variant in PHONE_VARIANTS)]
 
 
 def phone_plan(names: list[str], directory: Path = JOURNEYS,
@@ -617,14 +620,20 @@ def phone_plan(names: list[str], directory: Path = JOURNEYS,
     shards and a shard holds each file once. A file whose cases cannot be
     listed here goes whole into one shard with no ids (LIST_WHEN_RUN): that
     shard lists its phone-width cases itself and fails if it still cannot.
+    All the listing shares PHONE_LIST_SECONDS, so hung listings cannot hold
+    up the plan (and the desktop shards) past it.
     """
     data = json.loads(weights_path.read_text(encoding="utf-8"))
     measured, per_case, counts = data["seconds"], data["seconds_per_case"], data.get("case_counts", {})
     cases = []
+    deadline = time.monotonic() + PHONE_LIST_SECONDS
     for name in names:
         seconds = measured[name] / counts[name] if name in measured and counts.get(name) else per_case
         try:
-            ids = phone_case_ids(directory / name)
+            left = deadline - time.monotonic()
+            if left < 1:
+                raise TimeoutError(f"the {PHONE_LIST_SECONDS}s for listing phone-app cases ran out")
+            ids = phone_case_ids(directory / name, timeout=left)
         except Exception as error:  # noqa: BLE001 - listing failed: run the whole file, never skip it
             print(f"[ci] could not list {name}'s phone-app cases ({error}); its shard lists them", file=sys.stderr)
             cases.append((name, None, measured.get(name, per_case * max(1, counts.get(name, 1)))))
