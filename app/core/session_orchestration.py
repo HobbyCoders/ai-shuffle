@@ -1706,21 +1706,16 @@ def _checkout_note(checkout):
             "a branch or worktree of another chat's checkout: the app refuses it.")
 
 
-def _create_started_chat(conn, sender, *, new_id, title, overrides, started_mode, checkout, principal,
-                         workspace, mode, plan=None, payload=None, explicit_effort=None, note=None,
-                         runtime_model=None):
-    """The new chat's row, inheriting ``sender``'s agent and permission binding,
-    and its provider, model and effort unless ``plan`` names a model.
+def _started_chat_run(sender, overrides, *, plan=None, payload=None, explicit_effort=None,
+                      runtime_model=None):
+    """The new chat's provider, model, effort and speed, inherited from
+    ``sender`` unless ``plan`` names a model; returns ``(run, first_turn_overrides)``.
 
-    Runs in the caller's transaction; returns ``(row, first_turn_overrides)``.
+    Called before the chain transaction: the effort and speed picks and the
+    device id read on their own pooled connections, which must not be checked
+    out while that transaction holds one.
     """
-    from app.db import mobile_tool_identity, sessions
     from app.core.provider_agent import _caller_speed, speed_is_fast
-    cursor = conn.cursor()
-    workspace = dict(workspace)
-    if checkout is not None:
-        workspace.update(project_v2_id=checkout.project_v2_id, worktree_id=None,
-                         worktree_branch=checkout.branch, worktree_path=checkout.path)
     run = {"provider_id": sender.get("provider_id"),
            "model": overrides.get("model") or sender.get("model"),
            "effort": overrides.get("effort", sender.get("effort")),
@@ -1756,6 +1751,29 @@ def _create_started_chat(conn, sender, *, new_id, title, overrides, started_mode
                  "effort": run["effort"]}
     if run["speed"] is not None:
         overrides.update(fast=run["fast"], speed=run["speed"])
+    # create_session stamps the row with this worker's device id; a worker in
+    # no network reads that from the database on every call.
+    try:
+        from app.network import runners
+        run["self_device_id"] = runners.self_device_id()
+    except Exception:  # noqa: BLE001 — stamping is best-effort; NULL means "this worker"
+        run["self_device_id"] = None
+    return run, overrides
+
+
+def _create_started_chat(conn, sender, *, new_id, title, run, overrides, started_mode, checkout,
+                         principal, workspace, mode, note=None):
+    """The new chat's row with ``run`` (:func:`_started_chat_run`), inheriting
+    ``sender``'s agent and permission binding.
+
+    Runs in the caller's transaction; returns ``(row, first_turn_overrides)``.
+    """
+    from app.db import mobile_tool_identity, sessions
+    cursor = conn.cursor()
+    workspace = dict(workspace)
+    if checkout is not None:
+        workspace.update(project_v2_id=checkout.project_v2_id, worktree_id=None,
+                         worktree_branch=checkout.branch, worktree_path=checkout.path)
     if note:
         # A caller that was itself started in a checkout carries that note on
         # its overrides; it describes the caller's folder, not this chat's.
@@ -1768,7 +1786,7 @@ def _create_started_chat(conn, sender, *, new_id, title, overrides, started_mode
         model=run["model"], effort=run["effort"],
         permission_mode=started_mode,
         context_window=run["context_window"], fast=run["fast"], speed=run["speed"],
-        mode=mode, _conn=conn, **workspace,
+        mode=mode, _conn=conn, _self_device_id=run["self_device_id"], **workspace,
     )
     if checkout is not None:
         cursor.execute("UPDATE sessions SET branch=%s WHERE id=%s", (checkout.branch, new_id))
@@ -1918,7 +1936,14 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
     if placement is not None:
         checkout_parent = {"project_v2_id": project_v2_id}
     checkout = None
+    run = None
     if action == "start" and remote is None:
+        # Its effort and speed picks read on their own connections, so they
+        # are made here and not under the chain lock either (before the
+        # checkout, which only the block below cleans up).
+        run, overrides = _started_chat_run(sender, overrides, plan=plan, payload=payload,
+                                           explicit_effort=data.get("effort"),
+                                           runtime_model=runtime_model)
         checkout = (_start_checkout(checkout_parent, new_id, named_project=True)
                     if placement is not None else _start_checkout(checkout_parent, new_id))
     with _UnusedCheckout(checkout) as unused, transaction() as conn:
@@ -2007,11 +2032,11 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
             if placement is not None:
                 workspace["project_v2_id"] = project_v2_id
             target, overrides = _create_started_chat(
-                conn, sender, new_id=new_id, title=_text(data, "title", 160), overrides=overrides,
-                started_mode=started_mode, checkout=checkout, principal=principals[sender_id],
-                workspace=workspace, mode=None if placement is not None else sender.get("mode"),
-                plan=plan, payload=payload, explicit_effort=data.get("effort"),
-                note=_checkout_note(checkout) if checkout is not None else None, runtime_model=runtime_model)
+                conn, sender, new_id=new_id, title=_text(data, "title", 160), run=run,
+                overrides=overrides, started_mode=started_mode, checkout=checkout,
+                principal=principals[sender_id], workspace=workspace,
+                mode=None if placement is not None else sender.get("mode"),
+                note=_checkout_note(checkout) if checkout is not None else None)
             if checkout is not None:
                 unused.kept = True
         turn = turns.enqueue_turn(
