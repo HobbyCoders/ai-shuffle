@@ -36,7 +36,7 @@ async def request(worker, operation, **body):
     try:
         timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
         response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
-    except control.RunnerUnreachable:
+    except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
         raise ValueError("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
     except control.ControlRefused:
         raise ValueError("The account-holding worker refused unified generation. Check its account or update that worker; no fallback was used.") from None

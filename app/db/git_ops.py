@@ -46,6 +46,65 @@ TERMINAL_STATUSES = ("done", "error")
 # only in ``ensure_pending_checkout`` and only for this runner.
 STALE_RUNNING_SECONDS = 15 * 60
 
+# A queued ``ensure_worktree`` row this old was never claimed: the claim pass
+# takes a queued op within seconds, so it is stuck, not coming. It no longer reads as "being
+# prepared" (a viewer would otherwise wait on it forever) and the claim pass
+# settles it as ``error`` with ``error_code`` ``expired`` before it claims, so
+# an op queued for a worker that was offline for hours never runs late.
+QUEUED_MAX_AGE_SECONDS = 30 * 60
+EXPIRED_CODE = "expired"
+
+
+def is_stale_queued(row: Dict[str, Any]) -> bool:
+    """Whether a ``queued`` row is past its age limit (never claimed in time)."""
+    if row.get("status") != "queued":
+        return False
+    created = _as_aware_utc(row.get("created_at"))
+    if created is None:
+        return False
+    return (datetime.now(timezone.utc) - created).total_seconds() > QUEUED_MAX_AGE_SECONDS
+
+
+def expire_stale_queued(runner_id: str) -> List[Dict[str, Any]]:
+    """Settle this runner's queued checkout ops past the age limit as ``expired`` errors.
+
+    One conditional UPDATE, guarded on ``status = 'queued'``, so it races a
+    claim like ``cancel_queued``: a row claimed meanwhile is left alone.
+
+    Only ``ensure_worktree``: a project setup queued for a worker that is
+    offline is meant to wait until it is back (the Workers tab says so), and
+    has its own cancel and restart handling.
+
+    An ``ensure_worktree`` op that names a chat which still exists stays
+    queued: it is that chat's durable new-branch intent, which its next turn
+    claims and runs inline (``query_options``), and a failed one refuses that
+    chat's turns (#2045) for good, telling the user to start a new chat; the
+    claim pass right after this one runs it instead. It already stops reading
+    as "being prepared". A NEW-branch op with no ``session_id`` (sent by an
+    older peer) proves nothing about its chat, so it stays queued too. An
+    existing-branch op is enqueued without one by current workers and still
+    expires: running it late would make a checkout nobody is waiting for.
+    """
+    message = "This Git operation waited too long to start and was dropped. Try again."
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE git_ops SET status = 'error', result = %s, updated_at = NOW() "
+            "WHERE runner_id = %s AND status = 'queued' AND op = 'ensure_worktree' "
+            "AND created_at < NOW() - make_interval(secs => %s) "
+            "AND NOT (COALESCE(git_ops.params ->> 'session_id', '') = '' "
+            # 'true' from PostgreSQL; '1' from the SQLite test shim.
+            "AND COALESCE(CAST(git_ops.params ->> 'create_new_branch' AS TEXT), '') IN ('true', '1')) "
+            "AND NOT EXISTS "
+            "(SELECT 1 FROM sessions WHERE sessions.id = git_ops.params ->> 'session_id') "
+            "RETURNING *",
+            (json.dumps({"error": message, "error_code": EXPIRED_CODE}), runner_id, QUEUED_MAX_AGE_SECONDS),
+        )
+        rows = _rows(cursor.fetchall())
+    for row in rows:
+        logger.warning("git_ops: expired queued op %s (%s), never claimed", row["id"], row.get("op"))
+    return rows
+
 
 def _row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if row is None:
@@ -93,6 +152,13 @@ def _is_stale_running(row: Dict[str, Any]) -> bool:
         return True
     age = (datetime.now(timezone.utc) - updated).total_seconds()
     return age > STALE_RUNNING_SECONDS
+
+
+def is_stale_inflight(row: Dict[str, Any]) -> bool:
+    """A queued or running row that nothing is working on any more: running
+    without a heartbeat past ``STALE_RUNNING_SECONDS``, or queued past
+    ``QUEUED_MAX_AGE_SECONDS``."""
+    return _is_stale_running(row) or is_stale_queued(row)
 
 
 def _matching_inflight(
@@ -320,16 +386,20 @@ def find_matching(
     project_v2_id: Optional[str],
     op: str,
     branch: Optional[str] = None,
+    *,
+    skip_stale_queued: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Oldest queued or fresh-running match. Pure read — never writes.
 
     Stale ``running`` (``updated_at`` older than ``STALE_RUNNING_SECONDS``) is
     skipped so a crashed-loop zombie cannot hide a newer queued retry. Callers
     that need to fail those zombies (spawn preflight on this runner) do so
-    themselves; metadata GET must not.
+    themselves; metadata GET must not. ``skip_stale_queued`` also skips queued
+    rows past ``QUEUED_MAX_AGE_SECONDS``, for callers asking whether work is
+    actually coming rather than whether an intent exists.
     """
     for row in _matching_inflight(runner_id, project_v2_id, op, branch):
-        if _is_stale_running(row):
+        if _is_stale_running(row) or (skip_stale_queued and is_stale_queued(row)):
             continue
         return row
     return None

@@ -425,7 +425,7 @@ def test_existing_session_status_only_confirms_readable_plain_folder(plain_proje
     if state == "plain":
         assert response.json()["is_git_repo"] is False
     elif state == "missing":
-        assert "checkout is not available" in response.json()["detail"]
+        assert response.json()["detail"]["error_code"] == "checkout_absent"
     else:
         assert response.json()["detail"] == "Permission denied while probing the Git checkout."
 

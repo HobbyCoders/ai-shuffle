@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # minute bounds allocator contention; an unchanged/mostly occupied heap skips it.
 _TRIM_INTERVAL_SECONDS = 60.0
 _MIN_FREE_BYTES = 32 * 1024 * 1024
+_NOTABLE_RECLAIM_BYTES = 100 * 1024 * 1024
 _last_check: float | None = None
 _last_trim_state: tuple[int, int] | None = None
 _trim_lock = threading.Lock()
@@ -80,13 +81,20 @@ def _trim_glibc() -> bool:
         result = bool(trim(0))
         elapsed_ms = (time.monotonic() - started) * 1000
         after = process.memory_info().rss
-        _last_trim_state = (after, info().fordblks)
+        heap = info()
+        _last_trim_state = (after, heap.fordblks)
+        reclaimed = max(0, before - after)
         # Observed RSS decrease, not a count of live Python objects. Concurrent
         # allocations may offset it; never log transcript or session content.
-        logger.info(
+        # Settled-level creep reads from the heap fields: rising in-use bytes
+        # mean live allocations; flat in-use under a rising arena means
+        # fragmentation. Routine trims are DEBUG; only a big reclaim is news.
+        logger.log(
+            logging.INFO if reclaimed >= _NOTABLE_RECLAIM_BYTES else logging.DEBUG,
             "[MemoryReclaim] reclaimed_bytes=%d rss_before_bytes=%d "
-            "rss_after_bytes=%d free_heap_bytes=%d trim_ms=%.1f",
-            max(0, before - after), before, after, free, elapsed_ms,
+            "rss_after_bytes=%d free_heap_bytes=%d heap_in_use_bytes=%d "
+            "heap_arena_bytes=%d heap_mmap_bytes=%d trim_ms=%.1f",
+            reclaimed, before, after, free, heap.uordblks, heap.arena, heap.hblkhd, elapsed_ms,
         )
         return result
     finally:

@@ -17,6 +17,7 @@ from app.core.connectors.base import (
     OutgoingMessage,
 )
 from app.core.connectors.registry import get_connector_class
+from app.core.session_title import derive_session_title
 from app.db import database
 from app.db.async_database import run_sync
 
@@ -1132,9 +1133,9 @@ class ConnectorManager:
             ai_session_id = session.get("session_id") if session else None
             if not ai_session_id and session and session.get("id"):
                 minted_id = str(uuid.uuid4())
-                title = (message.text or "")[:50].strip()
-                if len(message.text or "") > 50:
-                    title += "..."
+                # Typed as sent (no attachment guessing), Markdown dropped.
+                title = derive_session_title(message.text or "", known_paths=[],
+                                             max_chars=50, word_boundary=False)
 
                 def _mint_blocking() -> None:
                     """The session INSERT and its connector-session link, as

@@ -3661,3 +3661,60 @@ describe('event-log position on rendered assistant text (#2249)', () => {
 		expect(text(state)[0].epoch).toBeUndefined();
 	});
 });
+
+describe('streamed reply names the model that answered (#1643)', () => {
+	const note = (model: string) => ev('system.note', { subtype: 'model_info', data: { model, requested_model: 'fake-ai' } });
+	const replies = (events: WireEvent[]) =>
+		fold(events).messages.filter((m) => m.role === 'assistant' && m.type === 'text');
+
+	it('labels streamed text with its turn model, on a from-zero replay too', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'first ' }),
+			ev('assistant.text_delta', { text: 'reply' }),
+			ev('turn.completed', { turn_id: 't1' }),
+			ev('turn.started', { turn_id: 't2' }),
+			ev('message.user', { content: 'two' }),
+			note('model-b'),
+			ev('assistant.text_delta', { text: 'second reply' }),
+			ev('turn.completed', { turn_id: 't2' }),
+		];
+		expect(replies(events).map((m) => [m.content, m.metadata?.model])).toEqual([
+			['first reply', 'model-a'],
+			['second reply', 'model-b'],
+		]);
+	});
+
+	it('leaves a turn without a model note on the profile name', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'first' }),
+			ev('turn.completed', { turn_id: 't1' }),
+			ev('turn.started', { turn_id: 't2' }),
+			ev('message.user', { content: 'two' }),
+			ev('assistant.text_delta', { text: 'older log, no note' }),
+		];
+		expect(replies(events).map((m) => m.metadata?.model)).toEqual(['model-a', undefined]);
+	});
+
+	it('a mid-turn reroute labels the text after it with the served model', () => {
+		const events = [
+			ev('turn.started', { turn_id: 't1' }),
+			ev('message.user', { content: 'one' }),
+			note('model-a'),
+			ev('assistant.text_delta', { text: 'before' }),
+			ev('tool.use', { tool_use_id: 'tu1', name: 'Bash', input: {} }),
+			ev('tool.result', { tool_use_id: 'tu1', content_preview: 'ok' }),
+			note('model-safe'),
+			ev('assistant.text_delta', { text: 'after' }),
+		];
+		expect(replies(events).map((m) => [m.content, m.metadata?.model])).toEqual([
+			['before', 'model-a'],
+			['after', 'model-safe'],
+		]);
+	});
+});

@@ -1091,7 +1091,18 @@ class FactStore:
             if e.get("key") and not e.get("superseded_by") and not expired:
                 # Each worker's copy of an environment fact is its own slot.
                 slots.setdefault((e.get("scope", "global"), e["key"], e.get("worker") or ""), []).append(e)
-        return [e for group in slots.values() if len({e["text"] for e in group}) > 1 for e in group]
+
+        def wording(e):
+            # Two copies of one behaviour rule that differ only in spacing,
+            # letter case or a closing full stop (behavior.same_rule, what
+            # the rule key already treats as one rule) are the same rule,
+            # not a dispute: the learner's copy fold archives one of them.
+            if _is_rule_key(e["key"]):
+                from fluid.codemode.behavior import rule_identity
+                return rule_identity(e["text"]) or e["text"]
+            return e["text"]
+
+        return [e for group in slots.values() if len({wording(e) for e in group}) > 1 for e in group]
 
     @classmethod
     def _disputed(cls, doc, entry, scope=None, key=None):
@@ -1968,13 +1979,20 @@ class FactStore:
             return self._entry(old)
 
     def propose_supersession(self, old_id, new_id, *, old_revision, new_revision,
-                             protected_conflict=False):
+                             protected_conflict=False, merged_rule=False):
         """Apply a learner/curator proposal only against its exact fact snapshot.
 
         A user-kept (protected) old fact is refused unless
         ``protected_conflict`` is set and the new fact is user-kept too: the
         pair is then linked unconfirmed and both texts stay usable as they
-        are until the owner confirms the replacement."""
+        are until the owner confirms the replacement.
+
+        ``merged_rule`` archives a learned behaviour rule the learner folded
+        into another one (a near-duplicate: same family, scope and worker)
+        instead of asking the wording for replacement evidence. Neither rule
+        may be user-kept; the archived rule points at the one it was merged
+        into."""
+        from fluid.codemode.behavior import rule_family
         from fluid.codemode.supersession import replacement_evidence
         from fluid.context.screening import screen_findings
         with file_transaction(self.lock):
@@ -1987,8 +2005,27 @@ class FactStore:
                 raise ValueError("Memory changed since the supersession proposal was read")
             if old.get("protected") and not (protected_conflict and new.get("protected")):
                 return False
-            if (old.get("conflicted") or new.get("conflicted") or new.get("superseded_by")
-                    or screen_findings(new["text"]) or not replacement_evidence(old, new, proposed=True)):
+            if merged_rule:
+                family = rule_family(old.get("key"))
+                evidence = (family is not None and family == rule_family(new.get("key"))
+                            and not old.get("protected") and not new.get("protected")
+                            and old_id != new_id
+                            and old.get("scope", "global") == new.get("scope", "global")
+                            and old.get("worker") == new.get("worker"))
+                # A live dispute (different wordings contending, a rule's
+                # contested revisions) stops the fold, and so does a stored
+                # ``conflicted`` flag: a dispute keeps its flag until the owner
+                # answers, even after it settles into copies of one wording,
+                # and no merge may retire either side before then. (Case-only
+                # copies an older release flagged stay until the owner
+                # resolves them; a sync no longer flags them.)
+                disputed = (self._disputed(doc, old) or self._disputed(doc, new)
+                            or bool(old.get("conflicted") or new.get("conflicted")))
+            else:
+                evidence = replacement_evidence(old, new, proposed=True)
+                disputed = bool(old.get("conflicted") or new.get("conflicted"))
+            if (disputed or new.get("superseded_by")
+                    or screen_findings(new["text"]) or not evidence):
                 return False
             old["superseded_by"] = global_id(new)
             old["supersession_confirmed"] = False
@@ -2304,6 +2341,25 @@ class FactStore:
                         winner["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
                         winner.pop("conflicted", None)
                         winner.pop("alternatives", None)
+                        entries[entry["id"]] = winner
+                        continue
+                    # The owner's Keep or edit on one worker wins over an
+                    # automatic archive of the same fact on another (a learned
+                    # rule merged into a near-duplicate, say): every worker
+                    # picks the kept copy, so the two converge.
+                    kept_copies = [e for e in (old, entry)
+                                   if e.get("protected") and not e.get("retired_at")]
+                    archived_copies = [e for e in (old, entry)
+                                       if not e.get("protected") and e.get("retired_at")
+                                       and e.get("retired_reason") == "superseded"]
+                    if len(kept_copies) == 1 and len(archived_copies) == 1:
+                        winner = dict(kept_copies[0])
+                        _union_rule_fences(winner, old)
+                        self._merge_metadata(winner, old, entry, prefer=winner)
+                        winner["clock"] = {k: max(local_clock.get(k, 0), incoming_clock.get(k, 0)) for k in actors}
+                        winner["revision"] = max(old.get("revision", 1), entry.get("revision", 1))
+                        for k in ("conflicted", "alternatives", "superseded_by", "supersession_confirmed"):
+                            winner.pop(k, None)
                         entries[entry["id"]] = winner
                         continue
                     old["conflicted"] = True

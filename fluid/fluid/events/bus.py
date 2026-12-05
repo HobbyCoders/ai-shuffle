@@ -166,6 +166,11 @@ class EventBus:
         """Seq of the last event published (or seeded) for the session; 0 if none."""
         return self._last_seq.get(session_id, 0)
 
+    def caught_up(self, session_id: str, seq: int) -> bool:
+        """Whether a subscriber that has read up to ``seq`` has every event
+        published so far. A retired seq counts as read: it never arrives."""
+        return self._past_retired(session_id, seq) >= self.last_seq(session_id)
+
     def floor_seq(self, session_id: str) -> int:
         """Lowest seq the ring can still replay; ``last_seq + 1`` when it holds nothing."""
         ring = self._logs.get(session_id)

@@ -94,7 +94,7 @@ async def forward(owner: str, session_id: str, operation: str, payload: dict | N
         return await routing.forward(owner, session_id, operation, payload, secure=secure, timeout=timeout)
     except control.InsecureRoute:
         raise HTTPException(409, routing.INSECURE_INPUTS) from None
-    except control.RunnerUnreachable:
+    except control.RunnerUnreachable:  # maybe-applied: ops are keyed by id, a repeat is refused or the same
         raise HTTPException(503, "The device that runs this conversation is unreachable. Its Vault "
                             "stays on that device; try again when it is online.") from None
     except control.ControlRefused as exc:
@@ -111,7 +111,7 @@ async def snapshot(session_id: str, request: Request, token: str = Depends(requi
     if owner is not None:
         try:
             return await routing.forward(owner, session_id, "snapshot")
-        except control.RunnerUnreachable:
+        except control.RunnerUnreachable:  # maybe-applied: a read
             # Nothing can be approved from here while the owner is away.
             return dict(routing.EMPTY_SNAPSHOT)
         except control.ControlRefused as exc:

@@ -707,6 +707,14 @@ async def peer_control(action: str, request: Request,
         raise HTTPException(400, "Body must be an object")
     if not control.known_action(action):
         raise HTTPException(404, "Unknown control action")
+    endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
+    if action == "handoff" and body.get("phase") == "status":
+        # A status read is a long poll: it holds up to the poll wait while the
+        # transfer runs and answers as soon as it ends. Time it apart from the
+        # hand-off's own phases, and tell the access log that wait is expected.
+        from app.network import handoff
+        endpoint = "handoff-status"
+        request.state.access_log_expected_ms = handoff._POLL_WAIT_S * 1000
     # Only the real scheme or the tunnel listener's attestation counts, as for
     # the Vault UI; a forwarded-proto header on the LAN does not.
     secure = control.inbound_https.set(
@@ -729,17 +737,20 @@ async def peer_control(action: str, request: Request,
         metric_status = 400
         raise HTTPException(400, f"Missing field: {exc.args[0] if exc.args else exc}") from exc
     except (LookupError, PermissionError, ValueError) as exc:
+        detail = str(exc)
         if action in ("handoff", "session-move"):
-            logger.warning("Refused %s control for session %s: %s", action, body.get("session_id"), exc)
+            from app.network.handoff import log_reason, peer_reason
+            logger.warning("Refused %s control for session %s: %s", action, body.get("session_id"),
+                           log_reason(exc))
+            detail = peer_reason(exc, body)
         code = 404 if isinstance(exc, LookupError) else 409 if isinstance(exc, PermissionError) else 400
         metric_status = code
-        raise HTTPException(code, str(exc)) from exc
+        raise HTTPException(code, detail) from exc
     except HTTPException as exc:
         metric_status = exc.status_code
         raise
     finally:
         control.inbound_https.reset(secure)
-        endpoint = action if re.fullmatch(r"[a-z0-9-]{1,64}", action) else "unknown"
         request_metrics.metrics.record("control", endpoint, metric_status, time.monotonic() - started)
 
 
@@ -775,7 +786,7 @@ async def hydrate_session(device_id: str, session_id: str, request: Request, _: 
     await require_session(request, session_id)
     try:
         return await control.hydrate(device_id, session_id)
-    except control.RunnerUnreachable as exc:
+    except control.RunnerUnreachable as exc:  # maybe-applied: hydrating again is harmless
         raise HTTPException(503, f"The owning worker is offline: {exc}") from exc
     except (control.ControlRefused, engine.NotEnrolled) as exc:
         raise HTTPException(409, str(exc)) from exc

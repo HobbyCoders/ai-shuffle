@@ -61,6 +61,10 @@ export interface LearnerPass {
 	read: number;
 	rules: { id: string; text: string | null }[];
 	memories: number;
+	/** Near-duplicate rules archived into this pass's rules. */
+	merged?: number;
+	/** Their text (null when the archive no longer holds it). */
+	merged_rules?: { id: string; text: string | null }[];
 	/** Reflection only: things queued in Settings > Memory > Proposed memories. */
 	proposals?: number;
 	input_tokens: number | null;
@@ -159,12 +163,20 @@ export function passSummary(p: LearnerPass): string {
 	if (p.outcome === 'budget') return 'Stopped: daily call limit reached';
 	if (p.outcome === 'skipped') return reflection ? `Reflection ${skipText(p.reason).toLowerCase()}` : 'Skipped, no model call';
 	if (p.outcome === 'error') return `Failed${p.error_kind ? ` (${p.error_kind})` : ''}`;
+	const merged = p.merged ?? 0;
+	const mergedText = `${merged} duplicate ${merged === 1 ? 'rule' : 'rules'} merged`;
+	if (p.kind === 'rule-merge') {
+		if (!merged) return 'Checked rules for duplicates · none found';
+		const into = p.rules.length;
+		return `${mergedText} into ${into} ${into === 1 ? 'rule' : 'rules'}`;
+	}
 	const parts = [
 		reflection
 			? `Reflected on ${p.read.toLocaleString()} ${p.read === 1 ? 'line' : 'lines'}`
 			: `Read ${p.read.toLocaleString()} ${p.read === 1 ? 'entry' : 'entries'}`
 	];
 	if (p.rules.length) parts.push(`${p.rules.length} ${p.rules.length === 1 ? 'rule' : 'rules'}`);
+	if (merged) parts.push(mergedText);
 	if (p.memories) parts.push(`${p.memories} ${p.memories === 1 ? 'memory' : 'memories'}`);
 	if (p.proposals) parts.push(`${p.proposals} ${p.proposals === 1 ? 'proposal' : 'proposals'}`);
 	if (!p.rules.length && !p.memories && !p.proposals) parts.push('nothing new');

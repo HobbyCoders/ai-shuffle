@@ -705,6 +705,166 @@ async def test_a_cut_note_is_not_credited_as_restored(tmp_path) -> None:
     assert _restorations(loop)[-1].data["complete"] is True
 
 
+async def test_a_note_in_parts_warns_only_when_nothing_more_follows(tmp_path, caplog) -> None:
+    """A put-back bigger than one hook answer goes out in parts by design: the
+    part with more queued is info, not a warning (167 + 64 + 13 a week on one
+    install, every one completed by the next part). A cut that nothing will
+    send is still a warning."""
+    import logging
+
+    from fluid.engine.delegated import COMPACT_CONTEXT_MAX_CHARS
+
+    size = COMPACT_CONTEXT_MAX_CHARS + 1
+    note = "".join(f"line {i:06d}\n" for i in range(size // 12 + 1))[:size]
+    loop, written = await _loop(tmp_path, hooks=HookBus(), compact_context=_note_provider(note))
+
+    def put_back(level: int) -> list[str]:
+        return [r.getMessage() for r in caplog.records
+                if r.levelno == level and "put back after the compaction" in r.getMessage()]
+
+    with caplog.at_level(logging.INFO, logger="fluid.engine.delegated"):
+        await _fire_main_compact(loop, written)
+        _boundary(loop)
+        assert loop._restoration is not None and loop._restoration.waiting
+        assert not put_back(logging.WARNING)
+        assert any("only in part" in m for m in put_back(logging.INFO))
+        await loop._finish_restoration()
+        await loop._acknowledge_note()
+        assert loop.last_restoration["complete"] is True
+        assert not put_back(logging.WARNING)
+        # Past the bound the rest is cut: nothing more follows, so it warns.
+        caplog.clear()
+        loop.compact_context = _note_provider("x" * 100_000)
+        await _fire_main_compact(loop, written)
+        _boundary(loop)
+        await loop._finish_restoration()
+        await loop._acknowledge_note()
+        assert loop.last_restoration["complete"] is False
+        assert put_back(logging.WARNING)
+
+
+_LOADED = ("mcp__fluid_bundled__mcp__builtins__Recall", "mcp__browser__browser_navigate",
+           "mcp__fluid_bundled__HistoryExpand")
+
+
+def _search_nodes(call: str, names: tuple[str, ...], n: int, parent: str | None = None) -> list:
+    """A ToolSearch call and its result the way the delegated leg stores them:
+    Claude Code's tool_reference blocks flattened to JSON text."""
+    from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
+    from fluid.store.base import SessionNode
+
+    refs = "".join(json.dumps({"type": "tool_reference", "tool_name": name}) for name in names)
+    parent = parent if parent is not None else (f"r{n - 1}" if n > 1 else None)
+    return [
+        SessionNode(node_id=f"s{n}", parent_id=parent, message=Message(
+            role="assistant", content=[ToolUseBlock(call, "ToolSearch", {"query": "select:x"})])),
+        SessionNode(node_id=f"r{n}", parent_id=f"s{n}", message=Message(
+            role="user", content=[ToolResultBlock(call, [Text(refs)])])),
+    ]
+
+
+def test_tools_loaded_by_search_reads_the_stored_tool_references() -> None:
+    from fluid.engine.delegated import tools_loaded_by_search
+
+    nodes = _search_nodes("ts-1", _LOADED, 1) + _search_nodes("ts-2", (), 2)
+    assert tools_loaded_by_search(nodes) == {"ts-1": set(_LOADED)}
+    assert tools_loaded_by_search(nodes, since="r1") == {}
+    assert tools_loaded_by_search(nodes, since="unknown") == {"ts-1": set(_LOADED)}
+
+
+async def test_compaction_names_the_deferred_tools_it_unloaded(tmp_path) -> None:
+    """Claude Code keeps a deferred tool's schema while a ToolSearch result that
+    loaded it is in the conversation, and carries the list over its own summary
+    only. A Fluid answer's rows come back as text, so even a ToolSearch row kept
+    with its handle no longer loads anything (CLI 2.1.335): the put-back names
+    every deferred tool loaded since the previous Fluid answer, and the one call
+    that loads them again. Tools the bridge always loads are not named."""
+    from fluid.engine.delegated import _CompactionTxn
+
+    def answer(cid: str) -> _CompactionTxn:
+        return _CompactionTxn(
+            compaction_id=cid, handles=("u1",), checkpoint=None,
+            rows=[{"role": "user", "handle": "u1", "text": "",
+                   "toolResults": [{"tool_use_id": "ts-2", "text": ""}]}],
+        )
+
+    loop, written = await _loop(tmp_path, hooks=HookBus(),
+                                bridge_deferred=lambda name: name != "HistoryExpand")
+    nodes = _search_nodes("ts-1", _LOADED, 1) + _search_nodes(
+        "ts-2", ("mcp__fluid_bundled__mcp__builtins__Swarm",), 2)
+    for node in nodes:
+        await loop.store.append(loop.session_id, node)
+    loop._open_compaction(answer("cmp_t"))
+    output = await _fire_main_compact(loop, written)
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert ('ToolSearch with query "select:mcp__browser__browser_navigate,'
+            'mcp__fluid_bundled__mcp__builtins__Recall,'
+            'mcp__fluid_bundled__mcp__builtins__Swarm"') in context
+    assert "HistoryExpand" not in context
+    [record] = _restorations(loop)
+    assert {"name": "tools", "status": "delivered"}.items() <= next(
+        s for s in record.data["sections"] if s["name"] == "tools").items()
+
+    # The next Fluid answer names only what was loaded after that note.
+    _boundary(loop)
+    for node in _search_nodes("ts-3", ("mcp__fluid_bundled__Plan",), 3):
+        await loop.store.append(loop.session_id, node)
+    loop._open_compaction(answer("cmp_u"))
+    output = await _fire_main_compact(loop, written)
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert 'ToolSearch with query "select:mcp__fluid_bundled__Plan"' in context
+
+
+async def test_the_tools_note_goes_out_ahead_of_a_long_brief(tmp_path) -> None:
+    """A brief longer than one hook answer is cut into parts; the short tools
+    note of the same rank must still reach the first one, or Claude's first
+    request after the compaction has neither the schema nor the reload query."""
+    from fluid.engine.delegated import HOOK_CONTEXT_INLINE_CHARS, _CompactionTxn
+    from fluid.messages import Message, Text
+    from fluid.store.base import SessionNode
+
+    loop, written = await _loop(tmp_path, hooks=HookBus(), bridge_deferred=lambda name: True)
+    brief = "".join(f"brief line {i:05d}\n" for i in range(800))  # ~13k, over one answer
+    await loop.store.append(loop.session_id, SessionNode(
+        node_id="r0", parent_id=None, message=Message(role="user", content=[Text(brief)])))
+    for node in _search_nodes("ts-1", ("mcp__fluid_bundled__Plan",), 1, parent="r0"):
+        await loop.store.append(loop.session_id, node)
+    loop._open_compaction(_CompactionTxn(
+        compaction_id="cmp_b", handles=("u1",), checkpoint=None,
+        rows=[{"role": "user", "handle": "u1", "text": "", "toolResults": []}]))
+    output = await _fire_main_compact(loop, written)
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert len(context) <= HOOK_CONTEXT_INLINE_CHARS
+    assert "brief line 00000" in context and "[instructions continues" in context
+    assert 'ToolSearch with query "select:mcp__fluid_bundled__Plan"' in context
+
+
+async def test_tools_stay_named_until_their_note_went_out_whole(tmp_path) -> None:
+    """The mark past named loads moves only on delivery: a note a later
+    compaction replaced before it went out names the same tools again."""
+    loop, _ = await _loop(tmp_path, hooks=HookBus(), bridge_deferred=lambda name: True)
+    nodes = _search_nodes("ts-1", ("mcp__fluid_bundled__Plan",), 1)
+    first = loop._unloaded_tools_section(nodes)
+    again = loop._unloaded_tools_section(nodes)  # the first never went out
+    assert first is not None and again is not None and again.text == first.text
+    again.on_delivered()
+    assert loop._unloaded_tools_section(nodes) is None
+    later = nodes + _search_nodes("ts-2", ("mcp__fluid_bundled__mcp__builtins__Recall",), 2)
+    section = loop._unloaded_tools_section(later)
+    assert section is not None and "Recall" in section.text and "Plan" not in section.text
+
+
+async def test_no_tools_note_without_a_fluid_answer(tmp_path) -> None:
+    """Claude Code's own summarizer carries loaded tools over itself
+    (``pre_compact_discovered_tools``): nothing to name then."""
+    loop, written = await _loop(tmp_path, hooks=HookBus(), bridge_deferred=lambda name: True)
+    for node in _search_nodes("ts-1", _LOADED, 1):
+        await loop.store.append(loop.session_id, node)
+    output = await _fire_main_compact(loop, written)
+    context = (output.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+    assert "ToolSearch" not in context
+
+
 async def test_sections_go_back_by_priority_and_only_whole_ones_are_credited(tmp_path) -> None:
     """The host's sections claim the note by priority, keep their order in it,
     and a section calls back only when the last of it went out."""
@@ -790,9 +950,12 @@ async def test_a_long_turn_gets_the_rest_of_the_note_at_its_next_tool_results(tm
 
 
 async def test_a_provider_past_its_limit_joins_the_queue_instead_of_vanishing(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, caplog,
 ) -> None:
-    """#755: a note not ready in time was skipped without a word and credited."""
+    """#755: a note not ready in time was skipped without a word and credited.
+    The late note still follows, so the empty first answer is not a warning."""
+    import logging
+
     from fluid.engine import delegated
 
     monkeypatch.setattr(delegated, "COMPACT_CONTEXT_TIMEOUT", 0.01)
@@ -806,7 +969,10 @@ async def test_a_provider_past_its_limit_joins_the_queue_instead_of_vanishing(
     mapper = _peer_ready(loop)
     loop._pending_peers = []
     loop._active_turn_id = mapper.turn_id
-    output = await _fire_main_compact(loop, written)
+    with caplog.at_level(logging.INFO, logger="fluid.engine.delegated"):
+        output = await _fire_main_compact(loop, written)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING
+                and "put back after the compaction" in r.getMessage()]
     assert "additionalContext" not in output.get("hookSpecificOutput", {})
     assert loop.last_restoration["complete"] is False
     assert loop.last_restoration["provider"] == "late"

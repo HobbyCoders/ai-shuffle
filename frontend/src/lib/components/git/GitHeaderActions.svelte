@@ -120,6 +120,31 @@
 	// confirmed yet.
 	const primaryDisabled = $derived(actionsBusy || snapshotPending);
 
+	// The chat's checkout lives on another worker (or this one) and is absent or
+	// still being prepared there: an expected state, shown as a neutral line.
+	const checkoutState = $derived(snapshot.checkoutState);
+	const checkoutWorker = $derived(checkoutState?.workerName ?? null);
+	const checkoutLabel = $derived(!checkoutState ? ''
+		: checkoutState.code === 'checkout_preparing'
+			? (checkoutWorker ? `Setting up on ${checkoutWorker}` : 'Checkout being set up')
+			: (checkoutWorker ? `Checkout on ${checkoutWorker}` : 'Checkout not set up'));
+	const checkoutSentence = $derived(!checkoutState ? ''
+		: checkoutState.code === 'checkout_preparing'
+			? `This chat's checkout on ${checkoutWorker ?? 'the worker that runs this chat'} is being set up.`
+			: `This chat's checkout lives on ${checkoutWorker ?? 'the worker that runs this chat'}. `
+				+ "It isn't set up there right now; the next time the chat runs, it will try to set it up.");
+	// The owner refused this chat's new branch for good: retrying cannot help,
+	// so the reason is readable on tap and Retry is a separate button.
+	const refusal = $derived(snapshot.checkoutRefusal);
+	const refusalLabel = $derived(refusal?.workerName ? `Branch refused on ${refusal.workerName}` : 'Branch refused');
+	// A new turn prepares the checkout on its owner: look again from the start.
+	let wasStreaming = false;
+	$effect(() => {
+		const streaming = isStreaming;
+		if (streaming && !wasStreaming) untrack(() => { void git.recheckCheckout(); });
+		wasStreaming = streaming;
+	});
+
 	// Slow, visibility-gated PR/CI refresh: PR merges, reviews and CI results
 	// happen on GitHub and are otherwise invisible until a session switch. It
 	// runs only while this header is mounted (i.e. actually visible) and only
@@ -533,7 +558,21 @@
 
 {#if !repositoryAbsent}
 <div class="git-actions" class:sheet-layout={sheetLayout}>
-	{#if error}
+	{#if refusal}
+		<details class="enclosing-repository checkout-elsewhere">
+			{#if compact}
+				<summary class="git-btn compact-btn tone-blocked" aria-label={`${refusalLabel}. Show why`} title={refusal.message}>
+					<span class="cg-glyph"><TriangleAlert size={20} strokeWidth={1.6} /></span>
+				</summary>
+			{:else}
+				<summary class="git-btn" title={refusal.message}><TriangleAlert size={13} /> <span class="checkout-label">{refusalLabel}</span></summary>
+			{/if}
+			<div class="checkout-popover" role="alert">
+				<p>{refusal.message}</p>
+				<button class="git-btn" onclick={() => git.retryLoad()}>Retry</button>
+			</div>
+		</details>
+	{:else if error}
 		{#if compact}
 			<button class="git-btn compact-btn tone-blocked" title={error} aria-label="Git unavailable. Retry" onclick={() => git.retryLoad()}>
 				<span class="cg-glyph"><TriangleAlert size={20} strokeWidth={1.6} /></span>
@@ -543,6 +582,19 @@
 				<TriangleAlert size={13} /> Git unavailable · Retry
 			</button>
 		{/if}
+	{:else if checkoutState}
+		<!-- Opening it again starts a new round of checks (1 s, 2 s, 5 s, 15 s). -->
+		<details class="enclosing-repository checkout-elsewhere"
+			ontoggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) void git.recheckCheckout(); }}>
+			{#if compact}
+				<summary class="git-btn compact-btn" aria-label={checkoutSentence} title={checkoutSentence}>
+					<span class="cg-glyph"><GitBranch size={20} strokeWidth={1.6} /></span>
+				</summary>
+			{:else}
+				<summary class="git-btn" title={checkoutSentence}><GitBranch size={14} /> <span class="checkout-label">{checkoutLabel}</span></summary>
+			{/if}
+			<p role="status">{checkoutSentence}</p>
+		</details>
 	{:else if snapshot.status?.enclosing_repository_root}
 		<details class="enclosing-repository">
 			<summary class="git-btn"><GitBranch size={14} /> Inside repository</summary>
@@ -874,7 +926,12 @@
 {/if}
 
 <style>
-	.enclosing-repository p {
+	.checkout-elsewhere summary { list-style: none; }
+	.checkout-elsewhere summary::-webkit-details-marker { display: none; }
+	.checkout-label { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+
+	.enclosing-repository > p,
+	.checkout-popover {
 		position: absolute;
 		right: 0;
 		z-index: 40;
@@ -887,6 +944,8 @@
 		font-size: 12px;
 		overflow-wrap: anywhere;
 	}
+	.checkout-popover p { margin: 0 0 8px; }
+	.checkout-popover .git-btn { margin-left: auto; }
 	.git-actions {
 		position: relative;
 		display: flex;

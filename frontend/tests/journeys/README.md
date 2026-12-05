@@ -67,7 +67,7 @@ map against the same checkout without changing `map.json`.
 
 Hosted CI deliberately builds only the desktop bundle. Phone variants exercise
 that responsive UI, not `/mobile/`. Native cases in `notes-writing`, `rail-more`,
-`view-shell-back`, `automations` and the transcript/composer journeys are opt-in with
+`view-shell-back`, `back-navigation`, `automations` and the transcript/composer journeys are opt-in with
 `--mobile-shell`; their default cases retain the same phone-width behaviour.
 For native evidence, build both bundles (`cd frontend && npm run build`), stamp
 with `python -m app.preview stamp`, and start the dev instance with `--no-vite`.

@@ -108,6 +108,38 @@ def _build_phase(phase: str) -> None:
         timing.mark(phase)
 
 
+# Tool servers the options build imports on first use. Importing them (the
+# ``mcp`` package and its pydantic models, mostly) cost the first turn after a
+# start about 200-450 ms of its tools and mcp_servers phases.
+TURN_WARM_MODULES = (
+    "app.mcp.ai_tools_sdk",
+    "app.mcp.builtin_tools",
+    "app.mcp.app_config_sdk",
+    "app.mcp.vault_sdk",
+)
+
+
+def warm_turn_imports() -> None:
+    """Import ``TURN_WARM_MODULES`` ahead of the first turn. A turn that
+    arrives first waits on Python's import lock for the same import it would
+    have done itself."""
+    import importlib
+
+    for name in TURN_WARM_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 - the build imports it again and reports
+            logger.debug("Turn warm-up could not import %s", name, exc_info=True)
+
+
+async def warm_turn_imports_after_start(delay_seconds: float = 5.0) -> None:
+    """Run ``warm_turn_imports`` on a worker thread once the app is serving.
+    The delay keeps its CPU work (it holds the GIL) out of the start itself:
+    started at once, it put up to 0.5 s on the time to the first answer."""
+    await asyncio.sleep(delay_seconds)
+    await asyncio.to_thread(warm_turn_imports)
+
+
 def computer_use_virtual_size(cfg: Any) -> tuple[int, int]:
     """The computer-use screenshot target, inside what reaches the model
     unscaled (1568 px long edge, ~1.15 MP; see ``scaling.fit_virtual_size``,
@@ -621,7 +653,7 @@ def _session_runtime(
     """``{"execution_mode", "base_branch", "placement_where"}`` for this session.
 
     Worktree mode is a v2 checkout bound to a branch; its base branch comes
-    from the legacy worktree row when there is one, else ``main``.
+    from the legacy worktree row when there is one, else None (unknown).
     ``placement_where`` is an EXPLICIT
     ``sessions.placement["where"]`` only: the implicit ``instance_id`` pin is
     every session, including the local lane, so surfacing it would say "shared
@@ -648,7 +680,9 @@ def _session_runtime(
         placement_where = None
     return {
         "execution_mode": execution_mode,
-        "base_branch": (base_branch or "main") if execution_mode == "worktree" else None,
+        # Unknown stays unknown (#1964): the chat may have forked from a
+        # default branch that is not ``main``, or from a picked branch.
+        "base_branch": (base_branch or None) if execution_mode == "worktree" else None,
         "placement_where": placement_where,
     }
 
@@ -2005,6 +2039,7 @@ def build_options_from_profile(
     # instead of firing on the profile default (which re-primes the prompt
     # cache on the wrong model).
     try:
+        from app.core.usage_sources import is_antigravity_row
         from app.mcp.builtin_tools import create_builtin_tools_server
         builtins_srv = create_builtin_tools_server(
             session_id=session_id,
@@ -2022,6 +2057,9 @@ def build_options_from_profile(
             # delegated (CLI) leg has no engine to publish them (ruling CE6).
             cwd=working_dir,
             workflow_guidance=True,  # aih_automatic_workflows below supplies it
+            # Antigravity resumes keep the first system prompt even when the
+            # tools change, so Monitor/Swarm keep their own park sentence there.
+            park_in_prompt=not is_antigravity_row(main_provider_row),
         )
         if builtins_srv:
             mcp_servers_dict["builtins"] = builtins_srv

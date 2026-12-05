@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { isAuthenticated: writable(true), isAdmin: writable(true) };
+	// session-switcher reads auth.current.status to skip a preview's device-key write.
+	return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable } = await import('svelte/store');
@@ -33,6 +34,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 });
 vi.mock('$lib/stores/sessionMode.svelte', () => ({ appMode: { current: 'chat', set: vi.fn() }, normalizeSessionMode: (mode: string) => mode || 'code' }));
 vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openSessionFromList: vi.fn(), followChatHistory: vi.fn() }));
+vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {} }));
 vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
 vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));

@@ -385,6 +385,12 @@ def _close_now(lease: Lease) -> None:
         del _holders[lease.session_id]
     if _rewinds.get(lease.session_id) is lease:
         del _rewinds[lease.session_id]
+    # Every task started during the turn copied the context that binds this
+    # lease, and a long-lived one (a shell, a delegation, a transport) keeps
+    # that copy after the chat leaves the pool. The abandon closure captures
+    # the turn's adapter and engine; an exited turn can never be abandoned,
+    # so let them go rather than retain a whole engine per old turn.
+    lease.abandon = None
     lease.exited.set()
     _wake_waiters(lease.session_id)
 

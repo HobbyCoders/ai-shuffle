@@ -299,3 +299,76 @@ def test_claude_path_never_keeps_the_native_skills_section(rendered):
             patch.object(compiler, "compile_prompt", with_native_skills):
         compiled, _full, _specs = compile_fixture(leg="claude")
     assert "deploy: Read it" in compiled.text and "native-only" not in compiled.text
+
+
+# ─── each deduplicated rule still reaches every path, once ──────────────────
+# prompt-dedupe (Dec 2026): a rule repeated across the system prompt and tool
+# descriptions is kept in one place. These pin where each copy now lives and
+# that every path still receives it.
+PIPE_RULE_BASH = "NEVER pipe a build or test through tail/head/cat"
+PIPE_RULE_MONITOR = "masks the real exit code: keep the command whose result matters last"
+PIPE_RULE_CLAUDE = "Never pipe a build, test, push or merge into tail or head"
+
+
+def _received(leg):
+    """``(compiled text, {leaf name: description})`` the path is given."""
+    with patch("app.core.environment._is_git_repo", return_value=True):
+        compiled, _full, specs = compile_fixture(leg=leg)
+    return compiled.text, {s.name.rsplit("__", 1)[-1]: s.description or "" for s in specs}
+
+
+@pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
+def test_park_sentence_lives_in_the_background_block(leg):
+    from fluid.tools.fragments import CI_WAIT_GUIDANCE, END_TURN_ON_BACKGROUND
+
+    text, tools = _received(leg)
+    block = text[text.index("# Background work"):]
+    assert END_TURN_ON_BACKGROUND in block.split("\n#", 1)[0]
+    assert text.count(END_TURN_ON_BACKGROUND) == 1
+    # A resumed Antigravity chat keeps its first system prompt when the tools
+    # change, so there Monitor and Swarm keep their own copy.
+    for name in ("Monitor", "Swarm"):
+        assert (END_TURN_ON_BACKGROUND in tools[name]) is (leg == "antigravity"), name
+    # Monitor keeps its own trigger and CI recipe on every path.
+    assert CI_WAIT_GUIDANCE in tools["Monitor"]
+
+
+def test_native_tool_rules_each_have_one_carrier():
+    from fluid.tools.fragments import FRESH_PROCESS, READ_BEFORE_EDIT
+
+    text, tools = _received("native")
+    for rule, owner, other in (
+        (READ_BEFORE_EDIT, "Edit", "Read"),
+        (FRESH_PROCESS, "Bash", "Monitor"),
+        (PIPE_RULE_BASH, "Bash", "Monitor"),
+    ):
+        assert rule in tools[owner], owner
+        assert rule not in tools[other], other
+        assert text.count(rule) == 1, rule
+    # Monitor points at Bash for the shared rules and keeps the one it adds.
+    assert "same fresh-process and `cwd` rules" in tools["Monitor"]
+    assert PIPE_RULE_MONITOR in tools["Monitor"]
+    assert "Prefer Read over cat/head/tail via Bash." in tools["Read"]
+    assert PIPE_RULE_CLAUDE not in text
+
+
+def test_claude_path_keeps_its_one_line_pipe_rule():
+    text, _tools = _received("claude")
+    assert text.count(PIPE_RULE_CLAUDE) == 1
+    assert PIPE_RULE_BASH not in text
+
+
+@pytest.mark.parametrize("park_in_prompt", [False, True])
+def test_standalone_descriptions_keep_the_park_sentence(park_in_prompt):
+    """Without a host prompt that states it, Monitor and Swarm still say it."""
+    from fluid.tools.builtins import monitor, swarm
+    from fluid.tools.fragments import END_TURN_ON_BACKGROUND
+
+    from app.mcp.builtin_tools import _monitor_description
+
+    for text in (monitor.describe(park_in_prompt=park_in_prompt),
+                 swarm.describe(park_in_prompt=park_in_prompt),
+                 _monitor_description(park_in_prompt=park_in_prompt)):
+        assert (END_TURN_ON_BACKGROUND in text) is (not park_in_prompt)
+    # Swarm without Task has no background block to lean on.
+    assert END_TURN_ON_BACKGROUND in swarm.describe(frozenset({"Swarm"}), park_in_prompt=True)
