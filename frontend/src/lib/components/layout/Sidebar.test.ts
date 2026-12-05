@@ -1652,6 +1652,23 @@ describe('A row the user is on keeps its section', () => {
 		expect(ids('active')).toEqual(['one', 'two']);
 	});
 
+	it('drops the kept lane when a full page opens while the drawer is shut, though the chat id stays', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open('one');
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one', 'two']);
+		first.unmount();
+
+		// Settings keeps chat one's id; chat one fails meanwhile; the user
+		// comes back to it and opens the drawer.
+		mocks.activeView.set({ type: 'settings' });
+		mocks.sessions.set([{ ...rows[0], last_turn_failed: true }, rows[1]]);
+		mocks.activeView.set({ type: 'session' });
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
 	it('holds the row whose Snooze picker is open, and lets it move once the picker closes', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);
@@ -1665,6 +1682,34 @@ describe('A row the user is on keeps its section', () => {
 		await tick();
 		expect(ids('active')).toEqual(['one', 'two']);
 		await fireEvent.keyDown(window, { key: 'Escape' });
+		await tick();
+		await tick();
+		expect(ids('needs-you')).toEqual(['two']);
+	});
+
+	it('hands keyboard focus back to the Snooze button on Escape even if the chat changed section behind the picker', async () => {
+		const rows = [chat('one', 1), chat('two', 2)];
+		mocks.sessions.set(rows);
+		open(null);
+		render(Sidebar, { props: sidebarProps });
+		const snooze = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]')!;
+		snooze.focus();
+		await fireEvent.click(snooze);
+		await tick();
+		await tick();
+		// Focus is in the picker, out of the list.
+		expect(document.querySelector('.list')!.contains(document.activeElement)).toBe(false);
+		mocks.sessions.set([rows[0], { ...rows[1], last_turn_failed: true }]);
+		await tick();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await tick();
+		await tick();
+		const back = cardFrame('Chat two').querySelector<HTMLElement>('[aria-label="Snooze chat"]');
+		expect(document.activeElement).toBe(back);
+		// Focus now holds the row; it moves once focus leaves the list.
+		expect(ids('active')).toEqual(['one', 'two']);
+		back!.blur();
+		await fireEvent.focusOut(back!, { relatedTarget: document.body });
 		await tick();
 		expect(ids('needs-you')).toEqual(['two']);
 	});

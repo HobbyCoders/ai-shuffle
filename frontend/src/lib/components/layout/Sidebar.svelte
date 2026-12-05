@@ -1,6 +1,7 @@
 <script module lang="ts">
 	import type { Lane } from './sidebar/lanes';
 	import { activeSession as openSession } from '$lib/stores/active-session';
+	import { activeView as shownView, viewOwnsPanel } from '$lib/stores/layout.svelte';
 
 	/** The section each row was last shown in. While the list is mounted it
 	 *  covers every row on screen. When a narrow window's drawer (or the
@@ -19,8 +20,13 @@
 
 	// Leaving that chat while the list is unmounted ends its hold: the user
 	// is no longer on it, even if they come back before the drawer opens.
+	// A full page (Settings, Notes…) leaves the chat's id in place, so
+	// opening one counts as leaving too.
 	openSession.subscribe((s) => {
 		if (keptFor !== null && s?.sessionId !== keptFor) keepOnly(null);
+	});
+	shownView.subscribe((v) => {
+		if (keptFor !== null && viewOwnsPanel(v?.type)) keepOnly(null);
 	});
 
 	/** Tests only: start from a list that has shown nothing. */
@@ -93,7 +99,7 @@
 	import { vaultPending } from '$lib/stores/vault';
 	import { isTranscriptProseDismissed, proseQuestionDismissals, proseQuestionSessions, withoutSession } from '$lib/stores/session/prose-questions';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
-	import { activeView, layout, viewOwnsPanel, viewPanelTitles } from '$lib/stores/layout.svelte';
+	import { activeView, layout, viewPanelTitles } from '$lib/stores/layout.svelte';
 	import { viewPanel } from '$lib/stores/view-panel.svelte';
 	import ViewPanel from './view/ViewPanel.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
@@ -668,12 +674,23 @@
 	/** The row whose own Snooze button opened the picker: held while the
 	 *  picker is open, so Escape hands focus back to a button still there. */
 	let snoozePickerRow = $state<string | null>(null);
+	// Dismissing the picker (Escape, the scrim, Close) hands focus back in the
+	// same update that closes it; the hold lasts one tick longer so the button
+	// is still in place, and from then on focus in the row holds it. Picking a
+	// time releases it at once (applySnooze), since that row moves anyway.
+	$effect(() => {
+		const id = snoozePickerRow;
+		if (!id || sheet === 'snooze') return;
+		void tick().then(() => {
+			if (snoozePickerRow === id && sheet !== 'snooze') snoozePickerRow = null;
+		});
+	});
 	// The open chat holds its row only while the chat is what the user sees:
 	// another page keeps the chat's id but the user has left it.
 	const openChatId = $derived(viewOwnsPanel($activeView?.type) ? null : activeId);
 	const heldRowIds = $derived(
 		new Set(
-			[openChatId, hoveredRowId, focusedRowId, rowMenu?.id, sheet === 'snooze' ? snoozePickerRow : null].filter(
+			[openChatId, hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow].filter(
 				(id): id is string => !!id
 			)
 		)
@@ -1206,6 +1223,7 @@
 		const ids = snoozeTargets;
 		const fromRow = snoozeFromRow;
 		snoozeFromRow = null;
+		snoozePickerRow = null;
 		sheet = null;
 		snoozeTargets = [];
 		cancelSelection();
