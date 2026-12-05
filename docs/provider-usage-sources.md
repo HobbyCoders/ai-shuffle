@@ -215,19 +215,23 @@ failure time separately from the last success.
 
 ### Banked resets
 
-When a Codex or SuperGrok banked reset is consumed with outcome `reset`, windows
-already at 100% used are marked refilled in that provider's snapshot: 0% used,
-no reset time. The snapshot is dated to the reset so an older reading cannot
-replace it, the refill is shared with paired workers, and the Settings page that
-used the reset reloads usage for its panel and the usage popover. For 15 minutes
-on that worker, a newer reading that still carries one of those exhausted windows
-(same window type, reset time within two minutes) is stored with the refill
-instead: a response already in flight, or the provider repeating the old window
-for a moment. The consume response does not say which windows were reset, so
-windows below 100% keep their last reading, and the new window's reset time
-appears with the next observation: Codex headers on the next inference, or the
-next budgeted poll. Other outcomes leave usage as it is. The reset does not
-shorten the SuperGrok request budget.
+When a Codex or SuperGrok banked reset is consumed with outcome `reset`, the
+windows drawn as 100% used (at least 99.5% used, reset still ahead) are marked
+refilled in that provider's snapshot: 0% used, no reset time. When none is and
+the provider reset at least one window, the only live window is refilled; with
+several live windows below 100% the target is unknown and usage is left as it
+is. A 5-hour window whose reset has passed (retired on a plan without one) is
+never refilled. The snapshot is dated to the reset so an older reading cannot
+replace it, and the Settings page that used the reset reloads usage for its
+panel and the usage popover. For 15 minutes on that worker, a reading that
+still shows a refilled window type exhausted, whatever reset time it carries or
+lacks, is stored with the refill instead (or with the provider's latest reading
+of the new window): a response already in flight, or the provider repeating the
+old window for a moment. A fresh window is not used up within that time. The new
+window's reset time appears with the next observation: Codex headers on the next
+inference, or the next budgeted poll. Paired workers are not told about the
+reset; each keeps its own reading until its next observation. Other outcomes
+leave usage as it is. The reset does not shorten the SuperGrok request budget.
 
 ## Claude usage
 

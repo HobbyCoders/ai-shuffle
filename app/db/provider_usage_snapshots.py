@@ -237,17 +237,14 @@ def _lock_usage_generation(cursor, provider_id, provider_type, expected: Optiona
 
 #: How long after a banked reset a reading may still carry the window it
 #: refilled: a response already in flight, or the provider repeating the old
-#: window for a moment. Long enough to cover a poll interval.
+#: window for a moment. Long enough to cover a poll interval, far too short to
+#: use up a fresh window.
 RESET_GUARD_SECONDS = 15 * 60
-#: Reset times derived from reset-after headers drift by request latency.
-_RESET_MATCH_SECONDS = 120
-_reset_guards: Dict[str, tuple[float, List[tuple[Any, Optional[float]]]]] = {}
+#: Per provider: guard deadline (monotonic) and, per reset window type, the
+#: window to show instead of an exhausted reading (the refill, then the
+#: provider's latest reading of the new window).
+_reset_guards: Dict[str, tuple[float, Dict[Any, Dict[str, Any]]]] = {}
 _reset_guards_lock = threading.Lock()
-
-
-def _exhausted(window: Any) -> bool:
-    return (isinstance(window, dict) and isinstance(window.get("utilization"), (int, float))
-            and not isinstance(window.get("utilization"), bool) and window["utilization"] >= 100)
 
 
 def _epoch_seconds(value: Any) -> Optional[float]:
@@ -264,46 +261,71 @@ def _epoch_seconds(value: Any) -> Optional[float]:
     return number / 1000 if number > 1e12 else number
 
 
+def _live(window: Any) -> bool:
+    """A window with a usage reading whose reset has not passed (a passed one is
+    served as refilled already, and a retired 5-hour window is one)."""
+    if not isinstance(window, dict):
+        return False
+    used = window.get("utilization")
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        return False
+    resets_at = _epoch_seconds(window.get("resets_at"))
+    return resets_at is None or resets_at > time.time()
+
+
+def _exhausted(window: Any) -> bool:
+    # 99.5 and up is drawn as "100% used".
+    return _live(window) and window["utilization"] >= 99.5
+
+
 def _refilled(window: Dict[str, Any]) -> Dict[str, Any]:
     # The new window's reset time is unknown until the provider reports it.
     return {**window, "utilization": 0, "resets_at": None}
 
 
 def _guard_reset_windows(provider_id: str, windows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Answer a reading that still carries a just-reset window with the refill."""
+    """Answer a reading that still shows a just-reset window exhausted with the refill.
+
+    Any exhausted reading of a reset window's type counts, with or without a
+    reset time: a reset-after value repeated later, or none at all, does not
+    prove a new window, and a fresh window is not used up within the guard.
+    A reading of the new window below 100% is stored and shown from then on.
+    """
     with _reset_guards_lock:
         guard = _reset_guards.get(provider_id)
         if guard and guard[0] <= time.monotonic():
             _reset_guards.pop(provider_id, None)
             guard = None
-    if not guard:
-        return windows
+        if not guard:
+            return windows
+        shown = guard[1]
+        out = []
+        for window in windows:
+            kind = window.get("type") if isinstance(window, dict) else None
+            if kind in shown:
+                if _exhausted(window):
+                    window = dict(shown[kind])
+                elif _live(window):
+                    shown[kind] = dict(window)
+            out.append(window)
+        return out
 
-    def was_reset(window: Dict[str, Any]) -> bool:
-        resets_at = _epoch_seconds(window.get("resets_at"))
-        return _exhausted(window) and any(
-            window.get("type") == kind and (
-                resets_at == reset if resets_at is None or reset is None
-                else abs(resets_at - reset) <= _RESET_MATCH_SECONDS)
-            for kind, reset in guard[1])
 
-    return [_refilled(w) if was_reset(w) else w for w in windows]
+def refill_exhausted_provider_windows(provider_id: str, windows_reset: Any = None) -> int:
+    """Mark the windows a banked reset refilled as refilled.
 
-
-def refill_exhausted_provider_windows(provider_id: str) -> int:
-    """Mark windows at 100% used as refilled after a banked reset.
-
-    They read 0% used with no reset time until the provider reports the new
-    window. The row is dated now so an older reading cannot overwrite it, and
-    for ``RESET_GUARD_SECONDS`` a newer reading that still carries one of these
-    exhausted windows is stored with the refill instead. The refill is this
-    worker's own reading (peer provenance is dropped). Returns how many
-    windows were refilled.
+    Those are the windows drawn as 100% used (reset still ahead), or, when none
+    is and the provider reset at least one, the only live window. They read 0%
+    used with no reset time until the provider reports the new window. The row
+    is dated now so an older reading cannot overwrite it, and for
+    ``RESET_GUARD_SECONDS`` a newer reading that still shows one of them
+    exhausted is stored with the refill instead. Returns how many windows were
+    refilled.
     """
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT windows, raw, fetched_at FROM provider_usage_snapshots "
+            "SELECT windows, fetched_at FROM provider_usage_snapshots "
             "WHERE provider_id = %s FOR UPDATE",
             (provider_id,),
         )
@@ -311,21 +333,25 @@ def refill_exhausted_provider_windows(provider_id: str) -> int:
         if not rows:
             return 0
         windows = _parse_json_list(rows[0].get("windows"))
-        reset = [(w.get("type"), _epoch_seconds(w.get("resets_at"))) for w in windows if _exhausted(w)]
-        if not reset:
+        targets = [w for w in windows if _exhausted(w)]
+        live = [w for w in windows if _live(w)]
+        if not targets and len(live) == 1 and isinstance(windows_reset, int) and windows_reset >= 1:
+            targets = live
+        if not targets:
             return 0
-        raw = {k: v for k, v in (_parse_json_dict(rows[0].get("raw")) or {}).items()
-               if k not in {"source_worker", "observed_at"}}
+        refilled = [_refilled(w) if any(w is t for t in targets) else w for w in windows]
         fetched_at = max(int(time.time() * 1000), (rows[0].get("fetched_at") or 0) + 1)
         cursor.execute(
-            "UPDATE provider_usage_snapshots SET windows = %s, raw = %s, fetched_at = %s, "
+            "UPDATE provider_usage_snapshots SET windows = %s, fetched_at = %s, "
             "updated_at = %s WHERE provider_id = %s",
-            (json.dumps([_refilled(w) if _exhausted(w) else w for w in windows]), json.dumps(raw),
-             fetched_at, datetime.now(timezone.utc).isoformat(), provider_id),
+            (json.dumps(refilled), fetched_at, datetime.now(timezone.utc).isoformat(), provider_id),
         )
         with _reset_guards_lock:
-            _reset_guards[provider_id] = (time.monotonic() + RESET_GUARD_SECONDS, reset)
-        return len(reset)
+            _reset_guards[provider_id] = (
+                time.monotonic() + RESET_GUARD_SECONDS,
+                {t.get("type"): _refilled(t) for t in targets},
+            )
+        return len(targets)
 
 
 def get_provider_usage_raw(provider_id: str) -> dict[str, Any] | None:
