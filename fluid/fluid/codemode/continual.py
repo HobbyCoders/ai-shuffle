@@ -2120,14 +2120,15 @@ class Synthesizer:
     def _rule_groups(self) -> dict[tuple[str, str], list[Any]]:
         """The live learned rules (not user-kept, not disputed) by
         (family, scope), only groups of two or more, each in id order. A
-        merge's slot-contention flag whose contention is gone (settled: two
-        copies of one rule that differ only in letter case) is no dispute,
-        so the copy fold can archive one of them."""
+        rule with a stored dispute flag, settled or not, stays out until the
+        owner answers: the store refuses to merge it, so grouping it would
+        only make it the keeper its unflagged copies cannot fold into (and
+        spend a model call that can merge nothing)."""
         from fluid.codemode import behavior
 
         groups: dict[tuple[str, str], list[Any]] = {}
         for m in self._store.memories():
-            if is_rule_key(m.key) and not m.protected and not (m.conflicted and not m.conflict_settled):
+            if is_rule_key(m.key) and not m.protected and not (m.conflicted or m.conflict_settled):
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 

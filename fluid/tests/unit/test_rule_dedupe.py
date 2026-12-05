@@ -620,6 +620,25 @@ async def test_flagged_copies_of_one_wording_wait_for_the_owner(tmp_path):
     assert len(live_rules(a)) == 2
 
 
+async def test_unflagged_copies_still_fold_beside_a_flagged_oldest_copy(tmp_path):
+    """The oldest copy carries a dispute flag; two later unflagged copies of
+    the same wording still fold into one another, with no model call, and
+    the flagged copy waits for the owner."""
+    a, b, c = (SkillStore(tmp_path / n) for n in "abc")
+    oldest = learned(a, "When reviewing: read the diff first.")
+    learned(b, "when reviewing: read the diff first.")
+    learned(c, "When reviewing: READ the diff first.")
+    sync(a, b)
+    sync(a, c)
+    assert len(live_rules(a)) == 3
+    flag_conflicted(a, oldest.id)
+    reply = Reply()
+    await synth(a, reply).merge_duplicate_rules()
+    left = live_rules(a)
+    assert len(left) == 2 and oldest.id in {m.id for m in left}
+    assert reply.prompts == []
+
+
 def sync(a, b):
     a._facts.merge(b._facts.export())
     b._facts.merge(a._facts.export())
