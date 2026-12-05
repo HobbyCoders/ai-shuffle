@@ -229,9 +229,9 @@ no reset time. They are picked in one ordered rule:
    (an expired weekly reading may have rolled over on its own).
 3. Take whole ranks in that order while each fits in the response's
    `windows_reset` count, and stop at the first rank larger than what is left:
-   the count cannot single out which of its windows was reset (two windows at
-   100% with a count of 1 refill nothing). Without a count, every window shown
-   as 100% is taken.
+   the count cannot single out which of its windows was reset (two live
+   windows at 100% with a count of 1 refill nothing). Without a count, every
+   window shown as 100% is taken.
 
 The snapshot is dated to the reset so an older reading cannot replace it, and
 the Settings page that used the reset reloads usage for its panel and the usage
