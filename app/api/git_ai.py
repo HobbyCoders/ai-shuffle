@@ -85,7 +85,8 @@ _WORD_RE = re.compile(r'\S+')
 
 def _is_plain_word(token: str) -> bool:
     """A word of the task itself: letters (any script) and underscores, joined
-    by single hyphens or apostrophes ("auto-attachment", "Don't", "snake_case"),
+    by single hyphens, or by apostrophes between ASCII letters ("auto-attachment",
+    "Don't", "snake_case"),
     optionally in parentheses and with one trailing mark ("Fix:", "saving!").
     Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
     can be a path, address, file name, key or quoted text."""
@@ -97,13 +98,20 @@ def _is_plain_word(token: str) -> bool:
         token = token[:-1]
     last = ''
     for ch in token:
+        ascii_letter = ch.isascii() and ch.isalpha()
+        # An apostrophe sits between two ASCII letters ("Don't"); elsewhere
+        # ("L’Éclipse") it may begin a pasted name.
+        if last == 'apostrophe' and not ascii_letter:
+            return False
         if ch == '_' or ch.isalpha():
-            last = 'letter'
-        elif ch in "-'’" and last == 'letter':
+            last = 'ascii' if ascii_letter else 'letter'
+        elif ch == '-' and last in ('ascii', 'letter'):
             last = 'joiner'
+        elif ch in "'’" and last == 'ascii':
+            last = 'apostrophe'
         else:
             return False
-    return last == 'letter'
+    return last in ('ascii', 'letter')
 
 
 def _plain_lead(msg: str) -> str:

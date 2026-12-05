@@ -57,5 +57,7 @@
 	{ "message": "Deploy to build.internal.example tonight", "branch": "feat/deploy" },
 	{ "message": "Fix issue 42 in the login form", "branch": "fix/issue" },
 	{ "message": "(Tidy) the footer, then the header.", "branch": "feat/tidy-footer-then-header" },
-	{ "message": "Résumé upload — keep it private", "branch": "feat/resume-upload" }
+	{ "message": "Résumé upload — keep it private", "branch": "feat/resume-upload" },
+	{ "message": "Open L’Éclipse Payroll.xlsx", "branch": "feat/open" },
+	{ "message": "Don’t drop the user’s drafts", "branch": "feat/dont-drop-users-drafts" }
 ]

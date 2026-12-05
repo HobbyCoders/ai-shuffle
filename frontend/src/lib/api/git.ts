@@ -627,11 +627,13 @@ function inferPrefix(lead: string): string {
 }
 
 const LETTER = /^\p{L}$/u;
+const ASCII_LETTER = /^[A-Za-z]$/;
 const TRAILING_MARKS = new Set(['.', ',', '!', '?', ';', ':']);
 
 /**
  * A word of the task itself: letters (any script) and underscores, joined by
- * single hyphens or apostrophes ("auto-attachment", "Don't", "snake_case"),
+ * single hyphens, or by apostrophes between ASCII letters ("auto-attachment",
+ * "Don't", "snake_case"),
  * optionally in parentheses and with one trailing mark ("Fix:", "saving!").
  * Anything else (a digit, dot, colon, slash, @, quote mark or other symbol)
  * can be a path, address, file name, key or quoted text. Same rule as
@@ -644,11 +646,16 @@ function isPlainWord(token: string): boolean {
     if (word.endsWith(')')) word = word.slice(0, -1);
     let last = '';
     for (const ch of word) {
-        if (ch === '_' || LETTER.test(ch)) last = 'letter';
-        else if ((ch === '-' || ch === "'" || ch === '’') && last === 'letter') last = 'joiner';
+        const asciiLetter = ASCII_LETTER.test(ch);
+        // An apostrophe sits between two ASCII letters ("Don't"); elsewhere
+        // ("L’Éclipse") it may begin a pasted name.
+        if (last === 'apostrophe' && !asciiLetter) return false;
+        if (ch === '_' || LETTER.test(ch)) last = asciiLetter ? 'ascii' : 'letter';
+        else if (ch === '-' && (last === 'ascii' || last === 'letter')) last = 'joiner';
+        else if ((ch === "'" || ch === '’') && last === 'ascii') last = 'apostrophe';
         else return false;
     }
-    return last === 'letter';
+    return last === 'ascii' || last === 'letter';
 }
 
 /**
