@@ -369,6 +369,7 @@
 				"frontend/src/lib/components/layout/SessionCard*",
 				"frontend/src/lib/components/layout/session-card-data*",
 				"frontend/src/lib/components/layout/workspace-catalog*",
+				"frontend/src/lib/components/chat/BranchSelector*",
 				"app/db/turns.py",
 				"app/core/lifecycle_events.py",
 				"app/core/session_runtime.py",
