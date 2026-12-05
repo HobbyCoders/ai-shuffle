@@ -47,6 +47,14 @@ const CLAUDE_AGENT = 'Dev (Claude Code)';
 
 let counter = 0;
 const uniq = () => `${Date.now().toString(36)}${(counter++).toString(36)}`;
+/** Five letters, different each run: a word that keeps a typed branch name
+ *  unique without changing its length class (or looking private). */
+const tag = () => {
+	let n = Date.now() * 10 + (counter++ % 10);
+	let s = '';
+	for (let i = 0; i < 5; i++) { s += String.fromCharCode(97 + (n % 26)); n = Math.floor(n / 26); }
+	return s;
+};
 
 async function openNewChat({ page, status }, agent = AGENT) {
 	await page.goto(status.urls.ui);
@@ -495,7 +503,7 @@ async function chipGeometryAt(page, width) {
 
 /**
  * Boundary sweep: one staged row, held after Send, measured at every width in
- * SWEEP_WINDOWS showing the branch named from `words`. At each width every
+ * SWEEP_WINDOWS showing the branch named from `words()`. At each width every
  * chip meets the chip rules; the widest composer keeps one line. Setup sends
  * and holds the session (resizing is not a user journey and stays out of the
  * recording); `act` lets the worktree POST go and records the bind and reply.
@@ -512,7 +520,7 @@ function chipSweep(name, words) {
 			await stageNames(ctx, 1440);
 			await page.waitForTimeout(1000);
 			await page.evaluate(() => { window.__chipProbe.armed = true; window.__chipProbe.sampling = false; });
-			await typeAndSend(ctx, label, words);
+			await typeAndSend(ctx, label, words());
 			const sweep = async (state) => {
 				await page.waitForFunction((s) => window.__chipGeometry()?.state === s, state, { timeout: 30_000 });
 				const out = [];
@@ -558,7 +566,7 @@ function chipSweep(name, words) {
  * cannot tell whether the cap itself leaves an ordinary generated name room.
  * The row is held after Send (the staged row; before Send the composer shows
  * the sentence row instead) and read at each width showing the branch named
- * from `words`: one line, the chip rules met, and the name shown whole
+ * from `words()`: one line, the chip rules met, and the name shown whole
  * whenever its line has unused room (always, at the widest composer).
  */
 function chipWideOrdinary(words) {
@@ -573,7 +581,7 @@ function chipWideOrdinary(words) {
 			await stageNames(ctx, 1440, ORDINARY);
 			await page.waitForTimeout(1000);
 			await page.evaluate(() => { window.__chipProbe.armed = true; window.__chipProbe.sampling = false; });
-			await typeAndSend(ctx, label, words);
+			await typeAndSend(ctx, label, words());
 			await page.waitForFunction(() => window.__chipGeometry()?.state === 'generated', null, { timeout: 30_000 });
 			const branch = await page.evaluate(() => window.__chipProbe.branch);
 			// The window whose composer is closest to 640px; the composer only
@@ -1012,13 +1020,15 @@ await runJourney({
 		narrowChips(600),
 		// Every width from a 480px composer to the widest desktop, with a short
 		// and a long generated name: the row's lines never follow the name.
-		// The words name the branch locally: fix/ui and
-		// fix/overlong-staged-branchlabel-truncation-regression.
-		chipSweep('short', 'Fix ui'),
-		chipSweep('long', 'Fix overlong staged branchlabel truncation regression'),
+		// The words name the branch locally, with a word unique to the run so
+		// a rerun never meets the last run's branch (its retry would rename the
+		// label mid-sweep): fix/ui-<tag> and fix/<tag>-overlong-staged-branchl…
+		// cut at the name's cap.
+		chipSweep('short', () => `Fix ui ${tag()}`),
+		chipSweep('long', () => `Fix ${tag()} overlong staged branchlabel truncation regression`),
 		// Ordinary names with room to spare: a typical generated name
-		// (fix/composer-layout-shift) must not be cut off by the chip's cap.
-		chipWideOrdinary('Fix composer layout shift')
+		// (fix/composer-layout-shift-<tag>) must not be cut off by the chip's cap.
+		chipWideOrdinary(() => `Fix composer layout shift ${tag()}`)
 	],
 	allow: [
 		{
