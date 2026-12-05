@@ -173,7 +173,7 @@ Output format — nothing else:
 - new behaviour rule:
   <rule applies_to="all" quote="exact words from the [user] entry">When X: do Y.</rule>
 - to rewrite a listed rule: <rule id="m7" applies_to="gpt" quote="...">When X: do Y.</rule>
-- to fold listed near-duplicates (same models) into it: add replaces="m9 m12"; they are archived.
+- to fold listed near-duplicates (same models and scope) into it: add replaces="m9 m12"; they are archived.
   The rule must still say everything each rule it replaces says
 - to remove a rule: <delete-memory id="m7"/>
 - a rule listed as "user-kept" was edited by the owner: never rewrite or delete it
@@ -1995,14 +1995,17 @@ class Synthesizer:
         same text spacing and letter case aside (behavior.same_rule), is
         archived into the oldest after every pass, with no model call: it
         also folds the copies two workers can each save. The model merge runs
-        once per store (RULE_MERGE_VERSION in its meta.json): calls list the
+        once per scope (RULE_MERGE_VERSION in the store's meta.json, per
+        scope under ``checked``, and store-wide once no unchecked group is
+        left), and a chat's close sends only the global rules and its own
+        project's, on its own route, like its learner pass: calls list the
         rules RULE_MERGE_PROMPT_CHARS of groups at a time and name, per set
         of rules that repeat each other, the listed rule that already says
         all of them; the rest are archived into it. Nothing is reworded:
         that a reworded rule asks for the same thing is a judgement no word
         test proves, so the merge only archives, and every archive is on
-        the Learner page with its text. Completion is recorded only once
-        every group was checked, so an interrupted merge runs again, and a
+        the Learner page with its text. A scope is recorded checked only once
+        every group of it was, so an interrupted merge runs again, and a
         rule archived already is no longer listed. Each worker merges its own
         copy; two that archive the same rule into the same one sync as the
         same change, two that kept each other's rule leave both live (the
@@ -2020,6 +2023,12 @@ class Synthesizer:
             merged: dict[str, list[str]] = {
                 str(k): [str(i) for i in v] for k, v in (record.get("merged") or {}).items()
                 if isinstance(v, list)}
+            checked: dict[str, int] = {}
+            for scope_key, version in (record.get("checked") or {}).items():
+                try:
+                    checked[str(scope_key)] = int(version)
+                except (TypeError, ValueError):
+                    continue
             changed: list[str] = []
             errors: list[str] = []
             usage: dict[str, int] = {}
@@ -2032,6 +2041,8 @@ class Synthesizer:
                 # A ``quiet`` exit (a spent daily budget, which every chat's
                 # close would meet again) is logged only when something landed.
                 progress: dict[str, Any] = {"merged": merged}
+                if checked:
+                    progress["checked"] = checked
                 if ran_once:
                     progress.update(version=record["version"], at=record.get("at"))
                 elif done:
@@ -2061,7 +2072,20 @@ class Synthesizer:
             if ran_once or time.time() < float(record.get("retry_at") or 0.0):
                 # The copy fold runs after every pass, with no model call.
                 return finish(quiet=True) if changed else []
-            pending = self._rule_groups()
+            # The model sees only the rules this chat's learner already reads
+            # (global and this chat's project) on this chat's route, never
+            # another project's. A scope is recorded checked once all its
+            # groups were; the store is done once no unchecked group is left.
+            scopes = {"global", *([self._project] if self._project else [])}
+            pending = {key: members for key, members in self._rule_groups().items()
+                       if key[1] in scopes and checked.get(key[1], 0) < RULE_MERGE_VERSION}
+            if not pending:
+                fresh = {s for s in scopes if checked.get(s, 0) < RULE_MERGE_VERSION}
+                checked.update(dict.fromkeys(fresh, RULE_MERGE_VERSION))
+                left = any(checked.get(key[1], 0) < RULE_MERGE_VERSION for key in self._rule_groups())
+                if fresh or not left or changed:
+                    return finish(done=not left, quiet=True)
+                return []
             while pending:
                 prompt, shown, pending = _rule_merge_listing(pending)
                 if not shown:
@@ -2089,16 +2113,21 @@ class Synthesizer:
                     raise
                 add_usage(call_usage)
                 changed += self._apply_rule_merges(text, shown, errors, merged)
-            return finish(done=True)
+            checked.update(dict.fromkeys(scopes, RULE_MERGE_VERSION))
+            left = any(checked.get(key[1], 0) < RULE_MERGE_VERSION for key in self._rule_groups())
+            return finish(done=not left)
 
     def _rule_groups(self) -> dict[tuple[str, str], list[Any]]:
         """The live learned rules (not user-kept, not disputed) by
-        (family, scope), only groups of two or more, each in id order."""
+        (family, scope), only groups of two or more, each in id order. A
+        merge's slot-contention flag whose contention is gone (settled: two
+        copies of one rule that differ only in letter case) is no dispute,
+        so the copy fold can archive one of them."""
         from fluid.codemode import behavior
 
         groups: dict[tuple[str, str], list[Any]] = {}
         for m in self._store.memories():
-            if is_rule_key(m.key) and not m.protected and not (m.conflicted or m.conflict_settled):
+            if is_rule_key(m.key) and not m.protected and not (m.conflicted and not m.conflict_settled):
                 groups.setdefault((behavior.rule_family(m.key) or "", m.scope), []).append(m)
         return {k: sorted(v, key=lambda m: m.id) for k, v in sorted(groups.items()) if len(v) >= 2}
 
@@ -2501,8 +2530,8 @@ class Synthesizer:
         return lines
 
     def _rule_lines(self) -> list[str]:
-        """The current behaviour rules in scope (id, applies_to, owner flag,
-        text) and the default rule family (this learner's session model) for
+        """The current behaviour rules in scope (id, applies_to, scope,
+        owner flag, text) and the default rule family (this learner's session model) for
         [user] lines journaled without a model. Bounded by
         behavior.RULES_PROMPT_CHARS, like the section sessions render."""
         from fluid.codemode.behavior import RULES_PROMPT_CHARS, family_for, rule_family
@@ -2522,7 +2551,8 @@ class Synthesizer:
         budget = RULES_PROMPT_CHARS
         for m in rules:
             flag = " user-kept" if m.protected else ""
-            line = f"[{m.id}] applies_to={rule_family(m.key)}{flag}: {m.text}"
+            where = "global" if m.scope == "global" else "project"
+            line = f"[{m.id}] applies_to={rule_family(m.key)} scope={where}{flag}: {m.text}"
             if len(line) + 1 > budget:
                 break
             budget -= len(line) + 1
@@ -2730,7 +2760,11 @@ class Synthesizer:
                 if twin is not None:
                     # The same rule is re-learned as it stands, never a copy.
                     old, rule_id, body = twin, twin.id, twin.text
+            # The scope the saved rule ends up in: its explicit scope, else
+            # the rewritten rule's, else global (as save_memory resolves it).
+            keeper_scope = scope or (old.scope if old is not None else "global")
             folds = []
+            other_scope = []
             for other in replaced:
                 prior = listed.get(other)
                 if prior is None:
@@ -2741,8 +2775,18 @@ class Synthesizer:
                     continue
                 elif behavior.rule_family(prior.key) != applies_to:
                     errors.append(f"rule {other!r}: only a rule for the same models can be merged")
+                elif (prior.scope or "global") != keeper_scope:
+                    other_scope.append(other)
                 else:
                     folds.append(prior)
+            if other_scope:
+                # Refused before anything is saved: a rewrite that folds in a
+                # rule of another scope would carry that rule's wording into
+                # the keeper's scope (a project's instruction into every
+                # project) while the archive of the other rule is refused.
+                errors.append(f"{label}: replaces {' '.join(other_scope)} of another scope; "
+                              "only rules of the same scope can be merged")
+                continue
             if old is None:
                 learned = sum(1 for m in self._store.memories()
                               if behavior.is_rule_key(m.key) and not m.protected)
@@ -2781,7 +2825,7 @@ class Synthesizer:
 
         same = [m for m in self._store.memories()
                 if is_rule_key(m.key) and behavior.rule_family(m.key) == applies_to
-                and m.scope == scope and not (m.conflicted or m.conflict_settled)
+                and m.scope == scope and not (m.conflicted and not m.conflict_settled)
                 and behavior.same_rule(m.text, body)]
         return max(same, key=lambda m: (bool(m.protected), *_rule_age(m))) if same else None
 

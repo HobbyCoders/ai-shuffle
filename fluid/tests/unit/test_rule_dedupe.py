@@ -263,6 +263,30 @@ def test_a_new_rule_with_replaces_rewrites_the_first_rule_it_names(tmp_path):
     assert [(m.id, m.text) for m in live_rules(store)] == [(first.id, REVIEW_MERGED)]
 
 
+def test_replaces_of_another_scope_is_refused_before_the_keeper_is_saved(tmp_path):
+    """A project's learner rewriting global m1 to fold in its project-only
+    m2 would carry the project's instruction into every project: refused
+    whole, so neither rule changes. The listing names each rule's scope."""
+    store = SkillStore(tmp_path)
+    general = learned(store, "When running tests: use pytest.")
+    local = store.save_memory("When running tests: use pytest with the staging fixture.",
+                              scope="proj-a", provenance="user", durable=True, when=OWNER_WHEN,
+                              key=behavior.rule_key("all", "When running tests: use pytest with the staging fixture."))
+    learner = synth(store, project="proj-a")
+    lines = learner._rule_lines()
+    assert f"[{general.id}] applies_to=all scope=global: When running tests: use pytest." in lines
+    assert any(line.startswith(f"[{local.id}] applies_to=all scope=project:") for line in lines)
+    errors: list[str] = []
+    changed = learner._apply_rules(
+        f'<rule id="{general.id}" replaces="{general.id} {local.id}" applies_to="all" '
+        f'quote="stop with a short ack">When running tests: use pytest with the staging fixture.</rule>',
+        ENTRIES, errors)
+    assert changed == [] and any("another scope" in e for e in errors)
+    rules = {m.id: (m.text, m.scope) for m in live_rules(store)}
+    assert rules == {general.id: ("When running tests: use pytest.", "global"),
+                     local.id: ("When running tests: use pytest with the staging fixture.", "proj-a")}
+
+
 def test_replaces_never_rewrites_a_rule_for_other_models(tmp_path):
     """A rule for every model naming a GPT-only rule first rewrites the
     first rule it names for the same models; the GPT rule stays as it is."""
@@ -445,6 +469,67 @@ async def test_rule_groups_too_many_for_one_call_are_all_checked_before_the_merg
     assert all(len(listed_ids(p)) == 3 for p in provider.prompts)
     assert {rid for p in provider.prompts for rid in listed_ids(p).values()} == ids
     assert store.rule_merge()["version"] == continual_mod.RULE_MERGE_VERSION
+
+
+def project_rule(store, text, project):
+    return store.save_memory(text, scope=project, provenance="user", durable=True,
+                             key=behavior.rule_key("all", text), when=OWNER_WHEN)
+
+
+async def test_a_chat_merges_only_global_rules_and_its_own_projects(tmp_path):
+    """Project A's rules never go to the model on a chat of project B; the
+    store is done only once A's own chat has checked A's groups."""
+    store = SkillStore(tmp_path)
+    for t in NOTIFY:
+        learned(store, t)
+    secret = ["When deploying proj-a: use the private mirror.",
+              "When deploying proj-a: always use the private mirror."]
+    for t in secret:
+        project_rule(store, t, "proj-a")
+    for t in REVIEW[:2]:
+        project_rule(store, t, "proj-b")
+    provider = Reply(merge_reviews)
+    await synth(store, provider, project="proj-b").merge_duplicate_rules()
+    sent = "\n".join(provider.prompts)
+    assert NOTIFY[0] in sent and REVIEW[0] in sent
+    assert not any(t in sent for t in secret)
+    record = store.rule_merge()
+    assert "version" not in record and record["checked"] == {
+        "global": continual_mod.RULE_MERGE_VERSION, "proj-b": continual_mod.RULE_MERGE_VERSION}
+    # Another proj-b close: global and proj-b were checked, so no call.
+    await synth(store, provider, project="proj-b").merge_duplicate_rules()
+    assert len(provider.prompts) == 1
+    # A chat of proj-a checks only proj-a's group, then the store is done.
+    await synth(store, provider, project="proj-a").merge_duplicate_rules()
+    assert len(provider.prompts) == 2
+    assert any(t in provider.prompts[1] for t in secret)
+    assert NOTIFY[1] not in provider.prompts[1] and REVIEW[1] not in provider.prompts[1]
+    assert store.rule_merge()["version"] == continual_mod.RULE_MERGE_VERSION
+
+
+async def test_case_only_copies_two_workers_learn_are_folded_not_disputed(tmp_path):
+    """Two workers offline from each other learn one rule in different
+    letter case: same key, two IDs. After a sync neither is disputed, the
+    session prompt keeps the rule, and the copy fold leaves one."""
+    a, b = SkillStore(tmp_path / "a"), SkillStore(tmp_path / "b")
+    upper, lower = "When reviewing: read the diff first.", "when reviewing: read the diff first."
+    learned(a, upper)
+    learned(b, lower)
+    sync(a, b)
+    rules = live_rules(a)
+    assert len(rules) == 2 and not any(facts.open_conflict(m) for m in rules)
+    await synth(a, Reply()).merge_duplicate_rules()
+    (left,) = live_rules(a)
+    assert behavior.same_rule(left.text, upper)
+    # Genuinely different wordings holding one slot stay disputed.
+    c = SkillStore(tmp_path / "c")
+    d = SkillStore(tmp_path / "d")
+    key = behavior.rule_key("all", upper)
+    c.save_memory(upper, provenance="user", durable=True, key=key, when=OWNER_WHEN)
+    d.save_memory("When reviewing: read the tests first.", provenance="user", durable=True,
+                  key=key, when=OWNER_WHEN)
+    sync(c, d)
+    assert all(facts.open_conflict(m) for m in live_rules(c))
 
 
 def sync(a, b):

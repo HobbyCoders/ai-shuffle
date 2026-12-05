@@ -2487,7 +2487,8 @@ class SkillStore:
     # ─── one-time rule merge (see Synthesizer.merge_duplicate_rules) ─────
     #
     # ``meta.json["rule_merge"]``: ``version`` (done through), ``at``,
-    # ``merged`` (kept rule id -> the ids archived into it) and
+    # ``merged`` (kept rule id -> the ids archived into it), ``checked``
+    # (scope -> the version its groups were checked through) and
     # ``retry_at`` after a failed call. Local to this store: every worker
     # runs the merge once on its own copy of the synced rules.
 

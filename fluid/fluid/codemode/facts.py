@@ -1091,7 +1091,18 @@ class FactStore:
             if e.get("key") and not e.get("superseded_by") and not expired:
                 # Each worker's copy of an environment fact is its own slot.
                 slots.setdefault((e.get("scope", "global"), e["key"], e.get("worker") or ""), []).append(e)
-        return [e for group in slots.values() if len({e["text"] for e in group}) > 1 for e in group]
+
+        def wording(e):
+            # Two copies of one behaviour rule that differ only in spacing,
+            # letter case or a closing full stop (behavior.same_rule, what
+            # the rule key already treats as one rule) are the same rule,
+            # not a dispute: the learner's copy fold archives one of them.
+            if _is_rule_key(e["key"]):
+                from fluid.codemode.behavior import rule_identity
+                return rule_identity(e["text"]) or e["text"]
+            return e["text"]
+
+        return [e for group in slots.values() if len({wording(e) for e in group}) > 1 for e in group]
 
     @classmethod
     def _disputed(cls, doc, entry, scope=None, key=None):
@@ -2001,9 +2012,15 @@ class FactStore:
                             and old_id != new_id
                             and old.get("scope", "global") == new.get("scope", "global")
                             and old.get("worker") == new.get("worker"))
+                # A merge's slot-contention flag whose contention is gone (two
+                # copies of one rule that differ only in letter case) does not
+                # stop the fold; a live dispute (different wordings, a rule's
+                # contested revisions) still does.
+                disputed = self._disputed(doc, old) or self._disputed(doc, new)
             else:
                 evidence = replacement_evidence(old, new, proposed=True)
-            if (old.get("conflicted") or new.get("conflicted") or new.get("superseded_by")
+                disputed = bool(old.get("conflicted") or new.get("conflicted"))
+            if (disputed or new.get("superseded_by")
                     or screen_findings(new["text"]) or not evidence):
                 return False
             old["superseded_by"] = global_id(new)

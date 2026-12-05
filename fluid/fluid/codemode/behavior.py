@@ -124,6 +124,12 @@ def same_rule(a: Any, b: Any) -> bool:
     return bool(left) and left == _closed(b)
 
 
+def rule_identity(text: Any) -> str:
+    """What :func:`same_rule` compares: two rules are the same rule exactly
+    when this is equal and not empty."""
+    return _closed(text)
+
+
 def _closed(text: Any) -> str:
     """``text`` normalised as :func:`rule_key` does, less one full stop
     that closes its last word. A dot after a space or another dot is part
