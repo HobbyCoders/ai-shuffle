@@ -2,7 +2,7 @@
  * Banked resets (ChatGPT / SuperGrok > Usage), ported from BankedResetsPanel.
  * Every mechanic is still under test: listing, arming, consuming, the
  * idempotency key reused on retry, the 409 provider refresh, outcome copy,
- * and Grok vs Codex wording.
+ * the usage reload after a reset, and Grok vs Codex wording.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 	listGrok: vi.fn(),
 	consumeGrok: vi.fn(),
 	refreshProviders: vi.fn(),
+	loadUsage: vi.fn(),
+	applySnapshot: vi.fn(),
 	randomUUID: vi.fn()
 }));
 
@@ -24,7 +26,13 @@ vi.mock('$lib/api/model-providers', async (importOriginal) => ({
 	listGrokRateLimitResetCredits: mocks.listGrok,
 	consumeGrokRateLimitResetCredit: mocks.consumeGrok
 }));
-vi.mock('$lib/stores/providers.svelte', () => ({ providers: { refreshProviders: mocks.refreshProviders } }));
+vi.mock('$lib/stores/providers.svelte', () => ({
+	providers: { refreshProviders: mocks.refreshProviders, loadUsage: mocks.loadUsage }
+}));
+vi.mock('$lib/stores/rate-limit', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/stores/rate-limit')>()),
+	rateLimit: { applySnapshot: mocks.applySnapshot }
+}));
 
 import SubscriptionUsage from './tabs/SubscriptionUsage.svelte';
 import { BankedResets } from './banked-resets.svelte';
@@ -60,6 +68,8 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
+const USAGE = { providers: [] };
+
 function mount(provider: ModelProvider = chatgptRow()) {
 	const banked = new BankedResets(() => provider);
 	const view = render(SubscriptionUsage, { banked, usageEntry: null, signedIn: true });
@@ -70,6 +80,7 @@ function mount(provider: ModelProvider = chatgptRow()) {
 beforeEach(() => {
 	Object.values(mocks).forEach((mock) => mock.mockReset());
 	mocks.refreshProviders.mockResolvedValue(undefined);
+	mocks.loadUsage.mockResolvedValue(USAGE);
 	mocks.randomUUID.mockReturnValue('uuid-1');
 	vi.stubGlobal('crypto', { randomUUID: mocks.randomUUID });
 });
@@ -231,6 +242,22 @@ describe('Use', () => {
 		await waitFor(() => expect(getByText(message)).toBeTruthy());
 		expect(mocks.list).toHaveBeenCalledTimes(2);
 		expect(getByRole('alert').textContent).toContain('Post-use refresh failed');
+		// Only a reset changed usage: reload it for this panel and the usage popover.
+		const reset = outcome === 'reset' ? 1 : 0;
+		await waitFor(() => expect(mocks.applySnapshot).toHaveBeenCalledTimes(reset));
+		expect(mocks.loadUsage).toHaveBeenCalledTimes(reset);
+		if (reset) expect(mocks.applySnapshot).toHaveBeenCalledWith(USAGE);
+	});
+
+	it('leaves the usage popover alone when the usage reload fails', async () => {
+		mocks.list.mockResolvedValue({ available_count: 0, credits: [] });
+		mocks.consume.mockResolvedValue({ outcome: 'reset', windows_reset: 1 });
+		mocks.loadUsage.mockResolvedValue(null);
+		const banked = new BankedResets(() => chatgptRow());
+		await banked.consume('credit-1');
+		expect(mocks.loadUsage).toHaveBeenCalledOnce();
+		expect(mocks.applySnapshot).not.toHaveBeenCalled();
+		expect(banked.outcomeMessage).toBe('1 eligible Codex window was reset.');
 	});
 
 	it('keeps a 409 error visible and refreshes providers', async () => {
@@ -264,6 +291,7 @@ describe('Grok', () => {
 		await waitFor(() => expect(getByText('1 eligible Grok weekly usage window was reset.')).toBeTruthy());
 		expect(mocks.consumeGrok).toHaveBeenCalledWith('grok-1', { credit_id: 'credit-1', idempotency_key: 'uuid-1' });
 		expect(mocks.consume).not.toHaveBeenCalled();
+		await waitFor(() => expect(mocks.applySnapshot).toHaveBeenCalledWith(USAGE));
 	});
 
 	it('does not offer Use on a Codex-typed credit for a Grok account', async () => {

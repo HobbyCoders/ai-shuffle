@@ -640,13 +640,15 @@ export const providers = {
 	// Usage snapshot
 	// ------------------------------------------------------------------------
 
-	/** Subscription windows, credits and balances. Never throws. */
-	async loadUsage(refresh = false) {
+	/** Subscription windows, credits and balances; the reading, or null. Never throws. */
+	async loadUsage(refresh = false): Promise<UsageLimitsSnapshot | null> {
 		try {
 			const usage = await getUsageLimits(refresh);
 			_update((s) => ({ ...s, usage }));
+			return usage;
 		} catch {
 			// Optional detail: the Usage tabs say "Not reported yet".
+			return null;
 		}
 	},
 

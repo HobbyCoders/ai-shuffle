@@ -216,12 +216,18 @@ failure time separately from the last success.
 ### Banked resets
 
 When a Codex or SuperGrok banked reset is consumed with outcome `reset`, windows
-already at 100% used are removed from that provider's snapshot. The popover
-then stops showing the exhausted window on its next read. The consume response
-does not say which windows were reset, so windows below 100% keep their last
-reading until the next observation: Codex headers on the next inference, or the
-next budgeted SuperGrok poll. The reset does not shorten the SuperGrok request
-budget.
+already at 100% used are marked refilled in that provider's snapshot: 0% used,
+no reset time. The snapshot is dated to the reset so an older reading cannot
+replace it, the refill is shared with paired workers, and the Settings page that
+used the reset reloads usage for its panel and the usage popover. For 15 minutes
+on that worker, a newer reading that still carries one of those exhausted windows
+(same window type, reset time within two minutes) is stored with the refill
+instead: a response already in flight, or the provider repeating the old window
+for a moment. The consume response does not say which windows were reset, so
+windows below 100% keep their last reading, and the new window's reset time
+appears with the next observation: Codex headers on the next inference, or the
+next budgeted poll. Other outcomes leave usage as it is. The reset does not
+shorten the SuperGrok request budget.
 
 ## Claude usage
 

@@ -1695,21 +1695,33 @@ class ProviderUsageMonitor:
 
 
 async def note_banked_reset(provider_id: str, result: Any) -> None:
-    """Drop the exhausted windows a consumed banked reset refilled.
+    """Show the exhausted windows a consumed banked reset refilled as refilled.
 
     The consume response says how many windows were reset but not which, so
-    only windows already at 100% used are cleared; the next reading (Codex
-    headers on the next inference, the next budgeted SuperGrok poll) restores
-    the full set. Best-effort: never fails the consume request.
+    the windows already at 100% used are marked 0% used, and a late reading
+    that still carries one of them cannot put it back (see
+    ``refill_exhausted_provider_windows``). Paired workers get the refilled
+    reading too. The next real reading brings the new window's reset time.
+    Best-effort: never fails the consume request.
     """
     if not isinstance(result, Mapping) or result.get("outcome") != "reset":
         return
-    from app.db.provider_usage_snapshots import clear_exhausted_provider_windows
+    from app.core import provider_observations
+    from app.db import database as db
+    from app.db.provider_usage_snapshots import refill_exhausted_provider_windows
 
     try:
-        await run_sync(clear_exhausted_provider_windows, provider_id)
+        if not await run_sync(refill_exhausted_provider_windows, provider_id):
+            return
     except Exception:  # noqa: BLE001 — the reset itself already succeeded
-        logger.debug("Could not clear reset usage windows for %s", provider_id)
+        logger.warning("Could not mark reset usage windows refilled for %s", provider_id, exc_info=True)
+        return
+    try:
+        row = await run_sync(db.get_model_provider, provider_id)
+        for source in usage_sources.polled_sources(row) if row else ():
+            await run_sync(provider_observations.publish_local, source, row)
+    except Exception:  # noqa: BLE001 — sharing is best-effort, like a poll's
+        logger.debug("Could not share refilled usage for %s", provider_id)
 
 
 provider_usage_monitor = ProviderUsageMonitor()

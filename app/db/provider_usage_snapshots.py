@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -90,6 +92,7 @@ def upsert_provider_usage_snapshot(
     expected_provider_revision: Optional[tuple[str, str]] = None,
 ) -> bool:
     """Insert or replace a snapshot, rejecting observations of an old binding."""
+    windows = _guard_reset_windows(provider_id, windows or [])
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as conn:
         cursor = conn.cursor()
@@ -232,34 +235,97 @@ def _lock_usage_generation(cursor, provider_id, provider_type, expected: Optiona
     return bool(expected and row and row["revision"] == expected)
 
 
-def clear_exhausted_provider_windows(provider_id: str) -> int:
-    """Remove windows at 100% used (e.g. after a banked reset refilled them).
+#: How long after a banked reset a reading may still carry the window it
+#: refilled: a response already in flight, or the provider repeating the old
+#: window for a moment. Long enough to cover a poll interval.
+RESET_GUARD_SECONDS = 15 * 60
+#: Reset times derived from reset-after headers drift by request latency.
+_RESET_MATCH_SECONDS = 120
+_reset_guards: Dict[str, tuple[float, List[tuple[Any, Optional[float]]]]] = {}
+_reset_guards_lock = threading.Lock()
 
-    Keeps the other windows, credits and timestamps. Returns how many windows
-    were removed.
+
+def _exhausted(window: Any) -> bool:
+    return (isinstance(window, dict) and isinstance(window.get("utilization"), (int, float))
+            and not isinstance(window.get("utilization"), bool) and window["utilization"] >= 100)
+
+
+def _epoch_seconds(value: Any) -> Optional[float]:
+    """``resets_at`` as epoch seconds (accepts epoch s/ms numbers or strings, or ISO)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return number / 1000 if number > 1e12 else number
+
+
+def _refilled(window: Dict[str, Any]) -> Dict[str, Any]:
+    # The new window's reset time is unknown until the provider reports it.
+    return {**window, "utilization": 0, "resets_at": None}
+
+
+def _guard_reset_windows(provider_id: str, windows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Answer a reading that still carries a just-reset window with the refill."""
+    with _reset_guards_lock:
+        guard = _reset_guards.get(provider_id)
+        if guard and guard[0] <= time.monotonic():
+            _reset_guards.pop(provider_id, None)
+            guard = None
+    if not guard:
+        return windows
+
+    def was_reset(window: Dict[str, Any]) -> bool:
+        resets_at = _epoch_seconds(window.get("resets_at"))
+        return _exhausted(window) and any(
+            window.get("type") == kind and (
+                resets_at == reset if resets_at is None or reset is None
+                else abs(resets_at - reset) <= _RESET_MATCH_SECONDS)
+            for kind, reset in guard[1])
+
+    return [_refilled(w) if was_reset(w) else w for w in windows]
+
+
+def refill_exhausted_provider_windows(provider_id: str) -> int:
+    """Mark windows at 100% used as refilled after a banked reset.
+
+    They read 0% used with no reset time until the provider reports the new
+    window. The row is dated now so an older reading cannot overwrite it, and
+    for ``RESET_GUARD_SECONDS`` a newer reading that still carries one of these
+    exhausted windows is stored with the refill instead. The refill is this
+    worker's own reading (peer provenance is dropped). Returns how many
+    windows were refilled.
     """
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT windows FROM provider_usage_snapshots WHERE provider_id = %s FOR UPDATE",
+            "SELECT windows, raw, fetched_at FROM provider_usage_snapshots "
+            "WHERE provider_id = %s FOR UPDATE",
             (provider_id,),
         )
         rows = rows_to_list(cursor.fetchall())
         if not rows:
             return 0
         windows = _parse_json_list(rows[0].get("windows"))
-        kept = [
-            w for w in windows
-            if not (isinstance(w, dict) and isinstance(w.get("utilization"), (int, float))
-                    and w["utilization"] >= 100)
-        ]
-        if len(kept) == len(windows):
+        reset = [(w.get("type"), _epoch_seconds(w.get("resets_at"))) for w in windows if _exhausted(w)]
+        if not reset:
             return 0
+        raw = {k: v for k, v in (_parse_json_dict(rows[0].get("raw")) or {}).items()
+               if k not in {"source_worker", "observed_at"}}
+        fetched_at = max(int(time.time() * 1000), (rows[0].get("fetched_at") or 0) + 1)
         cursor.execute(
-            "UPDATE provider_usage_snapshots SET windows = %s, updated_at = %s WHERE provider_id = %s",
-            (json.dumps(kept), datetime.now(timezone.utc).isoformat(), provider_id),
+            "UPDATE provider_usage_snapshots SET windows = %s, raw = %s, fetched_at = %s, "
+            "updated_at = %s WHERE provider_id = %s",
+            (json.dumps([_refilled(w) if _exhausted(w) else w for w in windows]), json.dumps(raw),
+             fetched_at, datetime.now(timezone.utc).isoformat(), provider_id),
         )
-        return len(windows) - len(kept)
+        with _reset_guards_lock:
+            _reset_guards[provider_id] = (time.monotonic() + RESET_GUARD_SECONDS, reset)
+        return len(reset)
 
 
 def get_provider_usage_raw(provider_id: str) -> dict[str, Any] | None:

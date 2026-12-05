@@ -234,6 +234,13 @@ def _publish(source, row, before):
     engine.record_after_commit("system_settings", binding[0])
 
 
+def publish_local(source, row):
+    """Share a reading this worker wrote outside a poll (a banked reset's refill)."""
+    binding = _binding(source, row)
+    if binding:
+        _publish(source, row, (binding, {}))
+
+
 async def poll_shared(source, row, poll):
     """Read a peer observation first, otherwise poll and publish a new reading."""
     before = None
