@@ -538,6 +538,10 @@ def get_sessions_cursor(
         return rows, next_cursor, next_cursor_id, has_more
 
 
+# create_session reads this worker's device id itself unless told it.
+_LOOKUP = object()
+
+
 def create_session(
     session_id: str,
     profile_id: str,
@@ -567,7 +571,8 @@ def create_session(
     target_instance_id: Optional[str] = None,
     project_v2_id: Optional[str] = None,
     voice_config: Optional[Dict[str, Any]] = None,
-    _conn=None
+    _conn=None,
+    _self_device_id: Any = _LOOKUP,
 ) -> SessionRow:
     """Create a new session
 
@@ -650,7 +655,7 @@ def create_session(
         # the key's project, exactly as the REST create routes do. Every
         # create path — chat WebSocket, REST, workers — goes through here.
         from app.db.api_users import get_api_user
-        _api_user = get_api_user(api_user_id)
+        _api_user = get_api_user(api_user_id, _conn=_conn)
         if _api_user and _api_user.get("project_id"):
             project_id = _api_user["project_id"]
     instance_id = target_instance_id or settings.effective_instance_id
@@ -715,6 +720,10 @@ def create_session(
         if target_instance_id:
             resolved = _runners.resolve_runner_id(target_instance_id)
             owner_device_id = resolved if _runners.find(resolved) else None
+        elif _self_device_id is not _LOOKUP:
+            # Read by a caller that holds a transaction, before it opened it:
+            # the lookup checks out its own connection.
+            owner_device_id = _self_device_id
         else:
             owner_device_id = _runners.self_device_id()
     except Exception:  # noqa: BLE001 — stamping is best-effort; NULL means "this worker"
