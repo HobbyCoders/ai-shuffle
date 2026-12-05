@@ -216,23 +216,35 @@ failure time separately from the last success.
 ### Banked resets
 
 When a Codex or SuperGrok banked reset is consumed with outcome `reset`, the
-eligible windows (for SuperGrok only the weekly window, never a product meter)
-drawn as 100% used (at least 99.5% used, reset still ahead) are marked
-refilled in that provider's snapshot: 0% used, no reset time. When none is and
-the provider reset at least one window, the only live window is refilled; with
-several live windows below 100% the target is unknown and usage is left as it
-is. A 5-hour window whose reset has passed (retired on a plan without one) is
-never refilled. The snapshot is dated to the reset so an older reading cannot
-replace it, and the Settings page that used the reset reloads usage for its
-panel and the usage popover. For 15 minutes on that worker, a reading that
-still shows a refilled window type exhausted, whatever reset time it carries or
-lacks, is stored with the refill instead (or with the provider's latest reading
-of the new window): a response already in flight, or the provider repeating the
-old window for a moment. A fresh window is not used up within that time. The new
-window's reset time appears with the next observation: Codex headers on the next
-inference, or the next budgeted poll. Paired workers are not told about the
-reset; each keeps its own reading until its next observation. Other outcomes
-leave usage as it is. The reset does not shorten the SuperGrok request budget.
+windows it refilled are marked refilled in that provider's snapshot: 0% used,
+no reset time. They are picked in one ordered rule:
+
+1. Candidates: the snapshot's windows with a usage reading. For SuperGrok only
+   the weekly window (a reset never refills a product meter). Never a 5-hour
+   window whose reset has passed (retired on a plan without one). A weekly
+   window whose cached reset has passed stays a candidate: the period after it
+   may have been used up before the reset.
+2. Rank them: 100% used and up, then shown as 100% (99.5 to 99.9), then the
+   rest.
+3. Take whole ranks in that order while each fits in the response's
+   `windows_reset` count, and stop at the first rank larger than what is left:
+   the count cannot single out which of its windows was reset (two windows at
+   100% with a count of 1 refill nothing). Without a count, every window shown
+   as 100% is taken.
+
+The snapshot is dated to the reset so an older reading cannot replace it, and
+the Settings page that used the reset reloads usage for its panel and the usage
+popover. For 15 minutes on that worker, a reading that still shows a refilled
+window type full, whatever reset time it carries or lacks, is stored with the
+refill instead (or with the provider's latest reading of the new window): a
+response already in flight, or the provider repeating the old window for a
+moment. A fresh window is not used up within that time. The new window's reset
+time appears with the next observation: Codex headers on the next inference,
+or the next budgeted poll. A snapshot holding windows the guard supplied is
+flagged and is not shared with paired workers, which have no guard; the
+provider's own reading of the new window is shared as usual. Paired workers
+keep their own reading until then. Other outcomes leave usage as it is. The
+reset does not shorten the SuperGrok request budget.
 
 ## Claude usage
 

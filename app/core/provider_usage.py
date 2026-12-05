@@ -1695,12 +1695,12 @@ class ProviderUsageMonitor:
 
 
 async def note_banked_reset(provider_id: str, result: Any) -> None:
-    """Show the exhausted windows a consumed banked reset refilled as refilled.
+    """Show the windows a consumed banked reset refilled as refilled.
 
     The consume response says how many windows were reset but not which, so
-    the windows drawn as 100% used (or the only live window) are marked 0%
+    the windows that count singles out (``reset_targets``) are marked 0%
     used, and for a while a late reading that still shows one of them
-    exhausted cannot put it back (see ``refill_exhausted_provider_windows``).
+    full cannot put it back (see ``refill_exhausted_provider_windows``).
     The next real reading brings the new window's reset time. Best-effort:
     never fails the consume request.
     """
