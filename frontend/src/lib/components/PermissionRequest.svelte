@@ -11,6 +11,7 @@
 		type RememberScope
 	} from './permission-scope';
 	import { guardrailView } from '$lib/utils/guardrail';
+	import { approvalSummary } from './permission-summary';
 
 	export interface PermissionRequestData {
 		request_id: string;
@@ -135,63 +136,17 @@
 		return `var(--${color})`;
 	}
 
-	// Get tool summary for display
-	function getToolSummary(): string {
-		const input = request.tool_input;
-		switch (request.tool_name) {
-			case 'Bash':
-				return String(input.command || '');
-			case 'Read':
-			case 'Write':
-			case 'Edit':
-				return String(input.file_path || '');
-			case 'Glob':
-			case 'Grep':
-				return String(input.path || input.pattern || '');
-			case 'WebFetch':
-				return String(input.url || '');
-			case 'WebSearch':
-				return String(input.query || '');
-			case 'Task':
-			case 'Agent':
-				return String(input.description || input.prompt || '').substring(0, 100);
-			default:
-				return JSON.stringify(input).substring(0, 100);
-		}
-	}
-
-	// Format tool input for detailed display
-	function formatToolInput(input: Record<string, unknown>): { key: string; value: string; truncated: boolean }[] {
-		const result: { key: string; value: string; truncated: boolean }[] = [];
-		const maxLength = 500;
-
-		for (const [key, value] of Object.entries(input)) {
-			let displayValue: string;
-			let truncated = false;
-
-			if (typeof value === 'string') {
-				if (value.length > maxLength) {
-					displayValue = value.substring(0, maxLength);
-					truncated = true;
-				} else {
-					displayValue = value;
-				}
-			} else if (typeof value === 'object' && value !== null) {
-				const json = JSON.stringify(value, null, 2);
-				if (json.length > maxLength) {
-					displayValue = json.substring(0, maxLength);
-					truncated = true;
-				} else {
-					displayValue = json;
-				}
-			} else {
-				displayValue = String(value);
-			}
-
-			result.push({ key, value: displayValue, truncated });
-		}
-
-		return result;
+	// Every input field, whole: what is approved must be readable in full
+	// before approving, so long values scroll instead of being cut.
+	function formatToolInput(input: Record<string, unknown>): { key: string; value: string }[] {
+		return Object.entries(input ?? {}).map(([key, value]) => ({
+			key,
+			value: typeof value === 'string'
+				? value
+				: typeof value === 'object' && value !== null
+					? JSON.stringify(value, null, 2)
+					: String(value)
+		}));
 	}
 
 	const scopes = $derived(availableScopes(request));
@@ -344,7 +299,8 @@
 	function ownsKey(target: EventTarget | null, key: string): boolean {
 		if (!(target instanceof HTMLElement)) return false;
 		if (isTextEntry(target)) return true;
-		return key === 'Enter' && !!target.closest('button, a[href], input');
+		// A <summary> toggles its fold on Enter: that must never approve.
+		return key === 'Enter' && !!target.closest('button, a[href], input, summary');
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -384,36 +340,19 @@
 	}
 
 	const config = $derived(getToolConfig(request.tool_name));
-	const summary = $derived(getToolSummary());
 	const formattedInput = $derived(formatToolInput(request.tool_input));
 
-	// Slice D: SDK 0.1.81 enrichment — prefer title, then display_name, then the
-	// existing tool config label. Existing label remains the final fallback.
-	const enrichedTitle = $derived(
-		(request.title && request.title.trim()) ||
-		(request.display_name && request.display_name.trim()) ||
-		config.label
-	);
+	// What will happen, in one plain line, with the exact input underneath
+	// (permission-summary.ts holds the rules; the phone dock uses the same).
+	const plain = $derived(approvalSummary(request));
+	// A caller's own title (a worker's tag on a subagent's prompt) is kept as
+	// a line of context when it says more than the headline.
+	const context = $derived(plain.context);
 	const hasEnrichmentDetails = $derived(
 		Boolean(request.decision_reason || request.blocked_path)
 	);
-	// A Python cell's prompt (the `run_python` tool, titled "Run Python code")
-	// carries the first lines of the code as its description. It is shown
-	// whole in a scrolling block that replaces both the one-line subhead and
-	// the JSON-escaped summary of the input. The block is keyed on the tool,
-	// never on the description's shape or the title alone: both are supplied
-	// by the caller, and other prompts carry multi-line descriptions too (a
-	// ProviderAgent worker's tag line, a computer-use reason), where the
-	// command line or path must stay visible.
-	const PYTHON_CELL_TOOL = /^(?:mcp__.+__)?run_python$/;
-	const codeDescription = $derived.by(() => {
-		if (!PYTHON_CELL_TOOL.test(request.tool_name ?? '')) return null;
-		// Keep the first line's indentation; drop blank edges only.
-		const text = (request.description ?? '').replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
-		return text.trim() ? text : null;
-	});
 	const descriptionTruncatedView = $derived.by(() => {
-		if (codeDescription !== null) return null;
+		if (plain.usesDescription) return null;
 		const desc = request.description?.trim();
 		if (!desc) return null;
 		const needsTruncate = desc.length > DESCRIPTION_TRUNCATE_LEN;
@@ -498,8 +437,8 @@
 
 		<!-- Title -->
 		<div class="flex-1 min-w-0">
-			<h3 id="permission-title" class="text-sm font-semibold text-foreground flex items-center gap-2">
-				<span class="truncate">{enrichedTitle}</span>
+			<h3 id="permission-title" class="text-sm font-semibold text-foreground flex items-start gap-2">
+				<span class="permission-headline">{plain.headline}</span>
 				<span
 					class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded-md border shrink-0"
 					style="
@@ -511,7 +450,10 @@
 					{relayedFrom ? `${relayedFrom} subagent` : 'Permission'}
 				</span>
 			</h3>
-			<p class="text-xs text-muted-foreground truncate">{request.tool_name}</p>
+			<p class="text-xs text-muted-foreground truncate" title={plain.toolId}>{plain.toolLabel}</p>
+			{#if context}
+				<p class="permission-context">{context}</p>
+			{/if}
 		</div>
 
 		<!-- Queue Badge -->
@@ -550,17 +492,24 @@
 			</p>
 		{/if}
 
-		{#if codeDescription !== null}
-			<pre class="permission-code" aria-label="Code to run">{codeDescription}</pre>
-		{:else}
-			<div class="relative group">
-				<div class="text-sm text-foreground font-mono bg-card/60 rounded-xl px-3 py-2.5 border border-border/40 break-all leading-relaxed">
-					{#if request.tool_name === 'Bash'}
-						<span class="text-muted-foreground select-none">$ </span>
-					{/if}
-					{summary || 'No details available'}
-				</div>
-			</div>
+		{#if plain.note}
+			<p class="permission-note">{plain.note}</p>
+		{/if}
+		{#if plain.caution}
+			<p class="permission-caution">{plain.caution} Read it before approving.</p>
+		{/if}
+		{#if plain.body !== null}
+			<!-- The block scrolls past a readable height, so it takes focus for the keyboard. -->
+			{#if plain.bodyOpen}
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<pre class="permission-code" aria-label={plain.bodyLabel} tabindex="0">{plain.body}</pre>
+			{:else}
+				<details class="permission-fold">
+					<summary>Show the exact {plain.bodyLabel.toLowerCase()}</summary>
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+					<pre class="permission-code" aria-label={plain.bodyLabel} tabindex="0">{plain.body}</pre>
+				</details>
+			{/if}
 		{/if}
 
 		<!-- Slice D: enrichment details (decision_reason / blocked_path) -->
@@ -619,10 +568,10 @@
 		<!-- Expanded Details -->
 		{#if showDetails}
 			<div class="mt-3 space-y-2 animate-expand">
-				{#each formattedInput as { key, value, truncated }}
+				{#each formattedInput as { key, value }}
 					<div class="text-sm">
 						<span class="text-[10px] uppercase tracking-wider text-muted-foreground font-medium">{key}</span>
-						<pre class="mt-1 p-2.5 bg-card/80 rounded-lg text-xs text-foreground overflow-x-auto whitespace-pre-wrap break-all font-mono border border-border/40 max-h-32 overflow-y-auto">{value}{#if truncated}<span class="text-muted-foreground">… (truncated)</span>{/if}</pre>
+						<pre class="mt-1 p-2.5 bg-card/80 rounded-lg text-xs text-foreground overflow-x-auto whitespace-pre-wrap break-all font-mono border border-border/40 max-h-32 overflow-y-auto">{value}</pre>
 					</div>
 				{/each}
 			</div>
@@ -963,7 +912,51 @@
 		white-space: pre-line;
 	}
 
-	/* A Python cell's code: kept whole, line breaks
+	/* The headline wraps instead of being cut: it is what the person approves. */
+	.permission-headline {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.permission-context {
+		margin-top: 0.125rem;
+		font-size: 0.75rem;
+		color: var(--muted-foreground);
+		overflow-wrap: anywhere;
+	}
+
+	/* A safety note from the producer (a Python cell's), outside the code. */
+	.permission-note {
+		margin: 0 0 0.5rem;
+		font-size: 0.75rem;
+		line-height: 1.5;
+		color: var(--muted-foreground);
+	}
+
+	/* Why the headline does not say everything. */
+	.permission-caution {
+		margin: 0 0 0.5rem;
+		font-size: 0.75rem;
+		line-height: 1.5;
+		font-weight: 600;
+		/* Readable text (warning on light falls below 4.5:1); the bar marks it. */
+		color: var(--foreground);
+		border-left: 3px solid var(--warning);
+		padding-left: 0.5rem;
+	}
+
+	.permission-fold > summary {
+		cursor: pointer;
+		font-size: 0.75rem;
+		color: var(--muted-foreground);
+		margin-bottom: 0.375rem;
+	}
+
+	.permission-fold > summary:hover {
+		color: var(--foreground);
+	}
+
+	/* The exact input: kept whole, line breaks
 	   and indentation intact, scrolling past a readable height. */
 	.permission-code {
 		margin: 0;
