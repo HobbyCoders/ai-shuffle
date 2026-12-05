@@ -310,6 +310,72 @@ async def test_core_denials_still_block_direct_escapes(codemode_marker) -> None:
 # caller frame, before looking at the armed latch or the thread. The cell
 # captures the thread's unraisable error through ``sys.unraisablehook``.
 
+_THREAD_PRELUDE = (
+    "import json, time\n"
+    f"imp = {_REAL_IMPORT}\n"
+    "th = imp('_thread'); osm = imp('os'); sysm = imp('sys')\n"
+    "box = []\n"
+    "sysm.unraisablehook = lambda u: box.append(repr(u.exc_value))\n"
+)
+
+
+@pytest.mark.parametrize("target", ["system", "open"])
+async def test_r11_1_denied_builtin_as_thread_target_is_blocked(codemode_marker, target) -> None:
+    marker, command = codemode_marker
+    call = (
+        f"th.start_new_thread(osm.system, ({command!r},))\n"
+        if target == "system"
+        else f"th.start_new_thread(imp('_io').open, ({str(marker)!r}, 'w'))\n"
+    )
+    k = SubprocessKernel(KernelConfig())
+    await k.start()
+    try:
+        r = await k.exec(
+            _THREAD_PRELUDE + call
+            + "for _ in range(40):\n"
+            "    if box: break\n"
+            "    time.sleep(0.05)\n"
+            "box",
+            timeout=8, on_host_call=_no_tools,
+        )
+        assert r.error is None, r.error
+        assert "is blocked in the code-mode kernel" in r.value_repr, r.value_repr
+        assert not marker.exists(), "denied builtin ran as a thread target"
+        alive = await k.exec("1 + 1", timeout=5, on_host_call=_no_tools)
+        assert alive.error is None and alive.value_repr == "2"
+    finally:
+        await k.stop()
+
+
+async def test_r11_1_python_thread_target_calling_denied_builtin_is_blocked(codemode_marker) -> None:
+    marker, command = codemode_marker
+    k = SubprocessKernel(KernelConfig())
+    await k.start()
+    try:
+        r = await k.exec(
+            _THREAD_PRELUDE
+            + "done = []\n"
+            "def worker():\n"
+            "    try:\n"
+            f"        osm.system({command!r})\n"
+            "    except BaseException as e:\n"
+            "        box.append(repr(e))\n"
+            "    done.append(1)\n"
+            "th.start_new_thread(worker, ())\n"
+            "for _ in range(40):\n"
+            "    if done: break\n"
+            "    time.sleep(0.05)\n"
+            "box",
+            timeout=8, on_host_call=_no_tools,
+        )
+        assert r.error is None, r.error
+        assert "os.system is blocked" in r.value_repr, r.value_repr
+        assert not marker.exists()
+        alive = await k.exec("1 + 1", timeout=5, on_host_call=_no_tools)
+        assert alive.error is None and alive.value_repr == "2"
+    finally:
+        await k.stop()
+
 
 # ─── legitimate cells must keep working under the hardened guard ──────────────
 

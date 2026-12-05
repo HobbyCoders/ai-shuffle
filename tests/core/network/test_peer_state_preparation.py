@@ -1,6 +1,7 @@
 """Background state capture, mixed-version peers, and bootstrap diagnostics."""
 import logging
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -158,3 +159,30 @@ def test_large_transfer_stays_downloadable_past_ttl_but_is_not_reused(workers, m
     with b.active():
         clock[0] = captured_at + peer_snapshot.TTL + 60
         assert peer_snapshot.verify_manifest(manifest, a.device_id) is not None
+
+
+def test_recipient_revoked_during_tail_validation_is_refused(workers, monkeypatch):
+    a, b = workers("a"), workers("b")
+    with a.active():
+        engine.create_network("Home")
+    join(a, b)
+    validating, release = threading.Event(), threading.Event()
+    requires_snapshot = store.requires_snapshot
+    def blocked(*args, **kwargs):
+        validating.set()
+        assert release.wait(5)
+        return requires_snapshot(*args, **kwargs)
+    with a.active():
+        peer_snapshot.state(b.device_id)  # A completed reusable capture.
+        monkeypatch.setattr(store, "requires_snapshot", blocked)
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            request = callers.submit(peer_snapshot.state, b.device_id)
+            try:
+                assert validating.wait(5)
+                engine.revoke_device(b.device_id)
+                assert engine.require_context().member(b.device_id).status == "revoked"
+                release.set()
+                with pytest.raises(ValueError, match="no longer a member"):
+                    request.result(timeout=5)
+            finally:
+                release.set()

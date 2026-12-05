@@ -68,6 +68,27 @@ async def test_release_requires_the_token_and_kicks_held_turns(_idle):
     assert restart_fence.release(TOKEN) is False
 
 
+async def test_the_same_token_after_expiry_is_refused_when_work_started_meanwhile(monkeypatch):
+    monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.05)
+    await restart_fence.reserve(TOKEN)
+    await asyncio.sleep(0.2)
+    admission = restart_fence.admit("started after the lease ran out")
+    assert (await restart_fence.reserve(TOKEN))["reserved"] is False
+    assert not restart_fence.is_closed()
+    admission.release()
+    assert (await restart_fence.reserve(TOKEN))["reserved"] is True
+
+
+async def test_the_quiesce_after_expiry_is_refused_when_work_started_meanwhile(monkeypatch):
+    monkeypatch.setattr(restart_fence, "LEASE_SECONDS", 0.05)
+    await restart_fence.reserve(TOKEN)
+    await asyncio.sleep(0.2)
+    admission = restart_fence.admit("started after the lease ran out")
+    assert (await restart_fence.reserve(TOKEN, final=True))["reserved"] is False
+    assert not restart_fence.is_closed()
+    admission.release()
+
+
 async def test_a_start_cancelled_while_still_queued_does_not_hold_the_fence_busy():
     """Behind a full executor the cancelled start never runs: its admission
     must be dropped, or every later idle restart would be refused."""

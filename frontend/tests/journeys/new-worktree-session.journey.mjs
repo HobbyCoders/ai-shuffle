@@ -8,7 +8,7 @@
 // chat, then loads back to the proper full screen."
 //
 //   python -m scripts.devloop up            # in another terminal / a Monitor
-//   node tests/journeys/new-worktree-session.journey.mjs [--only=auto@phone] [--list]
+//   node tests/journeys/new-worktree-session.journey.mjs [--only=auto@desktop-fast] [--list]
 //
 // Entry points covered (every way the composer binds a new worktree session):
 //   auto            worktree toggle on, branch Auto (named from the message)

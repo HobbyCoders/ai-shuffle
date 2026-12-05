@@ -84,4 +84,28 @@ class WebSessionReservationTest {
             server.copy(hubServerId = "other-worker"), server.copy(cfAccessClientId = "other-cf"), server.copy(cfAccessClientSecret = "other-secret")))
             assertFalse(ChatSessionOwner.sameAuthorization(server, changed))
     }
+
+    @Test fun canceledCookieWriteDrainsBeforeReplacementAndCannotPublishSuccess() = runBlocking {
+        val first = WebSessionBootstrap.begin("https://cookie-fence.example")
+        val written = mutableListOf<String>()
+        val waiting = CompletableDeferred<(Boolean) -> Unit>()
+        var firstPublished = false
+        val a = launch {
+            WebSessionBootstrap.installCookie(first, { true }) { done -> written.add("A"); waiting.complete(done) }
+            firstPublished = true
+        }
+        val completeA = waiting.await()
+        val second = WebSessionBootstrap.begin("https://cookie-fence.example")
+        a.cancel()
+        val b = async {
+            WebSessionBootstrap.installCookie(second, { true }) { done -> written.add("B"); done(true) }
+        }
+        yield()
+        assertEquals(listOf("A"), written)
+        completeA(true)
+        a.join(); assertTrue(b.await())
+        assertEquals(listOf("A", "B"), written)
+        assertFalse(firstPublished)
+        WebSessionBootstrap.cancel(second)
+    }
 }

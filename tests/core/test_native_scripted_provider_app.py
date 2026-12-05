@@ -321,6 +321,25 @@ async def test_a_denied_write_gives_the_model_the_apps_reason(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_permission_nobody_answers_is_denied_after_the_timeout(
+    monkeypatch, tmp_path, provider
+):
+    async def never(name, tool_input, context):
+        await asyncio.sleep(3600)
+
+    reply, _ = _write_turn(tmp_path)
+    provider.script(reply, Messages.text("gave up"))
+    async with NativeRun(monkeypatch, tmp_path, provider, can_use_tool=never) as run:
+        run.adapter.engine.permission_timeout = 0.3
+        messages = await run.turn("write it")
+
+    [result] = _tool_results(messages)
+    assert result.is_error and "timed out" in _result_text(result)
+    assert not (tmp_path / "out.txt").exists()
+    assert not messages[-1].is_error
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["acceptEdits", "bypassPermissions"])
 async def test_approving_modes_run_the_write_without_an_approver(
     monkeypatch, tmp_path, provider, mode

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -395,6 +395,12 @@ test('settling a swap: a reinstall clears it; an unexplained state is left alone
  fs.writeFileSync(path.join(f.root, swap.SWAP_MARKER), 'not json');
  assert.equal(swap.launcherTrial(f.root, 2, fs), 'none');
 });
+
+/** A process that is still running for a moment, standing in for the launcher that must exit first. */
+function briefProcess(ms) {
+ const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${ms})`], { stdio: 'ignore' });
+ return { pid: child.pid, exited: new Promise(resolve => child.on('exit', resolve)) };
+}
 function alive(pid) {
  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
@@ -402,6 +408,31 @@ async function until(check, ms = 15000) {
  const end = Date.now() + ms;
  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 50)); }
 }
+
+test('a new launcher that never reached the app is restored from app.asar.old after it exits, and the old one starts again', { skip: process.platform === 'win32' ? 'relaunch fixture is a POSIX shell script, not a Windows executable' : false }, async t => {
+ const f = install(t);
+ await swap.replaceLauncher(f.options());
+ assert.equal(swap.launcherTrial(f.root, 2, fs), 'trial');
+ swap.countLauncherStart(f.root, fs);
+ // The app never confirmed. Next start of the new launcher:
+ assert.equal(swap.launcherTrial(f.root, 2, fs), 'restore');
+ const launcher = briefProcess(700);
+ swap.restoreLauncher(f.root, f.exe, launcher.pid, fs, process.execPath);
+ assert.equal(f.marker().phase, 'restoring');
+ // Still due if this start dies before the helper finishes.
+ assert.equal(swap.launcherTrial(f.root, 2, fs), 'restore');
+ // Not before the launcher exited (Windows keeps app.asar open while it runs).
+ assert.notDeepEqual(f.asar(), f.original);
+ await launcher.exited;
+ await until(() => fs.existsSync(path.join(f.dir, 'Programs', 'AI Shuffle', 'relaunched')));
+ assert.deepEqual(f.asar(), f.original);
+ assert(!f.has('app.restore.tmp'));
+ // The old launcher started the app again, which records the outcome; that revision's launcher is not tried again.
+ assert.equal(swap.launcherTrial(f.root, 1, fs), 'none');
+ assert.equal(swap.confirmLauncher(f.root, f.exe, 1, A, fs), 'restored');
+ assert.equal(f.marker().phase, 'restored');
+ assert.equal(await swap.replaceLauncher(f.options({ selfTest: () => assert.fail('not again') })), 'skipped');
+});
 
 test('the restore helper only copies the archive the swap kept, never a changed one', t => {
  const f = install(t);

@@ -113,6 +113,28 @@ def test_swapped_ciphertext_and_another_data_key_fail_closed(vault, monkeypatch)
         vault_store.load(owner, connection_id)
 
 
+def test_empty_catalog_expires_and_never_caches_decrypted_entries(vault, monkeypatch):
+    owner = ("local", "worker", None)
+    clock = [100.0]
+    monkeypatch.setattr(vault_store.time, "monotonic", lambda: clock[0])
+    assert vault_store.catalog(owner, cache_empty=True) == []
+    # Simulate an external database writer; TTL bounds recovery without treating
+    # an empty read as an authorization decision.
+    connection_id = "a" * 32
+    binding = vault_store.key(owner, connection_id)
+    vault[binding] = "corrupt"
+    clock[0] += vault_store._EMPTY_CATALOG_TTL
+    with pytest.raises(AccessDenied):
+        vault_store.catalog(owner, cache_empty=True)
+    vault.clear()
+    connection_id = vault_store.save(owner, spec())
+    assert vault_store.catalog(owner, cache_empty=True)
+    monkeypatch.setattr(encryption, "_encryption_key", None)
+    assert vault_store.catalog(owner, cache_empty=True) == []
+    with pytest.raises(AccessDenied):
+        vault_store.load(owner, connection_id)
+
+
 def test_empty_query_started_before_save_cannot_republish_stale_absence(vault, monkeypatch):
     owner = ("local", "worker", None)
     from concurrent.futures import ThreadPoolExecutor

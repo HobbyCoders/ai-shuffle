@@ -194,6 +194,14 @@ describe("shared control queue", () => {
     expect((await take).ok).toBe(false); expect((await bob).ok).toBe(true);
     expect(ws.state().control.viewer_id).toBe("bob");
   });
+  it("expires idle human leases and refreshes only same-owner heartbeats", async () => {
+    vi.useFakeTimers(); const { session, ws } = make(); await ws.receive(command(ws));
+    await vi.advanceTimersByTimeAsync(60000);
+    await ws.receive(command(ws, "heartbeat"));
+    await vi.advanceTimersByTimeAsync(60000); expect(ws.state().control.owner).toBe("human");
+    await vi.advanceTimersByTimeAsync(6000); expect(ws.state().control.owner).toBe("agent");
+    await expect(session.runAgentExclusive(async () => 1)).resolves.toBe(1);
+  });
   it("rejects stale runtime, stale tabs, duplicate ids, and missing ownership without page acquisition", async () => {
     const { session, ws } = make(); const ensure = vi.spyOn(session, "ensurePage");
     const c = command(ws); expect((await ws.receive({ ...c, runtime_id: "old" })).ok).toBe(false);

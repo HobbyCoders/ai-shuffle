@@ -247,6 +247,34 @@ describe('PermissionRequest — page-wide keyboard shortcuts', () => {
 		expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ decision: 'allow' }));
 	});
 
+	it('Space on a focused Approve is held back until armed, like Enter', async () => {
+		const onRespond = vi.fn();
+		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });
+		const approve = screen.getByRole('button', { name: 'Approve' });
+		approve.focus();
+
+		// Pressed before the window has passed: the key and the click it would
+		// generate (detail 0, no pointer) are both dropped, even after 300 ms.
+		vi.advanceTimersByTime(400);
+		expect(await fireEvent.keyDown(approve, { key: ' ' })).toBe(false);
+		vi.advanceTimersByTime(200);
+		expect(await fireEvent.keyUp(approve, { key: ' ' })).toBe(false);
+		await fireEvent.click(approve, { detail: 0 });
+		expect(onRespond).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(0);
+
+		// An auto-repeat is held back as well.
+		expect(await fireEvent.keyDown(approve, { key: ' ', repeat: true })).toBe(false);
+		await fireEvent.keyUp(approve, { key: ' ' });
+		vi.advanceTimersByTime(0);
+
+		// A fresh press once armed activates the button natively.
+		expect(await fireEvent.keyDown(approve, { key: ' ' })).toBe(true);
+		expect(await fireEvent.keyUp(approve, { key: ' ' })).toBe(true);
+		await fireEvent.click(approve, { detail: 0 });
+		expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ decision: 'allow' }));
+	});
+
 	it('a held key (auto-repeat) never approves or denies', async () => {
 		const onRespond = vi.fn();
 		render(PermissionRequest, { props: { request: makeRequest(), onRespond } });

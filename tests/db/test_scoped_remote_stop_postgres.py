@@ -1,5 +1,6 @@
 """Actual PostgreSQL producer/receiver boundaries for generation-scoped Stop."""
 import asyncio
+import threading
 from unittest.mock import AsyncMock
 
 import pytest
@@ -30,6 +31,51 @@ def test_claim_rejects_an_actual_new_message_generation(child, session_id):
     assert newer["epoch"] > scope["epoch"]
     assert scoped_remote_stop.claim(session_id, scope, "parent") == {"accepted": False}
     assert remote_tasks.get_child(session_id)["stop_requested_at"] is None
+
+
+def test_repeatable_stop_receipt_and_update_spare_concurrent_logical_resume(child, session_id, monkeypatch):
+    from app.core import scoped_remote_stop, turn_manager
+    from app.db import stop_receipts, turns
+    queued, scope = child
+    old = turns.start_turn(queued["id"], None, "old-owner")
+    snapshot, resume = threading.Event(), threading.Event()
+    original = turns._stop_receipt
+    def gate(cursor, sid):
+        snapshot.set()
+        assert resume.wait(5)
+        return original(cursor, sid)
+    monkeypatch.setattr(turns, "_stop_receipt", gate)
+    results, errors = [], []
+    def stop():
+        try:
+            results.append(scoped_remote_stop.claim(session_id, scope, "parent"))
+        except Exception as exc:
+            errors.append(exc)
+    thread = threading.Thread(target=stop)
+    thread.start()
+    try:
+        assert snapshot.wait(5)
+        turns.park_turn(old["id"])
+        new_id = turn_manager.submit(session_id, "user", prompt="a new human instruction", no_kick=True)
+        new = turns.get_turn(new_id)
+        started = turns.start_turn(new_id, None, "new-owner", can_resume=lambda *_: True)
+        assert started["id"] == old["id"]
+        assert started["payload"]["accepted_input_order"] == new["insert_order"]
+    finally:
+        resume.set()
+        thread.join(5)
+    assert not thread.is_alive() and not errors
+    [claimed] = results
+    assert claimed["accepted"] and claimed["receipt"]["input_cutoff"] == old["insert_order"]
+    assert claimed["turn_id"] == old["id"]
+    assert turns.interrupt_turn(session_id, "stop", True, old["id"],
+        source="user_stop", stop_receipt=claimed["receipt"]) is None
+    current = turns.get_turn(old["id"])
+    assert current["state"] == "running" and current["instance_id"] == "new-owner"
+    assert current["payload"]["accepted_input_order"] == new["insert_order"]
+    pending = stop_receipts.pending("old-owner", turn_id=old["id"])
+    assert len(pending) == 1 and pending[0]["input_cutoff"] == old["insert_order"]
+    assert stop_receipts.pending("new-owner", turn_id=old["id"]) == []
 
 
 def test_pending_message_retry_cannot_replace_a_newer_incarnation(child, session_id):

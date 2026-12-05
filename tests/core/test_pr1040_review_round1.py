@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from unittest.mock import AsyncMock
 
 import pytest
@@ -98,6 +99,34 @@ async def test_new_plain_owner_request_overrides_qualified_saved_memory(chats, e
     _turn(sid, "user", "Use Opus for this review", profile="agent" if entry == "start" else "caller")
     ok, result = await _native_call(entry, "opus", "newer-plain-owner")
     assert ok and not chats[2], result
+
+
+@pytest.mark.parametrize("source", ["user", "api"])
+async def test_owner_enqueue_preflight_waits_for_old_finisher(repo, monkeypatch, source):
+    checkout = bind_worker(repo)
+    entered, release = threading.Event(), threading.Event()
+    reclaim = worker_checkout.reclaim_untouched_worker_checkout
+    def delayed(*args):
+        entered.set()
+        assert release.wait(3)
+        return reclaim(*args)
+    monkeypatch.setattr(worker_checkout, "reclaim_untouched_worker_checkout", delayed)
+    finisher = asyncio.create_task(worker_checkout.reclaim_finished_worker_checkout("followup"))
+    assert await asyncio.to_thread(entered.wait, 2)
+    preflight = None
+    try:
+        # Real owner/API intake producer, not a seeded busy predicate.
+        turn_id = await turn_manager.submit_async("followup", source, prompt="continue", profile_id="coder", no_kick=True)
+        turns.start_turn(turn_id)
+        preflight = asyncio.create_task(query_options.ensure_pending_checkout(database.get_session("followup")))
+        await asyncio.sleep(0.05)
+    finally:
+        release.set()
+    await finisher
+    await preflight
+    assert turns.session_has_unsettled_turns("followup")
+    assert Path(checkout.path).is_dir(), "old finisher removed the cwd after owner execution preflight"
+    assert git(checkout.path, "branch", "--show-current") == checkout.branch
 
 
 @pytest.mark.parametrize("dirty", [False, True])

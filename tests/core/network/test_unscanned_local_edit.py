@@ -654,6 +654,36 @@ def _sql(statement, params=()):
     return work
 
 
+def test_postgres_permission_revocation_during_a_peer_apply(pg_workers, private_cluster, monkeypatch):
+    """A local revocation of rule R runs while B applies A's change to R, after
+    the apply took network_state and before it locks R. The revocation takes
+    network_state before R, so it waits for the apply instead of deadlocking
+    with it (R locked by the revocation, network_state by the apply)."""
+    from types import SimpleNamespace
+    from app.db import subagents
+    from tests.core.network.harness import _ACTIVE
+    a, b = _pair(pg_workers)
+    with a.active():
+        database.create_profile(profile_id="p1", name="Agent", description=None, config={})
+        rule = subagents.add_permission_rule("p1", "Bash", "ls *", "allow")["id"]
+        engine.scan_all()
+    converge([a, b])
+    with a.active():
+        subagents.delete_permission_rule(rule)
+
+    def revoke(conn):
+        _ACTIVE.set(SimpleNamespace(shim=conn))  # this thread's get_db: the second connection
+        subagents.delete_permission_rule(rule)
+
+    state = _interleave(monkeypatch, private_cluster, b, "_check_local", "permission_rules", rule, revoke)
+    result = exchange(a, b)
+    _finish(state)
+    assert result.retry == result.rejected == 0, result.reasons
+    _settle(a, b)
+    for worker in (a, b):
+        assert not worker.sql("SELECT id FROM permission_rules WHERE id = ?", (rule,))
+
+
 # -- Rows whose hash carries the nested-secret quorum (connectors, automations
 # -- with triggers, the OAuth app settings): a peer's presence op changes that
 # -- hash without any local edit. The apply must not sign this worker's stale
@@ -1053,6 +1083,28 @@ def test_an_unscanned_edit_of_a_row_whose_reference_a_peer_clears_is_still_publi
     for worker in (a, b):
         with worker.active():
             assert read()["name"] == "from-b" and read()[column] is None
+    _stream_rounds(a, b)
+
+
+def test_postgres_local_edit_while_a_peer_tombstone_clears_the_reference(pg_workers, private_cluster, monkeypatch):
+    """The app renames the connector between the apply's read of it and the
+    parent's deletion. The record does not follow: the rename is published."""
+    a, b, parent, child, column, _, drop, _, _, read = _reference_pair(pg_workers, "connector key")
+    _advance_clock(b)  # as above: B's rename is the later edit
+    with a.active():
+        drop()
+        assert engine.scan_collection(parent) == 1
+    state = _interleave(monkeypatch, private_cluster, b, "materialize", "api_users", "parent",
+                        _sql("UPDATE connectors SET name = %s WHERE id = 'child'", ("concurrent",)))
+    result = exchange(a, b)
+    _finish(state)
+    assert result.retry == result.lost == 0, result.reasons
+    with b.active():
+        assert read()["name"] == "concurrent" and read()[column] is None
+        assert engine.scan_collection(child) == 1
+    _settle(a, b)
+    with a.active():
+        assert read()["name"] == "concurrent"
     _stream_rounds(a, b)
 
 

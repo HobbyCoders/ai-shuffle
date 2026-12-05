@@ -402,6 +402,18 @@ class CrossAppFenceTest {
         assertEquals("performed", status(tapping, 15).getString("status"))
         assertTapped(1)
     }
+    @Test fun actionCannotOutliveItsConsentExpiry() {
+        val ref = read()
+        ShuffleAccessibilityService.afterConsentClosed = { delay(21_000) } // Past the panel's 20 s, inside the command's 40 s.
+        val tapping = request("tap_node", JSONObject().put("ref", ref), deadlineMs = 40_000); allow()
+        assertEquals("stale_ref", status(tapping, 30).getString("status"))
+        assertNotTapped()
+    }
+    @Test fun readCannotOutliveItsConsentExpiry() {
+        ShuffleAccessibilityService.afterConsentClosed = { delay(21_000) }
+        val reading = request("read_screen", deadlineMs = 40_000); allow()
+        assertEquals("stale_ref", status(reading, 30).getString("status"))
+    }
     @Test fun eventAfterTheFinalReadWithOtherContentChangedRefusesTheTap() {
         val ref = read()
         holdEventChecks()

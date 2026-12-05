@@ -446,6 +446,53 @@ async def test_approval_survives_lost_process_memory_and_away_mode(world, monkey
     assert not mo._has_approval("parent", "prov:lane:astra")
 
 
+@pytest.mark.parametrize("remember", ["profile", "session"])
+async def test_remembered_answer_approves_only_its_own_model(world, monkeypatch, remember):
+    """An older client's "Always" on one switch must not answer another model's prompt."""
+    import asyncio
+
+    from app.core import interaction_wait
+    from app.core.permission_handler import PermissionHandler, permission_handler
+    from app.db import interactions
+
+    db = world[0]
+    monkeypatch.setattr(permission_handler, "request_permission",
+                        PermissionHandler.request_permission.__get__(permission_handler))
+    monkeypatch.setattr("app.services.push_notification.fire_and_forget_notify", lambda **kw: None)
+
+    async def wait_for_answer(interaction_id: str, session_id: str, timeout: float,
+                              **_wait: Any) -> Optional[Dict[str, Any]]:
+        for _ in range(500):
+            row = interactions.get_interaction(interaction_id)
+            if row["state"] != "pending":
+                return row
+            await asyncio.sleep(0.01)
+        return row
+
+    monkeypatch.setattr(interaction_wait, "await_interaction", wait_for_answer)
+    starts = {model: asyncio.create_task(mo.confirm("parent", "caller", model=model,
+                                                    baseline="opus", action=f"start {model}"))
+              for model in ("prov:lane:astra", "prov:lane:sol")}
+    for _ in range(500):
+        rows = [r for r in interactions.get_pending_interactions("parent")
+                if r["payload"].get("tool_name") == mo.PROMPT_TOOL]
+        if len(rows) == 2:
+            break
+        await asyncio.sleep(0.01)
+    by_model = {r["payload"]["tool_input"]["model"]: r for r in rows}
+    result = await permission_handler.respond(
+        by_model["prov:lane:astra"]["payload"]["request_id"], "parent", "allow", remember=remember)
+    assert result["resolved"] and result["auto_resolved_count"] == 0
+    assert await starts["prov:lane:astra"] == mo.APPROVED
+    assert interactions.get_interaction(by_model["prov:lane:sol"]["id"])["state"] == "pending"
+    await permission_handler.respond(by_model["prov:lane:sol"]["payload"]["request_id"], "parent", "deny")
+    with pytest.raises(PermissionError):
+        await starts["prov:lane:sol"]
+    assert not mo._has_approval("parent", "prov:lane:sol")
+    assert not [r for r in db.get_permission_rules(profile_id="caller") if r["tool_name"] == mo.PROMPT_TOOL]
+    assert not permission_handler._session_rules.get("parent")
+
+
 @pytest.mark.parametrize("source", [
     "unpark", "unpark_pump", "agent_message", "automation", "connector", "wakeup", "auto_continue",
 ])

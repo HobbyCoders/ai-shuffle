@@ -166,6 +166,25 @@ async def test_no_default_asks_in_the_chat_saves_the_choice_and_dispatches(lane,
     assert len(owner.questions) == 1
 
 
+async def test_dismissing_refuses_and_the_next_delegation_asks_again(lane, owner, monkeypatch):
+    _, seen, asked = lane
+    refused = await _task({"agent": "plain"})
+    assert not refused["ok"]
+    assert refused["reason"] == "subagent_default_missing"
+    assert "the owner dismissed the question" in refused["error"]
+    assert not seen and not asked
+    # A Task call right behind it (same batch) sees the same refusal...
+    await _task({"agent": "plain"})
+    assert len(owner.questions) == 1
+    # ...and a later delegation asks again.
+    monkeypatch.setattr(subagent_default, "DISMISS_QUIET_SECONDS", 0.0)
+    owner.chooses("opus")
+    result = await _task({"agent": "plain"})
+    assert result["ok"], result
+    assert len(owner.questions) == 2
+    assert seen[0]["model_id"] == "opus"
+
+
 @pytest.mark.parametrize("kind", [
     {"automation_id": "nightly"},
     {"api_user_id": "key-user"},
