@@ -2160,42 +2160,45 @@
 	   Stop all, search and filters lead the page. */
 	.rt-page { display: flex; flex-direction: column; flex: 1; min-height: 0; color: var(--foreground); }
 	/* The host is the phone's sheet: its surface, its 16px inset, and each group
-	   an inset card like the Setup and Permissions lists beside it. */
-	.rt-page .rt-head { padding: 0 16px 12px; border-bottom: 0; background: transparent; }
-	.rt-page .rt-top { grid-template-columns: minmax(0, 1fr) auto; }
-	.rt-page .rt-search { margin-left: 0; }
-	.rt-page .rt-list { padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
-	.rt-page .rt-warn { margin: 0 0 10px; }
-	.rt-page .rt-list :is(.group, .finished) {
+	   an inset card like the Setup and Permissions lists beside it.
+	   Everything under .rt-page is :global(): the rows are snippets, and the
+	   compiler spent 15s proving these rules can reach them (8s -> 23s for
+	   this file). .rt-page itself stays scoped, so nothing leaks out. */
+	.rt-page :global(.rt-head) { padding: 0 16px 12px; border-bottom: 0; background: transparent; }
+	.rt-page :global(.rt-top) { grid-template-columns: minmax(0, 1fr) auto; }
+	.rt-page :global(.rt-search) { margin-left: 0; }
+	.rt-page :global(.rt-list) { padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
+	.rt-page :global(.rt-warn) { margin: 0 0 10px; }
+	.rt-page :global(.rt-list :is(.group, .finished)) {
 		margin-bottom: 16px;
 		overflow: hidden;
 		border: 1px solid var(--border);
 		border-radius: var(--mcp-row-radius, var(--radius));
 		background: var(--card);
 	}
-	.rt-page .rt-list .group-head { position: static; padding: 10px 14px 8px; background: transparent; }
-	.rt-page .rt-list .group > :last-child { border-bottom: 0; }
-	.rt-page .finished summary { padding: 0 14px; }
+	.rt-page :global(.rt-list .group-head) { position: static; padding: 10px 14px 8px; background: transparent; }
+	.rt-page :global(.rt-list .group > :last-child) { border-bottom: 0; }
+	.rt-page :global(.finished summary) { padding: 0 14px; }
 	/* The filter is the sheets' segmented control: a grey tray, a card-coloured
 	   selected segment with a hairline, flush with the search field. */
-	.rt-page .rt-chips {
+	.rt-page :global(.rt-chips) {
 		gap: 3px;
 		margin-left: 0;
 		border-color: var(--border);
 		border-radius: calc(var(--radius, 0.75rem) * 0.9);
 		background: var(--muted);
 	}
-	.rt-page .chip { border-radius: calc(var(--radius, 0.75rem) * 0.65); font-size: 13.5px; font-weight: 500; }
-	.rt-page .chip[aria-pressed='true'] {
+	.rt-page :global(.chip) { border-radius: calc(var(--radius, 0.75rem) * 0.65); font-size: 13.5px; font-weight: 500; }
+	.rt-page :global(.chip[aria-pressed='true']) {
 		background: var(--segment-selected);
 		font-weight: 600;
 		box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 16%, transparent);
 	}
-	.rt-page .chip-count { background: color-mix(in oklch, var(--foreground) 8%, transparent); }
+	.rt-page :global(.chip-count) { background: color-mix(in oklch, var(--foreground) 8%, transparent); }
 	/* A task's title takes the row, as a watch's does: the time and the worker
 	   share the line under it instead of a column beside it. A swarm keeps its
 	   one line: its name is the 44px button that opens its tasks. */
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) {
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button))) {
 		grid-template-columns: 28px minmax(0, 1fr) auto;
 		grid-template-areas: 'icon name actions' 'icon meta actions';
 		row-gap: 1px;
@@ -2203,11 +2206,11 @@
 		padding-bottom: 9px;
 	}
 	/* The Stop background behind a swiped row is as tall as the two-line row. */
-	.rt-page .size-roomy:not(.watch):not(:has(> .row-inner > .as-button)) > .row-under { max-height: none; }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-icon { grid-area: icon; }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-name { grid-area: name; min-height: 0; }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-actions { grid-area: actions; }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-meta {
+	.rt-page :global(.size-roomy:not(.watch):not(:has(> .row-inner > .as-button)) > .row-under) { max-height: none; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-icon) { grid-area: icon; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-name) { grid-area: name; min-height: 0; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-actions) { grid-area: actions; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) > .row-meta) {
 		grid-area: meta;
 		flex-direction: row;
 		align-items: baseline;
@@ -2216,9 +2219,9 @@
 		max-width: 100%;
 		text-align: left;
 	}
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-time { flex: none; font-weight: 500; color: var(--muted-foreground); }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker { min-width: 0; }
-	.rt-page .size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker::before { content: '·'; margin-right: 6px; opacity: 0.6; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-time) { flex: none; font-weight: 500; color: var(--muted-foreground); }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker) { min-width: 0; }
+	.rt-page :global(.size-roomy:not(.watch) > .row-inner:not(:has(> .as-button)) .meta-worker::before) { content: '·'; margin-right: 6px; opacity: 0.6; }
 	.rt-layer.mobile .rt-sheet {
 		width: 100%;
 		height: 100%;
