@@ -214,6 +214,140 @@ async def test_stopping_the_loop_cancels_passes_still_running(trio, monkeypatch)
         assert not transport._link_passes
 
 
+async def test_a_revoked_peers_pass_is_cancelled_at_the_next_pass(trio, monkeypatch):
+    a, b, c = trio
+    started, cancelled = set(), set()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        started.add(self.device_id)
+        if self.device_id != b.device_id:
+            return dict(QUIET)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.add(self.device_id)
+            raise
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: started == {b.device_id, c.device_id})
+            await asyncio.sleep(0.2)  # B's pass runs in the background now
+            engine.revoke_device(b.device_id)
+            transport._kick()
+            await _until(lambda: cancelled == {b.device_id})
+            assert b.device_id not in transport._links and c.device_id in transport._links
+        finally:
+            await _stop(loop)
+
+
+async def test_leaving_the_network_cancels_passes_still_running(trio, monkeypatch):
+    a, b, c = trio
+    started, cancelled = set(), set()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        started.add(self.device_id)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.add(self.device_id)
+            raise
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: started == {b.device_id, c.device_id})
+            # Called from another thread, as the leave request does.
+            await asyncio.to_thread(transport.forget_peers)
+            await _until(lambda: cancelled == {b.device_id, c.device_id})
+        finally:
+            await _stop(loop)
+
+
+def _on_request(net, name, suffix, edit):
+    """``name`` answers requests to ``suffix`` with ``edit(response)``."""
+    served = net.served[name]
+    handler = served.handler
+
+    def answer(request):
+        response = handler(request)
+        if str(request.url).split("?")[0].endswith(suffix) and response.status_code == 200:
+            return edit(response)
+        return response
+
+    served.handler = answer
+
+
+async def test_a_push_stops_when_the_peer_is_revoked_while_it_runs(workers, monkeypatch):
+    a, b = _network(workers, "a", "b")
+    net = Network(monkeypatch, b=b)
+    for i in range(7):
+        set_owner_pref(a, f"k{i}", i)
+    monkeypatch.setattr(transport, "BATCH_LIMIT", 3)
+
+    def revoke(response):
+        engine.revoke_device(b.device_id)  # as A: another peer's pass or a request can do this mid-push
+        return response
+
+    _on_request(net, "b", "/peer/ops", revoke)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            store.touch_member(b.device_id, endpoints=[net.url("b")])
+            link = transport.PeerLink(b.device_id, [net.url("b")])
+            summary = await link.sync_once(client, engine.context())
+            assert engine.context().member(b.device_id).status == "revoked"
+    # The batch in flight was sent; nothing followed it.
+    assert summary["sent"] == 3
+    assert net.requests("b").count(("POST", "/api/v1/network/peer/ops")) == 1
+
+
+async def test_a_peer_that_cannot_serve_a_state_copy_gives_the_next_turn_to_one_that_waited(workers, monkeypatch):
+    a, b, c = _network(workers, "a", "b", "c")
+    net = Network(monkeypatch, b=b, c=c)
+    for name in ("b", "c"):  # both tell A it needs a full state copy
+        _on_request(net, name, "/peer/exchange",
+                    lambda response: httpx.Response(200, json={**response.json(), "snapshot_required": True}))
+    asked, asking, refuse = [], asyncio.Event(), asyncio.Event()
+
+    async def receive_state(self, client, ctx, *, on_wait=None, held_view=None):
+        asked.append(self.device_id)
+        if self.device_id == c.device_id:
+            return 0
+        asking.set()
+        await refuse.wait()
+        raise transport.PeerStateUnavailable("HTTP 409 still receiving")
+
+    monkeypatch.setattr(transport.PeerLink, "receive_state", receive_state)
+    async with httpx.AsyncClient() as client:
+        with a.active():
+            links = {}
+            for name, worker in (("b", b), ("c", c)):
+                store.touch_member(worker.device_id, endpoints=[net.url(name)])
+                links[name] = transport._links[worker.device_id] = transport.PeerLink(
+                    worker.device_id, [net.url(name)])
+            ctx = engine.context()
+            first = asyncio.create_task(links["b"].sync_once(client, ctx))
+            await asyncio.wait_for(asking.wait(), 5)
+            # B has the copy slot: C keeps exchanging and waits its turn.
+            assert (await links["c"].sync_once(client, ctx))["snapshot_deferred"] is True
+            assert asked == [b.device_id]
+            refuse.set()
+            assert (await first)["snapshot_deferred"] is True  # B cannot serve it yet
+            # Next pass, B answers first again. It refused last time and C
+            # waited behind it, so B leaves this turn to C.
+            assert (await links["b"].sync_once(client, ctx))["snapshot_deferred"] is True
+            assert asked == [b.device_id]
+            await links["c"].sync_once(client, ctx)
+            assert asked == [b.device_id, c.device_id]
+            # Nobody waits behind B now: it asks again on its next pass.
+            await links["b"].sync_once(client, ctx)
+            assert asked == [b.device_id, c.device_id, b.device_id]
+
+
 class _FrozenView:
     """B answers as itself, but always reports the same view of A's stream.
 

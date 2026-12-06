@@ -620,6 +620,11 @@ class PeerLink:
         # long push did, also when the peer holds some of them out of its
         # stream and its own watermark has not moved.
         self._push_resume: Optional[Dict[str, Dict[str, int]]] = None
+        # Taking turns at a required state copy (``_yields_copy``): this
+        # link's pass left the copy to the peer that was receiving one; and
+        # its own last request was refused (the peer is still filling its copy).
+        self._copy_waiting = False
+        self._copy_refused = False
         self._announced = tuple(self.endpoints)
 
     def reset_backoff(self) -> None:
@@ -633,12 +638,28 @@ class PeerLink:
         self.failures += 1
         self.backoff_until = time.monotonic() + peer_backoff_seconds(self.failures)
         self._push_resume = None  # the next push starts from the peer's own view
+        self._copy_waiting = False  # backing off: no peer yields a state copy to this one
         if self.failures == 1:
             try:
                 from app.network import hub
                 hub.request_directory_refresh()
             except Exception:  # the regular directory poll follows
                 logger.debug("Could not request a directory refresh", exc_info=True)
+
+    def _yields_copy(self) -> bool:
+        """Whether this regular pass leaves a required state copy to another peer.
+
+        One state copy is received at a time: while another peer's pass has
+        it (``_receiving_state``) this one waits its turn. A peer that refused
+        the copy last pass gives the next turn to one that waited behind it,
+        so a peer that cannot serve the copy yet does not keep one that can
+        from doing it; with nobody waiting it asks again every pass.
+        """
+        if _receiving_state not in (None, self.device_id):
+            self._copy_waiting = True
+            return True
+        refused, self._copy_refused = self._copy_refused, False
+        return refused and any(link._copy_waiting and link.endpoints for link in _links.values() if link is not self)
 
     def update_endpoints(self, endpoints: list[str]) -> None:
         """Rebuild the dial list from the peer's current addresses.
@@ -1011,12 +1032,15 @@ class PeerLink:
                 # Catch up to a fixed frontier, not a continuously moving writer.
                 target = {origin: dict(streams) for origin, streams in theirs.items() if origin != ctx.device_id}
             deferred = False
-            if exchange.get("snapshot_required") and not catch_up and _receiving_state not in (None, self.device_id):
-                # Another peer's pass is copying that peer's state right now
-                # (``_receiving_state``). Keep exchanging operations; ask again next pass.
+            if not exchange.get("snapshot_required"):
+                self._copy_waiting = False
+            elif not catch_up and self._yields_copy():
+                # Another peer's pass has the copy this time. Keep exchanging
+                # operations; ask again next pass.
                 summary["snapshot_required"] = summary["snapshot_deferred"] = deferred = True
-            elif exchange.get("snapshot_required"):
+            else:
                 summary["snapshot_required"] = True
+                self._copy_waiting = False
                 held_view = None
                 if engine.outbox_held():
                     # The copy may replace a row with an unsigned local change,
@@ -1036,6 +1060,7 @@ class PeerLink:
                     # say). Keep exchanging operations; ask again next pass.
                     logger.info("Peer %s cannot hand out a state copy yet: %s", self.device_id, exc)
                     summary["snapshot_deferred"] = deferred = True
+                    self._copy_refused = True
                 finally:
                     self.copying_held = False
                     if _receiving_state == self.device_id:
@@ -1120,6 +1145,12 @@ class PeerLink:
                 # an incomplete log prefix and pretend it was acknowledged.
                 break
             if not outbound:
+                break
+            current = engine.context()
+            member = current.member(self.device_id) if current is not None else None
+            if current is None or (member is not None and member.status != membership.STATUS_ACTIVE):
+                # Revoked, or this worker left the network, while the pass
+                # ran (another peer's pass can deliver that now): send no more.
                 break
             self.syncing = True
             pushed = await self.call(client, ctx, "POST", "/api/v1/network/peer/ops", json_body={"ops": outbound})
@@ -1498,7 +1529,7 @@ async def _refresh_links(ctx: engine.NetworkContext) -> None:
     for device_id in list(_links):
         member = ctx.member(device_id)
         if member is None or member.status != membership.STATUS_ACTIVE:
-            _links.pop(device_id, None)
+            _cancel_pass(_links.pop(device_id))
 
 
 def online_devices() -> Dict[str, float]:
@@ -1628,6 +1659,15 @@ async def _link_pass(link: PeerLink, client: httpx.AsyncClient, ctx: engine.Netw
         logger.warning("Sync with %s failed", link.device_id, exc_info=True)
     _tried_since_hold.add(link.device_id)
     return result
+
+
+def _cancel_pass(link: PeerLink) -> None:
+    """Stop the pass of a link that was removed. Callable from any thread."""
+    task = link._pass_task
+    if task is not None and not task.done():
+        loop = task.get_loop()
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(task.cancel)
 
 
 def _pass_done(link: PeerLink, task: asyncio.Task) -> None:
@@ -2301,7 +2341,9 @@ def forget_peers() -> None:
     _state_copy = None
     _receiving_state, _kicked = None, False
     _applying.clear()
-    _links.clear()  # a link pass still running finishes on its own; ``_pass_done`` ignores it
+    for link in list(_links.values()):
+        _cancel_pass(link)
+    _links.clear()
     _links_generation = None
     _last_contact.clear()
     _peer_watermarks.clear()
