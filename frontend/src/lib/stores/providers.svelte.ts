@@ -11,7 +11,7 @@
  *   3. The `model_providers` registry: load / save / enable / delete / fetch.
  *      `refreshProviders()` funnels EVERY mutation through
  *      `hydrateModelRegistry()` so the model pickers never go stale.
- *   4. The usage snapshot (`/usage/limits`) the Usage tabs and facts read.
+ *   4. The usage snapshot (`/usage/limits`) Settings > Usage and the facts read.
  *
  * Follows the existing store convention (see `github.svelte.ts`): a single
  * `$state` object + the `createSubscribers` subscribe shim, exposed as an object
@@ -647,7 +647,7 @@ export const providers = {
 			_update((s) => ({ ...s, usage }));
 			return usage;
 		} catch {
-			// Optional detail: the Usage tabs say "Not reported yet".
+			// Optional detail: Settings > Usage says "Not reported yet".
 			return null;
 		}
 	},

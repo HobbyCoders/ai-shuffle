@@ -1,7 +1,8 @@
 /**
- * The fal.ai Media key page's balance: written as the chat's usage popover
- * writes it (`-$2.50`, sign first), in the warning colour at zero or below
- * and the neutral value colour otherwise (#1583).
+ * The fal.ai balance: written as the chat's usage popover writes it
+ * (`-$2.50`, sign first), in the warning colour at zero or below and the
+ * neutral value colour otherwise (#1583). Its row is on Settings > Usage;
+ * the Media key page under Providers keeps it in the subtitle.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/svelte';
@@ -23,16 +24,18 @@ vi.mock('$lib/stores/auth.svelte', async (importOriginal) => ({
 
 import { providers } from '$lib/stores/providers.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
-import ProvidersCollection from './ProvidersCollection.svelte';
-import { providerDrafts } from './drafts.svelte';
-import { fakeWorker } from './fake-worker';
-import { FAL_KEY_ITEM } from './providers-model';
+import ProvidersCollection from '../../providers/ProvidersCollection.svelte';
+import ProviderUsageList from './ProviderUsageList.svelte';
+import { providerDrafts } from '../../providers/drafts.svelte';
+import { fakeWorker } from '../../providers/fake-worker';
+import { FAL_KEY_ITEM } from '../../providers/providers-model';
+import { usageAnchor } from './usage-target';
 
 async function flush(times = 6) {
 	for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
-async function showBalance(balance_remaining: number) {
+async function withBalance(balance_remaining: number) {
 	const worker = fakeWorker(
 		{},
 		{
@@ -43,9 +46,7 @@ async function showBalance(balance_remaining: number) {
 	);
 	vi.stubGlobal('fetch', worker.fetch);
 	await providers.refreshAll();
-	settingsNav.go({ category: 'providers', item: FAL_KEY_ITEM });
-	render(ProvidersCollection);
-	await flush();
+	await providers.loadUsage(true);
 }
 
 beforeEach(() => {
@@ -63,16 +64,31 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-it.each([
+const CASES: [number, string, boolean][] = [
 	[-2.5, '-$2.50', true],
 	[0, '$0.00', true],
 	[12.4, '$12.40', false]
-])('balance %s reads %s (warning colour: %s) in the Balance row and the subtitle', async (raw, text, danger) => {
-	await showBalance(raw);
-	const row = within(screen.getByRole('region', { name: 'Balance' })).getByText(text);
-	expect(row.classList.contains('danger')).toBe(danger);
+];
+
+it.each(CASES)('Usage: balance %s reads %s (warning colour: %s) in the Credit left row', async (raw, text, danger) => {
+	await withBalance(raw);
+	render(ProviderUsageList);
+	await flush();
+	const section = document.querySelector<HTMLElement>(`[data-setting-anchor="${usageAnchor(FAL_KEY_ITEM)}"]`)!;
+	const value = within(within(section).getByRole('region', { name: 'Balance' })).getByText(text);
+	expect(value.classList.contains('danger')).toBe(danger);
+	expect(document.body.textContent).not.toContain('$-');
+});
+
+it.each(CASES)('Providers: balance %s reads %s (warning colour: %s) in the subtitle, with a link to Usage', async (raw, text, danger) => {
+	await withBalance(raw);
+	settingsNav.go({ category: 'providers', item: FAL_KEY_ITEM });
+	render(ProvidersCollection);
+	await flush();
+	expect(screen.queryByRole('region', { name: 'Balance' })).toBeNull();
 	const subtitle = document.querySelector('.st-dhs')!;
-	expect(subtitle.textContent).toContain(text);
 	expect(within(subtitle as HTMLElement).getByText(text).classList.contains('danger')).toBe(danger);
 	expect(document.body.textContent).not.toContain('$-');
+	screen.getByRole('button', { name: 'See the fal.ai balance in Usage' }).click();
+	expect(settingsNav.category).toBe('usage');
 });

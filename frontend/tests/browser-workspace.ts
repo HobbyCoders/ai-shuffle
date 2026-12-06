@@ -3,7 +3,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '../src/app.css';
 import BrowserWorkspaceParent from './BrowserWorkspaceParent.svelte';
-import KeyUsage from '../src/lib/components/settings/providers/tabs/KeyUsage.svelte';
+import KeyUsage from '../src/lib/components/settings/pages/usage/KeyUsage.svelte';
 const providerBalance = new URLSearchParams(location.search).has('provider-balance');
 import { activeSession } from '../src/lib/stores/active-session';
 import { browserPanel } from '../src/lib/stores/browser-panel.svelte';
@@ -276,10 +276,10 @@ Object.assign(window, {
 });
 activeSession.current.sessionId = live?.session ?? 'isolated-fixture';
 if (providerBalance) {
-	// Settings > Providers > xAI API key > Usage, with no configured management key.
+	// Settings > Usage, an xAI API key with no configured management key.
 	mount(KeyUsage, {
 		target: document.getElementById('app')!,
-		props: { providerId: 'fixture-xai', credits: null, openRouter: false, xai: true },
+		props: { providerId: 'fixture-xai', openRouter: false, xai: true },
 	});
 } else {
 	browserPanel.openPanel(activeSession.current.sessionId);

@@ -31,8 +31,6 @@ const LOOP_WORKER_LIMIT_HELP =
 	'Stops a worker that an automation, wake-up or connector started once it has run this long. Workers your own chats start have no limit. A change reaches running workers within a minute.';
 export const COMPACTION_HELP =
 	'When a Claude session’s context fills up, AI Shuffle trims older tool output and condenses older turns instead of letting Claude Code replace the conversation with a short summary. Recent work stays as it is, and the agent can still read back anything that was trimmed. Later turns send more context, so they use more tokens. Applies to Claude sessions that start after you change it. Needs Claude Code 2.1.287 or newer; an older version compacts the usual way.';
-export const FAL_BALANCE_HELP =
-	'Read with the media key itself, at most once every five minutes. Usage shows the same reading.';
 export const NATIVE_IMAGE_HELP =
 	'GenerateNativeImage is offered only in chats running on this provider’s models. It works like the image tool: it uses your saved image choice, or shows the choice card with each plan account and its price, and never picks for you or uses fal.ai. Images are saved with the session. To let chats on any model make images with a signed-in ChatGPT account, choose “ChatGPT subscription” as the image model under Models.';
 
@@ -146,20 +144,11 @@ export const entries: SettingEntry[] = [
 		label: 'Replace key',
 		item: FAL_KEY_ITEM,
 		keywords: ['fal.ai', 'fal key', 'media key', 'image video audio 3d']
-	},
-	{
-		id: 'providers.falBalance',
-		category: 'providers',
-		section: 'Balance',
-		label: 'Credit left',
-		hint: 'Read with this key',
-		help: FAL_BALANCE_HELP,
-		item: FAL_KEY_ITEM,
-		keywords: ['fal.ai balance', 'credits', 'billing']
 	}
 ];
 
-function currentViews(): ProviderView[] {
+/** Providers and their credentials as the Providers page builds them, from the live store. */
+export function currentViews(): ProviderView[] {
 	const s = providersStore.current;
 	return buildProviders({
 		rows: s.providers,
@@ -188,22 +177,16 @@ export function searchSource(): SearchItem[] {
 			out.push({ title: c.name, where, keywords: `${c.kind} credential`, target: { category: 'providers', item: c.item } });
 			const at = (title: string, tab: string, keywords: string) =>
 				out.push({ title, where: `${where}, ${c.name}, ${tab}`, keywords, target: { category: 'providers', item: c.item, tab } });
-			if (c.flavor === 'device') {
-				at('Banked resets', 'Usage', 'codex rate limit reset use');
-				at('Weekly allowance', 'Usage', 'subscription usage limit');
-			}
 			if (c.flavor === 'device' || c.flavor === 'plan-key' || c.flavor === 'key' || c.flavor === 'gateway') {
 				at('Model curation', 'Models', 'offered models picker checklist');
 			}
 			if (c.flavor === 'gateway' || c.flavor === 'plan-key' || c.flavor === 'key') {
 				at('Connection', 'Overview', 'endpoint token dialect context window max output');
 			}
-			if (c.flavor === 'key' && c.row?.provider_type === 'openrouter') at('OpenRouter credits', 'Usage', 'balance billing');
 			if (supportsNativeImages(c.row)) at('Native image generation', 'Overview', 'generatenativeimage');
 			if (c.flavor === 'cli') {
 				at('Held turns', 'Policy', 'waiting for confirmation confirm dismiss loop guard');
 				at('Claude CLI sign-in', 'Overview', 'login terminal auth check again');
-				at('Plan windows', 'Usage', '5-hour weekly limit usage');
 			}
 		}
 	}

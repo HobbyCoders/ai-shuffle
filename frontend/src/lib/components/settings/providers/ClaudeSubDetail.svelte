@@ -3,9 +3,8 @@
 	/**
 	 * The Claude subscription: the stock CLI's own sign-in on this worker.
 	 * Overview has the CLI facts and the sign-in (in-app terminal on the
-	 * desktop, the host command on the phone); Usage the unattended budget, the
-	 * plan windows and a link to claude.ai's usage page; Policy the loop guard and
-	 * held turns.
+	 * desktop, the host command on the phone); Policy the loop guard and held
+	 * turns. The unattended budget and the plan windows live on Settings > Usage.
 	 *
 	 * Where the worker saves several sign-ins, this is also one saved entry:
 	 * rename it, make it the active one, or remove it. A saved entry that is
@@ -39,7 +38,6 @@
 	import ClaudeCliInstall from './setup/ClaudeCliInstall.svelte';
 	import BuiltInModels from './tabs/BuiltInModels.svelte';
 	import ClaudeCliModels from './tabs/ClaudeCliModels.svelte';
-	import ClaudeUsage from './tabs/ClaudeUsage.svelte';
 	import ClaudePolicy from './tabs/ClaudePolicy.svelte';
 	import { ClaudeCliLogin } from './claude-cli-login.svelte';
 	import { LoopGuard } from './loop-guard.svelte';
@@ -108,7 +106,6 @@
 	const tabs = $derived(inactive ? [{ id: 'Overview' }, { id: 'Models' }] : [
 		{ id: 'Overview' },
 		{ id: 'Models' },
-		{ id: 'Usage' },
 		{ id: 'Policy', count: guard.status?.held.length || undefined }
 	]);
 
@@ -298,8 +295,6 @@
 			{:else}
 				<BuiltInModels />
 			{/if}
-		{:else if tab === 'Usage'}
-			<ClaudeUsage {guard} plan={status?.plan ?? summaryCli?.plan ?? null} />
 		{:else if tab === 'Policy'}
 			<ClaudePolicy {guard} {mode} />
 		{:else if cli.terminalOpen}
@@ -357,7 +352,7 @@
 			</RowGroup>
 			{#if status.error}<p class="pv-msg">{status.error}</p>{/if}
 		{/if}
-		{#if shellReady && status && !inactive && !cli.terminalOpen && tab !== 'Models' && tab !== 'Usage' && tab !== 'Policy'}
+		{#if shellReady && status && !inactive && !cli.terminalOpen && tab !== 'Models' && tab !== 'Policy'}
 			<RowGroup title="Terminal">
 				<SettingRow label="Open a terminal" hint="A shell on this worker with no chat. Sign in by hand or finish another setup step.">
 					<button type="button" class="st-btn" onclick={() => layout.openFeaturePage('terminal')}

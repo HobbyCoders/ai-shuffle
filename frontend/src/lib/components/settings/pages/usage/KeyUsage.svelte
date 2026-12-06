@@ -1,22 +1,40 @@
 <script lang="ts">
-	/** API key usage for OpenRouter and xAI. */
+	/**
+	 * Settings > Usage, one API key: OpenRouter credits (read with the key) or
+	 * the xAI management balance. Rendered only for a key that has one
+	 * (provider-usage.ts).
+	 */
+	import { onMount } from 'svelte';
 	import { ExternalLink } from 'lucide-svelte';
-	import type { OpenRouterUsageStatus } from '$lib/api/openrouter-billing';
+	import { getOpenRouterUsage, type OpenRouterUsageStatus } from '$lib/api/openrouter-billing';
 	import RowGroup from '../../rows/RowGroup.svelte';
 	import SettingRow from '../../rows/SettingRow.svelte';
 	import ValueText from '../../rows/ValueText.svelte';
 	import ProviderBalance from './ProviderBalance.svelte';
-	import { balanceDisplay } from '../credential-display';
+	import { balanceDisplay } from '../../providers/credential-display';
 
 	interface Props {
 		providerId: string;
-		credits: OpenRouterUsageStatus | null;
 		openRouter: boolean;
 		xai?: boolean;
 	}
 
-	let { providerId, credits, openRouter, xai = false }: Props = $props();
+	let { providerId, openRouter, xai = false }: Props = $props();
+	let credits = $state<OpenRouterUsageStatus | null>(null);
 	const balance = $derived(balanceDisplay(credits?.credits?.balance_remaining));
+
+	onMount(() => {
+		if (!openRouter) return;
+		let disposed = false;
+		getOpenRouterUsage(providerId)
+			.then((value) => {
+				if (!disposed) credits = value;
+			})
+			.catch(() => {});
+		return () => {
+			disposed = true;
+		};
+	});
 </script>
 
 {#if xai}
@@ -42,9 +60,5 @@
 				>Open OpenRouter<ExternalLink /></a
 			>
 		</SettingRow>
-	</RowGroup>
-{:else if !xai}
-	<RowGroup title="Billing">
-		<SettingRow label="Balance"><ValueText value="Not available for this key" /></SettingRow>
 	</RowGroup>
 {/if}

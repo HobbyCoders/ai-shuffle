@@ -2,8 +2,8 @@
 	import { detailLine } from './credential-display';
 	/**
 	 * A ChatGPT or SuperGrok subscription (device-code sign-in). Overview has
-	 * the sign-in state and Reconnect; Models the curation; Usage the weekly
-	 * allowance and the banked resets.
+	 * the sign-in state and Reconnect; Models the curation. The allowance and
+	 * the banked resets live on Settings > Usage; the header line sums them up.
 	 */
 	import { onMount, untrack } from 'svelte';
 	import { RefreshCw } from 'lucide-svelte';
@@ -21,10 +21,11 @@
 	import ProviderTile from './ProviderTile.svelte';
 	import ModelCuration from './ModelCuration.svelte';
 	import DeviceCodeSetup from './setup/DeviceCodeSetup.svelte';
-	import SubscriptionUsage from './tabs/SubscriptionUsage.svelte';
 	import { BankedResets, isGrokSubscription } from './banked-resets.svelte';
 	import { planLabel, supportsNativeImages, type CredentialView, type ProviderView } from './providers-model';
 	import CredentialControl from './CredentialControl.svelte';
+	import LinkValue from '../rows/LinkValue.svelte';
+	import { usageTarget } from '../pages/usage/usage-target';
 
 	interface Props {
 		credential: CredentialView;
@@ -70,11 +71,7 @@
 		banked.hasLoaded && banked.availableCount ? `${banked.availableCount} banked resets` : null
 	));
 
-	const tabs = $derived([
-		{ id: 'Overview' },
-		{ id: 'Models' },
-		{ id: 'Usage', count: banked.hasLoaded && banked.availableCount ? banked.availableCount : undefined }
-	]);
+	const tabs = [{ id: 'Overview' }, { id: 'Models' }];
 
 	const danger = $derived<DangerAction[]>([
 		{
@@ -121,8 +118,6 @@
 	{#snippet children(tab: string | null)}
 		{#if tab === 'Models'}
 			{#key row.id}<ModelCuration {row} />{/key}
-		{:else if tab === 'Usage'}
-			<SubscriptionUsage {banked} {usageEntry} {signedIn} plan={row.account_plan ?? null} />
 		{:else if reconnecting}
 			<RowGroup title="Reconnect" bare>
 				<DeviceCodeSetup
@@ -148,6 +143,9 @@
 				</SettingRow>
 				<SettingRow label="Endpoint">
 					<ValueText mono value={row.base_url.replace(/^https?:\/\//, '')} />
+				</SettingRow>
+				<SettingRow label="Allowance and resets">
+					<LinkValue label="Usage" ariaLabel={`See ${credential.name} in Usage`} target={usageTarget(credential.item)} />
 				</SettingRow>
 			</RowGroup>
 			{#if supportsNativeImages(row)}

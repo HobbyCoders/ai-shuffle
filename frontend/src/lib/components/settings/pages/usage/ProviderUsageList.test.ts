@@ -1,0 +1,155 @@
+/**
+ * Settings > Usage, the provider accounts: one section per account that
+ * reports usage (moved here from the Providers detail panes), OpenRouter
+ * credits and xAI management access on API keys, nothing for an OpenAI key,
+ * a Manage link back to Providers, and search results for each section.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, within } from '@testing-library/svelte';
+
+const mocks = vi.hoisted(() => ({ hydrate: vi.fn(), checkAuth: vi.fn() }));
+vi.mock('$lib/constants/models.svelte', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/constants/models.svelte')>()),
+	hydrateModelRegistry: mocks.hydrate
+}));
+vi.mock('$lib/stores/auth.svelte', async (importOriginal) => ({
+	...(await importOriginal<typeof import('$lib/stores/auth.svelte')>()),
+	auth: { checkAuth: mocks.checkAuth }
+}));
+
+import { providers } from '$lib/stores/providers.svelte';
+import { settingsNav } from '$lib/settings/navigation.svelte';
+import { searchSource } from '$lib/settings/entries/usage';
+import ProviderUsageList from './ProviderUsageList.svelte';
+import { providerDrafts } from '../../providers/drafts.svelte';
+import { chatgptRow, row } from '../../providers/fixtures';
+import { fakeWorker } from '../../providers/fake-worker';
+import { FAL_KEY_ITEM } from '../../providers/providers-model';
+import { usageAnchor } from './usage-target';
+
+const router = row({
+	id: 'router',
+	name: 'OpenRouter API key',
+	provider_type: 'openrouter',
+	base_url: 'https://openrouter.ai/api'
+});
+const credits = (configured: boolean, balance_remaining = 20.75) => ({
+	configured,
+	credits: { total_credits: 25, total_usage: 4.25, balance_remaining },
+	fetched_at: 1000,
+	last_error_kind: null,
+	source: 'OpenRouter credits API',
+	scope: 'Account'
+});
+
+let worker: ReturnType<typeof fakeWorker>;
+
+async function flush(times = 8) {
+	for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+async function page() {
+	render(ProviderUsageList);
+	await flush();
+}
+
+const section = (item: string) =>
+	document.querySelector<HTMLElement>(`section[data-setting-anchor="${usageAnchor(item)}"]`);
+
+function start(configured = false, rows = [router, row()]) {
+	worker = fakeWorker(
+		{ rows },
+		{
+			'GET /model-providers/:id/openrouter-usage': () => credits(configured),
+			'GET /model-providers/:id/balance-access': () => ({ configured: false, credits: null }),
+			'GET /model-providers/:id/codex/rate-limit-reset-credits': () => ({ available_count: 0, credits: [] })
+		}
+	);
+	vi.stubGlobal('fetch', worker.fetch);
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	mocks.hydrate.mockResolvedValue(true);
+	mocks.checkAuth.mockResolvedValue(undefined);
+	providers.clear();
+	providerDrafts.list = [];
+	providerDrafts.gateways = [];
+	settingsNav.reset();
+	sessionStorage.clear();
+	start();
+});
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
+
+it.each([false, true])(
+	'OpenRouter: reads credits with the saved key and keeps a legacy management key (legacy=%s)',
+	async (configured) => {
+		start(configured);
+		await page();
+		const panel = section('mp:router')!;
+		expect(within(panel).getByRole('heading', { level: 2 }).textContent).toContain('OpenRouter');
+		expect(within(panel).getByText('$20.75')).toBeTruthy();
+		expect(within(panel).getByText('Read with this key')).toBeTruthy();
+		expect(!!within(panel).queryByText('Legacy management key')).toBe(configured);
+		expect(within(panel).getByRole('link', { name: 'Open OpenRouter' }).getAttribute('href')).toBe(
+			'https://openrouter.ai/settings/credits'
+		);
+		expect(panel.querySelector('input, form')).toBeNull();
+		expect(worker.sent('GET', '/model-providers/router/openrouter-usage')).toHaveLength(1);
+		expect(worker.calls.filter((c) => c.path.includes('openrouter-usage') && c.method !== 'GET')).toEqual([]);
+	}
+);
+
+it('OpenAI: an API key without billing gets no section and no billing requests', async () => {
+	await page();
+	expect(section('mp:p1')).toBeNull();
+	expect(screen.queryByText(/spent this month|Admin key/i)).toBeNull();
+	expect(worker.calls.filter((c) => /openai-usage|openai-billing|balance-access/.test(c.path))).toEqual([]);
+});
+
+it.each(['https://api.x.ai/v1', 'https://custom.example/v1', 'http://api.x.ai/v1', 'https://api.x.ai.evil.test/v1'])(
+	'xAI management access is gated to the official host (%s)',
+	async (base_url) => {
+		start(false, [row({ id: 'xai', provider_type: 'xai', base_url })]);
+		await page();
+		const official = base_url === 'https://api.x.ai/v1';
+		const panel = section('mp:xai');
+		expect(!!panel).toBe(official);
+		if (panel) expect(within(panel).getByLabelText('xAI management key')).toBeTruthy();
+		expect(worker.sent('GET', '/model-providers/xai/balance-access')).toHaveLength(official ? 1 : 0);
+	}
+);
+
+it('shows the Claude plan, a subscription with its banked resets and fal.ai, each linking back to Providers', async () => {
+	start(false, [chatgptRow()]);
+	await page();
+	const anchors = [...document.querySelectorAll('section[data-setting-anchor]')].map((s) =>
+		s.getAttribute('data-setting-anchor')
+	);
+	expect(anchors.filter((a) => a?.startsWith('usage.account.claude'))).toHaveLength(1);
+	expect(anchors).toContain(usageAnchor(FAL_KEY_ITEM));
+
+	const sub = section(`mp:${chatgptRow().id}`)!;
+	expect(within(sub).getByRole('heading', { name: /^Banked resets/, level: 3 })).toBeTruthy();
+	expect(worker.calls.some((c) => c.method === 'GET' && c.path.includes('rate-limit-reset-credits'))).toBe(true);
+	within(sub).getByRole('button', { name: /^Manage .* in Providers$/ }).click();
+	expect(settingsNav.category).toBe('providers');
+	expect(settingsNav.selectedItem('providers')).toBe(`mp:${chatgptRow().id}`);
+
+	const claude = document.querySelector<HTMLElement>('section[data-setting-anchor^="usage.account.claude"]')!;
+	expect(within(claude).getByRole('heading', { name: /^Plan windows/, level: 3 })).toBeTruthy();
+	expect(within(section(FAL_KEY_ITEM)!).getByText('Credit left')).toBeTruthy();
+});
+
+it('search finds each account and what it reports on the Usage page', async () => {
+	await providers.refreshAll();
+	const items = searchSource();
+	const routerHits = items.filter((i) => i.target.anchor === usageAnchor('mp:router'));
+	expect(routerHits.map((i) => i.title)).toEqual(['OpenRouter API key', 'Credit left']);
+	expect(routerHits.every((i) => i.target.category === 'usage')).toBe(true);
+	expect(items.some((i) => i.target.anchor === usageAnchor('mp:p1'))).toBe(false);
+	expect(items.some((i) => i.title === 'Plan windows' && i.where.startsWith('Usage, '))).toBe(true);
+});

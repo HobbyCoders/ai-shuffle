@@ -4,7 +4,7 @@
  import { getProviderBalance, saveProviderBalance, removeProviderBalance, type ProviderBalance } from '$lib/api/provider-balances';
  import { getSettingsAccess } from '$lib/settings/access.svelte';
  import { formatUsd } from '$lib/components/chat/provider-credit';
- import { balanceDisplay } from '../credential-display';
+ import { balanceDisplay } from '../../providers/credential-display';
  import RowGroup from '../../rows/RowGroup.svelte';
  import SettingRow from '../../rows/SettingRow.svelte';
  import TextField from '../../rows/TextField.svelte';

@@ -1,30 +1,35 @@
 <script lang="ts">
 	/**
-	 * ChatGPT / SuperGrok > Usage: the allowance windows the provider reports
-	 * (utilization is quota used) and the banked resets, each with Use behind
-	 * an inline confirm. A retry after a failed Use reuses its idempotency key.
-	 * On a plan without a 5-hour window (ChatGPT Pro) a 5-hour window past its
-	 * reset is left out, as in the usage panel.
+	 * Settings > Usage, one ChatGPT / SuperGrok subscription: the allowance
+	 * windows the provider reports (utilization is quota used) and the banked
+	 * resets, each with Use behind an inline confirm. A retry after a failed
+	 * Use reuses its idempotency key. On a plan without a 5-hour window
+	 * (ChatGPT Pro) a 5-hour window past its reset is left out, as in the
+	 * usage panel.
 	 */
+	import { onMount, untrack } from 'svelte';
 	import { RefreshCw } from 'lucide-svelte';
-	import type { ProviderUsageEntry } from '$lib/stores/rate-limit';
+	import type { ModelProvider } from '$lib/api/model-providers';
+	import { providers } from '$lib/stores/providers.svelte';
 	import { formatCountdown, isRetiredFiveHourWindow, planHasNoFiveHourLimit, windowLabel } from '$lib/stores/rate-limit';
 	import RowGroup from '../../rows/RowGroup.svelte';
 	import SettingRow from '../../rows/SettingRow.svelte';
 	import Meter from '../../rows/Meter.svelte';
 	import ValueText from '../../rows/ValueText.svelte';
 	import InlineConfirm from '../../rows/InlineConfirm.svelte';
-	import { formatResetDate, type BankedResets } from '../banked-resets.svelte';
+	import { BankedResets, formatResetDate } from '../../providers/banked-resets.svelte';
 
-	interface Props {
-		banked: BankedResets;
-		usageEntry: ProviderUsageEntry | null;
-		signedIn: boolean;
-		/** The account's plan when the usage entry has none ("pro", "plus"). */
-		plan?: string | null;
-	}
+	let { row }: { row: ModelProvider } = $props();
 
-	let { banked, usageEntry, signedIn, plan = null }: Props = $props();
+	const banked = untrack(() => new BankedResets(() => row));
+	const signedIn = $derived(!!row.codex_access_token_set && !row.needs_reauth);
+	const usageEntry = $derived(providers.current.usage?.providers?.find((p) => p.provider_id === row.id) ?? null);
+	/** The account's plan when the usage entry has none ("pro", "plus"). */
+	const plan = $derived(row.account_plan ?? null);
+
+	onMount(() => {
+		if (signedIn) void banked.refresh();
+	});
 
 	// Ticks while the tab is open (like the usage panel's clock), so
 	// countdowns stay current and a 5-hour window that resets drops out.
@@ -78,7 +83,6 @@
 	<RowGroup
 		title="Banked resets"
 		count={banked.hasLoaded ? `${banked.availableCount} available` : undefined}
-		id="providers-resets"
 	>
 		{#snippet actions()}
 			<button
