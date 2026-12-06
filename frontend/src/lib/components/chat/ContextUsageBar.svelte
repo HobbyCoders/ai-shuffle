@@ -945,7 +945,7 @@
 	 * Claude, ChatGPT and SuperGrok subscription sections present quota remaining.
 	 * SuperGrok billing reports used-%, which `remainingFromUsedPct` converts — so
 	 * grok rows and their collapsed summary render "% left" too. Antigravity's
-	 * own quota reading reads the same way, as in its Settings Usage tab. The remaining
+	 * own quota reading reads the same way, as on Settings > Usage. The remaining
 	 * provider feeds keep their used-quota convention: xAI API-key rows
 	 * (`provider_type === 'xai'`), other API-key headers, and OpenRouter credit
 	 * limits all expose utilization directly.

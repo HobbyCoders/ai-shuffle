@@ -1,11 +1,12 @@
 <script lang="ts">
 	/**
-	 * Claude subscription > Usage: unattended turns this hour (the loop guard's
+	 * Settings > Usage, the Claude subscription: unattended turns this hour (the loop guard's
 	 * budget), the plan windows the CLI reported (`/usage/limits`), and a link
 	 * to the plan's own usage page on claude.ai. Claude windows report quota
 	 * remaining; the meters show it as used. On a plan without a 5-hour window
 	 * (Ultra) a 5-hour window past its reset is left out, as in the usage panel.
 	 */
+	import { onMount } from 'svelte';
 	import { ExternalLink } from 'lucide-svelte';
 	import { providers } from '$lib/stores/providers.svelte';
 	import { formatCountdown, isRetiredFiveHourWindow, planHasNoFiveHourLimit, windowLabel } from '$lib/stores/rate-limit';
@@ -13,15 +14,12 @@
 	import SettingRow from '../../rows/SettingRow.svelte';
 	import Meter from '../../rows/Meter.svelte';
 	import ValueText from '../../rows/ValueText.svelte';
-	import type { LoopGuard } from '../loop-guard.svelte';
+	import { LoopGuard } from '../../providers/loop-guard.svelte';
 
-	interface Props {
-		guard: LoopGuard;
-		/** This worker's Claude plan ("ultra", "max"), as `claude auth status` reports it. */
-		plan?: string | null;
-	}
-
-	let { guard, plan = null }: Props = $props();
+	const guard = new LoopGuard();
+	/** This worker's Claude plan ("ultra", "max"), as `claude auth status` reports it. */
+	const plan = $derived(providers.current.claude?.cli?.plan ?? null);
+	onMount(() => void guard.load());
 
 	const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 	const s = $derived(guard.status);

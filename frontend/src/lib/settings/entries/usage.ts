@@ -7,8 +7,50 @@
  * UsagePage.svelte renders one `<SettingRow id>` per entry. Spending defaults
  * match the server's (app/db/spending_limits.py); Usage limits defaults match
  * the server's one pair of switches for every provider.
+ *
+ * Above them, each connected provider account's usage (plan windows,
+ * allowances and banked resets, credit and balances). Those accounts come and
+ * go, so search reaches them through `searchSource()`.
  */
-import type { SettingEntry } from '../types';
+import { usageAccounts, usageLabel, type UsageKind } from '$lib/components/settings/pages/usage/provider-usage';
+import { usageTarget } from '$lib/components/settings/pages/usage/usage-target';
+import { currentViews } from './providers';
+import type { SearchItem, SettingEntry } from '../types';
+
+const ACCOUNT_RESULTS: Record<UsageKind, [title: string, keywords: string][]> = {
+	claude: [
+		['Plan windows', '5-hour weekly limit usage claude subscription'],
+		['Unattended turns', 'loop guard budget hour automations']
+	],
+	subscription: [
+		['Banked resets', 'codex rate limit reset use redeem'],
+		['Weekly allowance', 'subscription usage limit 5-hour']
+	],
+	key: [['Credit left', 'balance billing credits spend']],
+	antigravity: [['Quota', 'antigravity usage limit refresh']],
+	fal: [['Credit left', 'fal.ai balance credits billing media']]
+};
+
+/** Each provider account on the page and what it reports, from the live store. */
+export function searchSource(): SearchItem[] {
+	const out: SearchItem[] = [];
+	for (const account of usageAccounts(currentViews())) {
+		const { provider, credential, kind } = account;
+		// The email or key hint keeps two same-plan accounts apart (search drops same title + where).
+		const name = usageLabel(account);
+		const target = usageTarget(credential.item);
+		out.push({
+			title: account.title,
+			where: account.identity ? `Usage, ${account.identity}` : 'Usage',
+			keywords: `${provider.name} ${credential.kind} usage`,
+			target
+		});
+		for (const [title, keywords] of ACCOUNT_RESULTS[kind]) {
+			out.push({ title, where: `Usage, ${name}`, keywords: `${provider.name} ${keywords}`, target });
+		}
+	}
+	return out;
+}
 
 export const SPEND_LIMIT_HELP =
 	'Counts every chat that starts or directs other work, and every job those start (background agents and the chats they open, on any worker). Spend is in US dollars at API prices, so subscription use is an estimate. At the limit, new background work waits until the next day and running jobs are stopped. The day starts at midnight in your time zone (Settings > General > Time zone).';

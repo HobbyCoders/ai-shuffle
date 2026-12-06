@@ -3,8 +3,8 @@
 	import DetailLine from './DetailLine.svelte';
 	/**
 	 * The fal.ai media key: image, video, audio and 3D tools run on it, and it
-	 * also reads the account balance. Its switch turns fal.ai off without
-	 * forgetting the key.
+	 * also reads the account balance (shown under Settings > Usage). Its switch
+	 * turns fal.ai off without forgetting the key.
 	 */
 	import { onMount } from 'svelte';
 	import { providers } from '$lib/stores/providers.svelte';
@@ -22,6 +22,7 @@
 	import ProviderTile from './ProviderTile.svelte';
 	import { FAL_KEY_ITEM, type CredentialView, type ProviderView } from './providers-model';
 	import { setCredentialEnabled } from './provider-actions';
+	import { usageTarget } from '../pages/usage/usage-target';
 
 	interface Props {
 		credential: CredentialView;
@@ -115,14 +116,12 @@
 	</RowGroup>
 	{#if message}<p class="pv-msg ok" role="status">{message}</p>{/if}
 	{#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}
-	<RowGroup title="Balance">
-		<SettingRow id="providers.falBalance">
-			<ValueText tone={balance?.danger ? 'danger' : 'fg'} value={balance?.text ?? 'Not reported yet'} />
-		</SettingRow>
-	</RowGroup>
 	<RowGroup title="Used by">
 		<SettingRow label="Image, video, audio and 3D">
 			<LinkValue label="Default models" target={{ category: 'models' }} />
+		</SettingRow>
+		<SettingRow label="Balance">
+			<LinkValue label="Usage" ariaLabel="See the fal.ai balance in Usage" target={usageTarget(FAL_KEY_ITEM)} />
 		</SettingRow>
 	</RowGroup>
 </DetailPane>

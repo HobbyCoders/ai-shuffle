@@ -279,8 +279,8 @@ it (`claude_cli_status.peek()`); a tool read never starts a probe.
 AI Shuffle has no Claude reset controls. An earlier version read the Claude
 Code CLI's sign-in token to show and claim weekly and 5-hour resets; that was
 removed because Anthropic's terms do not allow third-party apps to collect or
-intermediate Claude.ai session tokens. Settings > Providers > Claude
-subscription > Usage links to
+intermediate Claude.ai session tokens. The Claude subscription's section in
+Settings > Usage links to
 [claude.ai/settings/usage](https://claude.ai/settings/usage) instead.
 `tests/core/test_claude_cli_no_token_access.py` fails if any app or Fluid
 module names the CLI's credentials file or its `claudeAiOauth` token again.
