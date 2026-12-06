@@ -223,6 +223,28 @@ it('reads the resets again when a subscription is reconnected elsewhere (same ro
 	await waitFor(() => expect(within(section(`mp:${chatgptRow().id}`)!).getByRole('button', { name: /^Use/ })).toBeTruthy());
 });
 
+it('a reconnect whose reset read fails shows the error, not the previous sign-in’s credits', async () => {
+	let failInventory = false;
+	worker = fakeWorker({ rows: [chatgptRow()] }, {
+		'GET /model-providers/:id/codex/rate-limit-reset-credits': () => {
+			if (failInventory) throw { status: 502, detail: 'Upstream unavailable' };
+			return availableCredit;
+		}
+	});
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const sec = () => section(`mp:${chatgptRow().id}`)!;
+	await waitFor(() => expect(within(sec()).getByRole('button', { name: /^Use/ })).toBeTruthy());
+	worker.state.rows = [chatgptRow({ needs_reauth: true })];
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(within(sec()).queryByText('Banked resets')).toBeNull());
+	failInventory = true;
+	worker.state.rows = [chatgptRow({ account_email: 'b@example.com' })];
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(within(sec()).getByText('Could not load resets')).toBeTruthy());
+	expect(within(sec()).queryByRole('button', { name: /^Use/ })).toBeNull();
+});
+
 it('during Claude sign-in recovery the selected saved sign-in owns the section its pane links to', async () => {
 	worker = fakeWorker({
 		rows: [],

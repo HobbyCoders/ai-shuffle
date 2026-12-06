@@ -22,7 +22,7 @@
 	/** `account`: the section's "name · email", so Use says which account it spends. */
 	let { row, account }: { row: ModelProvider; account?: string } = $props();
 
-	const banked = untrack(() => new BankedResets(() => row));
+	let banked = $state(untrack(() => new BankedResets(() => row)));
 	const signedIn = $derived(!!row.codex_access_token_set && !row.needs_reauth);
 	const usageEntry = $derived(providers.current.usage?.providers?.find((p) => p.provider_id === row.id) ?? null);
 	/** The account's plan when the usage entry has none ("pro", "plus"). */
@@ -30,10 +30,18 @@
 
 	// Reads the resets on open and again whenever the row becomes signed in
 	// (reconnected in another tab keeps the row id, so this stays mounted).
+	// Each later sign-in starts from an empty inventory: it may be another
+	// account, and a failed read must not leave the old one's credits usable.
 	let readWhileSignedIn = false;
+	let sessions = 0;
 	$effect(() => {
 		const ready = signedIn;
-		if (ready && !readWhileSignedIn) untrack(() => void banked.refresh());
+		if (ready && !readWhileSignedIn) {
+			untrack(() => {
+				if (sessions++ > 0) banked = new BankedResets(() => row);
+				void banked.refresh();
+			});
+		}
 		readWhileSignedIn = ready;
 	});
 
@@ -111,10 +119,13 @@
 			</SettingRow>
 		{:else}
 			{#each banked.credits as credit (credit.id)}
+				<!-- wrapHint: an armed Use (its question names the account) drops
+				     below the credit rather than squeezing its title out. -->
 				<SettingRow
 					label={banked.title(credit)}
 					hint={creditHint(credit.expires_at, banked.statusLabel(credit))}
 					help={banked.description(credit) ?? undefined}
+					wrapHint
 				>
 					{#if banked.canUse(credit)}
 						<InlineConfirm
