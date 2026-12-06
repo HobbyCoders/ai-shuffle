@@ -153,15 +153,31 @@ export class ClaudeResets {
 		return this.status?.session ?? null;
 	}
 
-	/** The account the listed resets belong to (the sign-in the worker read). */
-	get accountEmail(): string | null {
-		return this.status?.account_email || null;
+	/**
+	 * Which account the listed resets belong to (the sign-in the worker read
+	 * them with): its organization and email together, opaque. Null when the
+	 * CLI named neither.
+	 */
+	get accountKey(): string | null {
+		return this.status?.account_key || null;
+	}
+
+	/**
+	 * That account for the owner to read: its email, and its organization
+	 * when the name says more than the email does (a personal plan's is
+	 * "<email>'s Organization"; a team's tells two plans under one email apart).
+	 */
+	get accountLabel(): string {
+		const email = this.status?.account_email || '';
+		const org = this.status?.account_org || '';
+		const plain = email && org.toLowerCase().includes(email.toLowerCase());
+		return [email, plain ? '' : org].filter(Boolean).join(' · ');
 	}
 
 	/** Sent with a claim, so it can't spend another account's reset after a CLI sign-in switch. */
-	#account(): { account_email?: string } {
-		const email = this.accountEmail;
-		return email ? { account_email: email } : {};
+	#account(): { account_key?: string } {
+		const key = this.accountKey;
+		return key ? { account_key: key } : {};
 	}
 
 	get busy(): boolean {
@@ -220,12 +236,14 @@ export class ClaudeResets {
 		this.loading = true;
 		this.loadError = null;
 		try {
-			const before = this.accountEmail;
+			const listed = this.hasLoaded;
+			const before = this.accountKey;
 			this.status = await getClaudeResets();
 			this.hasLoaded = true;
-			if (before && before !== this.accountEmail) {
+			if (listed && before !== this.accountKey) {
 				// Another account's resets now: an armed confirm or a retry key
-				// from the previous list must not carry over to them.
+				// from the previous list must not carry over to them. (The page
+				// rebuilds its rows on the same change, closing an open confirm.)
 				this.armed = null;
 				this.#pending.clear();
 				this.claimError = null;

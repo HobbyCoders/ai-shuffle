@@ -325,11 +325,16 @@ Credential policy:
 - Every reset request asks the CLI for its sign-in afresh instead of using the
   cached status, so the account, the folder and the organization all describe
   the sign-in on disk at that moment.
-- The status answer carries the email of the sign-in it was read with, and
-  the page names that account on Use and in the confirm. A claim sends the
-  email back; when the CLI is signed in to another account by then, the worker
-  answers 409 before reading the token. Two accounts can hold a grant with the same
-  id, so without this a claim could spend the other account's reset.
+- The status answer names the sign-in it was read with: its email, its
+  organization's name, and an account key (the same opaque hash of the
+  organization ID and the email that usage rows carry). The page names that
+  account on Use and in the confirm, adding the organization when its name
+  says more than the email, and closes an open confirm when a refresh lists
+  another account's resets. A claim sends the key back; when the CLI is
+  signed in to another account by then, or to another organization under the
+  same email, the worker answers 409 before reading the token. Two accounts
+  can hold a grant with the same id, so without this a claim could spend the
+  other account's reset.
 - After a reset the refilled windows are saved under the account that used
   it. While this device still holds readings from a previous sign-in (after a
   switch, until the CLI reports the new account's usage), the reset leaves

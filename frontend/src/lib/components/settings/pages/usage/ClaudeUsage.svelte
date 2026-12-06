@@ -21,7 +21,7 @@
 	import { LoopGuard } from '../../providers/loop-guard.svelte';
 	import { ClaudeResets, RESET_KINDS, SESSION_RESET } from '../../providers/claude-resets.svelte';
 
-	/** `name`: the section's heading. Use says which account it spends: this name and the email the resets were read for. */
+	/** `name`: the section's heading. Use says which account it spends: this name and the account the resets were read for. */
 	let { name }: { name?: string } = $props();
 
 	const guard = new LoopGuard();
@@ -57,9 +57,9 @@
 	});
 	const weekly = $derived(resets.weekly);
 	const session = $derived(resets.session);
-	// The email comes with the resets, from the sign-in the worker read them
+	// The account comes with the resets, from the sign-in the worker read them
 	// with: a refresh after the CLI signs in elsewhere renames both together.
-	const account = $derived([name, resets.accountEmail].filter(Boolean).join(' · '));
+	const account = $derived([name, resets.accountLabel].filter(Boolean).join(' · '));
 	const question = $derived(account ? `Use on ${account}? Can’t be undone` : 'Can’t be undone');
 	// Ticks while the tab is open (like the usage panel's clock), so
 	// countdowns stay current and a 5-hour window that resets drops out.
@@ -132,6 +132,10 @@
 		{:else if !weekly && !session}
 			<SettingRow label="No resets on this plan" />
 		{:else}
+			<!-- Keyed on the account: when a refresh lists another account's
+			     resets, every row is rebuilt, so a confirm opened for the
+			     previous account closes instead of spending from the new one. -->
+			{#key resets.accountKey}
 			{#if session}
 				<!-- wrapHint: an armed confirm (its question names the account)
 				     drops below the row's title rather than squeezing it out. -->
@@ -210,6 +214,7 @@
 					<SettingRow label="Banked resets" hint="None granted yet" />
 				{/each}
 			{/if}
+			{/key}
 		{/if}
 	</RowGroup>
 	{#if resets.loadError && resets.hasLoaded}<p class="pv-msg err" role="alert">{resets.loadError}</p>{/if}

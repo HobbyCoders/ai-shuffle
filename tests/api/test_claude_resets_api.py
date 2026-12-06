@@ -4,13 +4,15 @@ The CLI status, the token read and the upstream calls are all faked; no test
 reaches the network or a real Claude sign-in.
 """
 
+import json
+
 import pytest
 
 from app.core import claude_cli_status
 from app.core import claude_rate_limit_resets as resets
 from app.core.claude_cli_status import ClaudeCliStatus
 from app.core.claude_rate_limit_resets import ClaudeResetsError
-from app.core.usage_limits import usage_limits_monitor
+from app.core.usage_limits import account_key_for, usage_limits_monitor
 
 ROOT = "/api/v1/usage/claude/resets"
 ORG = "0b8c2f1e-1111-2222-3333-444455556666"
@@ -164,51 +166,67 @@ def test_session_claim(authenticated_client, cli, monkeypatch):
 def test_status_names_the_account_it_read(authenticated_client, cli, monkeypatch):
     status, _ = cli
     status.email = "a@example.com"
+    status.org_name = "Acme Team"
 
     async def _get(token, cli_version, **_):
         return {"weekly": _weekly_block(), "session": None}
 
     monkeypatch.setattr(resets, "get_status", _get)
-    assert authenticated_client.get(ROOT).json()["account_email"] == "a@example.com"
+    body = authenticated_client.get(ROOT).json()
+    assert (body["account_email"], body["account_org"]) == ("a@example.com", "Acme Team")
+    assert body["account_key"] == account_key_for(status)
+    assert ORG not in json.dumps(body)  # the organization id stays on the worker
 
 
-@pytest.mark.parametrize("path,body", [
-    ("/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}),
-    ("/session", {}),
+CLAIMS = [
+    ("/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}, "claim_weekly"),
+    ("/session", {}, "claim_session"),
+]
+OTHER_ORG = "9f9f9f9f-aaaa-bbbb-cccc-000011112222"
+
+
+@pytest.mark.parametrize("path,body,_fn", CLAIMS)
+@pytest.mark.parametrize("now", [
+    {"email": "b@example.com"},  # another account
+    {"org_id": OTHER_ORG},  # another organization under the same email
+    {"email": None, "org_id": None},  # a sign-in the CLI can no longer name
 ])
 def test_a_claim_for_another_account_is_refused_before_the_token_is_read(
-    authenticated_client, cli, monkeypatch, path, body
+    authenticated_client, cli, monkeypatch, path, body, _fn, now
 ):
     """The resets were listed for one account and the CLI is signed in to another now."""
     status, calls = cli
-    status.email = "b@example.com"
+    status.email = "a@example.com"
+    listed = account_key_for(status)
+    for name, value in now.items():
+        setattr(status, name, value)
 
     async def _claim(*_a, **_kw):  # pragma: no cover - must not run
         raise AssertionError("claimed")
 
     monkeypatch.setattr(resets, "claim_weekly", _claim)
     monkeypatch.setattr(resets, "claim_session", _claim)
-    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_email": "a@example.com"})
+    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_key": listed})
     assert res.status_code == 409
     assert "another account" in res.json()["detail"]
     assert calls["token_dirs"] == [] and calls["noted"] == []
 
 
-@pytest.mark.parametrize("path,body,fn", [
-    ("/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}, "claim_weekly"),
-    ("/session", {}, "claim_session"),
-])
+@pytest.mark.parametrize("path,body,fn", CLAIMS)
 def test_a_claim_for_the_signed_in_account_goes_through(authenticated_client, cli, monkeypatch, path, body, fn):
     status, calls = cli
-    status.email = "A@example.com"
+    status.email = "a@example.com"
+    seen = {}
 
-    async def _claim(*_a, **_kw):
+    async def _claim(_token, _version, org_id, **_kw):
+        seen["org"] = org_id
         return {"result": "already_used", "reason": None, "resets_left": 0, "cleared": [],
                 "weekly_resets_at": None, "cooldown_until": None, "next_available_at": None}
 
     monkeypatch.setattr(resets, fn, _claim)
-    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_email": "a@example.com"})
+    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_key": account_key_for(status)})
     assert res.status_code == 200 and res.json()["result"] == "already_used"
+    assert seen["org"] == ORG
     assert calls["forced"] == [True]  # checked against the sign-in on disk now, not a cached one
 
 
