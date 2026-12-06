@@ -13,6 +13,8 @@ import { render, cleanup, fireEvent, waitFor, screen } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContextUsageBar from './ContextUsageBar.svelte';
 import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { contextReading } from '$lib/stores/context-reading';
 import { rateLimit } from '$lib/stores/rate-limit';
 import { usageSections } from '$lib/stores/expansion-preferences';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
@@ -350,6 +352,42 @@ describe('ContextUsageBar — the chat\'s picked context window', () => {
 		expect(pillOf(container).getAttribute('aria-label')).toBe('Context and usage — over the limit, 300k / 200k tokens');
 	});
 
+	// A turn's last pushed snapshot stays on the session after the turn-end read
+	// replaced it. The phone's sheet mounts its copy then: it must not put the
+	// older snapshot back over the final count, in the sheet or in the ring.
+	it('keeps the turn-end reading when a second copy mounts after the turn', async () => {
+		mocks.getContextUsage.mockResolvedValueOnce(persisted(40_000, 200_000));
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1', isStreaming: true });
+		const ring = render(ContextUsageBar);
+		await waitFor(() => expect(pillOf(ring.container).getAttribute('title')).toContain('40k / 200k tokens'));
+
+		mocks.activeSession.set({ ...mocks.activeSession.current, liveContextUsage: report(50_000, 200_000) });
+		await waitFor(() => expect(pillOf(ring.container).getAttribute('title')).toContain('50k / 200k tokens'));
+
+		mocks.getContextUsage.mockResolvedValue(persisted(80_000, 200_000));
+		mocks.activeSession.set({ ...mocks.activeSession.current, isStreaming: false });
+		await waitFor(() => expect(pillOf(ring.container).getAttribute('title')).toContain('80k / 200k tokens'));
+
+		const sheet = render(ContextUsageBar, { props: { inline: true } });
+		await waitFor(() => expect(headerValue(sheet.container)).toBe('80k / 200k (40%)'));
+		await tick();
+		expect(headerValue(sheet.container)).toBe('80k / 200k (40%)');
+		expect(pillOf(ring.container).getAttribute('title')).toContain('80k / 200k tokens');
+	});
+
+	it('gives up a chat\'s reading when the chat is left', async () => {
+		mocks.getContextUsage.mockResolvedValue(persisted(40_000, 200_000));
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 'chat-a' });
+		render(ContextUsageBar);
+		await waitFor(() => expect(get(contextReading)?.sessionId).toBe('chat-a'));
+
+		// The next chat has no reading to give: the one left behind must not wait
+		// in the store for a return to chat-a.
+		mocks.getContextUsage.mockResolvedValue({ available: false });
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 'chat-b' });
+		await waitFor(() => expect(get(contextReading)).toBeNull());
+	});
+
 	it('does not treat the previous turn\'s report as the running turn\'s window', async () => {
 		mocks.getContextUsage.mockResolvedValue(persisted(50_000, 1_000_000));
 		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1', modelOverride: 'fable', contextWindowChoice: 'standard' });
@@ -544,6 +582,33 @@ describe('ContextUsageBar — context breakdown', () => {
 
 		expect(container.textContent).not.toContain('Old session data');
 		expect(container.textContent).toContain('Messages');
+	});
+
+	// The phone mounts the ring and, inside its sheet, an inline copy: both show
+	// one reading, and opening the sheet costs no second read.
+	it('shares one reading between the ring and a copy mounted after it', async () => {
+		mocks.getContextUsage.mockResolvedValue({
+			available: true, source: 'persisted', usage: {
+				categories: [{ name: 'Shared messages', tokens: 10_000, color: '#333' }],
+				totalTokens: 10_000, maxTokens: 200_000, rawMaxTokens: 200_000,
+				percentage: 5, model: 'claude-x', isAutoCompactEnabled: true,
+			},
+		});
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1' });
+		const ring = render(ContextUsageBar);
+		await waitFor(() => expect(ring.container.querySelector('.usage-indicator')?.getAttribute('aria-label')).toContain('5%'));
+		expect(mocks.getContextUsage).toHaveBeenCalledTimes(1);
+
+		const sheet = render(ContextUsageBar, { props: { inline: true } });
+		await waitFor(() => expect(sheet.container.textContent).toContain('Shared messages'));
+		expect(mocks.getContextUsage).toHaveBeenCalledTimes(1);
+
+		// With every copy gone the reading goes too: the next mount reads again.
+		sheet.unmount();
+		ring.unmount();
+		const later = render(ContextUsageBar);
+		await waitFor(() => expect(mocks.getContextUsage).toHaveBeenCalledTimes(2));
+		later.unmount();
 	});
 
 	it('colors the toolbar ring from chat context, not account plan usage', async () => {

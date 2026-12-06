@@ -11,9 +11,9 @@ declare global {
 		interface PageState {
 			/** Set while the navigation drawer's Back entry is on the stack. */
 			mobileDrawer?: boolean;
-			/** Set while the chat controls panel's Back entry is on the stack. */
+			/** Set while a composer sheet's Back entry is on the stack. */
 			mobileControls?: boolean;
-			/** The Chat controls page (Model, Agent…) whose own Back entry is on the stack. */
+			/** The Setup page (Agent, Runs on…) whose own Back entry is on the stack. */
 			mobileControlsPage?: string;
 		}
 		// interface Platform {}

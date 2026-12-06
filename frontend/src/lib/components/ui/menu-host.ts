@@ -2,7 +2,7 @@
  * menuHost — a Svelte action that moves a dropdown into a host element the
  * caller owns, so a selector's own menu can fill a page somewhere else.
  *
- * The phone's Chat controls (MobileComposerControlsSheet) shows the Agent and
+ * The phone's Setup sheet (MobileComposerControlsSheet) shows the Agent and
  * "Runs on" choices as full pages that slide in inside the sheet. The menus
  * stay the shared selectors' own (ProfileSelector, ContextPillBar's move menu,
  * ExecutionModeBar's runner menu), with every rule they carry: the action

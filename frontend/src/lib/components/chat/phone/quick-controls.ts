@@ -1,7 +1,7 @@
 /**
  * Pure half of the phone's chat controls (issue #1816): the quick bar under
- * the composer, the full "Chat controls" panel it pulls up, and the docked
- * slide-to-answer prompt. The components own the pointer listeners and the
+ * the composer, the sheets its cells open, and the docked slide-to-answer
+ * prompt. The components own the pointer listeners and the
  * rendering; the decisions live here so they can be tested without touch.
  */
 
@@ -10,11 +10,11 @@ export const BYPASS = 'bypassPermissions';
 
 /** Movement before a press on the quick bar becomes a drag. Below it, a tap. */
 export const DRAG_SLOP = 6;
-/** Sideways travel on Effort or Access that counts as one step. */
+/** Sideways travel on the permission chip that counts as one step. */
 export const STEP_DISTANCE = 28;
-/** A flick this fast (px/ms) settles the panel whatever the distance. */
+/** A flick this fast (px/ms) closes the sheet whatever the distance. */
 export const FLICK_VELOCITY = 0.4;
-/** Past this share of its height, letting go settles the panel the drag's way. */
+/** Dragged down past this share of its height, letting go closes the sheet. */
 export const SETTLE_FRACTION = 0.3;
 /** How far the knob must travel (share of its rail half) to answer. */
 export const ANSWER_FRACTION = 0.8;
@@ -28,7 +28,7 @@ export function dragAxis(dx: number, dy: number): DragAxis | null {
 }
 
 /**
- * The value one sideways swipe on Effort or Access moves to. A swipe moves
+ * The value one sideways swipe on the permission chip moves to. A swipe moves
  * one level (right raises, left lowers), stays inside the list, and never
  * lands on `guard` (Bypass) unless the chat is already there.
  */
@@ -39,13 +39,6 @@ export function stepValue(values: readonly string[], current: string | null, dx:
 	const next = Math.min(values.length - 1, Math.max(0, from + (dx > 0 ? 1 : -1)));
 	if (guard && values[next] === guard && current !== guard) return current;
 	return values[next] ?? current;
-}
-
-/** Whether a drag that pulled the panel up should leave it open. */
-export function settlesOpen(progress: number, velocity: number): boolean {
-	if (velocity < -FLICK_VELOCITY) return true;
-	if (velocity > FLICK_VELOCITY) return false;
-	return progress > SETTLE_FRACTION;
 }
 
 /** Whether a drag that pulled the open panel down should close it. */
@@ -89,7 +82,7 @@ export class VelocityTracker {
 	}
 }
 
-/** Short labels for the quick bar, where five cells share 390px. */
+/** Short labels for the quick bar's permission chip. */
 export const ACCESS_SHORT: Record<string, string> = {
 	default: 'Ask first',
 	auto: 'Auto',
@@ -97,7 +90,7 @@ export const ACCESS_SHORT: Record<string, string> = {
 	bypassPermissions: 'Bypass'
 };
 
-/** Plain names for the picker and the panel. */
+/** Plain names for the Permissions sheet. */
 export const ACCESS_LABEL: Record<string, string> = {
 	default: 'Ask first',
 	auto: 'Auto',
@@ -105,11 +98,30 @@ export const ACCESS_LABEL: Record<string, string> = {
 	bypassPermissions: 'Bypass'
 };
 
-/** Helper lines, five words or fewer, only where a mode needs one. */
-export const ACCESS_HELP: Record<string, string> = {
-	auto: 'Model checks each call',
+/** What each mode does, said under its name in the Permissions sheet before the tap. */
+export const ACCESS_LINE: Record<string, string> = {
+	default: 'Asks before every tool',
+	auto: 'The provider checks each tool call and approves safe ones',
+	acceptEdits: 'File edits run without asking; every other tool asks',
 	bypassPermissions: 'Runs every tool unasked'
 };
+
+/**
+ * The effort word on the model chip: the level that runs. A pinned level is
+ * the person's; on Auto it is the model's default, shown muted (`auto`).
+ * Null where there is no level to show (no adjustable effort, or Auto's
+ * level is not known): the chip then shows the model name alone.
+ */
+export function chipEffort(
+	options: readonly { value: string; label: string }[],
+	value: string | null,
+	defaultValue: string | null
+): { label: string; auto: boolean } | null {
+	const pinned = options.find((o) => o.value === value);
+	if (pinned) return { label: pinned.label, auto: false };
+	const picked = options.find((o) => o.value === defaultValue);
+	return picked ? { label: picked.label, auto: true } : null;
+}
 
 /** "2 agents · 1 shell" for the running-tasks summary row. */
 export function taskSummary(tasks: readonly { kind: string }[]): string {

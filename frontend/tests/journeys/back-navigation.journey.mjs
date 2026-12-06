@@ -1,5 +1,5 @@
 // Browser Back across the app's own layers: every overlay (the phone-width
-// sidebar drawer, Chat controls, Settings, the Rewind confirmation) is one Back step of its own and
+// sidebar drawer, a composer sheet, Settings, the Rewind confirmation) is one Back step of its own and
 // returns to the chat it was opened over, never to the chat before that one.
 // `--mobile-shell` runs the phone cases in the built /mobile/ bundle.
 import { fakeAiTag, runJourney } from './runner.mjs';

@@ -41,14 +41,14 @@ const currentNote = () => document.querySelector<HTMLElement>('.mcp-effort-note.
 
 describe('phone effort slot across late capability changes', () => {
  it('keeps a pinned unknown value visible but never offers unreported levels', () => {
-  render(MobileComposerControlsSheet, props({ effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
-  expect(effortRow()?.querySelector('.mcp-val')?.textContent).toBe('ultra');
+  render(MobileComposerControlsSheet, props({ sheet: 'model', effortKnown: false, effortOptions: [], effortValue: 'ultra', effortExplanation: UNKNOWN_EFFORT }));
+  expect(effortRow()?.querySelector('[data-effort-pinned]')?.textContent).toBe('ultra');
   expect(currentNote()?.textContent?.trim()).toBe(UNKNOWN_EFFORT);
   expect(screen.queryByRole('radio', { name: 'Ultra' })).toBeNull();
  });
 });
 
-describe('phone controls panel keeps keyboard focus while open (#1407)', () => {
+describe('a phone sheet keeps keyboard focus while open (#1407)', () => {
  const panel = () => document.querySelector<HTMLElement>('.mcp')!;
  const tab = (shiftKey = false) => {
   const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
@@ -59,7 +59,7 @@ describe('phone controls panel keeps keyboard focus while open (#1407)', () => {
   .filter(el => el.getAttribute('tabindex') !== '-1' && !el.closest('[inert], [hidden]'));
 
  it('wraps Shift+Tab from the first control to the last, and Tab from the last to the first', () => {
-  render(MobileComposerControlsSheet, props());
+  render(MobileComposerControlsSheet, props({ sheet: 'model' }));
   const els = tabbable();
   expect(els.length).toBeGreaterThan(1);
   els[0].focus();
@@ -84,7 +84,7 @@ describe('phone controls panel keeps keyboard focus while open (#1407)', () => {
  });
 });
 
-describe('phone Controls running count', () => {
+describe('the running count the sheet reports to the context line', () => {
  it('counts a chat this one started as running work, beside its tasks', () => {
   const started = {
    id: 'm1', role: 'assistant', content: '', type: 'tool_use', toolName: 'mcp__fluid_bundled__mcp__builtins__StartSession',
@@ -92,11 +92,10 @@ describe('phone Controls running count', () => {
   };
   (activeSession as unknown as { set: (v: unknown) => void }).set({ sessionId: 's1', messages: [started], activeTasks: [] });
   (streamingSessions as unknown as { set: (v: unknown) => void }).set(new Set(['chat-a']));
-  render(MobileComposerControlsSheet, props());
-  const chip = document.querySelector<HTMLElement>('.mcp-chip.run');
-  expect(chip?.textContent).toContain('1 task running');
-  expect(chip?.getAttribute('aria-label')).toBe('1 running: 1 chat. Open the list');
-  expect(chip?.classList.contains('quiet')).toBe(false);
+  const onTasksChange = vi.fn();
+  render(MobileComposerControlsSheet, props({ onTasksChange }));
+  // The context line's Tasks button shows the count and reads the label out.
+  expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 1, label: '1 task running: 1 chat' });
  });
 
  it('counts a swarm once, as the list shows it, beside a started chat', () => {
@@ -112,9 +111,8 @@ describe('phone Controls running count', () => {
     tasks: [{ id: 'code', title: 'Code', agent: 'general-purpose', depends_on: [], status: 'running', task_id: 'm1' }] } } },
    errors: {}
   });
-  render(MobileComposerControlsSheet, props());
-  const chip = document.querySelector<HTMLElement>('.mcp-chip.run');
-  expect(chip?.textContent).toContain('2 tasks running');
-  expect(chip?.getAttribute('aria-label')).toBe('2 running: 1 agent · 1 chat. Open the list');
+  const onTasksChange = vi.fn();
+  render(MobileComposerControlsSheet, props({ onTasksChange }));
+  expect(onTasksChange).toHaveBeenLastCalledWith({ shown: true, running: 2, label: '2 tasks running: 1 agent · 1 chat' });
  });
 });

@@ -47,9 +47,9 @@
 	 * Escape listener that closes when the target is outside — works for desktop
 	 * click and mobile tap (tap-away closes).
 	 */
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
-	import { obscuresTranscript } from './transcript-reading-area';
+	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
 	import { contextBreakdown, usageSections, hiddenUsageProviders } from '$lib/stores/expansion-preferences';
+	import { claimSnapshot, contextReading, joinContextReading } from '$lib/stores/context-reading';
 	import { EyeOff, Eye, ExternalLink } from 'lucide-svelte';
 	import { creditNumber as creditsNum, creditText } from './provider-credit';
 	import { FAL_USAGE_ACCOUNT, lastPaidApiCharge } from './session-api-usage';
@@ -72,7 +72,7 @@
 		type ProviderDisplay
 	} from '$lib/constants/models';
 	import { classifyRow } from '$lib/components/settings/providers/providers-model';
-	import { getContextUsage, type SdkContextUsage } from '$lib/api/sessions';
+	import { getContextUsage } from '$lib/api/sessions';
 	import {
 		computeContextBreakdown,
 		mapSdkContextUsage,
@@ -123,8 +123,6 @@
 
 	interface Props {
 		onOpenChange?: (open: boolean) => void;
-		/** The phone renders this popover as a transcript-covering bottom sheet. */
-		bottomSheet?: boolean;
 		/** Print the percentage under the ring (the phone's quick bar). */
 		showPercent?: boolean;
 		/** Context used, rounded, for a caller that shows it elsewhere. */
@@ -137,32 +135,29 @@
 		 */
 		unknownWindowUsed?: string | null;
 		/**
-		 * Rendered first inside the open details: the phone's bottom sheet puts
-		 * its drag grip here. The desktop popover passes nothing.
-		 */
-		grip?: Snippet;
-		/** Tokens in context, formatted ("24k"), for a caller that shows it elsewhere. */
-		usedTokens?: string;
-		/** The context window, formatted ("200k"); null when it is unknown. */
-		windowTokens?: string | null;
-		/**
 		 * Render the details in place, always open and with no ring button:
-		 * the phone's Chat controls shows them as a page of its own.
+		 * the phone shows them as the Context and usage sheet.
 		 */
 		inline?: boolean;
+		/**
+		 * The ring is a trigger only: a tap calls this and the details never open
+		 * here. The phone's quick bar opens them in its own sheet, which hosts a
+		 * second, `inline` copy.
+		 */
+		onTrigger?: () => void;
+		/** With `onTrigger`: whether the caller's own details are open. */
+		expanded?: boolean;
 	}
 
 	let {
 		onOpenChange,
-		grip,
 		showPercent = false,
 		percent = $bindable(0),
 		overLimit = $bindable(false),
 		unknownWindowUsed = $bindable(null),
-		usedTokens = $bindable(''),
-		windowTokens = $bindable(null),
 		inline = false,
-		bottomSheet = false
+		onTrigger,
+		expanded = false
 	}: Props = $props();
 
 	const uid = $props.id();
@@ -282,26 +277,22 @@
 	}
 
 	function toggle() {
+		if (onTrigger) { onTrigger(); return; }
 		setOpen(!open);
 	}
 
-	/** Open the details from another control (the phone's controls panel). */
-	export function openDetails() {
-		if (!open) setOpen(true);
-	}
-
-	/** Close the details from another control (the phone sheet's drag-down). */
-	export function closeDetails() {
-		if (open) setOpen(false);
-	}
-
 	// ── SDK/persisted breakdown = the single display source for the context section ─
-	let richBreakdown = $state<ContextBreakdown | null>(null);
+	// One reading for every mounted copy (the phone's ring and its sheet): a
+	// read that fails in one never leaves it on the estimate beside the other.
+	const peers = joinContextReading();
+	onDestroy(peers.leave);
+	const sessionId = $derived($activeSession.sessionId);
+	const reading = $derived(sessionId && $contextReading?.sessionId === sessionId ? $contextReading : null);
+	const richBreakdown = $derived(reading?.breakdown ?? null);
 	// True when `richBreakdown` was measured by the turn that is running now
 	// (a pushed per-call snapshot, or a live fetch mid-turn) rather than left
 	// over from the previous turn.
-	let richFromRunningTurn = $state(false);
-	const sessionId = $derived($activeSession.sessionId);
+	const richFromRunningTurn = $derived(reading?.fromRunningTurn ?? false);
 	const isStreaming = $derived($activeSession.isStreaming);
 
 	// The denominator for the ring, header, bar, rows and severity alike.
@@ -333,8 +324,6 @@
 		windowKnown ? `${usedText} / ${formatTokenCount(displayBreakdown.contextMax)}` : `${usedText} used`
 	);
 	$effect(() => { unknownWindowUsed = windowKnown ? null : usedText; });
-	$effect(() => { usedTokens = usedText; });
-	$effect(() => { windowTokens = windowKnown ? formatTokenCount(displayBreakdown.contextMax) : null; });
 	const nextWindowText = $derived(
 		contextWindow.nextWindow != null ? `${formatTokenCount(contextWindow.nextWindow)} from the next turn` : null
 	);
@@ -369,7 +358,6 @@
 			.map((r) => ({ key: r.key, widthPct: r.barPercent, color: r.color }))
 	);
 
-	let loadedSessionId: string | null = null;
 	let currentController: AbortController | null = null;
 	function cancelFetch() {
 		currentController?.abort();
@@ -383,9 +371,11 @@
 			const res = await getContextUsage(sid, { signal: controller.signal });
 			if (controller.signal.aborted) return;
 			if (res.available) {
-				richBreakdown = mapSdkContextUsage(res.usage);
-				richFromRunningTurn = res.source === 'live' && untrack(() => isStreaming);
-				loadedSessionId = sid;
+				contextReading.set({
+					sessionId: sid,
+					breakdown: mapSdkContextUsage(res.usage),
+					fromRunningTurn: res.source === 'live' && untrack(() => isStreaming)
+				});
 			}
 		} catch {
 			// Aborted or network error → keep whatever is on screen.
@@ -398,28 +388,35 @@
 	// accurate), on popover open (if not already loaded), and at turn end; reset
 	// synchronously on session change so no stale cross-session breakdown flashes.
 	let prevRefresh: BreakdownRefreshState = { open: false, sessionId: null, isStreaming: false };
+	let firstRefresh = true;
 	$effect(() => {
 		const next: BreakdownRefreshState = { open: shown, sessionId, isStreaming };
 		const action = decideBreakdownRefresh(prevRefresh, next);
+		// This copy mounted beside one that already holds this chat's reading.
+		const sharesReading = firstRefresh && peers.hadPeer && untrack(() => $contextReading?.sessionId) === next.sessionId;
+		firstRefresh = false;
 		prevRefresh = next;
+
+		// A chat that was left gives up its reading: coming back to it shows the
+		// estimate until the new read lands, never the count from before.
+		if (action === 'clear' || action === 'session-fetch') {
+			const held = untrack(() => $contextReading?.sessionId);
+			if (held && held !== next.sessionId) contextReading.set(null);
+		}
 
 		switch (action) {
 			case 'clear':
 				cancelFetch();
-				richBreakdown = null;
-				richFromRunningTurn = false;
-				loadedSessionId = null;
 				break;
 			case 'session-fetch':
 				cancelFetch();
-				richBreakdown = null;
-				richFromRunningTurn = false;
-				loadedSessionId = null;
-				fetchBreakdown(next.sessionId!);
+				// A copy that mounts beside one with this chat's reading shows that
+				// one; a chat switched to is always read again.
+				if (!sharesReading) fetchBreakdown(next.sessionId!);
 				break;
 			case 'open-fetch':
 				// Only fetch if nothing is loaded/in-flight for this session already.
-				if (loadedSessionId !== next.sessionId && !currentController) {
+				if (untrack(() => $contextReading?.sessionId) !== next.sessionId && !currentController) {
 					fetchBreakdown(next.sessionId!);
 				}
 				break;
@@ -437,18 +434,15 @@
 	// the ring, header, and rows track a running turn instead of sitting stale
 	// until it ends. The turn-end fetch still runs afterwards and replaces this
 	// with the persisted final, which is authoritative.
-	let appliedLiveSnapshot: SdkContextUsage | null = null;
 	$effect(() => {
 		const live = $activeSession.liveContextUsage;
 		const sid = sessionId;
 		if (!live || !sid) return;
 		// Object identity is the change signal: the feed replaces the whole
-		// snapshot per call, so re-mapping the same one would be wasted work.
-		if (live === appliedLiveSnapshot) return;
-		appliedLiveSnapshot = live;
-		richBreakdown = mapSdkContextUsage(live);
-		richFromRunningTurn = true;
-		loadedSessionId = sid;
+		// snapshot per call. It is applied once across every mounted copy, so a
+		// copy mounted after the turn-end read cannot put the old snapshot back.
+		if (!claimSnapshot(live)) return;
+		contextReading.set({ sessionId: sid, breakdown: mapSdkContextUsage(live), fromRunningTurn: true });
 	});
 
 	// Expansion choices are shared across mounted instances and account devices.
@@ -1448,7 +1442,7 @@
 				? `over the limit, ${usedOfMax} tokens`
 				: `${Math.round(contextPercent)}% of context window used`}"
 		aria-haspopup="dialog"
-		aria-expanded={open}
+		aria-expanded={onTrigger ? expanded : open}
 		onclick={toggle}
 	>
 		<svg class="usage-ring {ringSeverity}" class:unknown={!windowKnown} viewBox="0 0 16 16" aria-hidden="true">
@@ -1465,13 +1459,12 @@
 				stroke-dashoffset={ringDashoffset}
 			/>{/if}
 		</svg>
-		{#if showPercent}<span class="usage-percent" aria-hidden="true">{!windowKnown ? usedText : displayBreakdown.overLimit ? 'Over' : `${Math.round(contextPercent)}%`}</span>{/if}
+		{#if showPercent && !(onTrigger && !displayBreakdown.overLimit && (windowKnown ? Math.round(contextPercent) <= 0 : displayBreakdown.totalUsed <= 0))}<span class="usage-percent" aria-hidden="true">{!windowKnown ? usedText : displayBreakdown.overLimit ? 'Over' : `${Math.round(contextPercent)}%`}</span>{/if}
 	</button>
 	{/if}
 
 	{#if shown}
-		<div class="usage-popover" class:inline use:obscuresTranscript={bottomSheet && !inline} bind:this={popoverEl} style:transform={inline ? undefined : `translateX(${popShift}px)`} role={inline ? 'region' : 'dialog'} aria-label="Context and usage">
-			{#if grip && !inline}{@render grip()}{/if}
+		<div class="usage-popover" class:inline bind:this={popoverEl} style:transform={inline ? undefined : `translateX(${popShift}px)`} role={inline ? 'region' : 'dialog'} aria-label="Context and usage">
 			<!-- ═══ Context window ═══ -->
 			<div class="ctx-section">
 				<button
@@ -1729,7 +1722,7 @@
 		border-radius: calc(var(--radius, 0.75rem) * 0.66);
 		box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
 	}
-	/* In place (a page of the phone's Chat controls): the host owns the
+	/* In place (the phone's Context and usage sheet): the host owns the
 	   surface, the scrolling and the width. */
 	.usage-context-wrapper.inline { display: block; }
 	.usage-popover.inline {

@@ -1,5 +1,5 @@
 /**
- * A new chat's "Runs on" row in the phone's Chat controls (#705): the real
+ * A new chat's "Runs on" row in the phone's Setup sheet (#705): the real
  * ExecutionModeBar's runner picker, opened as the sheet's own page. The other
  * sheet tests stub ExecutionModeBar; this one renders it, so the `.mode-trigger`
  * lookup, the hosted menu and its shared dropdown id are checked end to end.
@@ -118,7 +118,7 @@ describe('Runs on for a new chat', () => {
 		const worker = await within(menu).findByRole('menuitemradio', { name: 'ServerWorker' });
 		await fireEvent.click(worker);
 		expect(activeSession.current.deviceIntent).toEqual({ id: 'unraid', name: 'ServerWorker' });
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Chat controls'));
+		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Setup'));
 		// The list stays on the page while it slides out, then goes.
 		expect(runsOn.querySelector('[data-mcp-ghost]')?.textContent).toContain('ServerWorker');
 		await waitFor(() => expect(runsOn.querySelector('[role="menu"]')).toBeNull(), { timeout: 1500 });

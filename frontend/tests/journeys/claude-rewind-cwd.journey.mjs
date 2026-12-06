@@ -26,7 +26,7 @@ await runJourney({
 			await pick(hero.getByRole('button', { name: /^Agent:/ }), menu,
 				menu.getByRole('button', { name: 'Dev (Claude Code)', exact: true }),
 				hero.getByRole('button', { name: 'Agent: Dev (Claude Code)' }));
-			// In place on a wide screen, in Chat controls on a phone.
+			// In place on a wide screen, in the Setup sheet on a phone.
 			expect(await withChatSetup(page, () => hero.getByRole('button', { name: /^No project/ }).isVisible()), 'fresh chat has no project');
 			const retained = `retained-${uniq()}`;
 			const removed = `removed-${uniq()}`;

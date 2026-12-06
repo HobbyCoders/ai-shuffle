@@ -187,7 +187,7 @@
 			"globs": ["frontend/src/lib/navigation/**"]
 		},
 		{
-			"why": "Back from the sidebar drawer, Chat controls or the Rewind confirmation keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells",
+			"why": "Back from the sidebar drawer, a composer sheet or the Rewind confirmation keeps the chat, and Back from Settings returns to the chat it was opened over, in both shells",
 			"journeys": ["back-navigation"],
 			"globs": ["frontend/tests/journeys/back-navigation.journey.mjs", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/chat/phone/MobileComposerControlsSheet.svelte", "frontend/src/lib/components/chat/MessageActions.svelte", "mobile/src/shell/AppTopBar.svelte"]
 		},

@@ -1,5 +1,5 @@
 /**
- * "Runs on" in the phone's Chat controls (#1816) moves this chat with the
+ * "Runs on" in the phone's Setup sheet (#1816) moves this chat with the
  * busy rule from #1819: an idle chat moves now; a running or parked one
  * queues "Move when this turn ends", which can be cancelled. The row is the
  * shared ContextPillBar selector, so the rule is the one the desktop uses;
@@ -156,11 +156,17 @@ describe('Move to another worker on the phone (#645)', () => {
 		const setup = document.querySelector<HTMLElement>('.mcp .mcp-setup')!;
 		await waitFor(() => expect(setup.querySelector('.ctx-chip.readonly .ctx-chip-label')?.textContent).toBe('DesktopWorker'));
 		expect(setup.querySelector('.ctx-chip.runner')).toBeNull();
-		expect(setup.querySelector('.ctx-chip-sub')).toBeNull();
+		// No Move caption: the only captions left are the fixed rows' own.
+		expect(Array.from(setup.querySelectorAll('.ctx-chip-sub'), (sub) => sub.textContent)).not.toContain('Move to another worker');
+		// The fixed row says why, and takes focus from code: a tap on the worker
+		// name under the composer lands on it.
+		const runsOn = setup.querySelector<HTMLElement>('.ctx-chip.readonly:has(.lucide-monitor)')!;
+		expect(runsOn.querySelector('.ctx-chip-sub')?.textContent).toBe('Fixed for this chat');
+		expect(runsOn.getAttribute('tabindex')).toBe('-1');
 	});
 });
 
-describe('Runs on in Chat controls', () => {
+describe('Runs on in Setup', () => {
 	it('queues the move while the turn runs, then shows it and lets it be cancelled', async () => {
 		vi.mocked(queueMove).mockResolvedValue({ queued: true, worker: 'ServerWorker' });
 		vi.mocked(cancelQueuedMove).mockResolvedValue(undefined);
@@ -171,7 +177,7 @@ describe('Runs on in Chat controls', () => {
 		expect(queueMove).toHaveBeenCalledExactlyOnceWith('chat-1', 'unraid', false);
 		expect(moveSession).not.toHaveBeenCalled();
 		// Queuing closed the menu: the sheet slid back to its main list.
-		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Chat controls'));
+		await waitFor(() => expect(panel.getAttribute('aria-label')).toBe('Setup'));
 		const tile = panel.querySelector<HTMLButtonElement>('.ctx-chip.runner')!;
 		await waitFor(() => expect(tile.textContent).toContain('Moving to ServerWorker after this turn'));
 		expect(tile.disabled).toBe(true);
@@ -195,29 +201,40 @@ describe('Runs on in Chat controls', () => {
 	});
 });
 
-describe('Context and usage row', () => {
+describe('the usage cell', () => {
 	afterEach(() => {
 		delete (globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit;
-		delete (globalThis as { __usageStubUnknownUsed?: string }).__usageStubUnknownUsed;
 	});
 
-	function renderPanel() {
+	function renderBar(overrides: Record<string, unknown> = {}) {
 		session.store.set({ sessionId: 'chat-1', mode: 'chat', messages: [], activeTasks: [] });
 		appSessions.store.set([]);
 		listInstallsMock.mockResolvedValue({ installs: [] });
-		render(MobileComposerControlsSheet, { props: props() });
+		const given = { ...props(), open: false, ...overrides };
+		return { given, view: render(MobileComposerControlsSheet, { props: given }) };
 	}
-	const usageRow = () => document.querySelector<HTMLElement>('.mcp [data-page="main"] .mcp-row:has(.mcp-ring)')!;
-	const shown = () => usageRow()?.querySelector('.mcp-val')?.textContent?.trim();
-	const tokens = () => usageRow()?.querySelector('.mcp-lbl small')?.textContent;
+	const usageCell = () => document.querySelector<HTMLElement>('.qbar [data-cell="usage"]')!;
 
-	it('shows tokens used and no ring fill when the context window is unknown (#2274)', async () => {
-		(globalThis as { __usageStubUnknownUsed?: string }).__usageStubUnknownUsed = '12.3k';
-		renderPanel();
-		await waitFor(() => expect(tokens()).toBe('12.3k tokens used'));
-		expect(shown()).toBe('—');
-		const ring = usageRow().querySelector('.mcp-ring');
-		expect(ring?.classList.contains('unknown')).toBe(true);
-		expect(ring?.querySelector('.ring-progress')).toBeNull();
+	it('opens Context and usage, with the shared details as the sheet', async () => {
+		const onUsageOpenChange = vi.fn();
+		const { given, view } = renderBar({ onUsageOpenChange });
+		const ring = within(usageCell()).getByRole('button', { name: /^Context and usage/ });
+		await fireEvent.click(ring);
+		expect(given.onOpenChange).toHaveBeenLastCalledWith(true);
+		await view.rerender({ ...given, open: true });
+		const panel = document.querySelector<HTMLElement>('.mcp')!;
+		expect(panel.getAttribute('aria-label')).toBe('Context and usage');
+		expect(within(panel).getByTestId('usage-inline')).toBeTruthy();
+		expect(ring.getAttribute('aria-expanded')).toBe('true');
+		// The dock refreshes provider limits while the details are on screen.
+		expect(onUsageOpenChange).toHaveBeenLastCalledWith(true);
+		await view.rerender({ ...given, open: false });
+		expect(onUsageOpenChange).toHaveBeenLastCalledWith(false);
+	});
+
+	it('marks the cell while the chat is over its limit', () => {
+		(globalThis as { __usageStubOverLimit?: boolean }).__usageStubOverLimit = true;
+		renderBar();
+		expect(usageCell().classList.contains('over')).toBe(true);
 	});
 });

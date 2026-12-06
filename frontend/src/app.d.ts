@@ -9,9 +9,9 @@ declare global {
 		// interface Locals {}
 		// interface PageData {}
 		interface PageState {
-			/** Set while the phone composer's Chat controls Back entry is on the stack. */
+			/** Set while a phone composer sheet's Back entry is on the stack. */
 			mobileControls?: boolean;
-			/** The Chat controls page (Model, Agent…) whose own Back entry is on the stack. */
+			/** The Setup page (Agent, Runs on…) whose own Back entry is on the stack. */
 			mobileControlsPage?: string;
 			mobileDrawer?: boolean;
 		}

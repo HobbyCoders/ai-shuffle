@@ -233,7 +233,7 @@ await runJourney({
 			await page.waitForFunction(() => JSON.parse(localStorage.getItem('ai-shuffle-layout') || 'null')?.activeView != null,
 				null, { timeout: BOOT_HOLD.ms + 30_000 });
 			const picked = page.getByRole('button', { name: `Workspace folders: ${PROJECT}` });
-			// In place on a wide screen, in Chat controls on a phone.
+			// In place on a wide screen, in the Setup sheet on a phone.
 			expect(await withChatSetup(page, () => picked.isVisible()), 'the picked project is still on the new-session screen after boot reconciled');
 			await mark('send');
 			await typeAndSend(page, `picked during init tok-${uniq()} ${fakeAiTag(variant)}`.trim());

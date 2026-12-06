@@ -64,10 +64,19 @@ afterEach(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
+type SheetKind = 'setup' | 'permissions' | 'model';
+let dock: { setMobileSheetOpen(open: boolean, row?: null, kind?: SheetKind | null): void };
+/** Show one sheet, as its control on the composer does: one sheet is up at a time. */
+async function show(kind: SheetKind) {
+	dock.setMobileSheetOpen(false);
+	await tick();
+	dock.setMobileSheetOpen(true, null, kind);
+	await tick();
+}
 async function openControls() {
 	const view = render(ControlsDock, { props: {} });
-	view.component.setMobileSheetOpen(true);
-	await tick();
+	dock = view.component;
+	await show('setup');
 	return view;
 }
 
@@ -75,6 +84,7 @@ const panel = () => document.querySelector<HTMLElement>('.mcp')!;
 const panelAccess = () => within(panel().querySelector<HTMLElement>('[role="radiogroup"][aria-label="Tool access"]')!);
 const fastSwitch = () => within(panel()).queryByRole('switch', { name: /^Fast mode/ }) as HTMLButtonElement | null;
 const agentChip = () => within(panel()).getByRole('button', { name: /^Agent:/ });
+const accessChip = () => document.querySelector<HTMLElement>('.qbar [data-cell="access"]')!;
 
 describe('phone controls on a hidden Task worker (#418)', () => {
 	it('shows the worker\'s agent, access and Fast — loading first, never the parent\'s', async () => {
@@ -97,10 +107,13 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		// Loading, not the parent's Overseer or the amber "pick one".
 		await waitFor(() => expect(agentChip().getAttribute('aria-label')).toBe('Agent: Loading agent…'));
 		expect(agentChip().getAttribute('aria-busy')).toBe('true');
-		// A chat under way keeps Tool access in the panel only, and claims none there, Ask included.
-		expect(document.querySelector('[data-cell="access"]')).toBeNull();
+		// The permission chip and its sheet claim no mode, Ask included.
+		expect(accessChip().getAttribute('aria-label')).toBe('Permission mode: loading');
+		expect(accessChip().getAttribute('aria-busy')).toBe('true');
+		await show('permissions');
 		expect(panelAccess().getAllByRole('radio').filter(r => r.getAttribute('aria-checked') === 'true')).toHaveLength(0);
 		// Fast is neither On nor Off and cannot be flipped from a guess.
+		await show('model');
 		// A switch has no "mixed": it reports busy, and On is not claimed.
 		expect(fastSwitch()!.getAttribute('aria-checked')).toBe('false');
 		expect(fastSwitch()!.getAttribute('aria-busy')).toBe('true');
@@ -108,10 +121,13 @@ describe('phone controls on a hidden Task worker (#418)', () => {
 		expect(fastSwitch()!.getAttribute('aria-label')).toBe('Fast mode: loading');
 
 		releaseLive!({ session_meta: WORKER_META });
-		await waitFor(() => expect(agentChip().getAttribute('aria-label')).toBe('Agent: Investigator'));
-		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');
-		expect(fastSwitch()!.getAttribute('aria-checked')).toBe('true');
+		await waitFor(() => expect(fastSwitch()!.getAttribute('aria-checked')).toBe('true'));
 		expect(fastSwitch()!.hasAttribute('aria-busy')).toBe(false);
 		expect(fastSwitch()!.disabled).toBe(false);
+		expect(accessChip().getAttribute('aria-label')).toBe('Permission mode: Bypass');
+		await show('permissions');
+		expect(panelAccess().getByRole('radio', { name: 'Bypass' }).getAttribute('aria-checked')).toBe('true');
+		await show('setup');
+		expect(agentChip().getAttribute('aria-label')).toBe('Agent: Investigator');
 	});
 });

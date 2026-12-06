@@ -89,10 +89,10 @@
 	/** The Vault chip in the composer row, which opens and closes this panel. */
 	const chip = () => document.querySelector<HTMLElement>('[data-vault-chip]');
 	/**
-	 * Where focus goes back on close: the chip, or on a phone (no chip; the
-	 * Vault opens from Chat controls) the context line's Controls item.
+	 * Where focus goes back on close: the chip, or on a phone (no chip) the
+	 * Vault button on the composer's context line.
 	 */
-	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-controls-trigger]');
+	const launcher = () => chip() ?? document.querySelector<HTMLElement>('[data-vault-action]');
 	// An open from outside the panel (the chip, the phone dock's Review) happens
 	// during that click, before the window click listener runs; this marks the
 	// event turn so the outside-click check does not close what was just opened

@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const require = createRequire(new URL('../../browser-mcp/package.json', import.meta.url));
-const { chromium } = require('playwright-core');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const BASE = process.env.FIXTURE_URL ?? 'http://localhost:5191/mobile/tests/chat-controls.html';
 const out = resolve(process.argv[2] ?? 'tests/.shots');
 const only = process.argv.slice(3);
@@ -28,27 +28,40 @@ async function open(query = '', { height = 844, reducedMotion = 'reduce' } = {})
 }
 const shot = (page, name) => page.screenshot({ path: `${out}/${name}.png` });
 
+const bar = (page) => page.locator('.mobile-composer-controls');
+const line = (page) => page.locator('.composer-context-line');
+/** Tap a control and wait for the sheet with that title. */
+async function openSheet(page, opener, title) {
+	await opener.click();
+	await page.getByRole('dialog', { name: title, exact: true }).waitFor({ timeout: 5000 });
+	await page.waitForTimeout(400);
+}
+async function closeSheet(page) {
+	await page.keyboard.press('Escape');
+	await page.locator('.mcp.shown').waitFor({ state: 'hidden', timeout: 5000 });
+}
+
 const scenarios = {
+	// The composer at rest, then each of the four sheets from its own control.
 	async rest(theme) {
 		const page = await open(`?theme=${theme}`);
 		await shot(page, `${theme}-1-rest`);
-		await page.getByRole('button', { name: /^Reasoning effort/ }).click();
-		await page.waitForTimeout(300);
-		await shot(page, `${theme}-2-effort-picker`);
-		await page.keyboard.press('Escape');
-		await page.getByRole('button', { name: /^Tool access/ }).click();
-		await page.waitForTimeout(300);
-		await shot(page, `${theme}-3-access-picker`);
-		await page.keyboard.press('Escape');
-		await page.getByRole('button', { name: /^All chat controls/ }).click();
-		await page.waitForTimeout(500);
-		await shot(page, `${theme}-4-panel`);
-		await page.locator('.mcp [data-page="main"] .mcp-scroll').evaluate((el) => { el.scrollTop = 0; });
-		await page.waitForTimeout(200);
-		await shot(page, `${theme}-5-panel-top`);
-		await page.getByRole('button', { name: /^Model:/ }).last().click();
-		await page.waitForTimeout(500);
-		await shot(page, `${theme}-6-model`);
+		await openSheet(page, bar(page).locator('[data-cell="model"]'), 'Model');
+		await shot(page, `${theme}-2-model`);
+		await closeSheet(page);
+		await openSheet(page, bar(page).locator('[data-cell="access"]'), 'Permissions');
+		await shot(page, `${theme}-3-permissions`);
+		await closeSheet(page);
+		await openSheet(page, bar(page).locator('[data-cell="usage"] button').first(), 'Context and usage');
+		await shot(page, `${theme}-4-usage`);
+		await closeSheet(page);
+		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+		await shot(page, `${theme}-5-setup`);
+		await closeSheet(page);
+		await line(page).locator('[data-tasks-trigger]').click();
+		await page.locator('.mcp.shown [data-page="tasks"]').waitFor({ timeout: 5000 });
+		await page.waitForTimeout(400);
+		await shot(page, `${theme}-6-tasks`);
 		await page.close();
 	},
 	async keyboard(theme) {
@@ -80,15 +93,15 @@ const scenarios = {
 		await shot(page, `${theme}-12-question`);
 		await page.close();
 	},
+	// Setup's Runs on row opens its own page (the row is fixed text when the chat cannot move).
 	async runsOn(theme) {
 		const page = await open(`?theme=${theme}`);
-		await page.getByRole('button', { name: /^All chat controls/ }).click();
-		await page.waitForTimeout(500);
-		await page.getByRole('button', { name: /^Runner:/ }).click();
-		await page.waitForTimeout(600);
+		await openSheet(page, line(page).locator('[data-controls-trigger]'), 'Setup');
+		const runner = page.locator('.mcp.shown').getByRole('button', { name: /^(Runner:|Runs on )/ });
+		if (await runner.count()) { await runner.first().click(); await page.waitForTimeout(600); }
 		await shot(page, `${theme}-13-runs-on-menu`);
-		const unraid = page.getByRole('menuitem', { name: 'ServerWorker' });
-		if (await unraid.count()) { await unraid.click(); await page.waitForTimeout(600); }
+		const other = page.getByRole('menuitem', { name: 'ServerWorker' });
+		if (await other.count()) { await other.click(); await page.waitForTimeout(600); }
 		await shot(page, `${theme}-14-runs-on-busy`);
 		await page.close();
 	},
@@ -99,27 +112,20 @@ const scenarios = {
 		await shot(page, `${theme}-17-connected-to`);
 		await page.close();
 	},
-	async usage(theme) {
-		const page = await open(`?theme=${theme}&prompt=none`);
-		await page.getByRole('button', { name: /^Context and usage/ }).first().click();
-		await page.waitForTimeout(500);
-		await shot(page, `${theme}-18-usage`);
-		await page.close();
-	},
+	// Dragging a sheet's header down closes it.
 	async drag(theme) {
 		const page = await open(`?theme=${theme}&prompt=none`, { reducedMotion: 'no-preference' });
-		const bar = await page.locator('.qbar').boundingBox();
-		const x = bar.x + bar.width / 2, y = bar.y + 8;
+		await openSheet(page, bar(page).locator('[data-cell="access"]'), 'Permissions');
+		const head = await page.locator('.mcp.shown .mcp-head').boundingBox();
+		const x = head.x + head.width / 2, y = head.y + 6;
 		await page.mouse.move(x, y);
 		await page.mouse.down();
-		await page.mouse.move(x, y - 160, { steps: 10 });
+		await page.mouse.move(x, y + 90, { steps: 8 });
 		await shot(page, `${theme}-19-drag-half`);
-		await page.mouse.move(x, y - 420, { steps: 6 });
+		await page.mouse.move(x, y + 320, { steps: 6 });
 		await page.mouse.up();
 		await page.waitForTimeout(600);
-		await shot(page, `${theme}-20-drag-open`);
-		const step = await page.getByRole('button', { name: /^Close chat controls/ }).isVisible();
-		console.log('panel open after drag:', step);
+		console.log('sheet closed after drag:', !(await page.locator('.mcp.shown').count()));
 		await page.close();
 	},
 	// #2274: the context meter on a provider model, unknown window vs a server-resolved one.
@@ -130,13 +136,8 @@ const scenarios = {
 			const quick = await page.locator('.qcell.usage .usage-percent').textContent();
 			console.log(`${bound}: quick bar "${quick}", label "${label}"`);
 			await shot(page, `${theme}-21-context-${bound}-bar`);
-			await page.getByRole('button', { name: /^All chat controls/ }).click();
-			await page.waitForTimeout(500);
-			console.log(`${bound}: panel row "${await page.locator('.mcp [data-page="main"] .mcp-row:has(.mcp-ring) .mcp-val').textContent()}"`);
-			await shot(page, `${theme}-22-context-${bound}-panel`);
-			await page.locator('.mcp [data-page="main"] .mcp-row:has(.mcp-ring)').click();
-			await page.waitForTimeout(800);
-			await shot(page, `${theme}-23-context-${bound}-details`);
+			await openSheet(page, bar(page).locator('[data-cell="usage"] button').first(), 'Context and usage');
+			await shot(page, `${theme}-22-context-${bound}-sheet`);
 			await page.close();
 		}
 	}

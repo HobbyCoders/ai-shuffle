@@ -341,7 +341,7 @@ const noProjectChosen = (hero) => hero.getByRole('button', { name: /^No project/
 
 /** Choose the project unless the screen already holds it (a new chat starts with none). */
 async function chooseProject(page, hero, name) {
-	// A phone keeps the project in Chat controls: pickProject opens it and does
+	// A phone keeps the project in the Setup sheet: pickProject opens it and does
 	// nothing when the project is already chosen.
 	if ((page.viewportSize()?.width ?? 1440) < 700) return pickProject(page, hero, name);
 	// Wait for the row to show one or the other: just after New chat it may not be drawn yet.
@@ -404,7 +404,7 @@ async function projectGainingARemote(ctx, { rememberCatalogRow = false } = {}) {
 /** The worktree toggle, a new branch, and the composer showing it. Drop gets its own error. */
 async function chooseNewWorktreeBranch(page, hero, branch) {
 	try {
-		// A sentence word on a wide screen, a labelled switch in Chat controls on a phone.
+		// A sentence word on a wide screen, a labelled switch in the Setup sheet on a phone.
 		await withChatSetup(page, async () => {
 			await hero.getByRole('button', { name: /Switch to a worktree$/ }).or(hero.locator('.wt-chip')).click({ timeout: 10_000 });
 			await hero.getByRole('button', { name: /^Worktree branch:/ }).click({ timeout: 10_000 });

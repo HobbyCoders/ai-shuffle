@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openChatSetup, openPopup, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPopup, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -64,11 +64,9 @@ function composerCase(native = false) {
 		setup: (ctx) => load(ctx, native),
 		async act({ page, mark, log }) {
 			await mark('open the composer model picker');
-			await openChatSetup(page);
-			const controls = page.getByRole('dialog', { name: 'Chat controls' });
-			const host = await controls.isVisible() ? controls : page;
+			// A popover at desktop width; a phone lists the models in its Model sheet.
 			if (!(await picker(page).isVisible())) {
-				await openPopup(host.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
+				await openPopup(page.getByRole('button', { name: /^Model: / }).filter({ visible: true }).first(), picker(page));
 			}
 			await checkRows(page);
 			await mark('search for the same model on different providers');

@@ -43,8 +43,9 @@ const WILL_TURN = (state) => `Fast mode turns ${state} with your next message. T
 
 const speedNote = (page) => page.locator('[data-testid="fast-outcome-note"]');
 const notice = (page) => page.locator('[data-testid="fast-applies-notice"]');
-// Fast lives in the effort popover at desktop width and in Chat controls on a phone.
-const effortButton = (page) => page.getByRole('button', { name: /^(Effort:|All chat controls)/ }).first();
+// Fast lives in the effort popover at desktop width and in the Model sheet on a phone.
+const effortButton = (page) =>
+	page.getByRole('button', { name: /^Effort:/ }).or(page.locator('.mobile-composer-controls [data-cell="model"]')).first();
 const fastToggle = (page) =>
 	page.getByRole('button', { name: 'Fast mode', exact: true }).or(page.getByRole('switch', { name: 'Fast mode', exact: true }));
 const fastState = (on) =>

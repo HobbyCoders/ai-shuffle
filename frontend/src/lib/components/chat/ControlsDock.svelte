@@ -47,8 +47,8 @@
 	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, autoEffortLabel } from '$lib/constants/model-effort';
 	// The controls sheet is the mobile app's; the web build registers none.
 	import { phoneLayout } from './phone/phone-layout.svelte';
-	import { Globe, SlidersHorizontal, Lock, SquareTerminal } from 'lucide-svelte';
-	import type { ComposerSetupRow, TerminalToggle } from './composer-shell';
+	import { Globe, Lock, SquareTerminal } from 'lucide-svelte';
+	import type { ComposerSetupRow, ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
 	import {
 		getModelLabel,
 		getDefaultModel,
@@ -87,6 +87,8 @@
 		terminal?: TerminalToggle;
 		/** Keeps the mobile editor expanded while its integrated panel is open. */
 		onSheetOpenChange?: (open: boolean) => void;
+		/** The phone's task list gained or lost its rows, or the running count changed. */
+		onTasksChange?: (state: ComposerTasksState) => void;
 		/** Collapsed / expanding-tap: dock stays in the tree but cannot receive the expand click. */
 		inertToolbar?: boolean;
 		/**
@@ -96,7 +98,7 @@
 		panelId?: string;
 	}
 
-	let { panelId, onSheetOpenChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
+	let { panelId, onSheetOpenChange, onTasksChange, inertToolbar = false, onBrowserToggle, onBrowserPreload, browserOpen = false, terminal, newChat = false }: Props = $props();
 
 	// ── Desktop popovers ──────────────────────────────────────────────
 	// Three anchored popovers, one open at a time: the permission menu, the
@@ -216,6 +218,8 @@
 	let mobileSheetOpen = $state(false);
 	/** The Setup row the sheet opened on (a name on the composer's context line), else null. */
 	let mobileSheetRow = $state<ComposerSetupRow | null>(null);
+	/** The sheet the context line asked for; null when the quick bar opened its own. */
+	let mobileSheetKind = $state<ComposerSheetKind | null>(null);
 	const ownPanelId = $props.id();
 	const mobilePanelId = $derived(panelId ?? ownPanelId);
 	const ControlsSheet = $derived(phoneLayout.ControlsSheet);
@@ -223,13 +227,15 @@
 	$effect(() => {
 		if (!ControlsSheet && mobileSheetOpen) setMobileSheetOpen(false);
 	});
-	/** Open or close the phone's Chat controls; `row` opens it straight on that Setup row's selector. */
-	export function setMobileSheetOpen(open: boolean, row: ComposerSetupRow | null = null) {
+	/**
+	 * Open or close the phone's sheet. The quick bar's cells choose their own
+	 * sheet; the context line passes `kind` ("Setup", the task list), or `row` to
+	 * open Setup straight on that row's selector.
+	 */
+	export function setMobileSheetOpen(open: boolean, row: ComposerSetupRow | null = null, kind: ComposerSheetKind | null = null) {
 		closePopover();
 		mobileSheetRow = open ? row : null;
-		if (!open && document.activeElement?.closest('.mobile-composer-controls')) {
-			dockRef?.querySelector<HTMLButtonElement>('.mobile-settings-trigger')?.focus({ preventScroll: true });
-		}
+		mobileSheetKind = open ? (row ? 'setup' : kind) : null;
 		mobileSheetOpen = open;
 		onSheetOpenChange?.(open);
 	}
@@ -569,17 +575,6 @@
 >
 	<!-- Left group: access mode · browser · terminal -->
 	<div class="dock-group dock-left">
-		<button
-			type="button"
-			class="dock-ico composer-mobile-only mobile-settings-trigger"
-			class:warn={rerouted}
-			onclick={() => setMobileSheetOpen(!mobileSheetOpen)}
-			aria-controls={mobilePanelId}
-			aria-expanded={mobileSheetOpen}
-			aria-label={`${mobileSheetOpen ? 'Close' : 'Open'} chat controls. Current model: ${modelButtonLabel}`}
-		>
-			<SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
-		</button>
 			<div class="dock-pop-wrap desktop-controls" bind:this={permissionWrapRef} onfocusout={(e) => handlePopoverFocusOut('permission', e)} data-decision="access">
 				<button
 					type="button"
@@ -688,8 +683,8 @@
 
 		<!-- What this chat can reach through the Vault. Renders only when the chat
 		     has a request, active access or a saved sign-in to offer, and, like the
-		     browser and terminal, only once the chat is under way. The phone opens
-		     it from Chat controls. -->
+		     browser and terminal, only once the chat is under way. The phone has
+		     all three on the line under its composer (ComposerContextLine). -->
 		{#if !ControlsSheet && !newChat}<VaultChip />{/if}
 
 
@@ -810,11 +805,13 @@
 <ControlsSheet
 	open={mobileSheetOpen}
 	setupRow={mobileSheetRow}
+	sheet={mobileSheetKind}
+	{onTasksChange}
 	{newChat}
 	panelId={mobilePanelId}
 	{inertToolbar}
 	onClose={() => setMobileSheetOpen(false)}
-	onOpenChange={setMobileSheetOpen}
+	onOpenChange={(open) => setMobileSheetOpen(open)}
 	{modelOptions}
 	modelGroups={modelCatalog.groups}
 	{modelValue}
@@ -855,10 +852,6 @@
 	showSetup
 	showEffort
 	onUsageOpenChange={onUsageOpenChange}
-	{browserOpen}
-	{onBrowserToggle}
-	{onBrowserPreload}
-	{terminal}
 />
 {/if}
 
@@ -1183,19 +1176,11 @@
 	}
 
 	/* ===== MOBILE ===== */
-	.composer-mobile-only {
-		display: none;
-	}
-
 	.mobile-controls {
 		display: flex;
 		align-items: center;
 		gap: 3px;
 		min-width: 0;
-	}
-
-	.mobile-settings-trigger.warn {
-		color: var(--warning, var(--primary));
 	}
 
 </style>

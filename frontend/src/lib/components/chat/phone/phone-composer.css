@@ -158,7 +158,7 @@ html:root .phone-composer .chat-island.wrapped .send-cluster { grid-row: 2; grid
    into an editor whose text is at least 16px. The suggestion ghost text sits
    on the same line, so it follows. A 24px line keeps one line inside the
    editor's 24px minimum: a taller line would make the idle editor a scroll
-   owner, and the swipe-to-open gesture yields to scroll owners. */
+   owner. */
 html:root .phone-composer .tiptap-editor .ProseMirror,
 html:root .phone-composer .inline-suggestion {
 	font-size: 16px;
@@ -193,7 +193,7 @@ html:root .phone-composer:not(.mobile-collapsed) .textarea-wrapper .tiptap-edito
 /* The quick bar (MobileComposerControlsSheet) is the
    composer's bottom edge. The dock stays mounted for its state (usage
    polling, effort range, Away) but shows nothing: attach and the mic sit in
-   the input row, call and browser in Chat controls (issue #1816). */
+   the input row, browser and terminal on the context line (issue #1816). */
 html:root .phone-composer .controls-dock {
 	display: none;
 }
