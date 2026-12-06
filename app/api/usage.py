@@ -762,9 +762,10 @@ async def _claude_reset_call(request_call):
     try:
         if not cli.signed_in:
             raise resets.ClaudeResetsError("not_signed_in")
-        # The folder the status probe verified. Without it the token could be
-        # another saved sign-in's, so nothing is read.
-        if not cli.config_dir:
+        # Only the CLI's own stored Claude account sign-in, in the folder the
+        # status probe verified. A sign-in from an environment token names no
+        # file, and the file in that folder could be another account's.
+        if cli.auth_method != "claude.ai" or not cli.config_dir:
             raise resets.ClaudeResetsError("token_unavailable")
         token = await asyncio.to_thread(resets.read_cli_access_token, cli.config_dir)
         return await request_call(token, cli.cli_version, cli.org_id)

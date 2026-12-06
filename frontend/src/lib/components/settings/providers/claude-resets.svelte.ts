@@ -8,6 +8,8 @@
  * The 5-hour claim needs no key: a repeat answers "already used". After any
  * claim the status and the usage meters are read again.
  */
+import { SvelteMap } from 'svelte/reactivity';
+
 import { getErrorMessage } from '$lib/api/client';
 import {
 	claimClaudeSessionReset,
@@ -141,7 +143,7 @@ export class ClaudeResets {
 	 * lives until its claim gets an answer or its own Cancel: opening another
 	 * grant's confirm must not drop it, or a retry could spend a second reset.
 	 */
-	#pending = $state<Record<string, string>>({});
+	#pending = new SvelteMap<string, string>();
 
 	get weekly(): ClaudeWeeklyResets | null {
 		return this.status?.weekly ?? null;
@@ -199,7 +201,7 @@ export class ClaudeResets {
 	}
 
 	retryPending(grantId: string): boolean {
-		return grantId in this.#pending && this.claiming !== grantId;
+		return this.#pending.has(grantId) && this.claiming !== grantId;
 	}
 
 	async load(): Promise<void> {
@@ -231,17 +233,18 @@ export class ClaudeResets {
 	cancel(id: string): void {
 		if (this.busy) return;
 		if (this.armed === id) this.armed = null;
-		delete this.#pending[id];
+		this.#pending.delete(id);
 		this.claimError = null;
 	}
 
 	async useWeekly(grantId: string): Promise<void> {
 		if (this.busy) return;
-		const key = (this.#pending[grantId] ??= randomUUID());
+		const key = this.#pending.get(grantId) ?? randomUUID();
+		this.#pending.set(grantId, key);
 		const kind = this.weekly?.grants.find((g) => g.id === grantId)?.kind ?? 'weekly';
 		await this.#claim(grantId, `Using ${RESET_KINDS[kind].name}…`, async () => {
 			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: key });
-			delete this.#pending[grantId];
+			this.#pending.delete(grantId);
 			return weeklyOutcome(result, kind);
 		});
 	}

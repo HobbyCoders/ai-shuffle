@@ -18,7 +18,8 @@ ORG = "0b8c2f1e-1111-2222-3333-444455556666"
 
 @pytest.fixture
 def cli(monkeypatch):
-    status = ClaudeCliStatus(signed_in=True, cli_version="2.1.287", org_id=ORG, config_dir="/cfg")
+    status = ClaudeCliStatus(signed_in=True, auth_method="claude.ai", cli_version="2.1.287", org_id=ORG,
+                             config_dir="/cfg")
     calls = {"invalidated": 0, "token_dirs": [], "noted": []}
 
     async def _status(force=False):
@@ -161,6 +162,17 @@ def test_unknown_sign_in_folder_never_reads_a_token(authenticated_client, cli):
     """A status that names no folder must not fall back to the worker's own sign-in."""
     status, calls = cli
     status.config_dir = None
+    res = authenticated_client.get(ROOT)
+    assert res.status_code == 409
+    assert "claude.ai" in res.json()["detail"]
+    assert calls["token_dirs"] == []
+
+
+@pytest.mark.parametrize("method", ["oauth_token", "api_key_helper", "third_party", None])
+def test_only_the_stored_claude_account_sign_in_reads_a_token(authenticated_client, cli, method):
+    """A sign-in from a token in the environment is not the one in the folder."""
+    status, calls = cli
+    status.auth_method = method
     res = authenticated_client.get(ROOT)
     assert res.status_code == 409
     assert "claude.ai" in res.json()["detail"]

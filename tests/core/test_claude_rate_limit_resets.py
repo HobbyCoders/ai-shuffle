@@ -325,3 +325,55 @@ async def test_reset_refills_a_window_only_another_device_reported(monkeypatch):
         ("five_hour", 0.0, None, "allowed"),
         ("seven_day", 0.0, "2026-10-05T00:00:00Z", "allowed"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_under,kept", [
+    ("acct-a", ["five_hour"]),
+    ("acct-b", ["seven_day", "five_hour"]),
+    (None, ["seven_day", "five_hour"]),
+])
+async def test_reset_after_a_sign_in_switch_saves_only_this_accounts_windows(monkeypatch, saved_under, kept):
+    """This device still holds a weekly reading from the account it was signed
+    in to before. A 5-hour reset on the new account saves the row under the new
+    account, and the old account's reading must not be saved with it."""
+    from app.core import usage_limits
+    from app.core.config import settings
+    from app.core.usage_limits import UsageLimitsMonitor
+    from app.db import database as db
+
+    self_id = settings.effective_instance_id
+    monitor = UsageLimitsMonitor()
+    monitor._seeded = True
+    monitor._available = True
+    monitor._windows = [
+        {"type": "seven_day", "utilization": 4.0, "resets_at": "2099-10-05T00:00:00Z", "observed_at": 1},
+    ]
+    rows = [
+        {"instance_id": self_id, "account_key": saved_under, "windows": list(monitor._windows)},
+        {"instance_id": "peer", "account_key": "acct-b", "windows": [
+            {"type": "five_hour", "utilization": 0.0, "resets_at": "2099-10-02T20:00:00Z", "observed_at": 5},
+        ]},
+    ]
+    saved = []
+
+    def _upsert(instance_id, windows, *_args, account_key=None):
+        saved.append((instance_id, [dict(w) for w in windows], account_key))
+
+    async def _quiet(_snapshot):
+        return None
+
+    monkeypatch.setattr(monitor, "_current_account_key", lambda probe: "acct-b")
+    monkeypatch.setattr(monitor, "_read_cluster_rows", lambda _self_id: rows)
+    monkeypatch.setattr(monitor, "_cluster_snapshot", lambda: {})
+    monkeypatch.setattr(monitor, "_broadcast", _quiet)
+    monkeypatch.setattr(db, "upsert_usage_snapshot", _upsert)
+    monkeypatch.setattr(usage_limits, "_publish_to_network", lambda: None)
+
+    await monitor.note_reset_and_broadcast(["five_hour"])
+
+    assert len(saved) == 1
+    instance_id, windows, account_key = saved[0]
+    assert (instance_id, account_key) == (self_id, "acct-b")
+    assert [w["type"] for w in windows] == kept
+    assert windows[-1]["utilization"] == 100.0 and windows[-1]["resets_at"] is None

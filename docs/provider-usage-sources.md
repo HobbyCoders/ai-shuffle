@@ -317,6 +317,13 @@ Credential policy:
 - The token is read from the folder the status probe verified: the one the CLI
   names, else the one the probe ran against. With several saved sign-ins the
   worker's own folder may be another account's, so there is no fallback to it.
+- Only the CLI's own stored Claude account sign-in counts. When the CLI is
+  signed in another way (a `CLAUDE_CODE_OAUTH_TOKEN` in the worker's
+  environment, an API key helper, a third-party provider, or an older CLI
+  that does not say), the status names no folder and the routes answer 409:
+  the file in the folder could belong to a different account.
+- After a reset the refilled windows are saved under the account that used
+  it. Readings this device kept from a previous sign-in are dropped first.
 - An expired or missing token answers 409 with "run a Claude turn", which lets
   the CLI refresh its own sign-in. On macOS the CLI keeps its token in the
   Keychain, which the app does not read, so resets are unavailable there.

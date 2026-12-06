@@ -800,6 +800,26 @@ class UsageLimitsMonitor:
         ]
         return max(found, key=_observed_stamp, default=None)
 
+    def _drop_other_account_windows(self) -> None:
+        """Forget the windows this device saved under another Claude account.
+
+        After a sign-in switch this device's row still holds the old account's
+        readings until the CLI reports again. A refill saves the whole row
+        under the current account, so they must not be saved with it.
+        """
+        from app.core.config import settings
+
+        key = self._current_account_key(probe=False)
+        if not key or not self._windows:
+            return
+        self_id = settings.effective_instance_id
+        own = next((r for r in self._read_cluster_rows(self_id) or [] if r.get("instance_id") == self_id), None)
+        saved = (own or {}).get("account_key")
+        if saved and saved != key:
+            self._windows = []
+            self._available = False
+            self._generation = max(self._generation + 1, int(time.time()))
+
     async def note_reset_and_broadcast(
         self, window_types: List[str], resets_at: Optional[Dict[str, Optional[str]]] = None,
     ) -> None:
@@ -812,6 +832,7 @@ class UsageLimitsMonitor:
         other windows keep theirs unless *resets_at* names a new one.
         """
         await run_sync(self._seed_from_db)
+        await run_sync(self._drop_other_account_windows)
         for window_type in dict.fromkeys(window_types):
             current = next((w for w in self._windows if w.get("type") == window_type), None)
             if current is None:
