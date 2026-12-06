@@ -17,7 +17,9 @@
 	import KeyUsage from './KeyUsage.svelte';
 	import AntigravityUsage from './AntigravityUsage.svelte';
 	import FalUsage from './FalUsage.svelte';
-	import { usageAccounts } from './provider-usage';
+	import { usageAccounts, usageLabel } from './provider-usage';
+	import { watchResources } from '$lib/services/watch-resources';
+	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
 	import { usageAnchor } from './usage-target';
 	import '../../providers/providers.css';
 
@@ -34,20 +36,34 @@
 			})
 		)
 	);
-	const loading = $derived(!s.initialSnapshotReady || s.providersLoading);
+	// As on Providers: a failed or refused read is unknown, never "no accounts".
+	const loading = $derived(!s.initialSnapshotReady || s.providersLoading || (!s.claude && !s.claudeError && !s.claudeForbidden));
+	const readError = $derived(s.providersError || s.integrationsError || s.claudeError);
+	const forbidden = $derived(s.claudeForbidden && s.providers.length === 0);
 
 	onMount(() => {
 		void providers.refreshAll();
 		void providers.loadUsage();
 	});
+	// An account added or removed elsewhere (another tab, another device).
+	watchResources(['settings'], () => providers.invalidate());
 </script>
 
+{#if forbidden}
+	<p class="pu-empty">{FORBIDDEN_TEXT}</p>
+{:else if readError}
+	<p class="pv-msg err" role="alert">{readError}</p>
+	<p class="pu-retry">
+		<button type="button" class="st-btn ghost" disabled={s.refreshing} aria-busy={s.refreshing} onclick={() => providers.refreshAll()}>Retry providers</button>
+	</p>
+{/if}
+
 {#each accounts as a (a.credential.item)}
-	<ProviderUsageSection provider={a.provider} credential={a.credential} anchor={usageAnchor(a.credential.item)}>
+	<ProviderUsageSection account={a} anchor={usageAnchor(a.credential.item)}>
 		{#if a.kind === 'claude'}
 			<ClaudeUsage />
 		{:else if a.kind === 'subscription' && a.credential.row}
-			{#key a.credential.row.id}<SubscriptionUsage row={a.credential.row} />{/key}
+			{#key a.credential.row.id}<SubscriptionUsage row={a.credential.row} account={usageLabel(a)} />{/key}
 		{:else if a.kind === 'key' && a.credential.row}
 			{#key a.credential.row.id}<KeyUsage
 					providerId={a.credential.row.id}
@@ -61,7 +77,7 @@
 		{/if}
 	</ProviderUsageSection>
 {:else}
-	{#if !loading}
+	{#if !loading && !readError && !forbidden}
 		<p class="pu-empty">
 			No connected provider reports usage yet. Subscriptions, OpenRouter and xAI keys, Antigravity and fal.ai show theirs here.
 			<LinkValue label="Providers" target={{ category: 'providers' }} />
@@ -70,6 +86,9 @@
 {/each}
 
 <style>
+	.pu-retry {
+		margin: 0 0 24px;
+	}
 	.pu-empty {
 		margin: 0 0 40px;
 		font-size: 13px;

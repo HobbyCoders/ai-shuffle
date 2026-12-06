@@ -24,7 +24,7 @@ import ProvidersCollection from './ProvidersCollection.svelte';
 import { providerDrafts } from './drafts.svelte';
 import { claudeAccounts, claudeSummary, subAccount } from './fixtures';
 import { fakeWorker } from './fake-worker';
-import { CLAUDE_SUB_ITEM } from './providers-model';
+import { CLAUDE_SUB_ITEM, claudeSubItem } from './providers-model';
 import { terminals } from '$lib/stores/terminals.svelte';
 import { layout } from '$lib/stores/layout.svelte';
 
@@ -195,6 +195,28 @@ it('lists saved sign-ins with "Another Subscription"; the active one\'s switch t
 	expect(worker.sent('PUT', '/settings/claude-auth')[0].body).toEqual({ mode: 'off' });
 	expect(worker.state.claude.accounts?.subscription.map((a) => a.active)).toEqual([false, true]);
 	expect(worker.sent('POST', '/settings/claude-auth/accounts/subscription/work/activate')).toHaveLength(0);
+});
+
+it('links the active subscription to its plan windows on Usage; a saved sign-in that is off has none', async () => {
+	worker.state.claude = claudeSummary({
+		accounts: claudeAccounts({
+			default_in_use: false,
+			subscription: [subAccount({ active: false }), subAccount({ id: 'work', kind: 'saved', label: 'Work', active: true })]
+		})
+	});
+	await providers.refreshAll();
+	settingsNav.go({ category: 'providers', item: claudeSubItem('sub-default') });
+	render(ProvidersCollection);
+	await flush();
+	expect(await screen.findByRole('heading', { level: 2, name: 'Personal' })).toBeTruthy();
+	expect(screen.queryByRole('button', { name: 'Plan windows and unattended turns on Usage' })).toBeNull();
+	cleanup();
+
+	settingsNav.go({ category: 'providers', item: CLAUDE_SUB_ITEM });
+	render(ProvidersCollection);
+	await flush();
+	await fireEvent.click(await screen.findByRole('button', { name: 'Plan windows and unattended turns on Usage' }));
+	expect(settingsNav.category).toBe('usage');
 });
 
 it('opens the active saved sign-in from the stable subscription link', async () => {

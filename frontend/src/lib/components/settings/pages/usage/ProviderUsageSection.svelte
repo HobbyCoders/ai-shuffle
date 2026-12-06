@@ -9,19 +9,19 @@
 	import { setInDetail } from '../../rows/row-context';
 	import LinkValue from '../../rows/LinkValue.svelte';
 	import ProviderTile from '../../providers/ProviderTile.svelte';
-	import type { CredentialView, ProviderView } from '../../providers/providers-model';
-	import { usageTitle } from './provider-usage';
+	import type { UsageAccount } from './provider-usage';
 
 	interface Props {
-		provider: ProviderView;
-		credential: CredentialView;
+		account: UsageAccount;
 		anchor: string;
 		children: Snippet;
 	}
 
-	let { provider, credential, anchor, children }: Props = $props();
+	let { account, anchor, children }: Props = $props();
 	const headingId = $props.id();
-	const title = $derived(usageTitle(provider, credential));
+	const provider = $derived(account.provider);
+	const credential = $derived(account.credential);
+	const title = $derived(account.title);
 
 	setInDetail();
 </script>
@@ -29,7 +29,10 @@
 <section class="pu" aria-labelledby={headingId} data-setting-anchor={anchor}>
 	<div class="pu-head">
 		<ProviderTile {provider} />
-		<h2 class="pu-name" id={headingId}>{title}</h2>
+		<div class="pu-title">
+			<h2 class="pu-name" id={headingId}>{title}</h2>
+			{#if account.identity}<span class="pu-id">{account.identity}</span>{/if}
+		</div>
 		<span class="pu-kind">{credential.kind}</span>
 		<span class="pu-link">
 			<LinkValue label="Manage" ariaLabel={`Manage ${title} in Providers`} target={{ category: 'providers', item: credential.item }} />
@@ -47,6 +50,17 @@
 		align-items: center;
 		gap: 10px;
 		min-width: 0;
+	}
+	.pu-title {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.pu-id {
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--st-mfg);
+		overflow-wrap: anywhere;
 	}
 	.pu-name {
 		margin: 0;

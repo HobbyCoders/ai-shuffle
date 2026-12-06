@@ -5,7 +5,7 @@
  * a Manage link back to Providers, and search results for each section.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 
 const mocks = vi.hoisted(() => ({ hydrate: vi.fn(), checkAuth: vi.fn() }));
 vi.mock('$lib/constants/models.svelte', async (importOriginal) => ({
@@ -20,6 +20,9 @@ vi.mock('$lib/stores/auth.svelte', async (importOriginal) => ({
 import { providers } from '$lib/stores/providers.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { searchSource } from '$lib/settings/entries/usage';
+import { query } from '$lib/settings/search';
+import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
+import { resourceSync } from '$lib/services/resource-sync';
 import ProviderUsageList from './ProviderUsageList.svelte';
 import { providerDrafts } from '../../providers/drafts.svelte';
 import { chatgptRow, row } from '../../providers/fixtures';
@@ -142,6 +145,69 @@ it('shows the Claude plan, a subscription with its banked resets and fal.ai, eac
 	const claude = document.querySelector<HTMLElement>('section[data-setting-anchor^="usage.account.claude"]')!;
 	expect(within(claude).getByRole('heading', { name: /^Plan windows/, level: 3 })).toBeTruthy();
 	expect(within(section(FAL_KEY_ITEM)!).getByText('Credit left')).toBeTruthy();
+});
+
+it('tells two same-plan subscriptions apart by email: heading, Use and search', async () => {
+	const a = chatgptRow({ id: 'gpt-a', account_email: 'a@example.com', account_plan: 'plus' });
+	const b = chatgptRow({ id: 'gpt-b', account_email: 'b@example.com', account_plan: 'plus' });
+	worker = fakeWorker(
+		{ rows: [a, b] },
+		{
+			'GET /model-providers/:id/codex/rate-limit-reset-credits': () => ({
+				available_count: 1,
+				credits: [{ id: 'c1', reset_type: 'codex_rate_limits', status: 'available', granted_at: 1, expires_at: null, title: null, description: null }]
+			})
+		}
+	);
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const first = section('mp:gpt-a')!;
+	const second = section('mp:gpt-b')!;
+	expect(within(first).getByText('a@example.com')).toBeTruthy();
+	expect(within(second).getByText('b@example.com')).toBeTruthy();
+	expect(within(first).getAllByRole('button', { name: /^Use .* on .*a@example\.com$/ }).length).toBeGreaterThan(0);
+	expect(within(second).getAllByRole('button', { name: /^Use .* on .*b@example\.com$/ }).length).toBeGreaterThan(0);
+
+	// Search keeps one "Banked resets" per account (it drops same title + where).
+	const hits = query('banked resets', searchSource());
+	expect(hits.map((h) => h.target.anchor)).toEqual([usageAnchor('mp:gpt-a'), usageAnchor('mp:gpt-b')]);
+	expect(hits.map((h) => h.where)).toEqual([
+		expect.stringContaining('a@example.com'),
+		expect.stringContaining('b@example.com')
+	]);
+});
+
+it('numbers same-named accounts when nothing else tells them apart', async () => {
+	start(false, [chatgptRow({ id: 'gpt-a' }), chatgptRow({ id: 'gpt-b' })]);
+	await page();
+	const titles = [section('mp:gpt-a')!, section('mp:gpt-b')!].map((s) => within(s).getByRole('heading', { level: 2 }).textContent);
+	expect(titles[1]).toBe(`${titles[0]} (2)`);
+});
+
+it('a failed provider read offers Retry, never "no provider reports usage"', async () => {
+	worker = fakeWorker({ rows: [] }, { 'GET /model-providers': () => { throw { status: 500, detail: 'Worker unavailable' }; } });
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	expect(screen.getByRole('button', { name: 'Retry providers' })).toBeTruthy();
+	expect(screen.queryByText(/No connected provider reports usage/)).toBeNull();
+});
+
+it('an unapproved device sees the approval note, not an empty list', async () => {
+	const refuse = () => { throw { status: 403, detail: 'Admin only' }; };
+	worker = fakeWorker({ rows: [] }, { 'GET /model-providers': refuse, 'GET /settings/claude-auth': refuse });
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	expect(screen.getByText(FORBIDDEN_TEXT)).toBeTruthy();
+	expect(screen.queryByText(/No connected provider reports usage/)).toBeNull();
+});
+
+it('re-reads accounts when settings change elsewhere', async () => {
+	start(false, [chatgptRow()]);
+	await page();
+	expect(section(`mp:${chatgptRow().id}`)).toBeTruthy();
+	worker.state.rows = [];
+	resourceSync.invalidate(['settings']);
+	await waitFor(() => expect(section(`mp:${chatgptRow().id}`)).toBeNull());
 });
 
 it('search finds each account and what it reports on the Usage page', async () => {

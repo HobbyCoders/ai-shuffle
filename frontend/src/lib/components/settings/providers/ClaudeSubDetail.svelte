@@ -31,6 +31,8 @@
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
 	import ValueText from '../rows/ValueText.svelte';
+	import LinkValue from '../rows/LinkValue.svelte';
+	import { usageTarget } from '../pages/usage/usage-target';
 	import CodeBlock from '../rows/CodeBlock.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import ProviderTile from './ProviderTile.svelte';
@@ -282,6 +284,14 @@
 				<RowGroup title="Subscription selection">
 					<SettingRow label="Default CLI sign-in" hint="After signing in, verify and select this account for your workers">
 						<button type="button" class="st-btn" onclick={useDefault}>Use this sign-in</button>
+					</SettingRow>
+				</RowGroup>
+			{/if}
+			{#if !inactive}
+				<!-- Only the sign-in Claude Code uses has plan windows (its section on Usage). -->
+				<RowGroup title="Usage">
+					<SettingRow label="Plan windows and unattended turns">
+						<LinkValue label="Usage" ariaLabel="Plan windows and unattended turns on Usage" target={usageTarget(credential.item)} />
 					</SettingRow>
 				</RowGroup>
 			{/if}

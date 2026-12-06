@@ -19,7 +19,8 @@
 	import InlineConfirm from '../../rows/InlineConfirm.svelte';
 	import { BankedResets, formatResetDate } from '../../providers/banked-resets.svelte';
 
-	let { row }: { row: ModelProvider } = $props();
+	/** `account`: the section's "name · email", so Use says which account it spends. */
+	let { row, account }: { row: ModelProvider; account?: string } = $props();
 
 	const banked = untrack(() => new BankedResets(() => row));
 	const signedIn = $derived(!!row.codex_access_token_set && !row.needs_reauth);
@@ -128,6 +129,7 @@
 								<button
 									type="button"
 									class="st-btn"
+									aria-label={account ? `Use ${banked.title(credit)} on ${account}` : undefined}
 									disabled={banked.consumeActive}
 									onclick={() => {
 										banked.arm(credit.id);
