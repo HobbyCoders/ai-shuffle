@@ -66,6 +66,7 @@ def test_status(authenticated_client, cli, monkeypatch):
     assert body["weekly"]["grants"][0]["id"] == "launch"
     assert body["weekly"]["grants"][0]["kind"] == "weekly"
     assert body["session"] is None
+    assert body["account_email"] is None  # this sign-in reported no email
     assert seen == {"token": "tok", "version": "2.1.287"}
     assert calls["token_dirs"] == ["/cfg"]
     assert "tok" not in res.text
@@ -156,6 +157,56 @@ def test_session_claim(authenticated_client, cli, monkeypatch):
     assert res.status_code == 200
     assert res.json() == {"result": "reset", "next_available_at": "2026-10-09T00:00:00Z"}
     assert calls["noted"] == [(["five_hour"], None)]
+
+
+def test_status_names_the_account_it_read(authenticated_client, cli, monkeypatch):
+    status, _ = cli
+    status.email = "a@example.com"
+
+    async def _get(token, cli_version, **_):
+        return {"weekly": _weekly_block(), "session": None}
+
+    monkeypatch.setattr(resets, "get_status", _get)
+    assert authenticated_client.get(ROOT).json()["account_email"] == "a@example.com"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}),
+    ("/session", {}),
+])
+def test_a_claim_for_another_account_is_refused_before_the_token_is_read(
+    authenticated_client, cli, monkeypatch, path, body
+):
+    """The resets were listed for one account and the CLI is signed in to another now."""
+    status, calls = cli
+    status.email = "b@example.com"
+
+    async def _claim(*_a, **_kw):  # pragma: no cover - must not run
+        raise AssertionError("claimed")
+
+    monkeypatch.setattr(resets, "claim_weekly", _claim)
+    monkeypatch.setattr(resets, "claim_session", _claim)
+    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_email": "a@example.com"})
+    assert res.status_code == 409
+    assert "another account" in res.json()["detail"]
+    assert calls["token_dirs"] == [] and calls["noted"] == []
+
+
+@pytest.mark.parametrize("path,body,fn", [
+    ("/weekly", {"grant_id": "launch", "idempotency_key": "k-1"}, "claim_weekly"),
+    ("/session", {}, "claim_session"),
+])
+def test_a_claim_for_the_signed_in_account_goes_through(authenticated_client, cli, monkeypatch, path, body, fn):
+    status, _ = cli
+    status.email = "A@example.com"
+
+    async def _claim(*_a, **_kw):
+        return {"result": "already_used", "reason": None, "resets_left": 0, "cleared": [],
+                "weekly_resets_at": None, "cooldown_until": None, "next_available_at": None}
+
+    monkeypatch.setattr(resets, fn, _claim)
+    res = authenticated_client.post(f"{ROOT}{path}", json={**body, "account_email": "a@example.com"})
+    assert res.status_code == 200 and res.json()["result"] == "already_used"
 
 
 def test_unknown_sign_in_folder_never_reads_a_token(authenticated_client, cli):

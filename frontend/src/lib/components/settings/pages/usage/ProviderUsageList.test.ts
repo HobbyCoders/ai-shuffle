@@ -168,7 +168,8 @@ it('tells two same-plan subscriptions apart by email: heading, Use and search', 
 	expect(within(second).getAllByRole('button', { name: /^Use .* on .*b@example\.com$/ }).length).toBeGreaterThan(0);
 
 	// Search keeps one "Banked resets" per account (it drops same title + where).
-	const hits = query('banked resets', searchSource());
+	// (The Claude subscription's own "Resets" result matches the words too.)
+	const hits = query('banked resets', searchSource()).filter((h) => h.title === 'Banked resets');
 	expect(hits.map((h) => h.target.anchor)).toEqual([usageAnchor('mp:gpt-a'), usageAnchor('mp:gpt-b')]);
 	expect(hits.map((h) => h.where)).toEqual([
 		expect.stringContaining('a@example.com'),
@@ -268,6 +269,7 @@ it.each([
 });
 
 const claudeResets = {
+	account_email: 'owner@example.com',
 	weekly: {
 		eligible: true,
 		ineligible_reason: null,
@@ -304,8 +306,8 @@ it('the Claude subscription lists its resets, and Use names the account it spend
 	await page();
 	await waitFor(() => expect(within(claudeSection()).getByText('Launch bonus')).toBeTruthy());
 	expect(within(claudeSection()).getByRole('heading', { name: /^Resets/, level: 3 })).toBeTruthy();
-	await fireEvent.click(within(claudeSection()).getByRole('button', { name: /^Use Launch bonus on Claude .*subscription/ }));
-	expect(within(claudeSection()).getByRole('status').textContent).toMatch(/^Use on Claude .*subscription.*\? Can’t be undone$/);
+	await fireEvent.click(within(claudeSection()).getByRole('button', { name: /^Use Launch bonus on Claude .*subscription · owner@example\.com$/ }));
+	expect(within(claudeSection()).getByRole('status').textContent).toMatch(/^Use on Claude .*subscription · owner@example\.com\? Can’t be undone$/);
 	expect(worker.calls.filter((c) => c.method === 'POST' && c.path.includes('/usage/claude/resets'))).toEqual([]);
 });
 
@@ -367,4 +369,6 @@ it('search finds each account and what it reports on the Usage page', async () =
 	expect(routerHits.every((i) => i.target.category === 'usage')).toBe(true);
 	expect(items.some((i) => i.target.anchor === usageAnchor('mp:p1'))).toBe(false);
 	expect(items.some((i) => i.title === 'Plan windows' && i.where.startsWith('Usage, '))).toBe(true);
+	const resets = query('claude reset', items).filter((i) => i.title === 'Resets');
+	expect(resets.map((i) => i.target.anchor)).toEqual([expect.stringMatching(/^usage\.account\.claude/)]);
 });

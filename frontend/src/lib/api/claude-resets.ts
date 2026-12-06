@@ -56,6 +56,8 @@ export interface ClaudeResetsResponse {
 	weekly: ClaudeWeeklyResets | null;
 	/** Null when the account has no 5-hour reset program. */
 	session: ClaudeSessionReset | null;
+	/** The account these resets belong to: the sign-in the worker read them with. */
+	account_email?: string | null;
 }
 
 export interface ClaudeWeeklyResetResponse {
@@ -76,15 +78,20 @@ export function getClaudeResets(): Promise<ClaudeResetsResponse> {
 	return api.get('/usage/claude/resets');
 }
 
-/** Spend one weekly reset. Reuse `idempotency_key` when retrying a failed call. */
+/**
+ * Spend one weekly reset. Reuse `idempotency_key` when retrying a failed call.
+ * `account_email` is the account the resets were listed for: the worker
+ * answers 409 when Claude Code is signed in to another account by now.
+ */
 export function claimClaudeWeeklyReset(body: {
 	grant_id: string;
 	idempotency_key: string;
+	account_email?: string;
 }): Promise<ClaudeWeeklyResetResponse> {
 	return api.post('/usage/claude/resets/weekly', body);
 }
 
-/** Use the 5-hour reset. A repeat answers `already_used`. */
-export function claimClaudeSessionReset(): Promise<ClaudeSessionResetResponse> {
-	return api.post('/usage/claude/resets/session', {});
+/** Use the 5-hour reset. A repeat answers `already_used`. `account_email` as above. */
+export function claimClaudeSessionReset(body: { account_email?: string } = {}): Promise<ClaudeSessionResetResponse> {
+	return api.post('/usage/claude/resets/session', body);
 }

@@ -13,7 +13,7 @@ import time
 from typing import Any, Callable, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.auth import require_admin, require_auth
 from app.core import usage_sources
@@ -650,6 +650,10 @@ _CLAUDE_RESET_MESSAGES = {
         "This Claude Code sign-in can't manage resets. Sign in to Claude Code again.",
     ),
     "rate_limited": (status.HTTP_429_TOO_MANY_REQUESTS, "Too many reset requests. Try again in a minute."),
+    "account_changed": (
+        status.HTTP_409_CONFLICT,
+        "Claude Code is signed in to another account now. Refresh the resets, then try again.",
+    ),
 }
 _CLAUDE_RESET_UNAVAILABLE = (status.HTTP_502_BAD_GATEWAY, "Claude's reset service is unavailable right now.")
 
@@ -693,11 +697,24 @@ class ClaudeSessionReset(BaseModel):
 class ClaudeResetsResponse(BaseModel):
     weekly: Optional[ClaudeWeeklyResets] = None
     session: Optional[ClaudeSessionReset] = None
+    # The account these resets belong to: the email of the sign-in this read
+    # used. A claim sends it back so it cannot spend another account's reset.
+    account_email: Optional[str] = None
 
 
-class ClaudeWeeklyResetRequest(BaseModel):
+class _ClaudeResetClaim(BaseModel):
+    """A claim names the account its resets were listed for, when known."""
+
     model_config = ConfigDict(extra="forbid")
 
+    account_email: Optional[str] = Field(default=None, max_length=320)
+
+
+class ClaudeSessionResetRequest(_ClaudeResetClaim):
+    pass
+
+
+class ClaudeWeeklyResetRequest(_ClaudeResetClaim):
     grant_id: str
     idempotency_key: str
 
@@ -751,8 +768,14 @@ def _claude_resets_owner(request: Request, token: str = Depends(require_admin)) 
     return token
 
 
-async def _claude_reset_call(request_call):
-    """Read the CLI's sign-in for this one request and run *request_call*."""
+async def _claude_reset_call(request_call, expected_email: Optional[str] = None):
+    """Read the CLI's sign-in for this one request and run *request_call*.
+
+    *expected_email* is the account a claim's resets were listed for. The CLI
+    can be signed in to another account since (two accounts can hold a grant
+    with the same id), and a spent reset can't be given back: such a claim is
+    refused.
+    """
     import asyncio
 
     from app.core import claude_cli_status
@@ -767,8 +790,10 @@ async def _claude_reset_call(request_call):
         # file, and the file in that folder could be another account's.
         if cli.auth_method != "claude.ai" or not cli.config_dir:
             raise resets.ClaudeResetsError("token_unavailable")
+        if expected_email and expected_email.strip().lower() != (cli.email or "").strip().lower():
+            raise resets.ClaudeResetsError("account_changed")
         token = await asyncio.to_thread(resets.read_cli_access_token, cli.config_dir)
-        return await request_call(token, cli.cli_version, cli.org_id)
+        return await request_call(token, cli.cli_version, cli.org_id), cli
     except resets.ClaudeResetsError as exc:
         if exc.kind in ("unauthorized", "not_signed_in"):
             # The next status read asks the CLI again instead of a stale cache.
@@ -785,7 +810,8 @@ async def get_claude_resets(_: str = Depends(_claude_resets_owner)) -> ClaudeRes
     async def _request(token, cli_version, _org_id):
         return await resets.get_status(token, cli_version)
 
-    return ClaudeResetsResponse(**await _claude_reset_call(_request))
+    result, cli = await _claude_reset_call(_request)
+    return ClaudeResetsResponse(**result, account_email=cli.email)
 
 
 @router.post("/claude/resets/weekly", response_model=ClaudeWeeklyResetResponse)
@@ -803,7 +829,7 @@ async def claim_claude_weekly_reset(
             token, cli_version, org_id, grant_id=body.grant_id, request_id=body.idempotency_key
         )
 
-    result = await _claude_reset_call(_request)
+    result, _cli = await _claude_reset_call(_request, body.account_email)
     if result["result"] == "reset" and result["cleared"]:
         weekly_at = result.get("weekly_resets_at")
         await usage_limits_monitor.note_reset_and_broadcast(
@@ -814,14 +840,16 @@ async def claim_claude_weekly_reset(
 
 
 @router.post("/claude/resets/session", response_model=ClaudeSessionResetResponse)
-async def claim_claude_session_reset(_: str = Depends(_claude_resets_owner)) -> ClaudeSessionResetResponse:
+async def claim_claude_session_reset(
+    body: Optional[ClaudeSessionResetRequest] = None, _: str = Depends(_claude_resets_owner)
+) -> ClaudeSessionResetResponse:
     """Use the 5-hour reset. A repeat answers ``already_used``."""
     from app.core import claude_rate_limit_resets as resets
 
     async def _request(token, cli_version, org_id):
         return await resets.claim_session(token, cli_version, org_id)
 
-    result = await _claude_reset_call(_request)
+    result, _cli = await _claude_reset_call(_request, body.account_email if body else None)
     if result["result"] == "reset":
         await usage_limits_monitor.note_reset_and_broadcast(["five_hour"])
     return ClaudeSessionResetResponse(**result)

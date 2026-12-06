@@ -322,6 +322,11 @@ Credential policy:
   environment, an API key helper, a third-party provider, or an older CLI
   that does not say), the status names no folder and the routes answer 409:
   the file in the folder could belong to a different account.
+- The status answer carries the email of the sign-in it was read with, and
+  the page names that account on Use and in the confirm. A claim sends the
+  email back; when the CLI is signed in to another account by then, the worker
+  answers 409 before reading the token. Two accounts can hold a grant with the same
+  id, so without this a claim could spend the other account's reset.
 - After a reset the refilled windows are saved under the account that used
   it. While this device still holds readings from a previous sign-in (after a
   switch, until the CLI reports the new account's usage), the reset leaves

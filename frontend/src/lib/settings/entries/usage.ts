@@ -20,6 +20,7 @@ import type { SearchItem, SettingEntry } from '../types';
 const ACCOUNT_RESULTS: Record<UsageKind, [title: string, keywords: string][]> = {
 	claude: [
 		['Plan windows', '5-hour weekly limit usage claude subscription'],
+		['Resets', 'reset weekly 5-hour fable banked limit use claude subscription'],
 		['Unattended turns', 'loop guard budget hour automations']
 	],
 	subscription: [

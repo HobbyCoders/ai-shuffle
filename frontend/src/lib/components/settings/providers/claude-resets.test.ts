@@ -80,8 +80,8 @@ function status(partial: Partial<ClaudeResetsResponse> = {}): ClaudeResetsRespon
 }
 
 /** The section, which reads its own resets on open. */
-function mount(account?: string) {
-	return render(ClaudeUsage, { account });
+function mount(name?: string) {
+	return render(ClaudeUsage, { name });
 }
 
 /** The store alone, loaded, for what no button reaches directly. */
@@ -179,13 +179,31 @@ describe('weekly', () => {
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
 	});
 
-	it('the armed confirm names the account it spends', async () => {
-		mocks.get.mockResolvedValue(status());
-		const { getByRole } = mount('Claude · owner@example.com');
+	it('the armed confirm names the account the resets were read for', async () => {
+		mocks.get.mockResolvedValue(status({ account_email: 'owner@example.com' }));
+		const { getByRole } = mount('Claude');
 		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · owner@example.com' })).toBeTruthy());
 		await fireEvent.click(getByRole('button', { name: 'Use Launch bonus on Claude · owner@example.com' }));
 		expect(getByRole('status').textContent).toBe('Use on Claude · owner@example.com? Can’t be undone');
 		expect(mocks.weekly).not.toHaveBeenCalled();
+	});
+
+	it('a refresh after the CLI signed in elsewhere renames the account, and the claim says which one it is for', async () => {
+		// Nothing told this page about the switch: only the refreshed read knows.
+		mocks.get.mockResolvedValueOnce(status({ account_email: 'a@example.com' }));
+		mocks.get.mockResolvedValue(status({ account_email: 'b@example.com' }));
+		mocks.weekly.mockResolvedValue({ result: 'reset', reason: null, resets_left: 1, cleared: ['seven_day'], weekly_resets_at: null, cooldown_until: null });
+		mocks.randomUUID.mockReturnValue('uuid-1');
+		const { getByRole, queryByRole } = mount('Claude');
+		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · a@example.com' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Refresh resets' }));
+		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · b@example.com' })).toBeTruthy());
+		expect(queryByRole('button', { name: /a@example\.com/ })).toBeNull();
+		await fireEvent.click(getByRole('button', { name: 'Use Launch bonus on Claude · b@example.com' }));
+		expect(getByRole('status').textContent).toBe('Use on Claude · b@example.com? Can’t be undone');
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await waitFor(() => expect(mocks.weekly).toHaveBeenCalledOnce());
+		expect(mocks.weekly).toHaveBeenCalledWith({ grant_id: 'launch', idempotency_key: 'uuid-1', account_email: 'b@example.com' });
 	});
 
 	it('names a Fable reset for what it does, not as a weekly reset', async () => {
@@ -230,6 +248,34 @@ describe('weekly', () => {
 		await waitFor(() => expect(mocks.weekly).toHaveBeenCalledTimes(2));
 		expect(mocks.weekly.mock.calls[1][0].idempotency_key).toBe('uuid-1');
 		expect(mocks.randomUUID).toHaveBeenCalledTimes(1);
+	});
+
+	it('a failed claim’s key is not retried on another account’s resets', async () => {
+		mocks.get.mockResolvedValueOnce(status({ account_email: 'a@example.com' }));
+		mocks.get.mockResolvedValue(status({ account_email: 'b@example.com' }));
+		mocks.randomUUID.mockReturnValueOnce('uuid-1').mockReturnValueOnce('uuid-2');
+		mocks.weekly.mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValue({
+			result: 'reset',
+			reason: null,
+			resets_left: 1,
+			cleared: ['seven_day'],
+			weekly_resets_at: null,
+			cooldown_until: null
+		});
+		const { getByRole, queryByRole } = mount('Claude');
+		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · a@example.com' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Use Launch bonus on Claude · a@example.com' }));
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await waitFor(() => expect(getByRole('alert').textContent).toContain('Connection lost'));
+		await fireEvent.click(getByRole('button', { name: 'Refresh resets' }));
+		// The other account's list: no armed confirm, no error, no retry left over.
+		await waitFor(() => expect(getByRole('button', { name: 'Use Launch bonus on Claude · b@example.com' })).toBeTruthy());
+		expect(queryByRole('alert')).toBeNull();
+		expect(queryByRole('button', { name: 'Try again' })).toBeNull();
+		await fireEvent.click(getByRole('button', { name: 'Use Launch bonus on Claude · b@example.com' }));
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await waitFor(() => expect(mocks.weekly).toHaveBeenCalledTimes(2));
+		expect(mocks.weekly.mock.calls[1][0]).toEqual({ grant_id: 'launch', idempotency_key: 'uuid-2', account_email: 'b@example.com' });
 	});
 
 	it('Cancel forgets the key', async () => {
@@ -304,6 +350,16 @@ describe('5-hour', () => {
 		await waitFor(() => expect(getAllByText('5-hour limit reset.').length).toBeGreaterThan(0));
 		expect(mocks.session).toHaveBeenCalledOnce();
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
+	});
+
+	it('says which account the 5-hour reset is for', async () => {
+		mocks.get.mockResolvedValue(status({ account_email: 'owner@example.com' }));
+		mocks.session.mockResolvedValue({ result: 'reset', next_available_at: null });
+		const { getByRole } = mount('Claude');
+		await waitFor(() => expect(getByRole('button', { name: 'Use the 5-hour reset on Claude · owner@example.com' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Use the 5-hour reset on Claude · owner@example.com' }));
+		await fireEvent.click(getByRole('button', { name: 'Reset' }));
+		await waitFor(() => expect(mocks.session).toHaveBeenCalledWith({ account_email: 'owner@example.com' }));
 	});
 
 	it('keeps a 409 message visible', async () => {

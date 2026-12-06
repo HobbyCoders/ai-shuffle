@@ -62,7 +62,7 @@
 {#each accounts as a (a.credential.item)}
 	<ProviderUsageSection account={a} anchor={usageAnchor(a.credential.item)}>
 		{#if a.kind === 'claude'}
-			<ClaudeUsage account={usageLabel(a)} />
+			<ClaudeUsage name={a.title} />
 		{:else if a.kind === 'subscription' && a.credential.row}
 			{#key a.credential.row.id}<SubscriptionUsage row={a.credential.row} account={usageLabel(a)} />{/key}
 		{:else if a.kind === 'key' && a.credential.row}

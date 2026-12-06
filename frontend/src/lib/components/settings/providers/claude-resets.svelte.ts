@@ -153,6 +153,17 @@ export class ClaudeResets {
 		return this.status?.session ?? null;
 	}
 
+	/** The account the listed resets belong to (the sign-in the worker read). */
+	get accountEmail(): string | null {
+		return this.status?.account_email || null;
+	}
+
+	/** Sent with a claim, so it can't spend another account's reset after a CLI sign-in switch. */
+	#account(): { account_email?: string } {
+		const email = this.accountEmail;
+		return email ? { account_email: email } : {};
+	}
+
 	get busy(): boolean {
 		return this.claiming !== null;
 	}
@@ -209,8 +220,17 @@ export class ClaudeResets {
 		this.loading = true;
 		this.loadError = null;
 		try {
+			const before = this.accountEmail;
 			this.status = await getClaudeResets();
 			this.hasLoaded = true;
+			if (before && before !== this.accountEmail) {
+				// Another account's resets now: an armed confirm or a retry key
+				// from the previous list must not carry over to them.
+				this.armed = null;
+				this.#pending.clear();
+				this.claimError = null;
+				this.outcomeMessage = null;
+			}
 		} catch (error) {
 			this.loadError = getErrorMessage(error);
 			this.liveMessage = `Claude resets could not be loaded. ${this.loadError}`;
@@ -243,7 +263,7 @@ export class ClaudeResets {
 		this.#pending.set(grantId, key);
 		const kind = this.weekly?.grants.find((g) => g.id === grantId)?.kind ?? 'weekly';
 		await this.#claim(grantId, `Using ${RESET_KINDS[kind].name}…`, async () => {
-			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: key });
+			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: key, ...this.#account() });
 			this.#pending.delete(grantId);
 			return weeklyOutcome(result, kind);
 		});
@@ -252,7 +272,7 @@ export class ClaudeResets {
 	async useSession(): Promise<void> {
 		if (this.busy) return;
 		await this.#claim(SESSION_RESET, 'Using 5-hour reset…', async () =>
-			sessionOutcome(await claimClaudeSessionReset())
+			sessionOutcome(await claimClaudeSessionReset(this.#account()))
 		);
 	}
 

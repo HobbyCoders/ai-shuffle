@@ -255,10 +255,10 @@ Each call reads the CLI's current sign-in for that one request and sends it only
 | Method | Path | Body | Notes |
 |--------|------|------|-------|
 | `GET` | `/api/v1/usage/claude/resets` | | Both kinds of reset |
-| `POST` | `/api/v1/usage/claude/resets/weekly` | `grant_id`, `idempotency_key` | Spend one banked reset, whatever its `kind` |
-| `POST` | `/api/v1/usage/claude/resets/session` | `{}` | Use the 5-hour reset |
+| `POST` | `/api/v1/usage/claude/resets/weekly` | `grant_id`, `idempotency_key`, optional `account_email` | Spend one banked reset, whatever its `kind` |
+| `POST` | `/api/v1/usage/claude/resets/session` | `{}` or `account_email` | Use the 5-hour reset |
 
-The status response. `weekly` holds the banked grants; `weekly` or `session` is `null` when the account has no such reset:
+The status response. `weekly` holds the banked grants; `weekly` or `session` is `null` when the account has no such reset. `account_email` is the account the resets belong to (the sign-in they were read with), or `null` when the CLI did not report one:
 
 ```json
 {
@@ -281,13 +281,16 @@ The status response. `weekly` holds the banked grants; `weekly` or `session` is 
     "next_available_at": null,
     "weekly_resets_at": null,
     "resets_per_week": 1
-  }
+  },
+  "account_email": "owner@example.com"
 }
 ```
 
 A grant is usable when `usable_now` is true. A grant with `use_requires_limit` opens only while a limit it clears is hit (`at_limit`); one without it can be used early. The 5-hour reset's `ineligible_reason` is `not_at_wall` until the 5-hour limit is hit.
 
-The banked-reset body is JSON with two required strings: `grant_id` (lowercase letters, digits, `-` or `_`, at most 40) and `idempotency_key` (letters, digits, `-` or `_`, at most 64). Any other field is `422`. Reuse the same `idempotency_key` when retrying, so a retry cannot spend a second reset.
+The banked-reset body is JSON with two required strings: `grant_id` (lowercase letters, digits, `-` or `_`, at most 40) and `idempotency_key` (letters, digits, `-` or `_`, at most 64). Any other field is `422`, except the optional `account_email`. Reuse the same `idempotency_key` when retrying, so a retry cannot spend a second reset.
+
+Send the status response's `account_email` back as `account_email` on either claim. Two accounts can hold a grant with the same id and a spent reset cannot be returned, so when Claude Code is signed in to a different account by then, the claim answers `409` and spends nothing. Without the field the claim is made for whichever account the CLI is signed in to.
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/usage/claude/resets/weekly \
@@ -302,7 +305,7 @@ curl -X POST http://localhost:8000/api/v1/usage/claude/resets/weekly \
 
 After a `reset`, the cleared windows in [usage limits](#get-apiv1usagelimits) show as unused until the CLI next reports them.
 
-**Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, or it lacks the profile scope. `429` too many reset requests. `502` Claude's reset service is unavailable.
+**Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, it lacks the profile scope, or it is signed in to a different account than the claim's `account_email`. `429` too many reset requests. `502` Claude's reset service is unavailable.
 
 ## Git Integration
 
