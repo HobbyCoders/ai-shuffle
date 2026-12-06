@@ -207,6 +207,9 @@ _applying: Dict[str, asyncio.Future] = {}
 # two copies must not be applied over each other, and the first usually
 # makes the second unnecessary.
 _receiving_state: Optional[str] = None
+# The peer that has the next turn at a required state copy: it waited while
+# another peer, which then could not serve the copy, had it (``_yields_copy``).
+_copy_turn: Optional[str] = None
 # Link passes ``sync_pass`` started that have not finished.
 _link_passes: set[asyncio.Task] = set()
 # The catch-up of missing peer files the sync loop started (``_catch_up_files``).
@@ -623,10 +626,8 @@ class PeerLink:
         # stream and its own watermark has not moved.
         self._push_resume: Optional[Dict[str, Dict[str, int]]] = None
         # Taking turns at a required state copy (``_yields_copy``): this
-        # link's pass left the copy to the peer that was receiving one; and
-        # its own last request was refused (the peer is still filling its copy).
+        # link's pass left the copy to another peer and has not asked since.
         self._copy_waiting = False
-        self._copy_refused = False
         self._announced = tuple(self.endpoints)
 
     def reset_backoff(self) -> None:
@@ -652,16 +653,31 @@ class PeerLink:
         """Whether this regular pass leaves a required state copy to another peer.
 
         One state copy is received at a time: while another peer's pass has
-        it (``_receiving_state``) this one waits its turn. A peer that refused
-        the copy last pass gives the next turn to one that waited behind it,
-        so a peer that cannot serve the copy yet does not keep one that can
-        from doing it; with nobody waiting it asks again every pass.
+        it (``_receiving_state``) this one waits its turn. When the peer that
+        had it could not serve the copy, the next turn belongs to one that
+        waited behind it (``_copy_turn``), however many passes its exchange
+        takes, so a peer that cannot serve the copy yet does not keep one
+        that can from doing it. The turn ends when that peer asks, needs no
+        copy any more, fails or is removed; with nobody waiting, a peer that
+        was refused asks again every pass.
         """
+        global _copy_turn
         if _receiving_state not in (None, self.device_id):
             self._copy_waiting = True
             return True
-        refused, self._copy_refused = self._copy_refused, False
-        return refused and any(link._copy_waiting and link.endpoints for link in _links.values() if link is not self)
+        if _copy_turn not in (None, self.device_id):
+            ahead = _links.get(_copy_turn)
+            if ahead is not None and ahead._copy_waiting and ahead.endpoints:
+                self._copy_waiting = True
+                return True
+        _copy_turn = None
+        return False
+
+    def _pass_copy_turn(self) -> None:
+        """This peer could not serve the copy: the next turn goes to one that waited."""
+        global _copy_turn
+        _copy_turn = next((link.device_id for link in _links.values()
+                           if link is not self and link._copy_waiting and link.endpoints), None)
 
     def update_endpoints(self, endpoints: list[str]) -> None:
         """Rebuild the dial list from the peer's current addresses.
@@ -1062,7 +1078,7 @@ class PeerLink:
                     # say). Keep exchanging operations; ask again next pass.
                     logger.info("Peer %s cannot hand out a state copy yet: %s", self.device_id, exc)
                     summary["snapshot_deferred"] = deferred = True
-                    self._copy_refused = True
+                    self._pass_copy_turn()
                 finally:
                     self.copying_held = False
                     if _receiving_state == self.device_id:
@@ -2377,9 +2393,9 @@ async def stop() -> None:
 
 def forget_peers() -> None:
     """Drop every peer link and contact record (the worker left its network)."""
-    global _links_generation, _state_copy, _receiving_state, _kicked
+    global _links_generation, _state_copy, _receiving_state, _copy_turn, _kicked
     _state_copy = None
-    _receiving_state, _kicked = None, False
+    _receiving_state, _copy_turn, _kicked = None, None, False
     _applying.clear()
     for link in list(_links.values()):
         _cancel_pass(link)
