@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -72,6 +73,16 @@ STATE_POLL_SECONDS = 1.0
 STATE_POLL_MAX_SECONDS = 10.0
 # A regular pass keeps pulling full batches for this long before it pushes.
 SYNC_PULL_SECONDS = 3.0
+# And pushes full batches for this long. A longer push ends there and the next
+# pass, which follows at once, continues it (``PeerLink._push_resume``): the
+# peer's pull, its contact time and its fresh watermarks get a turn in between
+# instead of waiting behind a backlog that takes minutes to deliver.
+SYNC_PUSH_SECONDS = 5.0
+# Peers sync side by side, so a slow or unreachable one does not delay the
+# rest (``sync_pass``). This is how long the sync loop waits for the passes it
+# started. One that takes longer carries on in the background while the loop
+# serves the other peers; it wakes the loop when it has something to follow up.
+SYNC_PASS_WAIT_SECONDS = 1.0
 # A link's last sync pass (``PeerLink.last_pass``) and how long each outcome
 # keeps counting for ``caught_up_since_start``: a connected peer is passed at
 # least every SYNC_IDLE_MAX_SECONDS, an offline one retried within
@@ -191,6 +202,22 @@ _sync_client: Optional[httpx.AsyncClient] = None
 _state_copy: Optional[dict] = None
 # A state copy's apply, by publisher, until a caller has taken its result.
 _applying: Dict[str, asyncio.Future] = {}
+# The peer whose sync pass is receiving a required state copy right now.
+# Another peer's pass that is asked for one meanwhile asks again next pass:
+# two copies must not be applied over each other, and the first usually
+# makes the second unnecessary.
+_receiving_state: Optional[str] = None
+# The peers whose pass left a required state copy to another peer and that
+# have not asked since, longest wait first (``_yields_copy``).
+_copy_queue: list[str] = []
+# Link passes ``sync_pass`` started that have not finished.
+_link_passes: set[asyncio.Task] = set()
+# The catch-up of missing peer files the sync loop started (``_catch_up_files``).
+_file_catch_up: Optional[asyncio.Task] = None
+# A local write or a peer's push woke the sync loop (``_kick``), as opposed to
+# a link pass that finished late. Passes still running may have read their
+# batch before it, so they run once more when they finish.
+_kicked = False
 
 
 def acknowledgement_binding(ctx: engine.NetworkContext, device_id: str, incarnation: Any, generation: Any) -> dict:
@@ -586,6 +613,18 @@ class PeerLink:
         # held; its own exchange opens the hold once it applied.
         self.copying_held = False
         self._sync_lock = asyncio.Lock()
+        # This link's pass while ``sync_pass`` runs it; whether that call
+        # still waits for it; and whether a write or a peer's push woke the
+        # sync loop meanwhile, so the pass is followed by another.
+        self._pass_task: Optional[asyncio.Task] = None
+        self._pass_awaited = False
+        self._pass_wanted = False
+        # Where a push that reached SYNC_PUSH_SECONDS stopped: the peer's
+        # watermarks moved past every batch sent. The next pass continues
+        # from there, so it sends the same batches in the same order as one
+        # long push did, also when the peer holds some of them out of its
+        # stream and its own watermark has not moved.
+        self._push_resume: Optional[Dict[str, Dict[str, int]]] = None
         self._announced = tuple(self.endpoints)
 
     def reset_backoff(self) -> None:
@@ -598,12 +637,39 @@ class PeerLink:
         asks the account directory for the peer's current address."""
         self.failures += 1
         self.backoff_until = time.monotonic() + peer_backoff_seconds(self.failures)
+        self._push_resume = None  # the next push starts from the peer's own view
+        self._leave_copy_queue()  # backing off: no peer yields a state copy to this one
         if self.failures == 1:
             try:
                 from app.network import hub
                 hub.request_directory_refresh()
             except Exception:  # the regular directory poll follows
                 logger.debug("Could not request a directory refresh", exc_info=True)
+
+    def _yields_copy(self) -> bool:
+        """Whether this regular pass leaves a required state copy to another peer.
+
+        One state copy is received at a time, and the peers take turns in
+        the order they started to wait (``_copy_queue``): this pass waits
+        while another peer's pass has the copy (``_receiving_state``) or a
+        peer has waited longer. A peer that could not serve the copy thus
+        queues behind those that waited for it, however many passes their
+        exchanges take, and does not keep one that can serve it from doing
+        so. A peer leaves the queue when it asks, needs no copy any more,
+        fails or is removed; with nobody waiting, a peer that was refused
+        asks again every pass.
+        """
+        _copy_queue[:] = [device_id for device_id in _copy_queue
+                          if device_id in _links and _links[device_id].endpoints]
+        if _receiving_state in (None, self.device_id) and _copy_queue[:1] in ([], [self.device_id]):
+            return False
+        if self.device_id not in _copy_queue:
+            _copy_queue.append(self.device_id)
+        return True
+
+    def _leave_copy_queue(self) -> None:
+        if self.device_id in _copy_queue:
+            _copy_queue.remove(self.device_id)
 
     def update_endpoints(self, endpoints: list[str]) -> None:
         """Rebuild the dial list from the peer's current addresses.
@@ -947,6 +1013,7 @@ class PeerLink:
 
     async def _sync_once(self, client: httpx.AsyncClient, ctx: engine.NetworkContext, *, catch_up: bool) -> dict:
         """Full exchange with this peer. Returns a small summary."""
+        global _receiving_state
         await self.open(client, ctx)
         summary: dict[str, Any] = {"received": 0, "sent": 0}
         target = None
@@ -975,8 +1042,15 @@ class PeerLink:
                 # Catch up to a fixed frontier, not a continuously moving writer.
                 target = {origin: dict(streams) for origin, streams in theirs.items() if origin != ctx.device_id}
             deferred = False
-            if exchange.get("snapshot_required"):
+            if not exchange.get("snapshot_required"):
+                self._leave_copy_queue()
+            elif not catch_up and self._yields_copy():
+                # Another peer's pass has the copy this time. Keep exchanging
+                # operations; ask again next pass.
+                summary["snapshot_required"] = summary["snapshot_deferred"] = deferred = True
+            else:
                 summary["snapshot_required"] = True
+                self._leave_copy_queue()
                 held_view = None
                 if engine.outbox_held():
                     # The copy may replace a row with an unsigned local change,
@@ -988,6 +1062,7 @@ class PeerLink:
                         ctx = engine.require_context()
                     held_view = theirs.get(ctx.device_id) or {}
                     self.copying_held = True
+                _receiving_state = self.device_id
                 try:
                     summary["received"] += await self.receive_state(client, ctx, held_view=held_view)
                 except PeerStateUnavailable as exc:
@@ -997,6 +1072,8 @@ class PeerLink:
                     summary["snapshot_deferred"] = deferred = True
                 finally:
                     self.copying_held = False
+                    if _receiving_state == self.device_id:
+                        _receiving_state = None
                 ctx = engine.require_context()
             ops = exchange.get("ops") or []
             if ops:
@@ -1062,7 +1139,13 @@ class PeerLink:
             # When the peer's tunnel appeared, the plain-http token is dropped
             # and the push below authenticates over the tunnel (``call``).
             self.update_endpoints(their_endpoints)
-        # Push what the peer lacks, in bounded batches.
+        # Push what the peer lacks, in bounded batches, for a bounded time.
+        sent_to, self._push_resume = self._push_resume or {}, None
+        for origin, streams in sent_to.items():
+            bucket = theirs.setdefault(origin, {})
+            for key, seq in streams.items():
+                bucket[key] = max(int(bucket.get(key, 0)), seq)
+        push_deadline = time.monotonic() + SYNC_PUSH_SECONDS
         while True:
             outbound, _, snapshot = await asyncio.to_thread(
                 store.exchange_batch, theirs, limit=BATCH_LIMIT, exclude_origin=self.device_id)
@@ -1072,6 +1155,12 @@ class PeerLink:
                 break
             if not outbound:
                 break
+            current = engine.context()
+            member = current.member(self.device_id) if current is not None else None
+            if current is None or (member is not None and member.status != membership.STATUS_ACTIVE):
+                # Revoked, or this worker left the network, while the pass
+                # ran (another peer's pass can deliver that now): send no more.
+                break
             self.syncing = True
             pushed = await self.call(client, ctx, "POST", "/api/v1/network/peer/ops", json_body={"ops": outbound})
             summary["sent"] += len(outbound)
@@ -1080,13 +1169,20 @@ class PeerLink:
                 # The peer kept some ops out of its stream for now; resend soon.
                 summary["unsettled"] = True
             for env in outbound:
+                key, seq = str(env["origin_incarnation"]), int(env["origin_seq"])
                 bucket = theirs.setdefault(env["origin_device_id"], {})
-                key = str(env["origin_incarnation"])
-                bucket[key] = max(int(bucket.get(key, 0)), int(env["origin_seq"]))
+                bucket[key] = max(int(bucket.get(key, 0)), seq)
+                sent = sent_to.setdefault(env["origin_device_id"], {})
+                sent[key] = max(sent.get(key, 0), seq)
             if len(outbound) < BATCH_LIMIT:
                 break
             if pushed.get("rejected", 0) == len(outbound):
                 summary["unsettled"] = True  # a full batch was refused; the rest follows on the next pass
+                break
+            if not catch_up and time.monotonic() >= push_deadline:
+                # More to send: the next pass continues after these batches.
+                self._push_resume = sent_to
+                summary["more"] = True
                 break
         if exchange.get("snapshot_required"):
             summary["snapshot_required"] = True
@@ -1442,7 +1538,7 @@ async def _refresh_links(ctx: engine.NetworkContext) -> None:
     for device_id in list(_links):
         member = ctx.member(device_id)
         if member is None or member.status != membership.STATUS_ACTIVE:
-            _links.pop(device_id, None)
+            _cancel_pass(_links.pop(device_id))
 
 
 def online_devices() -> Dict[str, float]:
@@ -1543,6 +1639,64 @@ async def _announce_own_endpoints_if_changed() -> None:
                             endpoints=current)
 
 
+def _in_pass(link: PeerLink) -> bool:
+    return link._pass_task is not None and not link._pass_task.done()
+
+
+async def _link_pass(link: PeerLink, client: httpx.AsyncClient, ctx: engine.NetworkContext) -> Optional[dict]:
+    """One peer's sync pass and its bookkeeping. Returns its summary, or None when it failed."""
+    result = None
+    try:
+        result = await link.sync_once(client, ctx)
+        # Both outbound sync and inbound/control traffic must reset the
+        # persisted recovery clock, not just the online-presence cache.
+        await asyncio.to_thread(note_contact, link.device_id)
+        await asyncio.to_thread(store.upsert_peer, link.device_id, base_url=link.active_url, contacted=True,
+                                error=link.last_error)
+    except (httpx.HTTPError, PeerError) as exc:
+        result = None
+        if isinstance(exc, PeerEndpointNotAdvertised):
+            link.last_error, link.last_error_code = str(exc), exc.code
+        else:
+            link.last_error, link.last_error_code = f"{type(exc).__name__}: {exc}"[:200], None
+        link.note_failure()
+        await asyncio.to_thread(store.upsert_peer, link.device_id, error=link.last_error)
+        logger.debug("Peer %s unreachable: %s", link.device_id, link.last_error)
+    except Exception:  # noqa: BLE001
+        result = None
+        link.note_failure()
+        logger.warning("Sync with %s failed", link.device_id, exc_info=True)
+    _tried_since_hold.add(link.device_id)
+    return result
+
+
+def _cancel_pass(link: PeerLink) -> None:
+    """Stop the pass of a link that was removed. Callable from any thread."""
+    task = link._pass_task
+    if task is not None and not task.done():
+        loop = task.get_loop()
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(task.cancel)
+
+
+def _pass_done(link: PeerLink, task: asyncio.Task) -> None:
+    """A link pass ended. One that ``sync_pass`` no longer waits for wakes
+    the sync loop when another pass should follow at once."""
+    _link_passes.discard(task)
+    if link._pass_task is task:
+        link._pass_task = None
+    if task.cancelled():
+        return
+    result = None if task.exception() else task.result()
+    if link._pass_awaited or _wake is None or _links.get(link.device_id) is not link:
+        return
+    wanted, link._pass_wanted = link._pass_wanted, False
+    if result is None:
+        return  # it failed and is backing off
+    if wanted or result.get("received") or result.get("unsettled") or result.get("more"):
+        _wake.set()
+
+
 async def sync_pass(client: httpx.AsyncClient) -> dict:
     ctx = engine.context()
     if ctx is None or ctx.bootstrap_state != engine.BOOTSTRAP_READY:
@@ -1560,28 +1714,39 @@ async def sync_pass(client: httpx.AsyncClient) -> dict:
             link.failures, link.backoff_until, link.contact_kick_used = 0, 0.0, False
     results: Dict[str, Any] = {}
     now = time.monotonic()
-    for link in list(_links.values()):
-        if not link.endpoints or link.backoff_until > now:
-            continue
+    # A peer whose earlier pass is still running keeps that pass.
+    links = [link for link in list(_links.values())
+             if link.endpoints and link.backoff_until <= now and not _in_pass(link)]
+    if engine.outbox_held():
+        # Rollback protection: one peer at a time, each compared before the
+        # next is dialled (``peer_view_clears_hold`` relies on it).
+        for link in links:
+            result = await _link_pass(link, client, ctx)
+            if result is not None:
+                results[link.device_id] = result
+    elif links:
+        # Side by side: a slow, catching-up or unreachable peer does not
+        # delay the others.
+        tasks: List[asyncio.Task] = []
+        for link in links:
+            link._pass_wanted, link._pass_awaited = False, True
+            link._pass_task = task = asyncio.create_task(_link_pass(link, client, ctx),
+                                                         name=f"network-sync-{link.device_id}")
+            _link_passes.add(task)
+            task.add_done_callback(functools.partial(_pass_done, link))
+            tasks.append(task)
         try:
-            results[link.device_id] = await link.sync_once(client, ctx)
-            # Both outbound sync and inbound/control traffic must reset the
-            # persisted recovery clock, not just the online-presence cache.
-            await asyncio.to_thread(note_contact, link.device_id)
-            await asyncio.to_thread(store.upsert_peer, link.device_id, base_url=link.active_url, contacted=True,
-                                    error=link.last_error)
-        except (httpx.HTTPError, PeerError) as exc:
-            if isinstance(exc, PeerEndpointNotAdvertised):
-                link.last_error, link.last_error_code = str(exc), exc.code
-            else:
-                link.last_error, link.last_error_code = f"{type(exc).__name__}: {exc}"[:200], None
-            link.note_failure()
-            await asyncio.to_thread(store.upsert_peer, link.device_id, error=link.last_error)
-            logger.debug("Peer %s unreachable: %s", link.device_id, link.last_error)
-        except Exception:  # noqa: BLE001
-            link.note_failure()
-            logger.warning("Sync with %s failed", link.device_id, exc_info=True)
-        _tried_since_hold.add(link.device_id)
+            await asyncio.wait(tasks, timeout=SYNC_PASS_WAIT_SECONDS)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            raise
+        for link, task in zip(links, tasks):
+            if not task.done():
+                # It carries on; ``_pass_done`` wakes the loop if it has to.
+                link._pass_awaited = False
+            elif not task.cancelled() and task.result() is not None:
+                results[link.device_id] = task.result()
     if engine.outbox_held() and not any(link.endpoints for link in _links.values()):
         # With no peer to compare, local writes may be published. Reachable
         # peers release via their checked view above; a successful HTTP exchange
@@ -1759,7 +1924,7 @@ async def liveness_loop() -> None:
 
 
 async def sync_loop() -> None:
-    global _wake, _sync_client
+    global _wake, _sync_client, _file_catch_up
     _wake = asyncio.Event()
     engine.set_kick(_kick_from_thread)
     async with httpx.AsyncClient(follow_redirects=False) as client:
@@ -1769,11 +1934,68 @@ async def sync_loop() -> None:
             await _sync_passes(client)
         finally:
             _sync_client = None
+            # Link passes still running use this client: end them, and a file
+            # catch-up still running, with the loop.
+            passes = list(_link_passes)
+            if _file_catch_up is not None:
+                passes.append(_file_catch_up)
+            for task in passes:
+                task.cancel()
+            if passes:
+                await asyncio.gather(*passes, return_exceptions=True)
+            _link_passes.difference_update(passes)
+            _file_catch_up = None
+
+
+async def _catch_up_files() -> bool:
+    """Fetch a few missing peer files. True when some arrived while the loop waited.
+
+    One catch-up runs at a time and the loop waits ``SYNC_PASS_WAIT_SECONDS``
+    for it, as for a link pass: a holder that stalls on a file does not keep
+    the next pass from the other peers. A catch-up that ends later wakes the
+    loop when it fetched something, so the next one follows.
+    """
+    global _file_catch_up
+    if _file_catch_up is not None and not _file_catch_up.done():
+        return False
+    from app.network import blobs
+    _file_catch_up = task = asyncio.create_task(blobs.fetch_missing(limit=4), name="network-file-catch-up")
+    try:
+        await asyncio.wait([task], timeout=SYNC_PASS_WAIT_SECONDS)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not task.done():
+        task.add_done_callback(_files_caught_up)
+        return False
+    return _files_fetched(task)
+
+
+def _files_fetched(task: asyncio.Task) -> bool:
+    if task.cancelled():
+        return False
+    if task.exception() is not None:
+        logger.debug("Peer file catch-up will retry", exc_info=task.exception())
+        return False
+    return bool(task.result())
+
+
+def _files_caught_up(task: asyncio.Task) -> None:
+    if _files_fetched(task) and _wake is not None:
+        _wake.set()
 
 
 async def _sync_passes(client: httpx.AsyncClient) -> None:
+    global _kicked
     idle = SYNC_IDLE_SECONDS
     while True:
+        if _kicked:
+            # Something new to deliver. A pass still running may have read
+            # its batch already, so it is followed by another (``_pass_done``).
+            _kicked = False
+            for link in _links.values():
+                if _in_pass(link):
+                    link._pass_wanted = True
         try:
             results = await sync_pass(client)
         except asyncio.CancelledError:
@@ -1785,20 +2007,19 @@ async def _sync_passes(client: httpx.AsyncClient) -> None:
         # peer already compared frontiers with us before we pushed.
         busy = any((r.get("received") or r.get("unsettled")) for r in results.values())
         moved = any(r.get("sent") for r in results.values())
-        try:
-            from app.network import blobs
-            busy = bool(await blobs.fetch_missing(limit=4)) or busy
-        except Exception:  # noqa: BLE001
-            logger.debug("Peer file catch-up will retry", exc_info=True)
+        # A push that stopped at its time budget continues at once.
+        more = any(r.get("more") for r in results.values())
+        busy = await _catch_up_files() or busy
         if busy or moved:
             idle = SYNC_IDLE_SECONDS
         timeout = SYNC_ACTIVE_SECONDS if busy else idle
-        try:
-            await asyncio.wait_for(_wake.wait(), timeout=timeout)
-            idle = SYNC_IDLE_SECONDS  # woken by a write or a peer
-        except asyncio.TimeoutError:
-            if not busy:
-                idle = min(idle * 2, SYNC_IDLE_MAX_SECONDS)
+        if not more:
+            try:
+                await asyncio.wait_for(_wake.wait(), timeout=timeout)
+                idle = SYNC_IDLE_SECONDS  # woken by a write, a peer or a link pass that ended late
+            except asyncio.TimeoutError:
+                if not busy:
+                    idle = min(idle * 2, SYNC_IDLE_MAX_SECONDS)
         _wake.clear()
 
 
@@ -1847,12 +2068,20 @@ def _pending_kick_from_thread() -> None:
             pass
 
 
+def _kick() -> None:
+    """Wake the sync loop for something new to deliver (on its event loop)."""
+    global _kicked
+    if _wake is not None:
+        _kicked = True
+        _wake.set()
+
+
 def _kick_from_thread() -> None:
     loop = _loop
     if loop is None or _wake is None:
         return
     try:
-        loop.call_soon_threadsafe(_wake.set)
+        loop.call_soon_threadsafe(_kick)
     except RuntimeError:
         pass
 
@@ -2155,9 +2384,13 @@ async def stop() -> None:
 
 def forget_peers() -> None:
     """Drop every peer link and contact record (the worker left its network)."""
-    global _links_generation, _state_copy
+    global _links_generation, _state_copy, _receiving_state, _kicked
     _state_copy = None
+    _receiving_state, _kicked = None, False
+    _copy_queue.clear()
     _applying.clear()
+    for link in list(_links.values()):
+        _cancel_pass(link)
     _links.clear()
     _links_generation = None
     _last_contact.clear()
@@ -2180,7 +2413,10 @@ def reset_for_tests() -> None:
     _pending_wake = None
     _gate_checked_at, _resumed_at = None, 0.0
     engine.set_pending_kick(None)
+    global _file_catch_up
     forget_peers()
+    _link_passes.clear()
+    _file_catch_up = None
     lan.reset_for_tests()
     _advertised = None
     with _scan_requests_lock:
