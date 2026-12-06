@@ -268,6 +268,43 @@ async def test_leaving_the_network_cancels_passes_still_running(trio, monkeypatc
             await _stop(loop)
 
 
+async def test_a_stalled_file_fetch_does_not_hold_up_the_next_pass(trio, monkeypatch):
+    a, b, c = trio
+    passes, fetches, cancelled, release = [], [], [], asyncio.Event()
+
+    async def sync_once(self, client, ctx, catch_up=False):
+        passes.append(self.device_id)
+        return dict(QUIET)
+
+    async def fetch_missing(limit=4):
+        fetches.append(limit)
+        try:
+            await release.wait()  # a holder that does not answer the file request
+        except asyncio.CancelledError:
+            cancelled.append(len(fetches))
+            raise
+        release.clear()
+        return 1
+
+    monkeypatch.setattr(transport.PeerLink, "sync_once", sync_once)
+    monkeypatch.setattr(blobs, "fetch_missing", fetch_missing)
+    monkeypatch.setattr(transport, "SYNC_PASS_WAIT_SECONDS", 0.05)
+    with a.active():
+        loop = asyncio.create_task(transport.sync_loop())
+        try:
+            await _until(lambda: len(fetches) == 1)
+            await asyncio.sleep(0.2)  # the loop gave up waiting for the fetch and rests
+            transport._kick()  # a local write
+            await _until(lambda: passes.count(c.device_id) == 2)
+            assert len(fetches) == 1  # one file catch-up at a time
+            release.set()
+            # The late fetch brought a file: the loop follows up and fetches the next.
+            await _until(lambda: len(fetches) == 2 and passes.count(c.device_id) == 3)
+        finally:
+            await _stop(loop)
+        assert cancelled == [2] and transport._file_catch_up is None  # ended with the loop
+
+
 def _on_request(net, name, suffix, edit):
     """``name`` answers requests to ``suffix`` with ``edit(response)``."""
     served = net.served[name]
