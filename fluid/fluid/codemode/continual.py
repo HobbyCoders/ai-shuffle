@@ -2800,12 +2800,6 @@ class Synthesizer:
                               "only rules of the same scope can be merged")
                 continue
             if old is None:
-                learned = sum(1 for m in self._store.memories()
-                              if behavior.is_rule_key(m.key) and not m.protected)
-                if learned >= behavior.MAX_LEARNED_RULES:
-                    errors.append(f"{label}: {behavior.MAX_LEARNED_RULES} learned rules already; "
-                                  "merge into a listed rule instead")
-                    continue
                 key = behavior.rule_key(applies_to, body)
             else:
                 digest = str(old.key).rsplit(".", 1)[-1]
@@ -2827,7 +2821,34 @@ class Synthesizer:
             changed.append(f"rule:{saved.id}")
             changed.extend(f"merged-rule:{rid}"
                            for rid in self._fold_rules(saved, folds, errors))
+            if old is None:
+                changed.extend(f"retired-rule:{rid}" for rid in self._make_room_for_rule(saved.id))
         return changed
+
+    def _make_room_for_rule(self, keep: str) -> list[str]:
+        """Hold the learned rules at ``behavior.MAX_LEARNED_RULES`` after a
+        new one was saved: the rules changed longest ago are archived (Recall
+        still finds them, the owner can restore one), never ``keep`` and
+        never a rule the owner wrote or kept. A newer correction outranks the
+        stalest learned rule; refusing it would need the owner to make room.
+        Returns the archived ids."""
+        from fluid.codemode import behavior
+
+        learned = [m for m in self._store.memories()
+                   if behavior.is_rule_key(m.key) and not m.protected]
+        over = len(learned) - behavior.MAX_LEARNED_RULES
+        retired: list[str] = []
+        for stale in sorted((m for m in learned if m.id != keep), key=_rule_age):
+            if len(retired) >= over:
+                break
+            try:
+                if self._store.retire_memory(
+                        stale.id, reason="made room for a newer learned rule",
+                        expected_revision=stale.revision, automatic=True):
+                    retired.append(stale.id)
+            except ValueError:
+                continue  # disputed between workers or changed meanwhile: the next oldest goes
+        return retired
 
     def _same_live_rule(self, body: str, applies_to: str, scope: str) -> Any:
         """The live rule for ``applies_to`` in ``scope`` that is ``body``

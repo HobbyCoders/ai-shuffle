@@ -273,7 +273,6 @@ def _activity(store, rule_text: dict[str, str],
             "merged": len(merged),
             "merged_rules": [{"id": rid, "text": archived_text.get(rid) or rule_text.get(rid)}
                              for rid in merged],
-            "proposals": sum(1 for c in changed if c.startswith("proposal:")),
             "input_tokens": int(usage.get("input_tokens") or 0) or None,
             "output_tokens": int(usage.get("output_tokens") or 0) or None,
             "outcome": (_reflection_outcome(row, error) if reflected

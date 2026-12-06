@@ -198,7 +198,7 @@ sentence (a leading `- ` or `* ` bullet dropped; no break after e.g., i.e.,
 etc. or vs.; capitals in any script and the CJK terminators 。！？ count), cut
 at a word boundary to 140 characters, with no model call. Remember's receipt for an act-time fact
 saved without a summary shows the derived line and asks for `summary=` with
-the memory ID to correct it. Reflection proposals carry a `summary` too.
+the memory ID to correct it. Facts reflection learns carry a `summary` too.
 
 The characters summaries add to their when-lines share `ACT_SUMMARY_CHARS`
 (2,400) per snapshot, charged on top of the index budget, so a summary never
@@ -282,7 +282,7 @@ mark a fact delivered unseen until the next compaction (the index and Recall
 still have it), and a session idle across two log rotations can get a fact
 once more after resuming.
 
-## Session reflection and the proposal inbox
+## Session reflection
 
 Memory v3 phase 2 (`fluid/fluid/codemode/reflection.py`) replaced the
 continuous learner as the default way Fluid learns. A finished turn no longer
@@ -309,7 +309,8 @@ lock for 30 seconds).
 
 **Input.** The input is the session's own `user`, `assistant`, `remember` and
 `friction` journal lines newer than its last reflection (`.reflection-state.json`
-keeps a per-session high-water mark, capped at 500 sessions), the facts and
+keeps a per-session high-water mark for every session that still has a
+line in the journal), the facts and
 rules in scope, and why the chat was picked. There are no tool or cell lines
 and no subagent lines. It is bounded to the smaller of 28,000 characters
 (about 7k tokens) and the chat route's prompt limit. User turns are clipped to
@@ -329,36 +330,37 @@ synthesis-log row records the model, billing and prompt limit used.
 - `<rule applies_to quote>` saves a behaviour rule through the existing
   `_apply_rules` path. A rule still needs a quote found in the user's turns,
   as `behavior.py` requires.
-- `<proposal kind="owner_preference" quote="…">` whose quote is found in the
+- `<fact kind="owner_preference" quote="…">` whose quote is found in the
   user's turns becomes a behaviour rule ("When <its when-line>: <text>")
-  through the same `_apply_rules` checks (quote, permission, injection, cap),
-  so it shows under Learned behaviour and is revertible there. It keeps its
-  proposal's scope: `scope="project"` makes a rule for the chat's project
-  only, never a global one (a chat with no project sends it to the inbox).
-  One those checks refuse goes to the inbox instead.
-- Any other `<proposal kind="owner_preference|owner_fact|project">` goes to
-  the inbox. An unverified quote is dropped.
+  through the same `_apply_rules` checks (quote, permission, injection), so
+  it shows under Learned behaviour and is revertible there. It keeps its
+  scope: `scope="project"` makes a rule for the chat's project only, never a
+  global one. One those checks refuse is saved as a fact instead.
+- Any other `<fact kind="owner_preference|owner_fact|project">` is saved as
+  an agent-saved durable fact (`provenance="session"`, quoted or not) by an
+  automatic save: it may repeat a value the store holds but never replaces
+  one, never touches a fact the owner saved, and is refused for text the
+  owner forgot. An unverified quote is dropped. (`<proposal>`, the tag older
+  prompts asked for, is read the same way.)
+
+Nothing waits for the owner. A learned fact is in the list on Settings >
+Memory, editable and deletable like any other, and lives by the agent-fact
+rules (valid 90 days from its last use, least used archived past 160). A new
+learned rule past the 24-rule limit archives the learned rule changed longest
+ago (`Synthesizer._make_room_for_rule`), never one the owner wrote or kept.
 
 Skills and consolidation do not run in reflection mode.
 
-**Inbox.** `proposals.json` beside the store holds this worker's open
-proposals and the owner's decisions. A proposal has an id (a hash of kind,
-scope and its text with case, spacing and punctuation removed), kind, text,
-scope, quote, when-line, sessions, and created and expiry times. Only an exact
-duplicate after that normalisation joins an open row, adding its session;
-"seen in N chats" is shown to the owner as information and never saves
-anything. A proposal becomes an agent-saved durable fact (`provenance=
-"session"`, quoted or not) only when the owner accepts it (`GET
-/api/v1/memories/proposals`, `POST /api/v1/memories/proposals/{id}/accept`,
-`POST …/dismiss`). Accept is one transition under the inbox lock: the
-proposal must still be open, the fact is saved, then the decision is
-recorded; a proposal already decided on any worker, or expired, answers 409.
-Decisions (id, status, time) are kept for good and never pruned, so a
-dismissed proposal does not come back from any worker. Open proposals expire
-14 days after they were first made and are left out before any lookup or
-merge, so the same text later starts fresh. The file holds at most 100 open
-proposals. A proposal is not a fact: it takes no slot, is not in the index,
-just-in-time delivery or Recall, and expiring it is not counted as a loss.
+**The review inbox of older builds.** Before this, a fact reflection could
+not quote waited in `proposals.json` until the owner accepted it; on the
+owner's own workers almost none were ever reviewed. The inbox is no longer
+written or shown. `reflection.drain_inbox`, run by the maintenance sweep
+while learning is on, saves what still waits there (this worker's rows and
+those synced from workers on an older build), 25 a sweep, with the same
+automatic save, and records each decision so no worker saves it twice. One
+the store refuses is dismissed. A fact the owner dismissed there stays
+unsaved if a later chat finds it again. The inbox record still syncs (see
+Sync) until every worker has drained.
 
 **Concurrency.** Chats reflect concurrently. Only two closes of the same chat
 take turns, behind an asyncio lock keyed by store and session (waiting never
@@ -367,11 +369,11 @@ and retried at the chat's next close). The session's watermark is read again
 once the lock is held, before any call is paid for. No file lock is held
 across the model call: inbox and state writes run in a worker thread under
 their own short advisory locks, and a writer that could not take its lock
-writes nothing. A proposal the inbox could not store (busy or a write error)
+writes nothing. A fact the store could not save (busy or a write error)
 leaves the watermark where it was, so the chat's next close reflects on the
 same turns again. On that retry a rule already saved matches its own key and
-scope (no copy), and a proposal this chat already queued is neither written
-nor reported again.
+scope (no copy), and a fact already saved is neither written nor reported
+again.
 
 **Engines.** Native chats drain the journal in their shielded close. Claude
 Code and Antigravity chats start the drain as its own tracked task once the
@@ -502,7 +504,13 @@ never render in a prompt or count as model-routing authority.
 app's maintenance loop runs it once an hour per store and again after a
 curation pass (`app/core/fluid_memory.py`). It reports signals, each
 healthy or needing attention with one sentence: whether the learner produces
-facts given recent sessions and whether it keeps up with the journal (attention
+facts given recent sessions and whether it keeps up with the journal. Under
+reflection the learner's passes are the `reflection` log rows, a chat the gate
+read and skipped counts as read, and only lines reflection still had to read
+(a chat's own conversation newer than its watermark) count as dropped: the
+tool stream and turns already reflected are reaped without being a loss.
+Readings of the loss counters taken under the other learner are discarded
+(`journal_loss_basis`). It is attention
 when more than 10% of the entries taken in over three days were dropped unread,
 naming how many of them were user, assistant or friction entries; the detail
 splits the drops by kind in `dropped_3d_by_kind`; days on which the daily budget
@@ -570,7 +578,7 @@ with an I/O error; its own records are left out, since its files are their
 source. The committed local file is the durable source for
 retrying publication, so a crash between a save and a publish does not lose the
 save. A local receipt does not claim that an offline worker has received it.
-Reflection proposals travel as one record per store
+The review inbox of older builds (see Session reflection) travels as one record per store
 (`memory-proposal:<device>:<owner-hash>`, kind `memory_proposal`, content
 `{schema, owner, device, proposals, decisions}`) whenever `proposals.json`
 changes. A receiver keeps each peer's lists in `proposals.remote.json`, which

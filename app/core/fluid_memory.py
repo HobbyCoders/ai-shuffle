@@ -271,9 +271,17 @@ def learner_daily_calls() -> int:
 
 def learner_enabled() -> bool:
     """The owner's learner switch (owner policy ``learner_enabled``). Off,
-    passes return before any model call; read at pass time."""
+    passes return before any model call; read at pass time.
+
+    A switch that cannot be read (database down) counts as off: what a pass
+    saves is not unsaved when the switch turns out to be off, while a chat
+    that was not read, or a fact left waiting, is picked up once the switch
+    reads on again."""
     from app.core import owner_settings
-    return owner_settings.learner_enabled()
+    try:
+        return owner_settings.learner_enabled(strict=True)
+    except owner_settings.SettingUnreadable:
+        return False
 
 
 def learner_billing(provider_type: str | None, auth_mode: str | None) -> str | None:
@@ -372,11 +380,14 @@ async def _announce_health(owner: str, store, state: dict) -> None:
 
 
 def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
-    """One maintenance batch over every store: reap, purge, and the health
-    check when due. Returns ``(owner, store, state)`` for each store whose
-    health should be announced now."""
+    """One maintenance batch over every store: reap, purge, save what still
+    waits in the review inbox of older builds, and the health check when
+    due. Returns ``(owner, store, state)`` for each store whose health
+    should be announced now."""
     import logging
     import time
+
+    from fluid.codemode import reflection
     now = time.time() if now is None else now
     log = logging.getLogger(__name__)
     announce = []
@@ -386,6 +397,17 @@ def sweep_memories(now: float | None = None) -> list[tuple[str, object, dict]]:
             store.purge_forgotten_evidence()
         except Exception:
             log.exception("One memory store could not be maintained")
+        try:
+            # Learned facts are saved without a review. With learning off
+            # (for the deployment, or by the owner's switch) nothing is
+            # saved; what waits expires.
+            if _learning_enabled() and learner_enabled():
+                drained = reflection.drain_inbox(store, now=now)
+                if any(drained.values()):
+                    log.info("Saved %d learned facts that waited for review (%d refused by the store)",
+                             drained["saved"], drained["refused"])
+        except Exception:
+            log.exception("One memory store's waiting facts could not be saved")
         try:
             if health_due(store, now):
                 state = check_health(store, now=now)

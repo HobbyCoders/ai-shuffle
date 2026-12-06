@@ -7,18 +7,19 @@ So the ``# Memory`` index lists such a fact as ``<when-line>: <summary>``
 ``summary`` field (validation, metadata edit, replication, the screen on
 import), the derived line, the render (format, priority, cap), the memory
 health signal, the ``detail`` delivery label, the Remember receipt and the
-reflection proposal carrying a summary through.
+reflection fact carrying a summary through.
 """
 from __future__ import annotations
 
 import json
 
 import pytest
-from fluid.codemode import facts, reflection, skills
+from fluid.codemode import facts, skills
 from fluid.codemode.facts import MAX_SUMMARY_CHARS, derived_summary, validate_summary
 from fluid.codemode.jit_delivery import SessionDelivery
 from fluid.codemode.memory_health import check as health_check
 from fluid.codemode.skills import SkillStore
+
 from tests.fixtures.memory_doc import read_doc, stored_text
 
 DEPLOY = ("Deploys wait until CI is green on the release branch. A deploy started "
@@ -316,7 +317,7 @@ def test_native_compaction_keeps_the_index(tmp_path):
 
 
 @pytest.mark.memory_reflection
-async def test_reflection_reads_a_proposal_summary(tmp_path):
+async def test_reflection_saves_a_fact_with_its_summary(tmp_path):
     from fluid.codemode import Synthesizer
     from fluid.providers.base import StreamChunk
 
@@ -336,9 +337,10 @@ async def test_reflection_reads_a_proposal_summary(tmp_path):
     for kind, text in (("user", "Deploy the site."), ("assistant", "Deployed while CI ran."),
                        ("user", "No, never deploy while CI is still running.")):
         store.journal_append({"kind": kind, "text": text})
-    answer = (f'<proposal kind="project" scope="global" when="{DEPLOY_WHEN}" '
-              f'summary="{DEPLOY_SUMMARY}">{DEPLOY}</proposal>')
+    answer = (f'<fact kind="project" scope="global" when="{DEPLOY_WHEN}" '
+              f'summary="{DEPLOY_SUMMARY}">{DEPLOY}</fact>')
     await Synthesizer(Scripted(answer), "gpt-test", store, session_id="ses_r",
                       own_session="ses_r").drain()
-    [proposal] = reflection.ProposalInbox(store.root).open()
-    assert proposal["summary"] == DEPLOY_SUMMARY and proposal["when"] == DEPLOY_WHEN
+    [saved] = store._facts.snapshot()["entries"]
+    assert saved["text"] == DEPLOY and not saved.get("protected")
+    assert saved["summary"] == DEPLOY_SUMMARY and saved["when"] == DEPLOY_WHEN

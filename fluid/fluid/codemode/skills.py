@@ -88,7 +88,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -1451,10 +1451,12 @@ class SkillStore:
             self._save_meta(meta)
             self._journal_lines = max(0, total - len(removed))
             self._journal_bytes = self._journal_size()
-            _journal_event("reaped_entries", drop)
-            if backlog:
+            # Lines no reader needed (see _backlog_to_drop) are a reap, not a loss.
+            lost = sum(backlog_kinds.values())
+            _journal_event("reaped_entries", len(removed) - lost)
+            if lost:
                 _journal_event(
-                    "dropped_unsynthesized", len(backlog), journal=self._journal_backoff_key,
+                    "dropped_unsynthesized", lost, journal=self._journal_backoff_key,
                     by_kind=backlog_kinds, low_value=backlog_low,
                 )
                 _persist_journal_loss(self._journal_backoff_key)
@@ -1462,7 +1464,7 @@ class SkillStore:
                     "Memory journal backlog overflow: dropped %d unsynthesized "
                     "entries (lowest value first: %s) from %s; synthesis has not "
                     "been keeping up with the journal, see .synthesis-log.jsonl "
-                    "beside it (store=%s)", len(backlog),
+                    "beside it (store=%s)", lost,
                     ", ".join(f"{k} {n}" for k, n in sorted(backlog_kinds.items())),
                     self._journal_path, self.store_id() or "new",
                 )
@@ -1482,9 +1484,16 @@ class SkillStore:
         (:func:`journal_drop_tier`), oldest first within a tier, skipping
         explicit kinds and the ``protect`` range (a running pass's slice).
         Returns ``([], {}, 0)`` when the consumed drop suffices.
+
+        Under session reflection a line reflection will never read (the tool
+        stream, a subagent's lines, a chat's turns already reflected) goes
+        before every tier and is not counted: it sits past the cursor only
+        because an open chat holds the cursor in place, and dropping it loses
+        nothing.
         """
+        needed = self._reflection_reads()
         sizes: list[int] = []
-        candidates: list[tuple[int, int, str]] = []  # (tier, index, loss kind)
+        candidates: list[tuple[int, int, str, bool]] = []  # (tier, index, loss kind, lost)
         try:
             with self._journal_path.open("rb") as fh:
                 for i, raw in enumerate(fh):
@@ -1498,7 +1507,10 @@ class SkillStore:
                     kind = entry.get("kind", "cell") if isinstance(entry, dict) else None
                     if kind in JOURNAL_EXPLICIT_KINDS:
                         continue
-                    candidates.append((journal_drop_tier(entry), i, journal_loss_kind(kind)))
+                    if needed is not None and isinstance(entry, dict) and not needed(entry):
+                        candidates.append((-1, i, "", False))
+                        continue
+                    candidates.append((journal_drop_tier(entry), i, journal_loss_kind(kind), True))
         except OSError:
             return [], {}, 0
         remaining = size - sum(sizes[:drop])
@@ -1507,14 +1519,30 @@ class SkillStore:
         out: list[int] = []
         kinds: dict[str, int] = {}
         low = 0
-        for tier, i, kind in sorted(candidates):
+        for tier, i, kind, lost in sorted(candidates):
             if remaining <= target:
                 break
             out.append(i)
-            kinds[kind] = kinds.get(kind, 0) + 1
-            low += tier < 2
             remaining -= sizes[i]
+            if lost:
+                kinds[kind] = kinds.get(kind, 0) + 1
+                low += tier < 2
         return sorted(out), kinds, low
+
+    def _reflection_reads(self) -> Callable[[dict], bool] | None:
+        """Under session reflection, the test for a journal line reflection
+        still has to read (``reflection.unreflected``); None under the
+        continuous learner, which reads every line, and when the reflection
+        state cannot be read (every line then counts as unread)."""
+        from fluid.codemode import reflection
+
+        if not reflection.reflection_mode():
+            return None
+        try:
+            through = reflection.ReflectionState(self.root).all_through()
+        except (OSError, ValueError):
+            return None
+        return lambda entry: reflection.unreflected(entry, through)
 
     # ─── read lease: a running pass's slice ───────────────────────────────
     #

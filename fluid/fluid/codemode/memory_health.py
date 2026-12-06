@@ -24,7 +24,7 @@ import re
 import time
 from pathlib import Path
 
-from fluid.codemode import facts
+from fluid.codemode import facts, reflection
 from fluid.codemode.continual import MIN_NEW_ENTRIES
 from fluid.codemode.skills import (
     JOURNAL_HIGH_VALUE_KINDS,
@@ -172,6 +172,17 @@ def _oldest_log_ts(store) -> float | None:
     rows = _log_rows(store, 0.0)
     stamps = [float(r.get("ts") or 0) for r in rows if r.get("ts")]
     return min(stamps) if stamps else None
+
+
+#: Pass-log kinds that are the learner reading chats: session reflection, and
+#: the continuous learner's passes in logs written before it.
+LEARNER_KINDS = ("synthesis", "reflection")
+
+
+def _looked(row: dict) -> bool:
+    """A reflection that read a chat and found no reason to call a model.
+    Not a pass (nothing was paid for), but the learner did its job."""
+    return row.get("kind") == "reflection" and row.get("reason") == "no_signal"
 
 
 def _budget_skipped(row: dict) -> bool:
@@ -331,6 +342,13 @@ def check(store, *, now: float | None = None, learning_enabled: bool = True,
     doc = store._facts.snapshot(read_only=True)
     live = _local(doc)
     plans = _snapshot_plans(store, [e for e in live if not e.get("conflicted")])
+    # The journal loss counters mean something else under each learner (the
+    # continuous one read every line, reflection reads conversation only):
+    # readings taken under the other one are not compared with today's. A
+    # state without the basis predates it: every dropped line counted then.
+    basis = reflection.learner_mode()
+    if previous.get("journal_loss_basis", reflection.CONTINUOUS) != basis:
+        previous = {**previous, "journal_loss_samples": [], "journal_loss_kind_samples": []}
     learner = _learner_signal(store, now, learning_enabled, previous)
     samples = learner.pop("samples", previous.get("journal_loss_samples") or [])
     kind_samples = learner.pop("kind_samples", previous.get("journal_loss_kind_samples") or [])
@@ -361,6 +379,7 @@ def check(store, *, now: float | None = None, learning_enabled: bool = True,
         "lost_protected": lost,
         "journal_loss_samples": samples,
         "journal_loss_kind_samples": kind_samples,
+        "journal_loss_basis": basis,
         "archive_loss_samples": archive_samples,
     }
 
@@ -452,9 +471,11 @@ def _kind_samples(
 def _coverage(store, now, previous) -> dict:
     """What the learner took in over COVERAGE_WINDOW, from the pass log and
     the journal loss record."""
-    rows = [r for r in _log_rows(store, now - COVERAGE_WINDOW) if r.get("kind") == "synthesis"]
+    rows = [r for r in _log_rows(store, now - COVERAGE_WINDOW) if r.get("kind") in LEARNER_KINDS]
     read = sum(int(r.get("consumed") or 0) for r in rows if _counts_as_failure(r) is False)
-    filtered = sum(int(r.get("filtered") or 0) for r in rows)
+    # A chat the gate read and left alone was taken in too (its user turns).
+    filtered = sum(int(r.get("filtered") or 0) + (int(r.get("turns") or 0) if _looked(r) else 0)
+                   for r in rows)
     skipped = [r for r in rows if _budget_skipped(r) and not r.get("consumed")]
     # Days the budget ran out: the store records them (a paced learner stops
     # before it is refused, so it rarely writes a budget-skip row), and older
@@ -499,12 +520,13 @@ def _learner_outcome(store, now, coverage) -> dict:
         pending = max(0, store.journal_count() - store.synth_cursor())
     except Exception:  # noqa: BLE001 — an unreadable journal is not activity
         recent_user, pending = 0, 0
-    outcomes = [_counts_as_failure(r) for r in _log_rows(store, now - ACTIVITY_WINDOW)
-                if r.get("kind") == "synthesis"]
+    week = [r for r in _log_rows(store, now - ACTIVITY_WINDOW) if r.get("kind") in LEARNER_KINDS]
+    outcomes = [_counts_as_failure(r) for r in week]
     outcomes = [o for o in outcomes if o is not None]
     passes, failed = len(outcomes), sum(outcomes)
+    looked = sum(1 for r in week if _looked(r))
     detail = {"recent_user_entries": recent_user, "pending_entries": pending,
-              "passes_7d": passes, "failed_passes_7d": failed,
+              "passes_7d": passes, "failed_passes_7d": failed, "chats_without_signal_7d": looked,
               **{k: v for k, v in coverage.items() if k not in ("samples", "kind_samples")}}
     budget_days = coverage["budget_spent_days_3d"]
     # Said on every outcome below: a spent budget is why entries wait or drop.
@@ -542,13 +564,17 @@ def _learner_outcome(store, now, coverage) -> dict:
                 f"The learner read {coverage['read_3d']} of {taken_in} journal entries in the "
                 f"last 3 days; {dropped} were dropped unread." + high_note + budget_note,
                 alert=bool(high), **detail)
-    signal = _learner_state(store, now, detail, budget_note, pending, recent_user, passes, failed)
+    signal = _learner_state(store, now, detail, budget_note, pending, recent_user, passes, failed,
+                            looked)
     signal["reason"] += trimmed_note
     return signal
 
 
-def _learner_state(store, now, detail, budget_note, pending, recent_user, passes, failed) -> dict:
-    """The learner's outcome apart from journal coverage."""
+def _learner_state(store, now, detail, budget_note, pending, recent_user, passes, failed,
+                   looked=0) -> dict:
+    """The learner's outcome apart from journal coverage. ``looked`` counts
+    the chats reflection read and found nothing to learn from: the learner
+    ran on them, so they are neither "has not run" nor silence."""
     try:
         spent_today = int(now // DAY) in store._facts.inference_budget_spent_days()
     except Exception:  # noqa: BLE001 — unreadable: say nothing about the budget
@@ -563,7 +589,7 @@ def _learner_state(store, now, detail, budget_note, pending, recent_user, passes
             f"{'is' if pending == 1 else 'are'} waiting." + budget_note, **detail)
     if recent_user < ACTIVE_MIN_USER_ENTRIES and not passes:
         return _signal("learner", False, "Too little recent activity to judge." + budget_note, **detail)
-    if not passes and pending >= MIN_NEW_ENTRIES:
+    if not passes and not looked and pending >= MIN_NEW_ENTRIES:
         return _signal("learner", True, "Learning has not run despite recent sessions." + budget_note,
                        **detail)
     if passes >= MIN_PASSES_TO_JUDGE and failed / passes >= FAILED_PASS_SHARE:
@@ -573,7 +599,10 @@ def _learner_state(store, now, detail, budget_note, pending, recent_user, passes
     detail["last_write_at"] = last_write or None
     oldest = _oldest_log_ts(store)
     running_long_enough = oldest is not None and now - oldest >= LEARNER_QUIET
-    if running_long_enough and now - last_write >= LEARNER_QUIET:
+    # Silence is judged on passes that ran: a week in which every chat was
+    # read and held nothing to learn is the learner working, however long
+    # ago it last saved a fact.
+    if passes and running_long_enough and now - last_write >= LEARNER_QUIET:
         return _signal("learner", True, "The learner saved no fact in 14 days of sessions." + budget_note,
                        **detail)
     if last_write and now - last_write < LEARNER_QUIET:

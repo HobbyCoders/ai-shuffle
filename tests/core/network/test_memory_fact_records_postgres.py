@@ -313,20 +313,33 @@ async def test_startup_reconcile_writes_records_committed_without_a_notice(pg_wo
     assert "Dropped on A without a Forget." not in texts(a)
 
 
-async def test_proposals_replicate_to_the_inbox_and_never_become_facts(pg_workers, touched):
-    """Memory v3 reflection proposals ride one ``memory_proposal`` record per
-    store, with the owner's decisions. The receiver keeps them beside its own
-    inbox, never in its fact store. A dismissal travels and is kept for good:
-    an identical later proposal on the receiver stays dismissed, even after
-    the sender's record is retracted."""
+def waiting(inbox, *, text, session, kind="project", scope="global"):
+    """One row a build with the review inbox left waiting in it."""
+    from fluid.codemode import reflection
+
+    now = time.time()
+    row = {"id": reflection.proposal_id(kind, scope, text), "kind": kind, "text": text,
+           "scope": scope, "sessions": [session], "quote": None, "when": None,
+           "created_at": now, "updated_at": now,
+           "expires_at": now + reflection.PROPOSAL_TTL_SECONDS, "status": reflection.OPEN}
+    rows, mine = inbox._local()
+    inbox._save([*rows, row], mine, now)
+    return row
+
+
+async def test_waiting_review_rows_replicate_and_a_dismissal_holds_everywhere(pg_workers, touched):
+    """Rows an older build left in its review inbox still ride one
+    ``memory_proposal`` record per store, with the owner's decisions. The
+    receiver keeps them beside its own inbox; replication alone saves
+    nothing. A dismissal travels and is kept for good: the receiver's sweep
+    never saves that row, even after the sender's record is retracted."""
     from fluid.codemode import reflection
 
     a, b = await pair(pg_workers, touched)
     text = "The project deploys with make release from the repository root."
     with a.active():
         facts(a).save_memory("Fact A.", protected=True)
-        row = reflection.ProposalInbox(facts(a).root).propose(
-            kind="project", text=text, scope="global", session="ses_on_a")
+        row = waiting(reflection.ProposalInbox(facts(a).root), text=text, session="ses_on_a")
     publish(a)
     (rid,) = own(a, memory_records.PROPOSAL_PREFIX)
     assert a.sql("SELECT kind FROM network_memory_records WHERE id=%s", (rid,))[0]["kind"] == "memory_proposal"
@@ -337,9 +350,6 @@ async def test_proposals_replicate_to_the_inbox_and_never_become_facts(pg_worker
         [mirrored] = inbox.open()
         assert mirrored["id"] == row["id"] and mirrored["sessions"] == ["ses_on_a"]
         assert not (facts(b).root / reflection.PROPOSAL_FILE).exists()  # B published nothing of its own
-        both = inbox.propose(kind="project", text=text, scope="global", session="ses_on_b")
-        assert set(both["sessions"]) == {"ses_on_a", "ses_on_b"}
-        assert text not in texts(b)  # seen in two chats is information, never a save
 
     # A dismisses it: the decision travels and B keeps it.
     with a.active():
@@ -360,5 +370,34 @@ async def test_proposals_replicate_to_the_inbox_and_never_become_facts(pg_worker
     await receive(b, a, touched)
     with b.active():
         inbox = reflection.ProposalInbox(facts(b).root)
-        again = inbox.propose(kind="project", text=text, scope="global", session="ses_later_on_b")
-        assert again["status"] == reflection.DISMISSED and inbox.open() == []
+        assert inbox.decision(row["id"])["status"] == reflection.DISMISSED
+        assert reflection.drain_inbox(facts(b)) == {"saved": 0, "refused": 0}
+    assert text not in texts(b)
+
+
+async def test_an_updated_worker_saves_what_waits_on_another_and_it_is_saved_once(pg_workers, touched):
+    """Worker A still holds a row waiting for review. Worker B's sweep saves
+    it as a fact with nobody asked, and B's decision travels back: the row
+    leaves A's inbox and A's own sweep saves no second copy."""
+    from fluid.codemode import reflection
+
+    a, b = await pair(pg_workers, touched)
+    text = "The project deploys with make release from the repository root."
+    with a.active():
+        row = waiting(reflection.ProposalInbox(facts(a).root), text=text, session="ses_on_a")
+        facts(a).save_memory("Fact A.", protected=True)
+    publish(a)
+    await receive(b, a, touched)
+    with b.active():
+        assert reflection.drain_inbox(facts(b)) == {"saved": 1, "refused": 0}
+        assert reflection.ProposalInbox(facts(b).root).open() == []
+    assert text in texts(b)
+
+    publish(b)
+    await receive(a, b, touched)
+    with a.active():
+        inbox = reflection.ProposalInbox(facts(a).root)
+        assert inbox.open() == []
+        assert inbox.decision(row["id"])["status"] == reflection.ACCEPTED
+        assert reflection.drain_inbox(facts(a)) == {"saved": 0, "refused": 0}
+        assert [m.text for m in facts(a).memories()].count(text) == 1
