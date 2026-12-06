@@ -94,6 +94,16 @@ enrolled). Recovery keys, conflicts and advertised addresses have API routes
    example LAN and tunnel, or forwarded by a third member) applies once. Idle
    cadence is 10 s; after a local write the pass runs at once, so two workers on
    a LAN converge within about two seconds.
+   A worker with several peers runs their passes side by side, one pass per
+   peer at a time, so a peer that is slow, catching up or unreachable does not
+   delay the others. The sync loop waits one second for the passes it started;
+   a longer one carries on in the background and wakes the loop when it pulled
+   operations or has more to send. While the outbox is held after a start
+   (rollback protection), peers are still compared one after another. A regular
+   pass pushes for at most 5 seconds. A longer backlog continues in the next
+   pass, which follows at once from where the push stopped, so the peer's pull
+   and its fresh watermarks get a turn in between. Startup catch-up has no
+   push limit.
 4. **Applying.** Verify signature against the members table, reject a revoked
    origin past its `last_seq_accepted`, order per stream (holes wait in
    `sync_pending`), decrypt, last-writer-wins on (clock, device id), materialize
