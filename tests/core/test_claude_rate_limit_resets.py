@@ -372,8 +372,51 @@ async def test_reset_after_a_sign_in_switch_saves_only_this_accounts_windows(mon
 
     await monitor.note_reset_and_broadcast(["five_hour"])
 
-    assert len(saved) == 1
-    instance_id, windows, account_key = saved[0]
+    # The old account's reading is cleared from the saved row before the refill.
+    assert [s[1] for s in saved[:-1]] == ([[]] if saved_under == "acct-a" else [])
+    instance_id, windows, account_key = saved[-1]
     assert (instance_id, account_key) == (self_id, "acct-b")
     assert [w["type"] for w in windows] == kept
     assert windows[-1]["utilization"] == 100.0 and windows[-1]["resets_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_reset_after_a_sign_in_switch_clears_the_saved_row_with_nothing_to_refill(monkeypatch):
+    """No device reported the new account's 5-hour window yet. The old
+    account's exhausted reading must still leave the saved row, or a restart
+    brings it back under the new account."""
+    from app.core import usage_limits
+    from app.core.config import settings
+    from app.core.usage_limits import UsageLimitsMonitor
+    from app.db import database as db
+
+    self_id = settings.effective_instance_id
+    old = [{"type": "five_hour", "utilization": 0.0, "resets_at": "2099-10-02T20:00:00Z", "observed_at": 1}]
+    monitor = UsageLimitsMonitor()
+    monitor._seeded = True
+    monitor._available = True
+    monitor._windows = list(old)
+    row = {"instance_id": self_id, "account_key": "acct-a", "windows": list(old), "available": True}
+    shown = []
+
+    def _upsert(instance_id, windows, available, *_args, account_key=None):
+        row.update(windows=[dict(w) for w in windows], available=available, account_key=account_key)
+
+    async def _show(snapshot):
+        shown.append(snapshot)
+
+    monkeypatch.setattr(monitor, "_current_account_key", lambda probe: "acct-b")
+    monkeypatch.setattr(monitor, "_read_cluster_rows", lambda _self_id: [dict(row)])
+    monkeypatch.setattr(monitor, "_cluster_snapshot", lambda: {"windows": list(monitor._windows)})
+    monkeypatch.setattr(monitor, "_broadcast", _show)
+    monkeypatch.setattr(db, "upsert_usage_snapshot", _upsert)
+    monkeypatch.setattr(usage_limits, "_publish_to_network", lambda: None)
+
+    await monitor.note_reset_and_broadcast(["five_hour"])
+
+    assert (row["windows"], row["available"], row["account_key"]) == ([], False, "acct-b")
+    assert shown == [{"windows": []}]
+    # A restarted worker seeds from the saved row: nothing of the old account is left.
+    restarted = UsageLimitsMonitor()
+    restarted._seed([dict(row)], self_id)
+    assert restarted._windows == [] and restarted._available is False
