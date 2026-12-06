@@ -43,6 +43,8 @@ from unicodedata import category
 
 from fluid.engine.acp import antigravity as agy_spec
 from fluid.engine.acp.client import AcpConnection, AcpError
+from fluid.tools.job_object import close_job
+from fluid.tools.process_tree import kill_tree, spawn_tree
 
 from app.core import cli_update_check
 
@@ -856,6 +858,8 @@ class LoginSession:
     id: str
     row_id: str
     proc: Any = None
+    #: Windows: the job holding everything the process started (``spawn_tree``).
+    job: Optional[int] = None
     url: Optional[str] = None
     state: str = "starting"  # starting | awaiting_code | completing | signed_in | failed
     message: Optional[str] = None
@@ -883,9 +887,13 @@ def _login_lock(row_id: str) -> asyncio.Lock:
 
 
 def _kill(login: LoginSession) -> None:
+    """End the sign-in's process and, on Windows, everything it started (the
+    binary is ``agy.exe`` or a wrapper script with the real process behind it)."""
     timer = getattr(login, "timer", None)
     if timer is not None:
         timer.cancel()
+    job, login.job = login.job, None
+    close_job(job)
     proc = login.proc
     if proc is not None and proc.returncode is None:
         try:
@@ -902,16 +910,18 @@ def _drop(login: LoginSession) -> None:
 
 
 async def _stop_logins(row_id: str) -> None:
-    """End every sign-in of the row and wait for its process to exit, so
-    nothing it writes lands after the caller goes on (a sign-out's removal)."""
+    """End every sign-in of the row and wait for its processes to exit, so
+    nothing they write or hold open lands after the caller goes on (a
+    sign-out's removal of the home)."""
     for login in [x for x in _logins.values() if x.row_id == str(row_id)]:
+        # Taken out first: ``kill_tree`` ends the job and waits for it to empty.
+        job, login.job = login.job, None
         _drop(login)
         proc = login.proc
         if proc is not None:
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=5)
-            except (asyncio.TimeoutError, ProcessLookupError):
-                pass
+            await kill_tree(proc, job, confirm=True)
+        else:
+            close_job(job)
 
 
 def _expire(login_id: str) -> None:
@@ -954,7 +964,7 @@ async def start_login(row: Mapping[str, Any]) -> Dict[str, Any]:
             return {"state": "not_installed", "message": NOT_INSTALLED_HERE}
         home = home_for(row_id)
         login = LoginSession(id=uuid.uuid4().hex, row_id=row_id)
-        login.proc = await asyncio.create_subprocess_exec(
+        login.proc, login.job = await spawn_tree(
             binary, "acp", "--login", cwd=home, env=agy_spec.agent_env(home),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, start_new_session=os.name == "posix", **_no_window(),

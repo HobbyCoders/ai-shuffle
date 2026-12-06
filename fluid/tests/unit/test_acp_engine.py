@@ -1777,6 +1777,25 @@ def test_agent_env_turns_off_agys_own_updater_on_windows(monkeypatch: pytest.Mon
     assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in agent_env(home, source={"PATH": "/bin"})
 
 
+def test_agent_env_keeps_the_windows_sign_in_in_the_rows_home_and_opens_no_browser(
+        monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """On Windows agy 1.5.25 keeps its sign-in in the user's Credential Manager
+    (one for every row) and opens a browser on the worker with each sign-in
+    link. It is told to use its token file, and that it runs over SSH: the one
+    marker that stops the browser. "true" is the value seen to work."""
+    from fluid.engine.acp.antigravity import agent_env
+
+    home = str(tmp_path / "row-1")
+    monkeypatch.setattr(sys, "platform", "win32")
+    env = agent_env(home, source={"PATH": "/bin", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "false"})
+    assert env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true"
+    # Client address and port, server address and port: what sshd sets.
+    assert len(env["SSH_CONNECTION"].split()) == 4
+    monkeypatch.setattr(sys, "platform", "linux")
+    env = agent_env(home, source={"PATH": "/bin", "SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"})
+    assert "SSH_CONNECTION" not in env and "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" not in env
+
+
 # CLI 1.5.9's combined ids (the binary's strings); the option values the real
 # agent offers for them were not observed.
 HYDROGEN = {"gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
