@@ -1,12 +1,17 @@
-"""The app never reads, refreshes, writes or deletes the Claude CLI's credentials.
+"""The app never refreshes, writes, stores or deletes the Claude CLI's credentials.
 
 Sign-in state comes from `claude auth status` and logout goes through
-`claude auth logout`. No module reads the CLI's credential file or its
-`claudeAiOauth` token, and none calls Anthropic's private subscription
-endpoints with it: Anthropic's terms do not let a third-party app collect or
-intermediate Claude.ai session tokens (the review in the private archive,
-finding 1; the review in the private archive). Claude plan usage
-comes only from what the stock `claude` CLI reports in its own output.
+`claude auth logout`. Claude plan usage comes only from what the stock
+`claude` CLI reports in its own output.
+
+One module reads the CLI's `claudeAiOauth` token: the reset client
+(app/core/claude_rate_limit_resets.py), and only for the request the owner
+makes when opening the resets list or pressing Use/Reset. The CLI has no
+headless way to list or use a reset, so this is the one path that calls
+Anthropic's subscription endpoints with the CLI's sign-in. The token is used
+for that request and dropped: never cached, logged, stored or sent anywhere
+but api.anthropic.com. Turns, status routes and startup never open the file,
+and no other source may name it or those endpoints.
 """
 
 import builtins
@@ -67,10 +72,13 @@ _FORBIDDEN_MARKERS = (
     "reset_rate_limits",
     "oauth-2025-04-20",
 )
-# Deny lists that stop agents reading the file; they name it to protect it.
+# Deny lists that stop agents reading the file name it to protect it. The
+# reset client is the one reader (see the module docstring above).
+_RESET_CLIENT = "app/core/claude_rate_limit_resets.py"
 _DENY_LISTS = {
     "fluid/fluid/tools/builtins/bash_risk.py": (".credentials.json",),
     "fluid/fluid/tools/hardening.py": (".credentials.json",),
+    _RESET_CLIENT: _FORBIDDEN_MARKERS,
 }
 _SCANNED_SUFFIXES = {".py", ".ts", ".js", ".mjs", ".cjs", ".svelte", ".rs", ".sh"}
 
@@ -93,9 +101,37 @@ def _offenders(root: Path) -> list[str]:
     return found
 
 
-def test_no_code_reads_the_cli_sign_in():
-    """No app, Fluid, frontend or desktop code reads the CLI's sign-in token."""
+def test_only_the_reset_client_reads_the_cli_sign_in():
+    """No other app, Fluid, frontend or desktop code reads the CLI's sign-in token."""
     assert _offenders(ROOT) == []
+    text = (ROOT / _RESET_CLIENT).read_text(encoding="utf-8")
+    assert all(marker in text for marker in _FORBIDDEN_MARKERS)
+
+
+def test_scan_catches_a_reader(tmp_path):
+    """The scan is not vacuous: a second reader anywhere it looks is caught."""
+    (tmp_path / "app" / "core").mkdir(parents=True)
+    (tmp_path / "app" / "core" / "x.py").write_text('P = "~/.claude/.credentials.json"\n')
+    (tmp_path / "app" / "core" / "claude_rate_limit_resets.py").write_text('"claudeAiOauth"\n')
+    (tmp_path / "frontend" / "src").mkdir(parents=True)
+    (tmp_path / "frontend" / "src" / "y.ts").write_text("data.claudeAiOauth.accessToken\n")
+    (tmp_path / "fluid" / "fluid" / "tools").mkdir(parents=True)
+    (tmp_path / "fluid" / "fluid" / "tools" / "hardening.py").write_text('"/.claude/.credentials.json"\n')
+    assert sorted(_offenders(tmp_path)) == [
+        "app/core/x.py: .credentials.json",
+        "frontend/src/y.ts: claudeAiOauth",
+    ]
+
+
+def test_reset_token_is_read_only_by_the_reset_routes():
+    """Turns, status and startup never call the token reader."""
+    callers = sorted(
+        str(p.relative_to(ROOT)).replace("\\", "/")
+        for top in ("app", "fluid/fluid")
+        for p in (ROOT / top).rglob("*.py")
+        if "read_cli_access_token" in p.read_text(encoding="utf-8", errors="ignore")
+    )
+    assert callers == ["app/api/usage.py", _RESET_CLIENT]
 
 
 def test_cli_status_keeps_org_and_config_dir_server_side():

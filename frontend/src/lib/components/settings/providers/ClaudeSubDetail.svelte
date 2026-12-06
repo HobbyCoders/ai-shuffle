@@ -4,8 +4,7 @@
 	 * The Claude subscription: the stock CLI's own sign-in on this worker.
 	 * Overview has the CLI facts and the sign-in (in-app terminal on the
 	 * desktop, the host command on the phone); Usage the unattended budget, the
-	 * plan windows and a link to claude.ai's usage page; Policy the loop guard and
-	 * held turns.
+	 * plan windows and the plan's resets; Policy the loop guard and held turns.
 	 *
 	 * Where the worker saves several sign-ins, this is also one saved entry:
 	 * rename it, make it the active one, or remove it. A saved entry that is
@@ -43,6 +42,7 @@
 	import ClaudePolicy from './tabs/ClaudePolicy.svelte';
 	import { ClaudeCliLogin } from './claude-cli-login.svelte';
 	import { LoopGuard } from './loop-guard.svelte';
+	import { ClaudeResets } from './claude-resets.svelte';
 	import { claudePlan, type CredentialView, type ProviderView } from './providers-model';
 	import { startSetup } from './provider-actions';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -58,6 +58,7 @@
 
 	const access = getSettingsAccess();
 	const guard = new LoopGuard();
+	const resets = new ClaudeResets();
 	const cli = new ClaudeCliLogin({
 		onStatus: (next) => {
 			if (repair || account?.needs_sign_in || !!providers.current.claude?.cli.signed_in !== !!next.signed_in) {
@@ -108,7 +109,7 @@
 	const tabs = $derived(inactive ? [{ id: 'Overview' }, { id: 'Models' }] : [
 		{ id: 'Overview' },
 		{ id: 'Models' },
-		{ id: 'Usage' },
+		{ id: 'Usage', count: resets.weekly?.eligible && resets.weeklyLeft ? resets.weeklyLeft : undefined },
 		{ id: 'Policy', count: guard.status?.held.length || undefined }
 	]);
 
@@ -299,7 +300,7 @@
 				<BuiltInModels />
 			{/if}
 		{:else if tab === 'Usage'}
-			<ClaudeUsage {guard} plan={status?.plan ?? summaryCli?.plan ?? null} />
+			<ClaudeUsage {guard} plan={status?.plan ?? summaryCli?.plan ?? null} resets={signedIn ? resets : null} />
 		{:else if tab === 'Policy'}
 			<ClaudePolicy {guard} {mode} />
 		{:else if cli.terminalOpen}

@@ -242,6 +242,68 @@ curl "http://localhost:8000/api/v1/usage/limits?refresh=true" \
 
 When a Codex or SuperGrok banked reset is used (`POST /api/v1/model-providers/{provider_id}/codex/rate-limit-reset-credits/consume`, or `.../grok/...`) and the outcome is `reset`, the windows the reset refilled are served refilled: `utilization` 0 and `resets_at` `null` until the provider reports the new window. They are picked from the row's windows (for SuperGrok only the weekly one; never a retired 5-hour window whose reset has passed): 100% used first, then shown as 100% (99.5 or more), then the rest (within each, a live reading before one whose reset has passed), taking a whole group only while it fits in the reset's `windows_reset` count (without a count, every window shown as 100%). When the count cannot tell windows apart, as with two live windows at 100% and a count of 1, none is refilled. For 15 minutes a later reading that still shows one of those windows full does not bring it back. The other windows keep their last reading until the provider next reports usage.
 
+## Claude subscription resets
+
+A Claude subscription can have two kinds of reset: banked resets, held as grants that each have a number of resets and a use-by date, and the 5-hour reset, which clears the current 5-hour window a set number of times a week. These endpoints read and use them for the Claude Code CLI signed in on this worker.
+
+A banked grant has a `kind`: `weekly` (clears the weekly limits), `session` (clears the 5-hour window), `full` (both) or `fable`. A Fable reset refills the Fable allowance and gives back what Fable used on the weekly limit; it does not reset the whole week.
+
+Each call reads the CLI's current sign-in for that one request and sends it only to Anthropic. AI Shuffle never refreshes, stores or returns it. When the sign-in has expired, the endpoint answers `409` and asks you to run a Claude turn, which lets the CLI refresh it. On macOS the CLI keeps its sign-in in the Keychain, which AI Shuffle does not read, so these endpoints answer `409` there.
+
+**Auth:** Owner only for every endpoint in this section.
+
+| Method | Path | Body | Notes |
+|--------|------|------|-------|
+| `GET` | `/api/v1/usage/claude/resets` | | Both kinds of reset |
+| `POST` | `/api/v1/usage/claude/resets/weekly` | `grant_id`, `idempotency_key` | Spend one banked reset, whatever its `kind` |
+| `POST` | `/api/v1/usage/claude/resets/session` | `{}` | Use the 5-hour reset |
+
+The status response. `weekly` holds the banked grants; `weekly` or `session` is `null` when the account has no such reset:
+
+```json
+{
+  "weekly": {
+    "eligible": true,
+    "ineligible_reason": null,
+    "at_limit": true,
+    "exhausted": ["seven_day"],
+    "grants": [
+      { "id": "launch", "label": "Launch bonus", "resets_total": 3, "resets_left": 2, "starts_at": null, "ends_at": "2026-10-30T12:00:00Z", "clears": ["seven_day"], "kind": "weekly", "gives_back_weekly": false, "paused": false, "usable_now": true, "use_requires_limit": true, "blocking": [] }
+    ],
+    "next_grant_id": "launch",
+    "weekly_resets_at": null,
+    "cooldown_until": null
+  },
+  "session": {
+    "eligible": true,
+    "ineligible_reason": null,
+    "available": true,
+    "next_available_at": null,
+    "weekly_resets_at": null,
+    "resets_per_week": 1
+  }
+}
+```
+
+A grant is usable when `usable_now` is true. A grant with `use_requires_limit` opens only while a limit it clears is hit (`at_limit`); one without it can be used early. The 5-hour reset's `ineligible_reason` is `not_at_wall` until the 5-hour limit is hit.
+
+The banked-reset body is JSON with two required strings: `grant_id` (lowercase letters, digits, `-` or `_`, at most 40) and `idempotency_key` (letters, digits, `-` or `_`, at most 64). Any other field is `422`. Reuse the same `idempotency_key` when retrying, so a retry cannot spend a second reset.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/usage/claude/resets/weekly \
+  -H "Authorization: Bearer $OWNER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"grant_id": "launch", "idempotency_key": "b7e1c9d2-reset-1"}'
+```
+
+**Banked-reset response:** `{"result": "reset", "reason": null, "resets_left": 1, "cleared": ["seven_day"], "weekly_resets_at": null, "cooldown_until": null}`. `result` is `reset`, `already_used`, `not_limited`, `cooldown`, `ineligible` or `unavailable`.
+
+**5-hour response:** `{"result": "reset", "next_available_at": null}`. `result` is `reset`, `already_used`, `not_limited`, `ineligible` or `unavailable`.
+
+After a `reset`, the cleared windows in [usage limits](#get-apiv1usagelimits) show as unused until the CLI next reports them.
+
+**Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, or it lacks the profile scope. `429` too many reset requests. `502` Claude's reset service is unavailable.
+
 ## Git Integration
 
 A git route that takes a `worktree_id` query parameter accepts only a worktree of the project in the path; a worktree of another project returns `404`, the same answer as an unknown id.
