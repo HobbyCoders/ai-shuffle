@@ -1,0 +1,903 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone composer: chat controls, split by question</title>
+<style>
+:root {
+	color-scheme: light dark;
+	/* The page around the phones follows the host: the app's theme when embedded, the system's otherwise. */
+	--fg: var(--foreground, CanvasText);
+	--mfg: var(--muted-foreground, color-mix(in oklab, CanvasText 62%, Canvas));
+	--bd: var(--border, color-mix(in oklab, CanvasText 14%, transparent));
+	--bds: color-mix(in oklab, var(--fg) 18%, transparent);
+	--press: color-mix(in oklab, var(--fg) 8%, transparent);
+	--font: 'Inter Variable', Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+/* The phone carries the app's own tokens (frontend/src/app.css), dark by default. */
+.phone {
+	--bg: oklch(0.214 0.006 265);
+	--fg: oklch(0.928 0.003 265);
+	--mfg: oklch(0.715 0.008 265);
+	--bd: oklch(1 0 0 / 0.085);
+	--pri: oklch(0.72 0.11 175);
+	--danger: oklch(0.70 0.175 20);
+	--warn: oklch(0.80 0.145 78);
+	--warn-fg: oklch(0.22 0.05 78);
+	--card: oklch(0.247 0.006 265);
+	--comp: color-mix(in oklab, var(--fg) 7%, var(--bg));
+	--pop: oklch(0.262 0.007 265);
+	--muted: oklch(0.276 0.008 265);
+	--segsel: oklch(0.32 0.008 265);
+	--bds: color-mix(in oklab, var(--fg) 15%, transparent);
+	--press: oklch(1 0 0 / 0.09);
+	color: var(--fg);
+}
+.phone.light {
+	--bg: oklch(0.98 0.003 90); --fg: oklch(0.21 0.005 250); --mfg: oklch(0.488 0.008 90);
+	--bd: oklch(0.21 0.01 250 / 0.09); --pri: oklch(0.53 0.09 178);
+	--danger: oklch(0.55 0.19 22); --warn: oklch(0.63 0.145 62); --warn-fg: oklch(0.22 0.05 62);
+	--card: oklch(1 0 0); --comp: oklch(1 0 0); --pop: oklch(1 0 0);
+	--muted: oklch(0.95 0.004 90); --segsel: oklch(1 0 0);
+	--bds: oklch(0.21 0.01 250 / 0.18); --press: oklch(0.21 0.01 250 / 0.075);
+}
+* { box-sizing: border-box; }
+/* The app's focus ring (--ring), also used to mark the row a name on the line brought into view. */
+.phone { --ringc: var(--ring, color-mix(in oklab, var(--pri) 70%, transparent)); }
+body { margin: 0; font: 15px/1.45 var(--font); color: var(--fg); }
+h1 { font-size: 20px; margin: 0 0 6px; }
+h2 { font-size: 16px; margin: 30px 0 4px; }
+h2 + p { margin-bottom: 14px; }
+p { margin: 0 0 10px; max-width: 72ch; }
+.muted { color: var(--mfg); }
+table { border-collapse: collapse; font-size: 14px; margin: 6px 0 4px; }
+th, td { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--bd); vertical-align: top; }
+th { color: var(--mfg); font-weight: 500; }
+.try { display: flex; flex-wrap: wrap; gap: 20px 28px; align-items: flex-start; }
+.try-side { max-width: 36ch; font-size: 14px; }
+.modes { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--bd); border-radius: 10px; margin-bottom: 12px; }
+.modes button { font: 500 14px var(--font); color: var(--mfg); background: none; border: 1px solid transparent; border-radius: 7px; min-height: 36px; padding: 0 12px; cursor: pointer; }
+.modes button[aria-pressed='true'] { color: var(--fg); background: var(--press); border-color: var(--bds); }
+.gallery { display: flex; flex-wrap: wrap; gap: 28px 24px; align-items: flex-start; }
+figure { margin: 0; }
+figcaption { font-size: 13px; color: var(--mfg); margin-top: 8px; max-width: 360px; }
+figcaption b { color: var(--fg); font-weight: 600; }
+
+/* ── The phone ── */
+.phone { position: relative; width: 360px; height: 760px; display: flex; flex-direction: column; overflow: hidden;
+	background: var(--bg); border: 1px solid var(--bds); border-radius: 26px; }
+.phone.w320 { width: 320px; }
+.phone.w390 { width: 390px; }
+.phone.short { height: 182px; border-radius: 18px; }
+.phone :focus-visible { outline: 2px solid var(--ringc); outline-offset: -2px; }
+.phone .sheet:focus { outline: none; }
+.phone.mid { height: 560px; }
+.phone.static { pointer-events: none; }
+.phone :where(button) { font-family: var(--font); color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.i { flex: none; }
+.top { flex: none; height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--bd); }
+.top .t { flex: 1; min-width: 0; }
+.top .t b { display: block; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .t span { font-size: 12px; color: var(--mfg); display: flex; align-items: center; gap: 5px; }
+.top .t span i { width: 6px; height: 6px; border-radius: 50%; background: var(--pri); }
+.log { flex: 1; min-height: 0; padding: 16px; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; font-size: 15px; }
+.log small { color: var(--mfg); font-size: 13px; }
+.log .hero { text-align: center; font-size: 18px; font-weight: 600; padding-bottom: 12px; }
+
+/* ── Composer ── */
+/* The bottom padding is the app's: 16px, or the safe area when that is larger. */
+.composer { flex: none; padding: 0 12px 16px; }
+.cardc { background: var(--comp); border: 1px solid var(--bds); border-radius: 14px; }
+.inrow { display: flex; align-items: center; gap: 6px; padding: 8px; }
+/* The input row is the app's, unchanged: 40px circles, each inside a 44px tap area (phone-composer.css). */
+.ib { position: relative; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; color: var(--mfg); }
+.ib::after { content: ''; position: absolute; inset: -2px; }
+.phone .ib.talk { background: var(--fg); color: var(--bg); }
+.phone .ib.stop { background: color-mix(in oklab, var(--danger) 22%, transparent); }
+.ib.stop i { width: 10px; height: 10px; border-radius: 2px; background: var(--danger); }
+.ph { flex: 1; min-width: 0; color: var(--mfg); font-size: 16px; padding-left: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Quick bar: the app's cell metrics (13px/500, 44px targets, 8px side padding). */
+.qbar { display: flex; align-items: center; gap: 2px; padding: 0 4px; height: 44px; }
+.qcell { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; height: 44px; padding: 0 8px;
+	font-size: 13px; font-weight: 500; line-height: 1.2; border-radius: 9px; white-space: nowrap; color: color-mix(in oklab, var(--fg) 86%, var(--bg)); font-variant-numeric: tabular-nums; }
+.qcell:active, .ctx button:active, .row:active { background: var(--press); }
+.qcell.model { flex: 0 1 auto; min-width: 0; }
+.qcell .ql { min-width: var(--min, 8ch); overflow: hidden; text-overflow: ellipsis; }
+.qcell .qdot, .qcell .chev { color: var(--mfg); opacity: 0.8; }
+.phone .qcell.danger { color: var(--danger); }
+.qcell .badge { color: var(--pri); display: inline-flex; }
+.qcell .badge svg + svg { margin-left: -5px; }
+.qcell .picon, .qcell .busy, .qcell .lockic { color: var(--mfg); }
+.phone .qcell.danger .picon { color: var(--danger); }
+/* A locked model keeps today's look: the subtle colour and a lock where the chevron was. */
+.phone .qcell.locked { color: var(--mfg); }
+/* A level Auto picked is in the muted colour; a pinned one is in full. */
+.qcell .eff.auto { color: var(--mfg); }
+.grow { flex: 1; }
+/* The ring keeps today's colours: neutral below 70%, warning from 70%, danger above 90% and when over.
+   An unknown window is a dashed track. */
+.ring .trk { stroke: var(--bds); }
+.ring .prg { stroke: var(--fg); }
+.ring .cap { fill: var(--mfg); }
+.phone .ring.warning .prg { stroke: var(--warn); }
+.phone .ring.danger .prg { stroke: var(--danger); }
+.ring.unknown .trk { stroke-dasharray: 5 4.6; }
+/* What gives way, in order: the chevrons (a hairline then stands between the two chips), the usage
+   number (never the word "Over"), the permission icon, then the model name (to eight characters).
+   Only if that is still too wide does the effort level leave the chip. A spinner or a lock is
+   information and stays. */
+.qbar.t1 .chev { display: none; }
+.qbar.t1 .qcell.model + .qcell::before { content: ''; flex: none; width: 1px; height: 16px; margin: 0 4px 0 -6px; background: var(--bds); }
+.qbar.t2 .usage .pct:not(.over) { display: none; }
+.qbar.t3 .qcell:not(.danger) .picon { display: none; }
+.qbar.t4 .eff, .qbar.t4 .qdot { display: none; }
+.spin { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Context line: a 32px row. Each button is a 44px target: the row's 32px plus 12px that reach DOWN into
+   the composer's bottom padding. Nothing reaches up into the quick bar, so no two targets overlap. */
+.ctx { display: flex; align-items: flex-start; gap: 1px; min-height: 32px; margin-top: 4px; padding: 0 2px; font-size: 13px; line-height: 1.3; color: var(--mfg); }
+.ctx button { display: inline-flex; align-items: center; gap: 3px; min-width: 44px; height: 44px; margin-bottom: -12px; padding: 0 6px 12px; border-radius: 8px; font-size: 13px; }
+.ctx .names { display: flex; align-items: flex-start; flex: 0 1 auto; min-width: 0; }
+/* What gives way, in order: the branch shortens (to six characters), then the other names do (the
+   project, then a picked worker, then the agent), then the names lose their chevrons, then only the
+   icon of "Setup" remains, then only the icon of "Panels" (its mark stays). Marks before words.
+   --min is the name's own length, capped at six characters. No name is ever narrower than its 44px
+   target. */
+.ctx .name { flex: 0 0 auto; min-width: 44px; justify-content: flex-start; }
+.ctx .name.branch { flex: 0 1 auto; min-width: max(44px, calc(var(--min) + 27px)); }
+.ctx .name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx.t1 .name { flex: 0 1 auto; min-width: max(44px, calc(var(--min) + 27px)); }
+.ctx.t1 .name.branch { flex-shrink: 1000000000; }
+.ctx.t1 .name.r-project { flex-shrink: 1000000; }
+.ctx.t1 .name.r-worker { flex-shrink: 1000; }
+.ctx.t2 .name .i:not(.warnic) { display: none; }
+.ctx.t2 .name { padding-inline: 5px; }
+.ctx.t2 .name, .ctx.t2 .name.branch, .ctx.t2 .names:has(.needed) .name:not(.needed) { min-width: max(44px, calc(var(--min) + 10px)); }
+/* Why Send waits is never cut short. Everything else gives way first; then it wraps. Two lines fit
+   the 32px line. A third makes the line taller, downward only, as the line's buttons grow today. */
+.phone .ctx .name.needed { color: var(--fg); gap: 4px; flex: 0 1 auto; min-width: min-content; height: auto; min-height: 44px; }
+.ctx .name.needed span { white-space: normal; overflow: visible; line-height: 1.15; text-align: start; }
+.ctx .names:has(.needed) .name:not(.needed) { flex: 0 1000000 auto; min-width: max(44px, calc(var(--min) + 27px)); }
+.ctx .names:has(.needed) .name.r-worker { flex-shrink: 1000; }
+.ctx .name .i { opacity: 0.7; }
+/* The warning mark is part of the reason's first line, so a second line wraps under it at full width. */
+.phone .ctx .name .i.warnic { display: inline-block; vertical-align: -2px; margin-right: 4px; opacity: 1; color: var(--warn); }
+.ctx .sep { flex: none; opacity: 0.6; line-height: 32px; }
+.phone .ctx .edge { flex: none; color: var(--fg); font-weight: 500; gap: 5px; }
+.ctx .edge .i { opacity: 0.85; }
+.ctx.t3 .setup .w { display: none; }
+.ctx.t3 .setup { justify-content: center; }
+.ctx.t4 .panels .w { display: none; }
+.ctx.t4 .panels { justify-content: center; }
+.ctx.t5 .names:has(.needed) .name:not(.needed) { min-width: 44px; }
+.ctx .setup { margin-right: 2px; }
+.vpill { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px 0 5px; border-radius: 9px; background: var(--warn); color: var(--warn-fg); font-size: 11px; font-weight: 700; }
+.ctx .edge .vpill .i { opacity: 1; }
+.live { width: 6px; height: 6px; border-radius: 50%; background: var(--pri); }
+
+/* ── Sheets ── */
+.scrim { position: absolute; inset: 0; background: oklch(0 0 0 / 0.45); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 85%; display: flex; flex-direction: column;
+	background: var(--pop); border-top: 1px solid var(--bds); border-radius: 16px 16px 0 0; }
+.phone.kb .sheet { bottom: 214px; max-height: calc(100% - 214px - 56px); }
+.kbd { position: absolute; left: 0; right: 0; bottom: 0; height: 214px; background: var(--muted); border-top: 1px solid var(--bd); padding: 10px 6px; display: grid; grid-template-rows: repeat(4, 1fr); gap: 7px; }
+.kbd div { display: flex; gap: 5px; justify-content: center; }
+.kbd i { flex: 1; max-width: 32px; border-radius: 6px; background: color-mix(in oklab, var(--fg) 12%, var(--muted)); }
+.kbd i.wide { max-width: 170px; flex: 5; }
+.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--bds); margin: 8px auto 0; flex: none; }
+.shead { flex: none; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; padding: 2px 6px 6px; }
+.shead h3 { margin: 0; text-align: center; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shead button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; color: var(--mfg); }
+.shead button:active { background: var(--press); }
+.sbody { overflow: auto; min-height: 0; padding-bottom: 16px; scrollbar-width: none; }
+.glabel { margin: 16px 24px 7px; font-size: 13px; font-weight: 500; color: var(--mfg); }
+.grp { margin: 0 16px; border: 1px solid var(--bd); border-radius: 10px; background: var(--card); }
+.grp + .grp { margin-top: 12px; }
+.grp + .grp.apart { margin-top: 28px; }
+.grp > * + * { border-top: 1px solid var(--bd); }
+.row { width: 100%; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 7px 14px; text-align: left; font-size: 15px; }
+.row > .i, .rowhead > .i { color: var(--mfg); }
+.inmenu { padding: 6px 8px 8px 46px; background: color-mix(in oklab, var(--bg) 55%, var(--card)); }
+.inmenu .row { min-height: 44px; padding: 4px 8px; border-radius: 8px; font-size: 14px; }
+.inmenu h5 { margin: 4px 8px 2px; font-size: 12px; font-weight: 500; color: var(--mfg); }
+.inmenu p { margin: 4px 8px 2px; font-size: 12px; line-height: 1.35; color: var(--mfg); }
+.row.focus { box-shadow: inset 0 0 0 2px var(--ringc); border-radius: 9px; }
+.row.muted .lbl > span, .row.muted > .i { color: var(--mfg); }
+.saving { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; }
+.lbl { flex: 1 1 auto; min-width: 0; }
+.lbl small { display: block; font-size: 12.5px; line-height: 16px; color: var(--mfg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbl.wrap small { white-space: normal; }
+/* A Setup row with a line under its name (Runs on in a running chat, a fixed Branch or Worktree):
+   the name and its value share the first line and the value shortens first; the line runs under
+   both, so it is whole at every width and takes no room from the value. */
+.row.two { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) auto; column-gap: 12px; row-gap: 1px; align-items: center; align-content: center; line-height: normal; }
+.row.two > .i:first-child { grid-area: 1 / 1 / 3 / 2; }
+.row.two > .lbl { display: contents; }
+.row.two > .lbl > span { grid-area: 1 / 2; }
+.row.two > .lbl > small { grid-area: 2 / 2 / 3 / 4; white-space: normal; }
+.row.two > .val { grid-area: 1 / 3; justify-self: end; min-width: 0; max-width: 100%; }
+.row.two > .i:last-child { grid-area: 1 / 4 / 3 / 5; }
+.val { flex: 0 0 auto; max-width: 56%; color: var(--mfg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The Vault's count is the composer's amber badge; the words beside it are in the normal colour. */
+.phone .val.wait { color: var(--fg); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; max-width: none; }
+.cnt { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: var(--warn-fg); font-size: 11px; font-weight: 700; display: inline-grid; place-items: center; }
+.phone .val.on { color: var(--pri); }
+.phone .row .ck { color: var(--pri); }
+.phone .row.danger .lbl, .phone .row.danger .lbl small, .phone .row.danger > .i { color: var(--danger); }
+.row[aria-disabled='true'] .lbl > span { color: var(--mfg); }
+.stack { padding: 10px 14px 12px; }
+.rowhead { display: flex; align-items: center; gap: 12px; min-height: 28px; margin-bottom: 9px; font-size: 15px; }
+.rowhead .lbl { flex: 1; }
+/* The Auto pill: a 44px target around a 26px pill. */
+.pill { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: flex-end; }
+.pill span { font-size: 13px; font-weight: 500; min-height: 26px; padding: 3px 10px; border-radius: 999px; color: var(--mfg); background: var(--muted); display: inline-flex; align-items: center; }
+.phone .pill[aria-pressed='true'] span { color: var(--pri); background: color-mix(in oklab, var(--pri) 14%, transparent); font-weight: 600; }
+.seg { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 3px; padding: 3px; border: 1px solid var(--bd); border-radius: 10px; background: var(--bg); }
+.phone .seg button { height: 44px; font-size: 14px; font-weight: 500; color: var(--mfg); border-radius: 7px; }
+.phone .seg button[aria-checked='true'] { color: var(--fg); font-weight: 600; background: var(--segsel); box-shadow: 0 0 0 1px color-mix(in oklab, var(--fg) 16%, transparent); }
+.phone .seg.accent button[aria-checked='true'] { background: color-mix(in oklab, var(--pri) 20%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--pri) 55%, transparent); }
+.phone .seg.accent button.auto[aria-checked='true'] { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--pri) 40%, transparent); }
+.sw { flex: none; width: 40px; height: 24px; border-radius: 12px; background: var(--bds); position: relative; }
+.sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--fg); transition: transform 0.15s; }
+[aria-checked='true'] > .sw { background: var(--pri); }
+[aria-checked='true'] > .sw::after { transform: translateX(16px); }
+.cb { flex: none; width: 22px; height: 22px; border-radius: 6px; border: 1.5px solid var(--bds); display: grid; place-items: center; }
+[aria-checked='true'] > .cb { background: var(--pri); border-color: var(--pri); color: var(--bg); }
+.note { margin: 10px 24px 0; font-size: 13px; color: var(--mfg); }
+.tasks-list { margin: 0 16px; font-size: 14px; }
+.tasks-list div { padding: 10px 4px; border-bottom: 1px solid var(--bd); display: flex; gap: 10px; align-items: center; }
+.tasks-list small { color: var(--mfg); margin-left: auto; }
+
+/* The Model sheet is the full sheet the model page uses today, so it does not change height while a
+   person searches. Under its title it is ONE scrolling body, and nothing scrolls inside anything else:
+   Speed and Reasoning effort first (how the model in use runs), then the picker the app has now at
+   its natural height (search, every result under its provider heading, Context limit after the
+   last result). The search box holds to the top of the body once the list is scrolled. The picker
+   is never shorter than the body, so the search box can always come to the top. */
+.sheet.model { height: calc(100% - 56px); max-height: none; padding-bottom: 0; }
+.sheet.model.fit { height: auto; max-height: 85%; padding-bottom: 14px; }
+.phone.kb .sheet.model { height: calc(100% - 214px - 56px); }
+.mbody { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-width: none; padding-bottom: 14px; }
+.mpp { display: flex; flex-direction: column; min-height: 100%; margin: 0 16px; border: 1px solid var(--bd); border-radius: 10px; background: var(--card); }
+.mlist { flex: 1 0 auto; }
+/* The label over the first card names the model these two settings belong to (the group-label idiom). */
+.mfor { display: flex; align-items: center; gap: 6px; margin: 2px 24px 5px; font-size: 13px; font-weight: 500; color: var(--mfg); }
+.mfor .gl { width: 16px; height: 16px; font-size: 9.5px; border-radius: 4px; }
+.mfor span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrun { margin: 0 0 10px; }
+.mrun .stack { padding: 8px 12px 10px; }
+.mrun .rowhead { min-height: 28px; margin-bottom: 7px; align-items: flex-start; }
+.mrun .rowhead > .i { margin-top: 1px; }
+/* The Auto pill keeps its 44px target; the target reaches into the padding above and below the row. */
+.mrun .pill { margin: -8px 0; }
+.mrun .row { align-items: flex-start; }
+.mrun .row > .i, .mrun .row > .sw { margin-top: 2px; }
+.mrun .rowhead .lbl small { white-space: normal; }
+/* Today's Standard cap editor (ModelPickerPanel), drawn only to show where the keyboard leaves it. */
+.capedit { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--bd); }
+.capedit .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.phone .capedit .presets button, .capedit .field { min-height: 44px; border: 1px solid var(--bd); border-radius: 8px; font-size: 13.5px; font-weight: 500; }
+.phone .capedit .presets button[aria-pressed='true'] { border-color: color-mix(in oklab, var(--pri) 55%, transparent); background: color-mix(in oklab, var(--pri) 12%, transparent); }
+.capedit .field { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 0 10px; box-shadow: inset 0 0 0 1px var(--ringc); }
+.capedit .field .caret { width: 1.5px; height: 18px; background: var(--pri); margin-left: -4px; }
+.capedit .field small { margin-left: auto; color: var(--mfg); font-size: 12px; font-weight: 400; }
+.phone .climit p button { min-width: 44px; min-height: 44px; margin: -14px -4px -14px 0; padding: 0 4px; color: var(--pri); font-size: 12px; font-weight: 500; text-align: right; }
+.wnote { margin: 8px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--mfg); }
+.mrun .stack.flat { padding: 0; }
+.stack.flat .wnote { margin: 0; padding: 0 12px 10px 44px; }
+.enote { margin: 0; padding-bottom: 2px; font-size: 13px; line-height: 1.4; color: var(--mfg); }
+.grp > .snote { margin: 0; padding: 0 12px 10px 42px; border-top: 0; font-size: 12.5px; line-height: 1.4; color: var(--mfg); }
+.gl { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 700; flex: none; background: color-mix(in oklab, var(--fg) 14%, transparent); color: var(--fg); }
+.msearch { position: sticky; top: 0; z-index: 1; border-radius: 10px 10px 0 0; background: var(--card); display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 12px; border-bottom: 1px solid var(--bd); color: var(--mfg); font-size: 15px; }
+.msearch.focus { color: var(--fg); box-shadow: inset 0 -2px 0 var(--pri); }
+.msearch .q { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap; }
+/* The way to Context limit from anywhere in the list: it rides in the search row, which holds to the top. */
+.phone .msearch .cjump { flex: none; display: inline-flex; align-items: center; gap: 3px; min-height: 44px; margin-right: -6px; padding: 0 6px; color: var(--pri); font-size: 12.5px; font-weight: 500; }
+.msearch .caret { width: 1.5px; height: 18px; background: var(--pri); margin-left: -6px; }
+.mgroup { padding: 10px 12px 4px; font-size: 12px; font-weight: 600; color: var(--mfg); }
+.mgroup small { font-weight: 400; margin-left: 6px; }
+.mrow { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 6px 12px; text-align: left; }
+/* The row the arrow keys highlighted from the search box (today's keyboard cursor). It scrolls into
+   view below the search row, never under it. */
+.mrow.hl { box-shadow: inset 0 0 0 2px var(--ringc); border-radius: 9px; }
+.mrow { scroll-margin-top: 46px; }
+.mrow .mc { flex: 1; min-width: 0; }
+.mrow .mc b { display: block; font-size: 14.5px; font-weight: 500; }
+.mrow .mc small { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--mfg); }
+.mrow .mc small .gl { width: 14px; height: 14px; font-size: 9px; line-height: 14px; text-align: center; display: block; border-radius: 4px; }
+.mrow .star { color: var(--mfg); opacity: 0.6; }
+.phone .mrow .star.on { color: var(--pri); opacity: 1; }
+.phone .mrow[aria-selected='true'] { background: color-mix(in oklab, var(--pri) 10%, transparent); }
+.mrow .ck { color: var(--pri); width: 16px; }
+.climit { padding: 9px 12px 10px; border-top: 1px solid var(--bd); }
+.climit .h { font-size: 12px; font-weight: 600; color: var(--mfg); margin-bottom: 6px; }
+.climit .two { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.phone .climit .two button { border: 1px solid var(--bd); border-radius: 8px; min-height: 46px; padding: 5px 10px; font-size: 14px; font-weight: 600; text-align: left; }
+.climit .two small { display: block; font-size: 11.5px; font-weight: 400; color: var(--mfg); }
+.phone .climit .two button[aria-checked='true'] { border-color: color-mix(in oklab, var(--pri) 55%, transparent); background: color-mix(in oklab, var(--pri) 12%, transparent); }
+.climit p { margin: 7px 0 0; font-size: 12px; color: var(--mfg); display: flex; justify-content: space-between; align-items: center; }
+.phone .climit p b { color: var(--pri); font-weight: 500; }
+.climit p strong { color: var(--fg); font-weight: 600; }
+.climit p:first-of-type:focus-visible { outline: 2px solid var(--ringc); outline-offset: 2px; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<h1>Phone composer: chat controls, split by question</h1>
+<p>Today one full-height sheet, <b>Chat controls</b>, holds every setting: model, usage, effort, permissions, Away mode, agent, worker, project, branch, worktree, and the Browser, Terminal and Vault buttons. This design removes that sheet. Each thing on the composer opens a sheet that answers one question.</p>
+
+<table>
+	<tr><th>Question</th><th>You tap</th><th>Sheet</th><th>Holds</th></tr>
+	<tr><td>How does it think?</td><td>Model chip</td><td>Model</td><td>The model picker, speed, reasoning effort</td></tr>
+	<tr><td>What may it do?</td><td>Permission chip</td><td>Permissions</td><td>Tool access, Away mode</td></tr>
+	<tr><td>How full is it?</td><td>Usage ring</td><td>Context and usage</td><td>Unchanged</td></tr>
+	<tr><td>Where does it work?</td><td>Setup, or a name beside it</td><td>Setup</td><td>Agent, Runs on, Project, Branch, Worktree</td></tr>
+	<tr><td>What is running or open?</td><td>Panels</td><td>Panels</td><td>Tasks and watches, Browser, Terminal, Vault</td></tr>
+</table>
+
+<h2>Try it</h2>
+<div class="try">
+	<div id="demo"></div>
+	<div class="try-side">
+		<div class="modes" role="group" aria-label="Chat state">
+			<button type="button" data-mode="run" aria-pressed="true">Chat under way</button>
+			<button type="button" data-mode="new" aria-pressed="false">New chat</button>
+		</div>
+		<p>Tap the model chip, the permission chip, the ring, Setup, a name, or Panels.</p>
+		<p><b>A pick takes you back one step. A switch stays put.</b> Choosing a model, an effort level or a tool access mode puts you back on the composer with the new value on the chip. A pick made from the Setup list puts you back on the list. Fast mode, Away mode and Worktree are switches.</p>
+		<p>Two picks stay where they are, because today they do and a person tries more than one: <b>Speed</b> and <b>Context limit</b>. At the top of the Model sheet, Speed comes first and stays; Reasoning effort is under it and closes.</p>
+		<p class="muted">The composer keeps its three rows and its height. The permission mode stays in view after the first message, and the usage ring is there before it. "Panels" is there when its sheet has a row: from the first message, and in a new chat when a watch is live.</p>
+	</div>
+</div>
+
+<h2>The composer</h2>
+<p class="muted">Every state below is drawn by the same code as the phone above, at the width named in its caption.</p>
+<div class="gallery" id="g-composer"></div>
+
+<h2>Narrow phones, crowded states</h2>
+<p class="muted">The worst case at each width in both themes: a long model name, the longest effort and permission words, Ultrafast and Away badges, a long branch and the Vault waiting.</p>
+<div class="gallery" id="g-narrow"></div>
+
+<h2>The sheets</h2>
+<p class="muted">One shell for all five: grab handle, title, a visible Close button, drag down, tap outside, Escape or Android Back.</p>
+<div class="gallery" id="g-sheets"></div>
+
+<script>
+const P = {
+	plus: '<path d="M5 12h14M12 5v14"/>',
+	mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+	wave: '<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>',
+	down: '<path d="m6 9 6 6 6-6"/>',
+	up: '<path d="m18 15-6-6-6 6"/>',
+	right: '<path d="m9 18 6-6-6-6"/>',
+	left: '<path d="m15 18-6-6 6-6"/>',
+	x: '<path d="M18 6 6 18M6 6l12 12"/>',
+	check: '<path d="M20 6 9 17l-5-5"/>',
+	hand: '<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
+	sparkles: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96l-6.14 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/>',
+	filepen: '<path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.38 15.63a1 1 0 1 0-3-3l-5.02 5a2 2 0 0 0-.5.86l-.84 2.87a.5.5 0 0 0 .62.62l2.87-.84a2 2 0 0 0 .85-.5z"/>',
+	shieldoff: '<path d="m2 2 20 20M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71M9.3 3.65a12.25 12.25 0 0 0 1.94-1.37 1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.8 9.8 0 0 1-.08 1.26"/>',
+	moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+	bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4"/>',
+	zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+	user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+	monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+	folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+	foldergit: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><circle cx="12" cy="13" r="2"/><path d="M14 13h3M7 13h3"/>',
+	branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+	globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>',
+	term: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 11 2-2-2-2M11 13h4"/>',
+	vault: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="m7.5 7.5 2.2 2.2M16.5 7.5l-2.2 2.2M7.5 16.5l2.2-2.2M16.5 16.5l-2.2-2.2"/>',
+	lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+	panel: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+	pulse: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+	eye: '<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
+	menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+	sliders: '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
+	search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+	star: '<path d="M11.5 2.3a.53.53 0 0 1 .95 0l2.31 4.68a2.12 2.12 0 0 0 1.6 1.16l5.16.75a.53.53 0 0 1 .3.9l-3.74 3.64a2.12 2.12 0 0 0-.61 1.88l.88 5.14a.53.53 0 0 1-.77.56l-4.62-2.43a2.12 2.12 0 0 0-1.97 0L6.4 21.01a.53.53 0 0 1-.77-.56l.88-5.14a2.12 2.12 0 0 0-.61-1.88L2.16 9.8a.53.53 0 0 1 .3-.9l5.16-.76a2.12 2.12 0 0 0 1.6-1.16z"/>',
+	loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>',
+	arrowdown: '<path d="M12 5v14M19 12l-7 7-7-7"/>',
+	alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>'
+};
+const ic = (n, s = 18, cls = '', fill = false) => `<svg class="i ${cls}" width="${s}" height="${s}" viewBox="0 0 24 24" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+// The ring keeps today's colours (usageSeverity): neutral below 70%, warning from 70%, danger above 90% and when
+// over. Zero draws the start cap; an unknown window draws a dashed track only.
+const ring = (pct, kind) => {
+	const c = 2 * Math.PI * 11;
+	const tone = kind === 'unknown' ? 'unknown' : kind === 'over' || pct > 90 ? 'danger' : pct >= 70 ? 'warning' : '';
+	const arc = kind === 'unknown' ? '' : `<circle class="prg" cx="15" cy="15" r="11" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - Math.min(100, pct) / 100)}" transform="rotate(-90 15 15)"/>`;
+	const cap = kind !== 'unknown' && pct <= 0 ? '<circle class="cap" cx="15" cy="4" r="2.2"/>' : '';
+	return `<svg class="ring ${tone}" width="18" height="18" viewBox="0 0 30 30" aria-hidden="true"><circle class="trk" cx="15" cy="15" r="11" fill="none" stroke-width="3.5"/>${arc}${cap}</svg>`;
+};
+
+// value: [bar word, full name, what it does, icon]. The names are the app's own (ACCESS_SHORT, ACCESS_LABEL). The four
+// lines read in one voice, each saying what the mode does: Auto and Edits keep the access menu's descriptions
+// (session-scope.ts), Bypass keeps the phone's helper line (ACCESS_HELP), and Ask first gets one new phone line,
+// "Asks before every tool", in place of the menu's fragment "Confirm before tools".
+const ACCESS = {
+	ask: ['Ask first', 'Ask first', 'Asks before every tool', 'hand'],
+	auto: ['Auto', 'Auto', 'The provider checks each tool call and approves safe ones', 'sparkles'],
+	edits: ['Edits', 'Accept edits', 'File edits run without asking; every other tool asks', 'filepen'],
+	bypass: ['Bypass', 'Bypass', 'Runs every tool unasked', 'shieldoff']
+};
+const EFFORTS = ['Low', 'Medium', 'High', 'XHigh', 'Max'];
+const MODELS = [
+	['Claude', 'Subscription', 'C', [['Opus 5.5', true], ['Sonnet 5', false], ['Haiku 4.5', false]]],
+	['ChatGPT', 'Subscription', 'O', [['GPT 6.2 Sol', true], ['GPT 6 Luna', false]]],
+	['Gemini', 'API key', 'G', [['Gemini 4 Neon', true], ['Gemini 4 Flash', false]]]
+];
+const PROJECTS = ['storefront', 'docs-site', 'mobile-app'];
+const WORKERS = ['Dev sandbox', 'Laptop'];
+const AGENTS = ['Engineer', 'Researcher', 'Writer'];
+
+const base = { mode: 'run', sheet: null, page: null, direct: false, focus: null, menu: null, width: '', short: false,
+	model: 'Opus 5.5', effort: 'High', pinned: true, noEffort: false, effortUnknown: false, locked: false, speed: 'standard', tiers: false, wait: false,
+	access: 'bypass', accessLoading: false, saving: false, away: false, usage: 52, usageKind: 'known', ctxwin: '200k',
+	agent: 'Engineer', agentNeeded: '', worker: 'Dev sandbox', pickedWorker: '', project: 'storefront', branch: 'feature/checkout-flow', worktree: true,
+	browser: false, terminal: false, termOff: '', vault: 1, vaultActive: 0, vaultOff: false, running: 3, tasks: '2 agents · 1 shell', watches: 0, paused: 0, watchPref: false,
+	search: '', hl: '', capOpen: false, billing: 'plan' };
+
+// The sentences the app shows today, word for word (model-effort.ts, fast-outcome.ts, gating.ts).
+const UNKNOWN_EFFORT = 'Reasoning effort capabilities are not known yet. Refresh models in provider settings to try again.';
+const NO_ADJUSTABLE_EFFORT = 'Adjustable reasoning effort is not available for this model in AI Shuffle.';
+const MODEL_LOCKED = 'The model is locked for this chat.';
+const TERMINAL_OFF = 'Host shells are not supported yet. Terminals open on this worker only for now.';
+const speedNotice = (s) => s.tiers
+	? `${s.speed[0].toUpperCase()}${s.speed.slice(1)} speed applies from your next message. This turn finishes at its current speed.`
+	: `Fast mode turns ${s.speed === 'fast' ? 'on' : 'off'} with your next message. This turn finishes at its current speed.`;
+// Today's price line for Ultrafast (speed-tier.ts ultrafastCost, short form), by how the route is billed.
+const ULTRAFAST_COST = { plan: 'Ultrafast uses about 8x the plan allowance', api: 'Ultrafast costs several times the Standard price' };
+// The Panels button is there exactly when its sheet has a row. A chat under way has Browser, Terminal and
+// the Vault. Watches belong to the account, not the chat (showRunChip), so a new chat has the button too
+// when a watch is live or a worker for new watches is saved.
+const tasksOf = (s) => s.mode === 'run' ? s.running : 0;
+const hasPanels = (s) => s.mode === 'run' || s.watches > 0 || s.watchPref;
+
+// The task row's words are today's (runChipLabel and runSummary).
+const runLabel = (s) => tasksOf(s) ? `${s.running} ${s.running === 1 ? 'task' : 'tasks'} running` : s.watches ? `${s.watches} ${s.watches === 1 ? 'watch' : 'watches'}` : s.watchPref ? 'Watches' : '';
+const runSub = (s) => tasksOf(s) ? s.tasks : !s.watches && s.watchPref ? 'Where new watches run' : s.paused ? `${s.paused} paused` : 'Watching for changes';
+
+function composer(s) {
+	const run = s.mode === 'run';
+	const a = ACCESS[s.access];
+	const bolts = s.speed === 'standard' ? '' : `<span class="badge">${ic('zap', 12, '', true)}${s.speed === 'ultrafast' ? ic('zap', 12, '', true) : ''}</span>`;
+	const speedName = s.speed === 'standard' ? '' : `, ${s.speed} mode`;
+	const bare = s.noEffort || s.effortUnknown;
+	const effortName = bare ? '' : `, reasoning effort ${s.pinned ? s.effort : `Auto (${s.effort})`}`;
+	const width = `style="--min:${Math.min(s.model.length, 8)}ch"`;
+	// A locked model keeps today's locked look. It opens the Model sheet, which says why and offers nothing to pick.
+	const model = s.locked
+		? `<button type="button" class="qcell model locked" data-open="model" aria-haspopup="dialog" aria-label="Model: ${s.model}, locked"><span class="ql" ${width}>${s.model}</span>${ic('lock', 14, 'lockic')}</button>`
+		: `<button type="button" class="qcell model" data-open="model" aria-haspopup="dialog" aria-label="Model: ${s.model}${effortName}${speedName}">
+		<span class="ql" ${width}>${s.model}</span>${bare ? '' : `<span class="qdot" aria-hidden="true">·</span><span class="eff ${s.pinned ? '' : 'auto'}">${s.effort}</span>`}${bolts}${ic('down', 14, 'chev')}</button>`;
+	// A spinner stands where the chevron was while the mode loads or a change is being saved.
+	const access = s.accessLoading
+		? `<button type="button" class="qcell" data-open="access" aria-haspopup="dialog" aria-busy="true" aria-label="Permission mode: loading"><span>Access</span>${ic('loader', 14, 'busy spin')}</button>`
+		: `<button type="button" class="qcell ${s.access === 'bypass' ? 'danger' : ''}" data-open="access" aria-haspopup="dialog"${s.saving ? ' aria-busy="true"' : ''} aria-label="Permission mode: ${a[1]}${s.saving ? ', saving' : ''}${s.away ? ', Away mode on' : ''}">
+			${ic(a[3], 15, 'picon')}<span>${a[0]}</span>${s.away ? `<span class="badge">${ic('moon', 12, '', true)}</span>` : ''}${s.saving ? ic('loader', 14, 'busy spin') : ic('down', 14, 'chev')}</button>`;
+	const used = run ? s.usage : 0;
+	const usageText = s.usageKind === 'unknown' ? '48k' : s.usageKind === 'over' ? 'Over' : used > 0 ? `${used}%` : '';
+	const usageName = s.usageKind === 'unknown' ? '48k tokens used, context window unknown' : s.usageKind === 'over' ? 'over the limit' : `${used}% of context window used`;
+	const usage = `<button type="button" class="qcell usage" data-open="usage" aria-haspopup="dialog" aria-label="Context and usage: ${usageName}">${ring(s.usageKind === 'over' ? 100 : used, s.usageKind)}${usageText ? `<span class="pct ${s.usageKind === 'over' ? 'over' : ''}">${usageText}</span>` : ''}</button>`;
+
+	// The same names as today (context-line.ts): agent and project before the first message (and
+	// the worker, when one other than the header's was picked), project and branch after it, agent
+	// and worker in a chat with no project.
+	const parts = !run ? [['Agent', s.agentNeeded || s.agent], ['Project', s.project || 'No project'], ...(s.pickedWorker ? [['Runs on', s.pickedWorker]] : [])]
+		: s.project ? [['Project', s.project], ['Branch', s.branch]]
+		: [['Agent', s.agent], ['Runs on', s.worker]];
+	const kind = { Agent: 'r-agent', Project: 'r-project', Branch: 'branch', 'Runs on': 'r-worker' };
+	// The reason Send waits: an amber warning mark, then the words in the normal text colour (amber words are too faint on white).
+	const name = ([row, text]) => { const need = row === 'Agent' && s.agentNeeded; return `<button type="button" class="name ${kind[row]} ${need ? 'needed' : ''}" data-name="${row}" style="--min:${Math.min(text.length, 6)}ch" aria-haspopup="dialog" aria-label="${row}: ${text}"><span>${need ? ic('alert', 13, 'warnic') : ''}${text}</span>${ic('down', 12)}</button>`; };
+	const names = parts.map(name).join('<span class="sep" aria-hidden="true">·</span>');
+	const waiting = run ? s.vault : 0;
+	const busy = tasksOf(s) > 0;
+	const note = [runLabel(s), waiting ? `Vault: ${waiting} waiting for you` : ''].filter(Boolean).join('. ');
+	// Setup's accessible name carries the values, like every other control here.
+	const setupName = [s.agentNeeded || s.agent, `runs on ${!run && s.pickedWorker || s.worker}`, s.project || 'no project', ...(s.project ? [`branch ${s.branch}`, `worktree ${s.worktree ? 'on' : 'off'}`] : [])].join(', ');
+	const mark = waiting ? `<span class="vpill">${ic('vault', 12)}${waiting}</span>` : busy ? '<i class="live"></i>' : '';
+	return `<div class="composer">
+		<div class="cardc">
+			<div class="inrow">
+				<button type="button" class="ib" aria-label="Attach files">${ic('plus', 20)}</button>
+				<span class="ph">Ask anything</span>
+				<button type="button" class="ib" aria-label="Start voice input">${ic('mic')}</button>
+				<button type="button" class="ib talk" aria-label="Talk to ${s.agent}">${ic('wave')}</button>
+				${run ? '<button type="button" class="ib stop" aria-label="Stop generating"><i></i></button>' : ''}
+			</div>
+			<div class="qbar" role="toolbar" aria-label="Quick controls">${model}${s.noAccess ? '' : access}<span class="grow"></span>${usage}</div>
+		</div>
+		<div class="ctx">
+			<button type="button" class="edge setup" data-open="setup" aria-haspopup="dialog" aria-label="Setup: ${setupName}">${ic('sliders', 14)}<span class="w">Setup</span></button>
+			<div class="names" role="group" aria-label="Chat context: ${parts.map((p) => p[1]).join(' · ')}">${names}</div>
+			${hasPanels(s) ? `<span class="grow"></span>
+			<button type="button" class="edge panels" data-open="panels" aria-haspopup="dialog" aria-label="Panels${note ? '. ' + note : ''}">${ic('panel', 14)}<span class="w">Panels</span>${mark}</button>` : ''}
+		</div>
+	</div>`;
+}
+
+// The sheet header the app has now: icon-only back, the title, a visible Close.
+const head = (title, back) => `<div class="grab" aria-hidden="true"></div><div class="shead">
+	${back ? `<button type="button" data-back aria-label="Back to ${back}">${ic('left', 20)}</button>` : '<span></span>'}
+	<h3>${title}</h3><button type="button" data-close aria-label="Close">${ic('x', 20)}</button></div>`;
+const seg = (label, key, items, cur, cls = '') => `<div class="seg ${cls}" role="radiogroup" aria-label="${label}" style="--n:${items.length}">${items.map(([v, text, c]) =>
+	`<button type="button" role="radio" class="${c || ''}" data-set="${key}" data-v="${v}" aria-checked="${v === cur}">${text}</button>`).join('')}</div>`;
+const pick = (key, v, cur) => `<button type="button" class="row" role="radio" data-set="${key}" data-v="${v}" aria-checked="${v === cur}"><span class="lbl">${v || 'No project'}</span>${v === cur ? ic('check', 18, 'ck') : ''}</button>`;
+const sw = (key, on, icon, label, sub, off) => `<button type="button" class="row" role="switch" data-toggle="${key}" aria-checked="${on}"${off ? ' aria-disabled="true"' : ''}>${ic(icon)}<span class="lbl"><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</span><span class="sw" aria-hidden="true"></span></button>`;
+// A Setup row: a chevron when it opens a page, a down chevron when its menu opens in place, a lock when it is fixed.
+// A fixed row says so under its name, in the words its accessible name uses today ("…, fixed for this chat").
+const FIXED = 'Fixed for this chat';
+const nav = (s, page, icon, label, value, o = {}) => `<button type="button" class="row ${o.locked || o.sub ? 'two' : ''} ${s.focus === label ? 'focus' : ''}" ${o.locked ? 'aria-disabled="true"' : o.inplace ? `data-menu="${label}" aria-expanded="${s.menu === label}"` : `data-go="${page}"`} aria-label="${label}: ${value}${o.locked ? ', fixed for this chat' : ''}">${ic(icon)}<span class="lbl"><span>${label}</span>${o.locked ? `<small>${FIXED}</small>` : o.sub ? `<small>${o.sub}</small>` : ''}</span><span class="val">${value}</span>${ic(o.locked ? 'lock' : o.inplace ? (s.menu === label ? 'up' : 'down') : 'right', o.locked ? 14 : 18)}</button>`;
+// The menus that open in place under their row today: Workspace folders (a chat that has a project) and Branch.
+const BRANCHES = ['main', 'feature/checkout-flow', 'fix/cart-totals'];
+const folders = (s) => `<div class="inmenu" role="group" aria-label="Workspace folders"><h5>Workspace folders</h5>
+	<div class="row">${ic('folder', 16)}<span class="lbl">${s.project}</span></div>
+	<button type="button" class="row">${ic('plus', 16)}<span class="lbl">Add project</span></button>
+	<p>Folders apply to this chat. Changes take effect on the next turn.</p></div>`;
+const branches = (s) => `<div class="inmenu" role="radiogroup" aria-label="Branch">${BRANCHES.map((b) =>
+	`<button type="button" class="row" role="radio" data-set="branch" data-v="${b}" aria-checked="${b === s.branch}"><span class="lbl">${b}</span>${b === s.branch ? ic('check', 16, 'ck') : ''}</button>`).join('')}
+	<button type="button" class="row">${ic('plus', 16)}<span class="lbl">New branch</span></button></div>`;
+// A panel row. A muted row still answers a tap, as the button does today, and says why under its name.
+const act = (key, on, icon, label, sub, muted) => `<button type="button" class="row ${muted ? 'muted' : ''}" data-toggle="${key}" data-shut aria-pressed="${on}">${ic(icon)}<span class="lbl ${muted ? 'wrap' : ''}"><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</span>${on ? `<span class="val on">Open</span>${ic('check', 18, 'ck')}` : ''}</button>`;
+
+// The Model sheet: one scrolling body under the title. Speed and Reasoning effort come first, in
+// view when the sheet opens: Speed (or Fast mode) on top, because it stays put, then Reasoning
+// effort, whose pick closes the sheet. Under them is the picker the app has now at its natural
+// height: search, Favorites, every other result under its provider heading, Context limit after
+// the last result (today it is fixed under a list that scrolls by itself; the search row's jump is
+// the short way to it). The search row holds to the top once the list is scrolled. Focus on the search box scrolls it
+// to the top, so the keyboard leaves room for results.
+function modelSheet(s) {
+	if (s.locked) {
+		return head('Model') + `<div class="sbody"><div class="grp">
+			<div class="row" role="img" aria-label="Model: ${s.model}, locked">${ic('lock', 16)}<span class="lbl"><span>${s.model}</span></span></div>
+			<p class="snote">${MODEL_LOCKED}</p></div></div>`;
+	}
+	const q = s.search.toLowerCase();
+	// The picker's own order (ModelPickerPanel): Favorites first, then each provider. A favorite appears
+	// once, under Favorites, and keeps its provider on its second line.
+	const hit = (m) => !q || m.toLowerCase().includes(q);
+	const rows = MODELS.flatMap(([g, sub, glyph, list]) => list.map(([m, fav]) => ({ m, fav, g, sub, glyph }))).filter((r) => hit(r.m));
+	const groups = [['Favorites', '', rows.filter((r) => r.fav)], ...MODELS.map(([g, sub]) => [g, sub, rows.filter((r) => !r.fav && r.g === g)])].filter((g) => g[2].length);
+	const fixed = s.effortUnknown ? UNKNOWN_EFFORT : s.noEffort ? NO_ADJUSTABLE_EFFORT : '';
+	const effort = `<div class="stack"><div class="rowhead">${ic('bulb')}<span class="lbl">Reasoning effort</span>${fixed ? '' : `<button type="button" class="pill" data-set="pinned" data-v="" aria-pressed="${!s.pinned}"><span>Auto</span></button>`}</div>
+		${fixed ? `<p class="enote">${fixed}</p>` : seg('Reasoning effort', 'effort', EFFORTS.map((e) => [e, e, !s.pinned && e === s.effort ? 'auto' : '']), s.effort, 'accent')}</div>`;
+	// Speed is today's stacked row: its name with the price line under it, then the three tiers at full
+	// width. The price never leaves: it is there for every choice, the second try included. When a
+	// change made during a turn waits for the next message, today's notice shows under the control it
+	// is about (today it is a separate note under the whole group).
+	const notice = s.wait ? `<p class="wnote" role="status">${speedNotice(s)}</p>` : '';
+	const speed = s.tiers
+		? `<div class="stack"><div class="rowhead">${ic('zap')}<span class="lbl"><span>Speed</span><small>${ULTRAFAST_COST[s.billing]}</small></span></div>
+			${seg('Speed', 'speed', [['standard', 'Standard'], ['fast', 'Fast'], ['ultrafast', 'Ultrafast']], s.speed)}${notice}</div>`
+		: `<div class="stack flat"><button type="button" class="row" role="switch" data-toggle="fast" aria-checked="${s.speed === 'fast'}">${ic('zap')}<span class="lbl wrap"><span>Fast mode</span><small>Higher price</small></span><span class="sw" aria-hidden="true"></span></button>${notice}</div>`;
+	// The provider of the model in use, for the label over the first card.
+	const own = MODELS.find(([, , , list]) => list.some(([m]) => m === s.model)) || MODELS[0];
+	const win = (v, label, small) => `<button type="button" role="radio" data-set="ctxwin" data-v="${v}" aria-checked="${s.ctxwin === v}">${label}<small>${small}</small></button>`;
+	const cap = s.capOpen ? `<div class="capedit" role="group" aria-label="Standard context cap">
+			<div class="presets" role="group" aria-label="Quick sizes">${['200k', '300k', '500k', '750k'].map((v, i) => `<button type="button" aria-pressed="${i === 0}">${v}</button>`).join('')}</div>
+			<div class="field">${s.kb ? '<span>450</span><i class="caret"></i>' : '<span style="color:var(--mfg)">Custom</span>'}<small>K tokens</small></div></div>` : '';
+	// Context limit, in the three shapes the picker has: two windows to choose from; one known window;
+	// one window nobody has set. Each is headed with the model it belongs to, because a search can take
+	// that model's row out of view.
+	const limitHead = `<div class="h">Context limit for ${s.model}</div>`;
+	// [window, can it be changed here]. A model its provider row stores can be changed in the picker;
+	// a built-in model with one window is changed in Settings, and the sentence says so.
+	const one = s.oneWindow === 'unknown' ? [null, true] : { 'Haiku 4.5': ['200k', false], 'Gemini 4 Flash': ['1M', true], 'Gemini 4 Neon': ['1M', true] }[s.model];
+	const limit = one
+		? `<div class="climit">${limitHead}<p><span>${one[0] ? `<strong>${one[0]}</strong>. The chat compacts near this limit.${one[1] ? '' : ' Change it in Settings → Providers.'}` : 'No known limit, so no usage percentage.'}</span>${one[1] ? `<button type="button" aria-expanded="false">${one[0] ? 'Adjust' : 'Set limit'}</button>` : ''}</p></div>`
+		: `<div class="climit">${limitHead}<div class="two" role="radiogroup" aria-label="Context limit for ${s.model}">${win('200k', '200k', 'Standard')}${win('1m', '1M', 'Extended · full')}</div><p><span>${s.ctxwin === '1m' ? 'Uses the full <strong>1M</strong> window before compacting' : 'Compacts near <strong>~200k</strong> tokens'}</span>${s.ctxwin === '1m' ? '' : `<button type="button" data-toggle="capOpen" aria-expanded="${s.capOpen}">${s.capOpen ? 'Done' : 'Adjust'}</button>`}</p>${s.ctxwin === '1m' ? '' : cap}</div>`;
+	return head('Model') + `<div class="mbody"><div class="mrun"><h4 class="mfor"><b class="gl" aria-hidden="true">${own[2]}</b><span>${s.model}</span></h4><div class="grp" role="group" aria-label="${s.model}">${speed}${effort}</div></div><div class="mpp">
+		<div class="msearch ${s.kb && !s.capOpen ? 'focus' : ''}">${ic('search', 15)}<span class="q">${s.search ? `<span style="color:var(--fg)">${s.search}</span><i class="caret"></i>` : 'Search models'}</span><button type="button" class="cjump" data-jump aria-label="Go to Context limit for ${s.model}">Context limit${ic('arrowdown', 13)}</button></div>
+		<div class="mlist" role="listbox" aria-label="Models">
+			${groups.map(([name, note, list]) => `<div class="mgroup">${name}${note ? `<small>${note}</small>` : ''}</div>${list.map(({ m, fav, g, sub, glyph }) =>
+				`<button type="button" class="mrow ${s.hl === m ? 'hl' : ''}" role="option" data-set="model" data-v="${m}" aria-selected="${m === s.model}"><span class="mc"><b>${m}</b><small><b class="gl">${glyph}</b>${g} · ${sub}</small></span>${ic('star', 16, `star ${fav ? 'on' : ''}`, fav)}<span class="ck">${m === s.model ? ic('check', 16) : ''}</span></button>`).join('')}`).join('')}
+		</div>
+		${limit}
+	</div></div>`;
+}
+
+function sheet(s) {
+	const run = s.mode === 'run';
+	if (s.sheet === 'model') return modelSheet(s);
+	if (s.sheet === 'access') {
+		return head('Permissions') + `<div class="sbody">
+			<h4 class="glabel" id="ta">Tool access${s.saving ? `<span class="saving" role="status">${ic('loader', 13, 'spin')}Saving</span>` : ''}</h4>
+			<div class="grp" role="radiogroup" aria-labelledby="ta"${s.saving ? ' aria-busy="true"' : ''}>
+				${Object.entries(ACCESS).map(([v, a]) => `<button type="button" class="row ${v === 'bypass' ? 'danger' : ''}" role="radio" data-set="access" data-v="${v}" aria-checked="${v === s.access}"${s.saving ? ' aria-disabled="true"' : ''} aria-label="${a[1]}: ${a[2]}">${ic(a[3])}<span class="lbl wrap"><span>${a[1]}</span><small>${a[2]}</small></span>${v === s.access ? ic('check', 18, v === 'bypass' ? '' : 'ck') : ''}</button>`).join('')}
+			</div>
+			<div class="grp apart">${sw('away', s.away && run, 'moon', 'Away mode', run ? 'Takes recommended defaults' : 'Available after the first message', !run)}</div>
+		</div>`;
+	}
+	if (s.sheet === 'usage') {
+		return head('Context and usage') + `<div class="sbody"><p class="note">Unchanged content: the context window, the plan limits and the provider usage, as the app's Context and usage page shows them today. It now sits in the same sheet as the other four, with this title and Close button, and the ring also opens it before the first message.</p></div>`;
+	}
+	if (s.sheet === 'panels') {
+		// The list page is today's. Its title names what the row promised: "Running tasks" from a task row,
+		// "Watches" from a row that lists watches only. In a new chat the row can go away while the page is
+		// open (the last watch stopped): the page stays, and Back or Close then lead to the composer.
+		if (s.page === 'Running tasks' && !tasksOf(s)) return head('Watches', hasPanels(s) ? 'Panels' : '') + `<div class="sbody"><div class="tasks-list"><div>${ic('eye', 16)}storefront: checks on main<small>Watching</small></div><div>${ic('eye', 16)}docs-site: new issues<small>${s.paused ? 'Paused' : 'Watching'}</small></div></div><p class="note">Unchanged: the watch list the sheet opens today, under a title that says what is in it.</p></div>`;
+		if (s.page === 'Running tasks') return head('Running tasks', 'Panels') + `<div class="sbody"><div class="tasks-list"><div>${ic('user', 16)}Engineer: fix the postcode test<small>2m</small></div><div>${ic('user', 16)}Reviewer: read the diff<small>40s</small></div><div>${ic('term', 16)}npm test<small>12s</small></div></div><p class="note">Unchanged: the task and watch list the sheet opens today.</p></div>`;
+		const label = runLabel(s);
+		const waits = s.vault && !s.vaultOff;
+		const vaultText = s.vaultOff ? 'Unavailable' : s.vault ? `${s.vault} waiting for you` : s.vaultActive ? `${s.vaultActive} active` : '';
+		const vault = !run ? '' : `<button type="button" class="row" data-toggle="vaultOpen" data-shut aria-label="Vault${vaultText ? `: ${vaultText}` : ''}">${ic('vault')}<span class="lbl"><span>Vault</span></span>${waits ? `<span class="val wait"><span class="cnt">${s.vault}</span>waiting for you</span>` : vaultText ? `<span class="val">${vaultText}</span>` : ''}</button>`;
+		return head('Panels') + `<div class="sbody">
+			${label ? `<div class="grp"><button type="button" class="row" data-go="Running tasks" aria-label="${label}: ${runSub(s)}. Open the list">${ic(tasksOf(s) ? 'pulse' : 'eye')}<span class="lbl"><span>${label}</span><small>${runSub(s)}</small></span>${ic('right', 18)}</button></div>` : ''}
+			${run ? `<div class="grp">
+				${act('browser', s.browser, 'globe', 'Browser', 'Live browser view')}
+				${act('terminal', s.terminal, 'term', 'Terminal', s.termOff, !!s.termOff)}
+				${vault}
+			</div>` : ''}</div>`;
+	}
+	if (s.sheet === 'setup') {
+		if (s.page === 'Agent') return head('Agent', s.direct ? '' : 'Setup') + `<div class="sbody"><div class="grp" role="radiogroup" aria-label="Agent">${AGENTS.map((v) => pick('agent', v, s.agent)).join('')}</div></div>`;
+		if (s.page === 'Runs on') return head(run ? 'Move to another worker' : 'Runs on', s.direct ? '' : 'Setup') + `<div class="sbody"><div class="grp" role="radiogroup" aria-label="Runs on">${WORKERS.map((v) => pick('worker', v, s.worker)).join('')}</div></div>`;
+		if (s.page === 'Project') return head('Project', s.direct ? '' : 'Setup') + `<div class="sbody"><div class="grp" role="radiogroup" aria-label="Project">${['', ...PROJECTS].map((v) => pick('project', v, s.project)).join('')}</div></div>`;
+		const git = !!s.project;
+		// As today (branchChangeable): the branch of a chat in a worktree is fixed; in the main checkout it can
+		// change. The app's other gates (a remote or degraded chat, a subagent's chat) stay as they are.
+		const branchFixed = run && s.worktree;
+		return head('Setup') + `<div class="sbody"><div class="grp">
+			${nav(s, 'Agent', 'user', 'Agent', s.agent)}
+			${nav(s, 'Runs on', 'monitor', 'Runs on', run ? s.worker : s.pickedWorker || s.worker, { sub: run ? 'Move to another worker' : '' })}
+			${run && !git ? '' : nav(s, 'Project', 'folder', 'Project', s.project || 'No project', { inplace: git })}
+			${git && s.menu === 'Project' ? folders(s) : ''}
+			${git ? nav(s, '', 'branch', 'Branch', s.branch, branchFixed ? { locked: true } : { inplace: true }) : ''}
+			${git && !branchFixed && s.menu === 'Branch' ? branches(s) : ''}
+			${!git ? '' : run
+				? `<div class="row two" role="img" aria-label="Worktree ${s.worktree ? 'on' : 'off'}, fixed for this chat">${ic('foldergit')}<span class="lbl"><span>Worktree</span><small>${FIXED}</small></span><span class="val">${s.worktree ? 'On' : 'Off'}</span>${ic('lock', 14)}</div>`
+				: sw('worktree', s.worktree, 'foldergit', 'Worktree', '')}
+		</div></div>`;
+	}
+	return '';
+}
+
+const TITLES = { model: 'Model', access: 'Permissions', usage: 'Context and usage', setup: 'Setup', panels: 'Panels' };
+function phone(s, cls = '') {
+	const run = s.mode === 'run';
+	const log = s.short ? '' : run
+		? `<div class="log"><div>Checkout now checks the postcode before it charges the card. Two tests cover the empty and the malformed case.</div><small>Working for 2m 10s</small></div>`
+		: `<div class="log"><div class="hero">What should we work on?</div></div>`;
+	const top = s.short ? '' : `<div class="top">${ic('menu', 20)}<div class="t"><b>${run ? 'Validate the postcode at checkout' : 'New chat'}</b><span><i></i>${s.worker}</span></div></div>`;
+	const overlay = s.sheet ? `<div class="scrim" data-close></div><div class="sheet ${s.sheet} ${s.sheet === 'model' && s.locked ? 'fit' : ''}"${s.scrolled ? ` data-scrolled="${s.scrolled}"` : ''} role="dialog" aria-modal="true" aria-label="${TITLES[s.sheet]}">${sheet(s)}</div>` : '';
+	const kbd = s.kb ? `<div class="kbd" aria-hidden="true">${[10, 9, 7].map((n) => `<div>${'<i></i>'.repeat(n)}</div>`).join('')}<div><i></i><i class="wide"></i><i></i></div></div>` : '';
+	return `<div class="phone ${s.width} ${s.short ? 'short' : ''} ${s.mid ? 'mid' : ''} ${s.kb ? 'kb' : ''} ${s.light ? 'light' : ''} ${cls}">${top}${log}${composer(s)}${overlay}${kbd}</div>`;
+}
+
+// When a row runs out of room, the least important part gives way first.
+// Bar: the chevrons, then the usage number, then the permission icon (not in Bypass), then
+// the model name shortens to eight characters; only then does the effort level leave the chip.
+// Line: the branch shortens (to six characters), then the other names do (project, picked
+// worker, agent), then the names lose their chevrons, then only the icon of "Setup" remains,
+// then only the icon of "Panels". The mark on Panels and the reason Send waits never give way;
+// the reason wraps only after every step has been taken.
+// Model sheet: nothing to fit. Its body scrolls as one.
+function fit(root) {
+	// Wider than its box at all (scrollWidth rounds and misses a hair of overflow).
+	const cut = (el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		return range.getBoundingClientRect().width > el.getBoundingClientRect().width + 0.1;
+	};
+	for (const bar of root.querySelectorAll('.qbar')) {
+		const label = bar.querySelector('.ql');
+		const cell = bar.querySelector('.qcell.model');
+		bar.classList.remove('t1', 't2', 't3', 't4');
+		for (const step of ['t1', 't2', 't3']) if (cut(label)) bar.classList.add(step);
+		if (cell.scrollWidth > cell.clientWidth + 1) bar.classList.add('t4');
+	}
+	for (const line of root.querySelectorAll('.ctx')) {
+		const names = line.querySelector('.names');
+		// The reason Send waits stays on one line while anything else can still give way.
+		const reason = line.querySelector('.needed span');
+		const over = () => names.scrollWidth > names.clientWidth + 1 || (reason && reason.offsetHeight > 20);
+		line.classList.remove('t1', 't2', 't3', 't4', 't5');
+		for (const step of ['t1', 't2', 't3', 't4', 't5']) if (over()) line.classList.add(step);
+	}
+	for (const box of root.querySelectorAll('.sheet.model:not(.fit)')) {
+		// A field being typed in is brought into view, as the app does on focus.
+		const body = box.querySelector('.mbody');
+		if (box.querySelector('.capedit')) body.scrollTop = 1e6;
+		// Focus on the search box scrolls it to the top of the body.
+		else if (box.querySelector('.msearch.focus')) body.scrollTop = box.querySelector('.mpp').offsetTop - body.offsetTop;
+		// A gallery frame can show the body part-way down its list.
+		else if (box.dataset.scrolled) body.scrollTop = Number(box.dataset.scrolled);
+	}
+}
+
+// ── Galleries: every state, drawn by the same code as the live phone ──
+const shortF = (over) => ({ short: true, ...over });
+const worst = { model: 'GPT 6.2 Sol', effort: 'XHigh', speed: 'ultrafast', access: 'ask', away: true, project: 'storefront-admin', vault: 2 };
+const sets = {
+	'g-composer': [
+		['New chat, 360 px', 'Model with its effort, the permission mode, and the usage ring at zero so plan limits can be checked before the first message. There is no "Panels" button: this new chat has no browser, terminal or Vault to open and no watch to list. Auto is on, so the level Auto picks is in the muted colour.', shortF({ mode: 'new', project: '', access: 'ask', pinned: false })],
+		['New chat with a watch, 360 px', 'Watches belong to the account, not the chat, so "Panels" is there before the first message when a watch is live or a worker for new watches is saved. Its sheet has the one row.', shortF({ mode: 'new', project: 'storefront', access: 'ask', watches: 2 })],
+		['Chat under way, 360 px', 'The permission mode stays in view; Bypass reads in the danger colour with a crossed shield. The amber pill with the Vault mark means the Vault is waiting for you.', shortF({})],
+		['Away mode and Ultrafast, 360 px', 'Each chip carries its own badge: bolts for speed (one for Fast, two for Ultrafast), a moon for Away mode. The dot on Panels means tasks are running.', shortF({ away: true, speed: 'ultrafast', access: 'auto', vault: 0 })],
+		['Chat with no project, 390 px', 'The line names the agent and the worker, as it does today.', shortF({ width: 'w390', project: '', access: 'edits', vault: 0, running: 0 })],
+		['Send waits for an agent, 360 px', 'The reason is never cut short. Everything else gives way first: the project name, the chevrons, then the words "Setup" and "Panels". Here the first two steps were enough, and the reason is whole on one line. An amber warning mark leads it and the words are in the normal text colour. The mark is not a chevron: it stays when the chevrons go.', shortF({ mode: 'new', project: 'storefront', agentNeeded: 'Choose an agent to send', access: 'ask' })],
+		['Send waits for an agent, light theme, 360 px', 'Amber words on white are too faint to read (about 3.6 to 1), which is why the amber is on the mark and not on the words.', shortF({ mode: 'new', light: true, project: 'storefront', agentNeeded: 'Choose an agent to send', access: 'ask' })],
+		['Three names and a reason, 320 px', 'A new chat sent to a worker other than the header\'s names the agent, the project and that worker. Here Send also waits for an agent, with the longest reason there is. "Setup" is down to its icon and the names to their 44 px targets before the reason wraps; the reason is whole on two lines.', shortF({ mode: 'new', width: 'w320', project: 'storefront', agentNeeded: 'Create an agent to start', pickedWorker: 'Laptop', access: 'ask' })],
+		['Three names, a reason and Panels, 320 px', 'The fullest the line can be: the frame above with a watch live. "Setup" and "Panels" are both icons with a 44 px target each, the two names are down to theirs, and the reason is whole on two lines. The composer is no taller.', shortF({ mode: 'new', width: 'w320', project: 'storefront', agentNeeded: 'Create an agent to start', pickedWorker: 'Laptop', access: 'ask', watches: 1 })],
+		['Edge states, 360 px', 'A model with no adjustable effort shows its name alone. While the chat\'s permission mode loads, the chip says so. Over the limit, the ring is in the danger colour and says "Over".', shortF({ model: 'Haiku 4.5', noEffort: true, accessLoading: true, usageKind: 'over', vault: 0, running: 0 })],
+		['Locked model, saving, 78% used, 360 px', 'A locked model keeps today\'s lock and subtle colour. While a permission change is being saved, a spinner stands where the chevron was. From 70% the ring is in the warning colour, as today.', shortF({ locked: true, saving: true, access: 'edits', usage: 78, vault: 0, running: 0 })],
+		['Unknown window, 360 px', 'When the model\'s window is not known the ring is a dashed track and the number is the tokens used.', shortF({ usageKind: 'unknown', access: 'ask', vault: 0, running: 0, project: '' })],
+		['Light theme, 390 px', 'The same tokens in the light theme. Above 90% the ring is in the danger colour.', shortF({ width: 'w390', light: true, access: 'edits', usage: 93, vault: 0, running: 0 })]
+	],
+	'g-narrow': [
+		['320 px, dark', 'On the bar the usage number, the permission icon and the chevrons have given way and the model name is down to eight characters; the effort and the permission word are whole. On the line both names are short, their chevrons are gone and "Setup" is its icon; "Panels" and the Vault pill are whole.', shortF({ ...worst, width: 'w320' })],
+		['320 px, light', '', shortF({ ...worst, width: 'w320', light: true })],
+		['360 px, dark', 'On the bar the chevrons and the usage number have given way; the permission icon and every word are whole. The line keeps the words "Setup" and "Panels"; the names are short and have lost their chevrons.', shortF({ ...worst })],
+		['360 px, light', '', shortF({ ...worst, light: true })],
+		['390 px, dark', 'On the bar only the chevrons have given way; a hairline stands between the two chips. On the line the names are short and keep their chevrons.', shortF({ ...worst, width: 'w390' })],
+		['390 px, light', '', shortF({ ...worst, width: 'w390', light: true })],
+		['320 px, Bypass', 'Bypass keeps its crossed shield and its colour at every width. This is one of the two frames where the last step is reached (the other is over the limit, below): the effort level leaves the chip, and the model name is whole again. The level stays in the chip\'s accessible name and in the Model sheet.', shortF({ ...worst, access: 'bypass', width: 'w320' })],
+		['320 px, over the limit', 'The usage number gives way at the second step, but "Over" is a warning, not a number: it stays, and the permission icon and then the effort level give way around it. The level stays in the chip\'s accessible name and in the Model sheet.', shortF({ ...worst, usageKind: 'over', width: 'w320' })]
+	],
+	'g-sheets': [
+		['Model', 'One sheet that scrolls as one. How the model in use runs comes first, under its name: Fast mode, then Reasoning effort. Under them is the model picker the app has now, in its own order: search, Favorites, then each provider. "Context limit" in the search row jumps to that setting at the end of the list. Fast mode is a switch and stays; picking a model, a level or Auto closes the sheet.', { sheet: 'model' }],
+		['Model, three speeds', 'Where a model has three speeds, Speed is today\'s stacked row: its name, what Ultrafast costs on this plan, and the three speeds at full width. Auto is on: the outlined level is the model\'s default, the one Auto runs.', { sheet: 'model', tiers: true, pinned: false }],
+		['Model, scrolled to the end', 'Scrolling moves Speed and Reasoning effort away and the search row holds to the top, with its jump to Context limit. Context limit comes after the last model. Today it is fixed under a list that scrolls by itself; here nothing scrolls inside anything else, and the jump is the short way to it.', { sheet: 'model', tiers: true, scrolled: 4000 }],
+		['Model, speed changed during a turn', 'Speed stays put, so a person can try a second speed. The price line stays for that second try, and today\'s notice shows under the speeds it is about.', { sheet: 'model', tiers: true, speed: 'fast', wait: true }],
+		['Model, Speed billed by API key', 'The price line is the one the app shows today for the way this route is billed.', { sheet: 'model', tiers: true, speed: 'ultrafast', billing: 'api' }],
+		['Model, light theme', 'The same sheet on the light theme: neutral segments for Speed, the accent for the effort level, and the search row over the list.', { sheet: 'model', tiers: true, light: true }],
+		['Model, searching', 'A tap on the search box scrolls it to the top, and the sheet fits the space above the keyboard, so the results have the room. The outlined result is the one Enter or the keyboard\'s Go key chooses: the first result here, because the model in use, Opus 5.5, is not among them. The arrows move the outline without leaving the box. Context limit is under the results and says whose it is.', { sheet: 'model', kb: true, search: 'gpt', hl: 'GPT 6.2 Sol' }],
+		['Model, adjusting the context cap', 'Adjust opens today\'s cap editor under Context limit. The sheet scrolls the field into view above the keyboard.', { sheet: 'model', kb: true, capOpen: true }],
+		['Model, a model with one window', 'A model with a single window has no two limits to choose from. The jump still goes to Context limit, and focus lands on "Adjust" ("Set limit" when no limit is known). The model in use is not a favorite: the label over the first card names it, and so does Context limit.', { sheet: 'model', model: 'Gemini 4 Flash', scrolled: 4000, mid: true }],
+		['Model, a limit set in Settings', 'A built-in model with one window has nothing to change here, and the sentence says where to change it, as today. The jump still goes there, and focus lands on the section.', { sheet: 'model', model: 'Haiku 4.5', noEffort: true, scrolled: 4000, mid: true }],
+		['Model, short phone', 'The same sheet on a short screen: fewer models are in view at first, and one flick brings the list up under the search box. Favorites come first, whichever provider they belong to.', { sheet: 'model', tiers: true, mid: true }],
+		['Model, effort not adjustable', 'The level segments give way to the sentence the app shows today, in the same place. The chip shows the model name alone.', { sheet: 'model', model: 'Haiku 4.5', noEffort: true }],
+		['Model, locked', 'A locked model opens a sheet that says so and offers nothing to pick, which is what the catch-all sheet shows today.', { sheet: 'model', locked: true, mid: true }],
+		['Permissions', 'Each mode says what it does before you choose it. Bypass reads as dangerous before it is on. A pick closes the sheet; Away mode is a switch, stands apart and leaves it open. With a keyboard, the arrow keys move between modes without choosing one.', { sheet: 'access', access: 'ask' }],
+		['Permissions, saving', 'A pick closes the sheet at once. Opened while the change is still being saved, the list is disabled and says "Saving", as today.', { sheet: 'access', access: 'edits', saving: true, mid: true }],
+		['Context and usage', 'The ring opens the same sheet as the other four: a title, a Close button, Escape and Android Back. Today\'s floating usage panel has none of these, and the phone stops using it. The content is not drawn here because it does not change.', { sheet: 'usage', mid: true }],
+		['Setup, new chat', 'The rows the app has now. Worktree is a switch, as it is drawn in the sheet today. Branch has been tapped: its menu opens in place under the row. Project opens Workspace folders the same way.', { sheet: 'setup', mode: 'new', access: 'ask', menu: 'Branch' }],
+		['Setup, chat in a worktree', 'Runs on moves the chat to another worker. Branch and Worktree each say "Fixed for this chat" under their name, which today is a hover title a phone never shows. Tapping the branch name brings Branch into view and marks it with the app\'s focus ring.', { sheet: 'setup', focus: 'Branch', mid: true }],
+		['Setup, worktree chat with a long branch, 320 px', 'The narrowest phone and the long branch name an agent\'s worktree has. On a row with a line under its name, the name and its value share the first line and the line runs under both. So "Fixed for this chat" and "Move to another worker" are whole, and the branch name has the rest of the first line before it shortens.', { sheet: 'setup', width: 'w320', branch: 'chore/task-4f2a9c1e-postcode-check', mid: true }],
+		['Setup, chat in the main checkout', 'Outside a worktree the branch can still change after the first message, as today: its menu opens in place. Only Worktree says it is fixed.', { sheet: 'setup', worktree: false, menu: 'Branch' }],
+		['A name opens its picker', 'Tapping the agent name opens Agent straight away. A pick closes the sheet.', { sheet: 'setup', page: 'Agent', direct: true, mode: 'new', access: 'ask', mid: true }],
+		['Panels', 'The task row keeps today\'s words. Browser and Terminal open or close and shut the sheet. The Vault row says it is waiting in full-strength text beside an amber count.', { sheet: 'panels', browser: true, mid: true }],
+		['Panels, light theme', 'Amber text on white is too faint to read, so the amber is on the count and the words are in the text colour.', { sheet: 'panels', vault: 2, light: true, mid: true }],
+		['Panels, new chat', 'Before the first message there is nothing to open, so the sheet is the watch row alone.', { sheet: 'panels', mode: 'new', access: 'ask', watches: 2, paused: 1, mid: true }],
+		['Watches, from the watch row', 'The row said "2 watches", so the page it opens is titled "Watches". From a row that counts running tasks the same page keeps today\'s title, "Running tasks".', { sheet: 'panels', page: 'Running tasks', mode: 'new', access: 'ask', watches: 2, paused: 1, mid: true }],
+		['Panels, terminal cannot open here', 'The Terminal row is muted, still answers a tap, and says why in full. Today that reason is a hover title, which a phone never shows. With nothing running, the first row leads to the watch list.', { sheet: 'panels', running: 0, watches: 2, paused: 1, vault: 0, vaultActive: 1, access: 'ask', termOff: TERMINAL_OFF, mid: true }]
+	]
+};
+for (const [id, frames] of Object.entries(sets)) {
+	const el = document.getElementById(id);
+	el.innerHTML = frames.map(([title, text, over]) => `<figure>${phone({ ...base, ...over }, 'static')}<figcaption><b>${title}.</b> ${text}</figcaption></figure>`).join('');
+	fit(el);
+}
+
+// ── The live phone ──
+let state = { ...base, width: 'w390' };
+const demo = document.getElementById('demo');
+// A redraw keeps the Model sheet where the person scrolled it.
+const draw = () => {
+	const at = demo.querySelector('.sheet.model .mbody')?.scrollTop;
+	demo.innerHTML = phone(state);
+	fit(demo);
+	const body = demo.querySelector('.sheet.model .mbody');
+	if (body && at && !state.kb) body.scrollTop = at;
+};
+const closed = { sheet: null, page: null, direct: false, focus: null, menu: null, capOpen: false };
+// Focus, as the app's sheet handles it: into the sheet when it opens, held there while it is
+// open, and back to the control that opened it when it closes.
+const keyOf = (el) => Object.entries(el.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())}="${CSS.escape(v)}"]`).join('');
+let opener = null;
+const settleFocus = (wasOpen, tapped) => {
+	const box = demo.querySelector('.sheet');
+	if (box) (wasOpen && tapped && box.querySelector(tapped) || box.querySelector('button[data-close]') || box.querySelector('button'))?.focus();
+	else if (wasOpen && opener) demo.querySelector(opener)?.focus();
+};
+demo.addEventListener('keydown', (event) => {
+	if (!state.sheet) return;
+	if (event.key === 'Escape') {
+		// Today's back(): a page opened from a list returns to the list; anything else closes.
+		const wasPage = state.page && !state.direct;
+		state = wasPage ? { ...state, page: null } : { ...state, ...closed };
+		draw();
+		settleFocus(true, null);
+		event.preventDefault();
+	} else if (/^Arrow/.test(event.key) && document.activeElement?.closest?.('.sheet [role="radiogroup"]')) {
+		// Where a pick closes the sheet or its page (Tool access, Reasoning effort, the Setup pickers),
+		// the arrow keys only move focus; a tap, Enter or Space commits. The two picks that stay put
+		// keep the keys they have today: Context limit's arrows choose (ModelPickerPanel), and Speed's
+		// segments are reached with Tab and chosen with Enter or Space.
+		const group = document.activeElement.closest('[role="radiogroup"]');
+		const which = group.getAttribute('aria-label');
+		if (which === 'Speed') return;
+		const radios = [...group.querySelectorAll('[role="radio"]:not([aria-disabled="true"])')];
+		const at = radios.indexOf(document.activeElement);
+		const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+		const next = radios[(at + step + radios.length) % radios.length];
+		// The click handler redraws and puts focus back on the chosen option.
+		if (which === 'Context limit') next?.click();
+		else next?.focus();
+		event.preventDefault();
+	} else if (event.key === 'Tab') {
+		const stops = [...demo.querySelectorAll('.sheet button:not([disabled]), .sheet input')];
+		if (!stops.length) return;
+		const at = stops.indexOf(document.activeElement);
+		const next = event.shiftKey ? (at <= 0 ? stops.length - 1 : at - 1) : (at === stops.length - 1 ? 0 : at + 1);
+		stops[next].focus();
+		event.preventDefault();
+	}
+});
+demo.addEventListener('click', (event) => {
+	// The jump in the search row: the sheet scrolls to Context limit and focus lands on the chosen
+	// limit; with one window, on Adjust or Set limit; with nothing to change, on the sentence.
+	if (event.target.closest('[data-jump]')) {
+		const body = demo.querySelector('.sheet.model .mbody');
+		body.scrollTop = body.scrollHeight;
+		const to = body.querySelector('.climit [aria-checked="true"]') || body.querySelector('.climit p button') || body.querySelector('.climit p');
+		if (to && !to.matches('button')) to.tabIndex = -1;
+		to?.focus();
+		return;
+	}
+	const el = event.target.closest('[data-open],[data-name],[data-close],[data-back],[data-set],[data-toggle],[data-go],[data-menu]');
+	if (!el || el.getAttribute('aria-disabled') === 'true') return;
+	const d = el.dataset;
+	const run = state.mode === 'run';
+	const wasOpen = !!state.sheet;
+	const tapped = keyOf(el);
+	if (!wasOpen) opener = tapped;
+	if ('open' in d) state = { ...state, ...closed, sheet: d.open };
+	else if ('name' in d) {
+		// As today: a name whose picker has a page opens it straight away; one whose
+		// menu opens in place, or a fixed one, opens the Setup list with its row in view.
+		const paged = d.name === 'Agent' || d.name === 'Runs on' || (d.name === 'Project' && !state.project);
+		const locked = d.name === 'Branch' && run && state.worktree;
+		state = { ...state, ...closed, sheet: 'setup', page: paged ? d.name : null, direct: paged, focus: paged ? null : d.name, menu: paged || locked ? null : d.name };
+	}
+	else if ('close' in d) state = { ...state, ...closed };
+	// Back from a page whose parent list has no rows left goes to the composer.
+	else if ('back' in d) state = state.sheet === 'panels' && !hasPanels(state) ? { ...state, ...closed } : { ...state, page: null, direct: false };
+	else if ('go' in d) state = { ...state, page: d.go, direct: false, focus: null, menu: null };
+	else if ('menu' in d) state = { ...state, focus: null, menu: state.menu === d.menu ? null : d.menu };
+	else if ('toggle' in d) {
+		// A switch stays put. Changed during a turn, speed waits for the next message and says so.
+		if (d.toggle === 'fast') state = { ...state, speed: state.speed === 'fast' ? 'standard' : 'fast', wait: run };
+		else if (d.toggle !== 'vaultOpen') state = { ...state, [d.toggle]: !state[d.toggle] };
+		// Browser, Terminal and Vault leave the sheet, as they do today.
+		if ('shut' in d) state = { ...state, ...closed };
+	}
+	// A pick closes the sheet: model, effort and tool access. Tool access shows its spinner while it saves.
+	else if (d.set === 'effort') state = { ...state, ...closed, effort: d.v, pinned: true };
+	else if (d.set === 'pinned') state = { ...state, ...closed, pinned: false, effort: 'High' };
+	else if (d.set === 'access') {
+		state = { ...state, ...closed, access: d.v, saving: true };
+		setTimeout(() => {
+			const held = demo.contains(document.activeElement) ? keyOf(document.activeElement) : null;
+			state = { ...state, saving: false };
+			draw();
+			if (held) demo.querySelector(held)?.focus();
+		}, 900);
+	}
+	else if (d.set === 'model') state = { ...state, ...closed, model: d.v };
+	// Speed and Context limit are the two picks that stay put, as they do today.
+	else if (d.set === 'speed') state = { ...state, speed: d.v, wait: run };
+	else if (d.set === 'ctxwin') state = { ...state, ctxwin: d.v, capOpen: false };
+	// A pick in Setup goes back one step: to the composer when a name opened the page, to the list otherwise.
+	else state = state.direct ? { ...state, ...closed, [d.set]: d.v } : { ...state, [d.set]: d.v, page: null, menu: null };
+	draw();
+	settleFocus(wasOpen, tapped);
+});
+document.querySelector('.modes').addEventListener('click', (event) => {
+	const btn = event.target.closest('[data-mode]');
+	if (!btn) return;
+	for (const b of btn.parentElement.children) b.setAttribute('aria-pressed', String(b === btn));
+	state = btn.dataset.mode === 'new'
+		? { ...base, width: 'w390', mode: 'new', access: 'ask', pinned: false, away: false }
+		: { ...base, width: 'w390' };
+	draw();
+});
+draw();
+</script>
+</body>
+</html>
